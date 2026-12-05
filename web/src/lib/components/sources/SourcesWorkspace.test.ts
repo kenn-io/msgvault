@@ -5,6 +5,7 @@ import type { CardDAVConnectionResponse, CardDAVRunResponse, CardDAVStatusRespon
 
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import SourcesWorkspace from './SourcesWorkspace.svelte';
+import { mailFileImport } from '../../sources/mail-file-import.svelte';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
 import { formatDateTime } from '../../util/format';
 import { cardDAVRepairCopy } from '../../carddav/account-settings';
@@ -54,6 +55,7 @@ function api(sources: unknown[], handler: Handler = () => undefined, contacts: A
 }
 
 afterEach(() => {
+  mailFileImport.reset();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -66,6 +68,89 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
+  describe('mail file import', () => {
+    const pending = (request: Request) => new Response(new ReadableStream({
+      start(controller) { request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError'))); },
+    }));
+    async function startImport(path = '/mail/a.mbox') {
+      await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: path } });
+      await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+    }
+
+    it('keeps a failed first import and its way back after the new source replaces the first-run page', async () => {
+      let imported = false;
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/sources/status') return Response.json({ sources: imported ? [source({ source_type: 'mbox' })] : [] });
+        if (url.pathname === '/api/v1/cli/run') {
+          imported = true;
+          return new Response('{"type":"stdout","data":"Import complete (with errors).\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
+        }
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await screen.findByRole('button', { name: 'Details for Archive' });
+      screen.getByText('bad message');
+      screen.getByText(/Added: +3 messages/);
+      expect(screen.queryByLabelText('File location')).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
+      expect((await screen.findByLabelText('File location') as HTMLInputElement).value).toBe('/mail/a.mbox');
+      expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
+    });
+
+    it('closes Add source when an import starts and leaves Cancel available', async () => {
+      let signal: AbortSignal | undefined;
+      const fetchFn = api([source()], (url, request) => {
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await fireEvent.click(await screen.findByRole('button', { name: 'Add source…' }));
+      await startImport();
+      expect(screen.queryByRole('dialog', { name: 'Add source' })).toBeNull();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it('keeps an import running when Sources closes and shows it on return', async () => {
+      let signal: AbortSignal | undefined;
+      const fetchFn = api([], (url, request) => {
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+      });
+      const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await waitFor(() => expect(signal).toBeDefined());
+      view.unmount();
+      expect(signal?.aborted).toBe(false);
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await screen.findByText('Importing a.mbox… a large file can take a while');
+    });
+
+    it('stops the import on Cancel and says how to resume', async () => {
+      let signal: AbortSignal | undefined;
+      const fetchFn = api([], (url, request) => {
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it('shows what the importer printed when it finishes, until dismissed', async () => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\n  Skipped:        2 messages\\n"}\n{"type":"complete"}\n');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await screen.findByText('Import finished');
+      screen.getByText('Import complete.\n  Skipped:        2 messages', { normalizer: text => text });
+      await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.queryByText('Import finished')).toBeNull();
+    });
+  });
+
   it('refreshes source status after restarting the first schedule', async () => {
     let restarted = false;
     const fetchFn = api([source({ source_type: 'gmail', scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })], (url, request) => {

@@ -132,6 +132,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"unlinkIdentityParticipants": {},
 
 	"getMailSignIn":   {},
+	"listMailFiles":   {},
 	"startMailSignIn": {},
 	"createImportJob": {},
 	"getImportJob":    {},

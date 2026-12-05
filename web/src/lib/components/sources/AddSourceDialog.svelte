@@ -3,6 +3,7 @@
   import Dialog from '../common/Dialog.svelte';
   import ExistingPicker from '../common/ExistingPicker.svelte';
   import AddSourceSteps from './AddSourceSteps.svelte';
+  import ImportMailFile from './ImportMailFile.svelte';
   import type { APIClient } from '../../api/client';
 
   interface Props {
@@ -42,6 +43,7 @@
   <div class="choices">
     <ExistingPicker {items} legend="Source kinds" onadvance={(item) => choose(item.id)} />
     <p>More sources: Slack, Teams, WhatsApp, MBOX… <a href="https://msgvault.io/docs/guides/sources/" target="_blank" rel="noreferrer">All sources</a></p>
+    <ImportMailFile {client} onstart={() => { if (!inline) close(); }} />
   </div>
 {/snippet}
 
