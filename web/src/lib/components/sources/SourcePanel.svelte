@@ -34,6 +34,7 @@
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
   const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(source.source_type));
+  const showsUnresolvedSummary = $derived(mailSummary || source.source_type === 'discord_package');
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -107,7 +108,7 @@
 
 <SidePanel {title} {onclose}>
   <div class="panel">
-    {#if mailSummary && unresolved && unresolved.total > 0}
+    {#if showsUnresolvedSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
         <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
