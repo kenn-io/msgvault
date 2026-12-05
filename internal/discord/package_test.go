@@ -424,6 +424,7 @@ func TestPackageRecordsSkippedRowsAndResolvesImportedIDs(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT MAX(id) FROM sync_runs WHERE source_id = ? AND sync_type = 'import-discord-package'`), first.SourceID).Scan(&skippedRun))
 	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT i.source_message_id FROM sync_run_items i WHERE i.sync_run_id = ? AND i.status = 'skipped' ORDER BY i.id`), skippedRun)
 	require.NoError(t, err)
+	defer rows.Close()
 	var skippedIDs []string
 	for rows.Next() {
 		var id string
@@ -431,7 +432,6 @@ func TestPackageRecordsSkippedRowsAndResolvesImportedIDs(t *testing.T) {
 		skippedIDs = append(skippedIDs, id)
 	}
 	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
 	assert.ElementsMatch(t, []string{"1", "", "2"}, skippedIDs)
 
 	testutil.WriteFile(t, root, "Messages/c200000000000000001/messages.json", []byte(`[{"ID":"1","Contents":"recovered"},{"ID":"2","Contents":"recovered"}]`))
@@ -441,6 +441,7 @@ func TestPackageRecordsSkippedRowsAndResolvesImportedIDs(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT MAX(id) FROM sync_runs WHERE source_id = ? AND sync_type = 'import-discord-package'`), first.SourceID).Scan(&recoveredRun))
 	rows, err = st.DB().QueryContext(t.Context(), st.Rebind(`SELECT i.source_message_id FROM sync_run_items i WHERE i.sync_run_id = ? AND i.status = 'resolved' ORDER BY i.id`), recoveredRun)
 	require.NoError(t, err)
+	defer rows.Close()
 	var resolvedIDs []string
 	for rows.Next() {
 		var id string
@@ -448,7 +449,6 @@ func TestPackageRecordsSkippedRowsAndResolvesImportedIDs(t *testing.T) {
 		resolvedIDs = append(resolvedIDs, id)
 	}
 	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
 	assert.ElementsMatch(t, []string{"1", "2"}, resolvedIDs)
 }
 
