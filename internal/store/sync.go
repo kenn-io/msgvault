@@ -1261,7 +1261,7 @@ func SyncItemErrorKind(kind string, err error) string {
 	if errors.Is(err, syscall.ENOSPC) {
 		return kind + ":disk_full"
 	}
-	if (kind == "attachment_error" || kind == "remote_image_error" || kind == "attachment_remote_image_error" || kind == "msmail_attachment") && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTDIR)) {
+	if (kind == "attachment_error" || kind == "remote_image_error" || kind == "attachment_remote_image_error" || kind == "msmail_attachment") && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTDIR) || os.PathSeparator == '\\' && errors.Is(err, syscall.Errno(267 /* ERROR_DIRECTORY */))) {
 		return kind + ":attachment_permission"
 	}
 	if kind == "directory_ingest_error" && errors.Is(err, os.ErrPermission) {
