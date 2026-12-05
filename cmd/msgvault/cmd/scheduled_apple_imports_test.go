@@ -18,6 +18,62 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("test eastern", -5*60*60)
+	t.Cleanup(func() { time.Local = local })
+	require := require.New(t)
+	assert := assert.New(t)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+	path, chat := testutil.NewIMessageChatDB(t)
+	cfg.IMessage.DBPath = path
+	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+INSERT INTO chat VALUES ('any;-;peer', 'Example group', 'peer@example.test');
+INSERT INTO message (guid, date, attributedBody) VALUES ('old-message', 725853600, ?);
+INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
+	require.NoError(err)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	src, err := resolveImessageSource(st)
+	require.NoError(err)
+	oldCursor, err := json.Marshal(imessageCursor{Version: 1, FullReadDay: time.Now().Format(time.DateOnly), ROWID: 1, GUID: "old-message"})
+	require.NoError(err)
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(oldCursor)))
+	for range 2 {
+		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+		run, err := st.GetLatestSync(src.ID)
+		require.NoError(err)
+		assert.Equal(int64(1), run.ErrorsCount)
+		items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+		require.NoError(err)
+		require.Len(items, 1)
+		assert.Equal("1", items[0].SourceMessageID)
+		assert.Equal("Couldn't read the text of a message in Example group on 2024-01-01", items[0].ErrorMessage)
+	}
+	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text = 'Repaired' WHERE ROWID = 1`)
+	require.NoError(err)
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+	run, err := st.GetLatestSync(src.ID)
+	require.NoError(err)
+	assert.Zero(run.ErrorsCount)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(err)
+	assert.Empty(items)
+	_, err = chat.ExecContext(t.Context(), `INSERT INTO message (date, attributedBody) VALUES (0, ?)`, []byte("invalid"))
+	require.NoError(err)
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+	run, err = st.GetLatestSync(src.ID)
+	require.NoError(err)
+	assert.Equal(int64(1), run.ErrorsCount)
+	items, err = st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(err)
+	require.Len(items, 1)
+	assert.Equal("Couldn't read the text of a message", items[0].ErrorMessage)
+}
+
 func TestRunScheduledIMessage(t *testing.T) {
 	req := require.New(t)
 	check := assert.New(t)
@@ -513,11 +569,11 @@ func TestScheduledIMessageCursorIdentity(t *testing.T) {
 	previousRun, err := st.GetLatestSync(src.ID)
 	require.NoError(t, err)
 	for _, cursor := range []string{
-		`{"version":2,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"first"}`,
-		`{"version":2,"rowid":"new format"}`,
+		`{"version":3,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"first"}`,
+		`{"version":3,"rowid":"new format"}`,
 	} {
 		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, cursor))
-		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 2")
+		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 3")
 		after, err := st.GetSourceByID(src.ID)
 		require.NoError(t, err)
 		assert.Equal(t, cursor, after.SyncCursor.String)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -365,6 +366,7 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 	}
 	defer func() {
 		if summary != nil {
+			recordUnreadable(ctx, scoped, syncID, summary.Unreadable)
 			if err := record(*summary); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("record sync progress: %w", err))
 			}
@@ -384,6 +386,27 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 	return client.ImportWithProgress(ctx, scoped, sourceID, func(sum imessage.ImportSummary) {
 		_ = record(sum)
 	})
+}
+
+func recordUnreadable(ctx context.Context, s *store.Store, syncID int64, items []imessage.UnreadableMessage) {
+	// Preserve run details even when the import was canceled.
+	ctx = context.WithoutCancel(ctx)
+	for _, item := range items {
+		message := "Couldn't read the text of a message"
+		if item.ChatName != "" {
+			message += " in " + item.ChatName
+		}
+		if !item.Date.IsZero() {
+			message += " on " + item.Date.Local().Format("2006-01-02")
+		}
+		if err := s.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: strconv.FormatInt(item.RowID, 10),
+			Phase: "ingest", Status: store.SyncRunItemStatusError,
+			ErrorKind: "imessage_text_unreadable", ErrorMessage: message,
+		}); err != nil {
+			slog.WarnContext(ctx, "failed to record unreadable message", "error", err)
+		}
+	}
 }
 
 // attachmentImportOnly excludes cancellation and archive failures joined with the warning.
@@ -407,7 +430,7 @@ func imessageCheckpoint(sum imessage.ImportSummary) *store.Checkpoint {
 		MessagesProcessed: int64(sum.MessagesImported + sum.Skipped),
 		MessagesAdded:     int64(sum.MessagesAdded),
 		MessagesUpdated:   int64(sum.MessagesUpdated),
-		ErrorsCount:       int64(sum.Skipped + sum.AttachmentFailures),
+		ErrorsCount:       int64(sum.Errors()),
 	}
 }
 
@@ -492,7 +515,7 @@ func printImessageSummary(
 		fmt.Printf("  Attachments skipped: %d (media policy or path outside the Messages folder%s)\n", summary.AttachmentsSkipped, messagesRootHint())
 	}
 	if summary.BodiesUndecoded > 0 {
-		fmt.Printf("  Unreadable text:  %d messages\n", summary.BodiesUndecoded)
+		fmt.Printf("  Unreadable text:  %d %s\n", summary.BodiesUndecoded, plural(int64(summary.BodiesUndecoded), "error", "errors"))
 	}
 	if summary.DatesCleared > 0 {
 		fmt.Printf("  Dates cleared:    %d\n", summary.DatesCleared)

@@ -25,7 +25,7 @@ func TestHydrateSyncRunStatusSettledFileObligations(t *testing.T) {
 	record(runID, "restored", "ingest", store.SyncRunItemStatusError, "attachment_error", "save attachments: storage unavailable")
 	record(runID, "restored", "fetch", store.SyncRunItemStatusResolved, "acquired", "acquired")
 	kinds := []string{"attachment_error", "remote_image_error", "attachment_remote_image_error"}
-	for i := range sourceStatusItemErrorLimit + 2 {
+	for i := range store.SyncRunItemErrorDisplayLimit + 2 {
 		id := fmt.Sprintf("saved-%d", i)
 		record(runID, id, "ingest", store.SyncRunItemStatusError, kinds[i%len(kinds)], store.SyncRunItemFilesPendingMessage)
 		record(runID, id, "fetch", store.SyncRunItemStatusResolved, "acquired", "acquired")
