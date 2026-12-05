@@ -1197,7 +1197,7 @@ func (s *Store) listSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 	if acquisitionSummary {
 		query += ` AND (phase NOT IN ('fetch', 'ingest') OR COALESCE(error_kind, '') IN (
 			'attachment_error', 'remote_image_error', 'attachment_remote_image_error', 'msmail_attachment',
-			'directory_read_error', 'directory_too_large', 'directory_ingest_error', 'fetch_error', 'batch_fetch_error', 'msmail_download', 'ingest_error') OR (` + classifiedSyncItemKind + `))`
+			'directory_read_error', 'directory_too_large', 'directory_ingest_error', 'fetch_error', 'batch_fetch_error', 'label_fetch_error', 'msmail_download', 'ingest_error') OR (` + classifiedSyncItemKind + `))`
 	}
 	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
@@ -1286,6 +1286,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
  SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
+  WHEN i.error_kind = 'label_fetch_error' OR i.error_kind LIKE 'label_fetch_error:%' THEN 'label_refresh_failed'
   WHEN i.error_kind LIKE '%:disk_full' THEN 'disk_full'
   WHEN i.error_kind LIKE '%:attachment_permission' THEN 'attachment_permission'
   WHEN i.error_kind LIKE '%:permission' THEN 'permission'

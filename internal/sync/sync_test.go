@@ -6086,6 +6086,7 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 	groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
+	assert.Equal(t, "label_refresh_failed", groups[0].Cause)
 	delete(filteredAPI.labelErrors, vanishedID)
 	runFullSync(t, env)
 	groups, err = env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)

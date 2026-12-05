@@ -101,10 +101,11 @@
       case 'parse_failed': return `Couldn't parse ${count(n, 'message')}.`;
       case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}.`;
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
+      case 'label_refresh_failed': return `Couldn't refresh labels for ${count(n, 'message')}.`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
       case 'image_archiving_disabled': return `Enable remote image archiving to finish downloading images for ${count(n, 'message')}.`;
-      default: return `Couldn't import ${count(n, 'message')}.`;
+      default: return `Couldn't finish processing ${count(n, 'message')}.`;
     }
   }
   function importPath(group: { retry: string; retry_path?: string; examples: string[] }): string | undefined {
@@ -118,8 +119,8 @@
 <SidePanel {title} {onclose}>
   <div class="panel">
     {#if mailSummary && unresolved && unresolved.total > 0}
-      <section class="block" aria-label="Not imported">
-        <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+      <section class="block" aria-labelledby="unresolved-heading">
+        <h3 id="unresolved-heading">{count(unresolved.total, 'message')} {unresolved.groups.some(group => ['delete_failed', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>

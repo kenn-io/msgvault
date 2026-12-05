@@ -875,7 +875,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 				}
 				s.logger.Warn("failed to fetch message labels",
 					"id", sourceMessageID, "error", err)
-				s.recordSyncItem(syncID, sourceMessageID, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindFetchError, err)
+				s.recordSyncItem(syncID, sourceMessageID, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindLabelFetchError, err)
 				checkpoint.ErrorsCount++
 				continue
 			}
@@ -896,7 +896,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 				}
 				s.logger.Warn("failed to fetch message labels",
 					"id", sourceMessageID, "error", labelResult.Err)
-				s.recordSyncItem(syncID, sourceMessageID, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindFetchError, labelResult.Err)
+				s.recordSyncItem(syncID, sourceMessageID, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindLabelFetchError, labelResult.Err)
 				checkpoint.ErrorsCount++
 				continue
 			}

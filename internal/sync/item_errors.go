@@ -19,6 +19,7 @@ const (
 
 	syncItemKindBatchFetchError               = "batch_fetch_error"
 	syncItemKindFetchError                    = "fetch_error"
+	syncItemKindLabelFetchError               = "label_fetch_error"
 	syncItemKindGmailNotFound                 = "gmail_not_found"
 	syncItemKindMessageGone                   = "message_gone"
 	syncItemKindIngestError                   = "ingest_error"
@@ -36,6 +37,8 @@ func AcquisitionFailureDescription(kind string) string {
 	switch kind {
 	case syncItemKindFetchError, syncItemKindBatchFetchError:
 		return "message download failed"
+	case syncItemKindLabelFetchError:
+		return "label refresh failed"
 	case syncItemKindIngestError:
 		return "message processing failed"
 	case syncItemKindAttachmentError:
@@ -54,7 +57,7 @@ func AcquisitionFailureDescription(kind string) string {
 func isAcquisitionReplayCandidate(item store.SyncRunItem) bool {
 	item.ErrorKind, _, _ = strings.Cut(item.ErrorKind, ":")
 	return ((item.Phase == syncItemPhaseFetch &&
-		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError)) ||
+		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError || item.ErrorKind == syncItemKindLabelFetchError)) ||
 		(item.Phase == syncItemPhaseIngest && (item.ErrorKind == syncItemKindIngestError || materializationFromKind(item.ErrorKind) != 0))) &&
 		item.SourceMessageID != "" && item.SourceMessageID != "(unknown)"
 }

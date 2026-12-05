@@ -160,7 +160,7 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByRole('region', { name: 'Not imported' });
+    const summary = await screen.findByRole('region', { name: '3 messages need attention' });
     expect(within(summary).getByRole('heading', { name: '3 messages need attention' })).toBeDefined();
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(Array(3).fill('Sync again to retry.'));
@@ -173,7 +173,13 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
     expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
-    expect(screen.getByRole('region', { name: 'Not imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
+    expect(screen.getByRole('region', { name: '2 messages not fully imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
+  });
+  it('describes an IMAP label failure without saying the archived message is missing', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', unresolved: { total: 1, groups: [{ cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message needs attention' });
+    expect(within(summary).getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
   });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 2, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });

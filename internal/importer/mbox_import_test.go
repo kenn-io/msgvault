@@ -958,13 +958,14 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 	original := filepath.Join(dir, "original.mbox")
 	other := filepath.Join(dir, "other.mbox")
 	message := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nMessage-ID: <one@example.com>\nSubject: One\n\nBody\n"
+	sameFile := strings.Replace(message, "Subject: One", "Subject: Same file", 1)
 	oversized := "From user@example.com Mon Jan 1 12:00:00 2024\nSubject: Large\n\n" + strings.Repeat("x", 1024)
-	require.NoError(t, os.WriteFile(original, []byte(message+strings.Replace(message, "Subject: One", "Subject: Healthy", 1)+oversized), 0600))
-	require.NoError(t, os.WriteFile(other, []byte(strings.Replace(message, "Subject: One", "Subject: Two", 1)), 0600))
+	require.NoError(t, os.WriteFile(original, []byte(message+sameFile+oversized), 0600))
+	require.NoError(t, os.WriteFile(other, []byte(strings.Replace(message, "Subject: One", "Subject: Two", 1)+oversized), 0600))
 	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 512}
 	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
 		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
-		if strings.Contains(string(msg.Raw), "Subject: One") {
+		if strings.Contains(string(msg.Raw), "Subject: One") || strings.Contains(string(msg.Raw), "Subject: Same file") {
 			return errors.New("failed")
 		}
 		return nil
@@ -972,22 +973,33 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, original, opts)
 	require.NoError(t, err)
 	opts.IngestFunc = nil
-	_, err = ImportMbox(t.Context(), st, original, opts)
-	require.NoError(t, err)
 	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
 	require.NoError(t, err)
-	require.Len(t, items, 1)
+	require.Len(t, items, 3)
 	_, err = ImportMbox(t.Context(), st, other, opts)
 	require.NoError(t, err)
 	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
 	require.NoError(t, err)
-	require.Len(t, items, 1)
+	require.Len(t, items, 4)
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		if strings.Contains(string(msg.Raw), "Subject: One") {
+			return errors.New("failed")
+		}
+		return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+	}
+	_, err = ImportMbox(t.Context(), st, original, opts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
+	require.NoError(t, err)
+	require.Len(t, items, 3)
+	opts.IngestFunc = nil
 	require.NoError(t, os.WriteFile(other, []byte(message+oversized), 0600))
 	_, err = ImportMbox(t.Context(), st, other, opts)
 	require.NoError(t, err)
 	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
 	require.NoError(t, err)
 	require.Len(t, items, 2)
+	assert.Equal(t, "mbox_too_large", items[0].ErrorKind)
 	assert.Equal(t, "mbox_too_large", items[1].ErrorKind)
 }
 
