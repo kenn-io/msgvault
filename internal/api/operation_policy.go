@@ -203,6 +203,7 @@ var operationPolicies = map[string]OperationPolicy{
 
 	"getPersonFactSummary":               {},
 	"listPersonFactClaims":               {},
+	"listPersonFactContests":             {},
 	"listPersonFactDecisions":            {},
 	"listPersonFactEvidence":             {},
 	"listPersonFactEvidenceStatusEvents": {},
