@@ -245,7 +245,7 @@ func TestFilteredReconciliation_FallbackTrashDeltaRoleAndGmailFallbackJunk(t *te
 			map[string]int{"INBOX": 0, "[Gmail]/All Mail": 0, "Spam": 0, "Junk": 0},
 			map[string][]imapv2.MailboxAttr{"[Gmail]/All Mail": {imapv2.MailboxAttrAll}},
 		)
-		testutil.AppendIMAPMessageWithMessageID(t, user, "Junk", "<junk-only@example.com>")
+		testutil.AppendIMAPMessageWithMessageID(t, user, "Junk", "junk-only@example.com")
 		client := newTestClient(t, addr, WithSavedFolderExclusions([]string{"Spam"}))
 		ids := listAllMessages(t, client)
 		assert.Equal([]string{"Junk|1"}, ids)
