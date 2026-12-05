@@ -204,6 +204,50 @@ a:hover {
   display: inline-flex;
 }
 
+.site-nav-links {
+  display: contents;
+}
+
+.site-menu {
+  display: none;
+  position: relative;
+}
+
+.site-menu summary {
+  display: flex;
+  padding: 0.2rem;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.site-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.site-menu summary:hover,
+.site-menu[open] summary {
+  color: var(--text);
+}
+
+.site-menu-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 0.6rem);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 9rem;
+  padding: 0.35rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--panel);
+}
+
+.site-header .site-menu-panel a {
+  padding: 0.4rem 0.6rem;
+}
+
 .wordmark,
 .eyebrow,
 .section-index,
@@ -213,6 +257,11 @@ a:hover {
 code,
 kbd {
   font-family: var(--mono);
+}
+
+.wordmark img {
+  display: block;
+  flex: 0 0 auto;
 }
 
 .wordmark {
@@ -807,15 +856,12 @@ dialog img {
   }
 
   .site-header {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 0.7rem;
-    padding: 1rem 0;
+    gap: 1rem;
   }
 
   .site-header nav {
-    width: 100%;
-    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 1rem;
   }
 
   .repo-meta {
@@ -850,6 +896,17 @@ dialog img {
 
   .site-footer {
     flex-direction: column;
+  }
+}
+
+/* Below this width the wordmark and inline links no longer share one row. */
+@media (max-width: 21rem) {
+  .site-nav-links {
+    display: none;
+  }
+
+  .site-menu {
+    display: block;
   }
 }
 
