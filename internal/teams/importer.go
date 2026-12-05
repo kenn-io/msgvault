@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/msgraph"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -665,9 +666,13 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 	return nil
 }
 
+// deltaReadErrors are the classified Graph errors whose fixed text is safe to
+// store and show; the raw error carries the request URL and delta token.
+var deltaReadErrors = []error{msgraph.ErrUnauthorized, msgraph.ErrForbidden, msgraph.ErrNotFound, msgraph.ErrPreconditionFailed}
+
 func deltaReadReason(err error) error {
-	if errors.Is(err, msgraph.ErrForbidden) {
-		return msgraph.ErrForbidden
+	if i := slices.IndexFunc(deltaReadErrors, func(known error) bool { return errors.Is(err, known) }); i >= 0 {
+		return deltaReadErrors[i]
 	}
 	if status, ok := errors.AsType[*msgraph.StatusError](err); ok {
 		return status

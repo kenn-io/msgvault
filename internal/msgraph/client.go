@@ -47,8 +47,8 @@ func (e *ThrottledError) Error() string {
 	return fmt.Sprintf("graph throttled the request; retry after %s", e.RetryAfter)
 }
 
-// StatusError carries the HTTP status of a response that no other error
-// classifies, for example a 400 validation failure.
+// StatusError carries the HTTP status of an unclassified response, including
+// 4xx failures and 5xx responses after read retries are exhausted.
 type StatusError struct {
 	StatusCode int
 }
@@ -249,7 +249,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		case resp.StatusCode == http.StatusForbidden:
 			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrForbidden)
 		case resp.StatusCode >= 500 && once:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode})
+			return nil, fmt.Errorf("graph %s %s: status %d: %s", method, reqURL, resp.StatusCode, string(body))
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("graph %s %s: status %d", method, reqURL, resp.StatusCode)
 			retryAfter = resp.Header.Get("Retry-After")

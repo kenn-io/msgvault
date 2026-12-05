@@ -3528,6 +3528,9 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "refused first page", deltaFail: "first", wantLink: "/deltaA?$deltatoken=SECRET"},
 		{name: "refused later page", deltaFail: "later", wantLink: "/deltaA?$deltatoken=SECRET"},
+		{name: "unauthorized saved place", deltaFail: "unauthorized", wantLink: "/deltaA?$deltatoken=SECRET"},
+		{name: "missing saved place", deltaFail: "missing", wantLink: "/deltaA?$deltatoken=SECRET"},
+		{name: "precondition failure", deltaFail: "precondition", wantLink: "/deltaA?$deltatoken=SECRET"},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA"},
 		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
@@ -3558,6 +3561,12 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 							switch tc.deltaFail {
 							case "first":
 								http.Error(w, "delta refused", http.StatusForbidden)
+							case "unauthorized":
+								http.Error(w, "delta refused", http.StatusUnauthorized)
+							case "missing":
+								http.Error(w, "delta refused", http.StatusNotFound)
+							case "precondition":
+								http.Error(w, "delta refused", http.StatusPreconditionFailed)
 							case "later":
 								if r.URL.Query().Get("$skiptoken") == "PAGE2" {
 									http.Error(w, "page refused", http.StatusBadRequest)
@@ -3656,7 +3665,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			opts.Progress = func(line string) { progress = append(progress, line) }
 			sum, err := imp.Import(t.Context(), opts)
 			require.NoError(t, err)
-			if tc.deltaFail == "first" || tc.deltaFail == "later" {
+			if tc.deltaFail != "" {
 				assert.Zero(t, rereadCalls.Load(), "a refused saved place must not reread messages or replies")
 				assert.EqualValues(t, 1, sum.Errors)
 				assert.EqualValues(t, 1, sum.ChannelsProcessed, "the other channel still syncs")
@@ -3692,16 +3701,25 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			require.NoError(t, err)
 			state, err := LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
-			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark || tc.deltaFail == "first" || tc.deltaFail == "later" {
+			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark || tc.deltaFail != "" {
 				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
 				require.NotEmpty(t, items)
 				assert.Contains(t, items[0].ErrorMessage, "channel Team / A:")
-				if tc.deltaFail == "first" || tc.deltaFail == "later" {
+				if tc.deltaFail != "" {
 					require.Len(t, items, 1)
 					reason := "graph request forbidden"
 					if tc.deltaFail == "later" {
 						reason = "graph status 400"
+					}
+					if tc.deltaFail == "unauthorized" {
+						reason = "graph request unauthorized"
+					}
+					if tc.deltaFail == "missing" {
+						reason = "graph resource not found"
+					}
+					if tc.deltaFail == "precondition" {
+						reason = "graph precondition failed"
 					}
 					assert.Equal(t, "channel Team / A: read delta: "+reason, items[0].ErrorMessage)
 					assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta: "+reason)
@@ -3711,7 +3729,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				}
 			}
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
-			if tc.deltaFail == "first" || tc.deltaFail == "later" {
+			if tc.deltaFail != "" {
 				stage = 2
 				_, err = imp.Import(t.Context(), opts)
 				require.NoError(t, err)
