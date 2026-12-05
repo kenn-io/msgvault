@@ -156,29 +156,31 @@ describe('SourcesWorkspace', () => {
   });
   it('shows the sync command once when sync is unavailable', async () => {
     const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, sync_unavailable_reason: 'sync_not_configured', latest_sync: run('completed', 1), last_successful_sync: run('completed', 1),
-      unresolved: { total: 7, groups: [{ cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }, { cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }, { cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } })]);
+      unresolved: { total: 5, groups: [{ cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }, { cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } }), source({ id: 2, display_name: 'Mailbox', source_type: 'imap', unresolved: { total: 1, groups: [{ cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByRole('region', { name: '7 messages need attention' });
+    const summary = await screen.findByRole('region', { name: '5 messages need attention' });
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
-    expect(within(summary).getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
-    expect(within(summary).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();
     expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
     expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
     expect(within(summary).getByText('Enable remote image archiving to finish downloading images for 1 message.')).toBeDefined();
-    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent).filter(line => line === 'Sync again to retry.')).toHaveLength(5);
-    const panel = screen.getByRole('dialog', { name: 'Archive' });
-    expect(within(panel).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
-    expect(within(panel).getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
+    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent).filter(line => line === 'Sync again to retry.')).toHaveLength(3);
+    expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
+    expect(within(screen.getByRole('dialog', { name: 'Archive' })).getAllByText('msgvault sync --source-id 1')).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Mailbox' }));
+    const denied = await screen.findByRole('region', { name: '1 message needs attention' });
+    expect(within(denied).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();
   });
   it('keeps full sync guidance before Sync now', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 2, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 3, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const command = await screen.findByText('msgvault sync-full --source-id 1');
     expect(screen.getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
     expect(command.compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
+    expect(screen.getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
+    expect(screen.getAllByText('Sync again to retry.')).toHaveLength(3);
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
