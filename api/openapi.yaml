@@ -854,7 +854,9 @@ components:
         text:
           type: string
         thanked:
-          $ref: "#/components/schemas/BriefThanksEvidence"
+          oneOf:
+            - $ref: "#/components/schemas/BriefThanksEvidence"
+            - type: "null"
       required:
         - text
         - anchor_id
@@ -18063,7 +18065,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.43.0
+  version: 5.44.0
 openapi: 3.1.0
 paths:
   /api/ping:

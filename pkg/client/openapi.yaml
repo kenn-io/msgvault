@@ -839,12 +839,17 @@ components:
         text:
           type: string
         thanked:
-          $ref: "#/components/schemas/BriefThanksEvidence"
+          allOf:
+            - $ref: "#/components/schemas/BriefThanksEvidence"
+          nullable: true
+          type: object
+          x-oapi-codegen-extra-tags:
+            validate: omitempty
+          x-omitempty: false
       required:
         - text
         - anchor_id
         - quote
-        - thanked
       type: object
     BuildingSummary:
       properties:
@@ -17747,7 +17752,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.43.0
+  version: 5.44.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
