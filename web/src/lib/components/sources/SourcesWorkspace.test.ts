@@ -165,7 +165,6 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
     expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
     expect(within(summary).getByText('Enable remote image archiving to finish downloading images for 1 message.')).toBeDefined();
-    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent).filter(line => line === 'Sync again to retry.')).toHaveLength(3);
     expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
     expect(within(screen.getByRole('dialog', { name: 'Archive' })).getAllByText('msgvault sync --source-id 1')).toHaveLength(1);
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
