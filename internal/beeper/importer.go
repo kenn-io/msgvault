@@ -2068,8 +2068,6 @@ func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *Impor
 			imp.recordItem(cc.syncID, pr[0], "reply", store.SyncRunItemStatusError, "beeper_reply_link_error",
 				fmt.Errorf("link reply %s in chat %s: %w", pr[0], cc.chatID, err))
 			failed = append(failed, pr)
-		} else {
-			imp.recordItem(cc.syncID, pr[0], "reply", store.SyncRunItemStatusResolved, "beeper_reply_link_error", nil)
 		}
 	}
 	slices.Reverse(failed)
