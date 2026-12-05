@@ -12,6 +12,7 @@ export interface LocalEmbeddingsStatus {
   phase: LocalEmbeddingsStatusPhase;
   provider: string;
   running?: boolean;
+  server?: string;
   total_bytes: number;
   [key: string]: unknown;
 }

@@ -7543,6 +7543,8 @@ components:
           type: string
         running:
           type: boolean
+        server:
+          type: string
         total_bytes:
           format: int64
           type: integer
@@ -17933,7 +17935,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.42.0
+  version: 5.43.0
 openapi: 3.1.0
 paths:
   /api/ping:
