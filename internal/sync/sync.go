@@ -839,7 +839,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 		}
 		_, markedGmail := markedGmailMessageIDs[id]
 		_, pending := s.pendingAcquisitions[id]
-		if (refreshAllExistingLabels || (markedGmail && hasLabelReader)) && (s.opts.SourceType != sourceTypeIMAP || !pending) {
+		if refreshAllExistingLabels || (markedGmail && hasLabelReader) {
 			labelRefreshIDs = append(labelRefreshIDs, id)
 			continue
 		}
@@ -985,6 +985,10 @@ func (s *Syncer) processBatchWithArchivedRows(
 					delete(existingMap, sourceMessageID)
 					fetchIDs = append(fetchIDs, sourceMessageID)
 					result.skipped--
+					continue
+				}
+				if _, pending := s.pendingAcquisitions[sourceMessageID]; pending {
+					fetchIDs = append(fetchIDs, sourceMessageID)
 					continue
 				}
 			}

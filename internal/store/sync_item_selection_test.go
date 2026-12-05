@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestSyncItemSelectionConsumers(t *testing.T) {
 		{"images", []outcome{{"ingest", "error", "remote_image_error"}}, nil, "remote_image_error", 1},
 		{"mime-and-images", []outcome{{"ingest", "error", "attachment_remote_image_error"}}, nil, "attachment_remote_image_error", 4},
 		{"mime-disk-full", []outcome{{"ingest", "error", "attachment_error:disk_full"}}, nil, "attachment_error:disk_full", 4},
-		{"mime-and-images-permission", []outcome{{"ingest", "error", "attachment_remote_image_error:attachment_permission"}}, nil, "attachment_remote_image_error:attachment_permission", 4},
+		{"mime-and-images-permission", []outcome{{"ingest", "error", store.SyncItemErrorKind("attachment_remote_image_error", syscall.ENOTDIR)}}, nil, "attachment_remote_image_error:attachment_permission", 4},
 		{"resolved", []outcome{mime, resolved}, nil, "", 1},
 		{"reopened", []outcome{mime, resolved, mime}, nil, "attachment_error", 4},
 		{"unknown", []outcome{mime, {"ingest", "error", "future_error"}}, nil, "future_error", 1},
