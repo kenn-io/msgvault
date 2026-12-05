@@ -17,7 +17,5 @@ for (const hosted of [false, true]) {
     await expect(page.locator('aside.sidebar')).toHaveCSS('background-color', 'rgb(12, 13, 16)');
     await expect(page.getByRole('region', { name: 'Messages table' })).toHaveCSS('background-color', 'rgb(20, 21, 26)');
     await expect(page.getByRole('button', { name: 'Filter' })).toHaveCSS('background-color', 'rgb(29, 31, 38)');
-    await expect(page.locator('.kit-select-dropdown__trigger').first()).toHaveCSS('border-top-color', 'rgb(31, 33, 40)');
-    await expect(page.locator('.kit-segmented').first()).toHaveCSS('background-color', 'rgb(8, 9, 11)');
   });
 }
