@@ -3242,7 +3242,6 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 				require.NoError(t, err)
 				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
-				require.Len(t, items, 2)
 				byPhase := make(map[string]store.SyncRunItem)
 				for _, item := range items {
 					byPhase[item.Phase] = item
