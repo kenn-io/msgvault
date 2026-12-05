@@ -1253,7 +1253,6 @@ const unresolvedSkippedKinds = `
  'gmail_not_found', 'message_gone', 'excluded_gmail_label', 'fetch_error', 'batch_fetch_error',
  'ingest_error', 'attachment_error', 'remote_image_error', 'attachment_remote_image_error',
  'msmail_download', 'msmail_attachment', 'mbox_ingest'`
-
 const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:imap_access_denied' OR COALESCE(error_kind, '') LIKE '%:parse_failed' OR COALESCE(error_kind, '') LIKE '%:image_archiving_disabled'`
 
 func SyncItemErrorKind(kind string, err error) string {
@@ -1393,7 +1392,6 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 				}
 			}
 		}
-
 		if example != "" && len(groups[index].Examples) < 3 {
 			groups[index].Examples = append(groups[index].Examples, example)
 		}

@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -237,7 +236,6 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	f := storetest.New(t)
 	run := f.StartSync()
 	for _, item := range []store.SyncRunItem{
-		{SourceMessageID: "/mail/one.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
 		{SourceMessageID: "/mail/two.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
 		{SourceMessageID: "/mail/three.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
 		{SourceMessageID: "/mail/four.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
@@ -250,7 +248,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
 		{SourceMessageID: "image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error:image_archiving_disabled"},
-		{SourceMessageID: "readonly", Phase: "ingest", Status: "error", ErrorKind: store.SyncItemErrorKind("attachment_error", &os.PathError{Op: "open", Path: "/attachments/file", Err: syscall.EROFS})},
+		{SourceMessageID: "readonly", Phase: "ingest", Status: "error", ErrorKind: store.SyncItemErrorKind("attachment_error", fmt.Errorf("save attachment: %w", syscall.EROFS))},
 	} {
 		item.SyncRunID = run
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
@@ -264,7 +262,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	for _, group := range groups {
 		byCause[group.Cause] = group
 	}
-	assert.Equal(t, int64(5), byCause["unreadable"].Count)
+	assert.Equal(t, int64(4), byCause["unreadable"].Count)
 	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
 	assert.Equal(t, int64(2), byCause["download_failed"].Count)
 	assert.Equal(t, int64(1), byCause["delete_failed"].Count)

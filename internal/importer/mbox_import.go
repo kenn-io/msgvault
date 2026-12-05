@@ -277,9 +277,7 @@ func ImportMbox(
 		return nil
 	}
 	var runErr error
-	currentFailures := make(map[string]bool)
-	failedHashes := make(map[string]bool)
-	seenHashes := make(map[string]bool)
+	currentFailures, failedHashes, seenHashes := make(map[string]bool), make(map[string]bool), make(map[string]bool)
 	recordFailure := func(failure store.SyncRunItem) {
 		if err := recordOutcome(failure.SourceMessageID, store.SyncRunItemStatusError, failure.ErrorKind, failure.ErrorMessage); err != nil {
 			runErr = err
@@ -334,7 +332,7 @@ func ImportMbox(
 
 	var lastCheckpointOffset int64
 	checkpointBlocked := false
-	hardErrors := false
+	hardErrors, readFailed := false, false
 
 	type pendingMboxMessage struct {
 		Msg        *mbox.Message
@@ -354,7 +352,7 @@ func ImportMbox(
 	var pendingBytes int64
 	groupLabelIDs := make(map[string]int64)
 
-	var msgSeq int64
+	var msgSeq, readSeq int64
 
 	stopCancelled := func() {
 		summary.FinalOffset = lastCheckpointOffset
@@ -584,8 +582,6 @@ func ImportMbox(
 		return false
 	}
 
-	var readSeq int64
-	readFailed := false
 	for {
 		if err := ctx.Err(); err != nil {
 			stopCancelled()
