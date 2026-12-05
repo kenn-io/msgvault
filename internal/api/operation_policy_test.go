@@ -63,7 +63,7 @@ func TestLegacyOperationAdmissionIsPreserved(t *testing.T) {
 	wantRemoteRead := map[string]bool{
 		"getHealth": true, "getCLIStats": true, "searchCLI": true, "listCLIAccounts": true, "getCLICacheStats": true,
 		"getCLIMessage": true, "getCLIMessageOriginal": true, "getCLIMessageThread": true, "getCLIMessageRaw": true,
-		"getCLIAttachment": true, "listCLICollections": true, "getCLICollection": true, "listCLIIdentities": true,
+		"getCLIAttachment": true, "listCLICollections": true, "getCLICollection": true, "getCLICollectionMembers": true, "listCLIIdentities": true,
 		"exportCLIMessages": true,
 	}
 	wantRemoteWrite := map[string]bool{

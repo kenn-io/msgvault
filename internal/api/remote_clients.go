@@ -11,15 +11,8 @@ const (
 
 // remoteClientOperationAllowed retains the exact remote CLI contract.
 func remoteClientOperationAllowed(operationID string, collectionsWrite bool) bool {
-	switch operationID {
-	case "getHealth", "getCLIStats", "searchCLI", "listCLIAccounts", "getCLICacheStats",
-		"getCLIMessage", "getCLIMessageOriginal", "getCLIMessageThread", "getCLIMessageRaw",
-		"getCLIAttachment", "listCLICollections", "getCLICollection", "getCLICollectionMembers", "listCLIIdentities":
-		return true
-	case "createCLICollection", "addCLICollectionSources", "removeCLICollectionSources", "deleteCLICollection":
-		return collectionsWrite
-	}
-	return false
+	policy := operationPolicies[operationID]
+	return policy.RemoteRead || (collectionsWrite && policy.RemoteCollectionsWrite)
 }
 
 func (s *Server) remoteClientRequest(r *http.Request) bool {
