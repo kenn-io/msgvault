@@ -990,7 +990,10 @@ func TestLocalEmbeddingsSettingsNamesSelectedServer(t *testing.T) {
 }
 
 func TestLocalEmbeddingsFollowsRecordedServerAfterRestart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	// Windows reads the home directory from USERPROFILE.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	f := newLocalActivationFixture(t, "")
 	f.start(t)
 	endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
