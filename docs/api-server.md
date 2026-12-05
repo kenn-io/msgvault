@@ -596,9 +596,9 @@ See the generated OpenAPI contract for full response schemas.
 ### Identity match review and scoring
 
 Call `POST /api/v1/identity/cache-refresh` to rebuild identity-derived datasets
-without changing links or profiles. It requires API authentication and the
-mutation gate, and returns `identity_revision` and `cache_state: "ready"` on
-success. If a SQLite cache is absent, it returns HTTP 503 with
+without changing links or profiles. It requires API authentication, joins any
+in-flight background identity refresh without holding the mutation gate, and
+returns `identity_revision` and `cache_state: "ready"` on success. If a SQLite cache is absent, it returns HTTP 503 with
 `identity_cache_build_required`; run `msgvault build-cache` before retrying.
 PostgreSQL returns HTTP 503 with `identity_cache_unsupported` because it has
 no Parquet cache. Other build failures return HTTP 500, and a missing refresh

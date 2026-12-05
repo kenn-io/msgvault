@@ -121,3 +121,45 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	checks.Equal(revision, after.IdentityRevision)
 	checks.False(cacheNeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)
 }
+
+func TestRefreshIdentityDatasetsDoesNotQueueRecoveryOnCanceledContext(t *testing.T) {
+	req := require.New(t)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "msgvault.db")
+	analyticsDir := filepath.Join(dir, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = dir
+	cfg.Data.DatabaseURL = dbPath
+	cfg.Analytics.AutoBuildCache = true
+
+	queued := make(chan string, 1)
+	refresher := newBackgroundCacheRefresher(t.Context(), func(_ context.Context, id string) error {
+		queued <- id
+		return nil
+	}, nil)
+	oldRefresher := daemonCacheRefresher
+	daemonCacheRefresher = refresher
+	t.Cleanup(func() {
+		daemonCacheRefresher = oldRefresher
+		req.NoError(refresher.Shutdown(context.WithoutCancel(t.Context())))
+	})
+
+	oldDerived := runDerivedCacheSubprocess
+	runDerivedCacheSubprocess = func(ctx context.Context, _ string) error { return ctx.Err() }
+	t.Cleanup(func() { runDerivedCacheSubprocess = oldDerived })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	adapter := &storeAPIAdapter{store: st, config: cfg, analyticsDir: analyticsDir}
+	_, err := adapter.RefreshIdentityDatasets(ctx)
+	req.ErrorIs(err, context.Canceled)
+
+	select {
+	case id := <-queued:
+		req.FailNowf("unexpected background cache rebuild queued on canceled context", "identifier=%q", id)
+	default:
+	}
+}

@@ -4216,12 +4216,16 @@ func (a *storeAPIAdapter) RefreshIdentityDatasets(ctx context.Context) (int64, e
 		return 0, api.ErrIdentityCacheUnsupported
 	}
 	if err := runDerivedCacheSubprocess(ctx, a.analyticsDir); err != nil {
-		a.QueueCardDAVIdentityCacheRefresh(ctx)
+		if ctx.Err() == nil {
+			a.QueueCardDAVIdentityCacheRefresh(ctx)
+		}
 		return 0, err
 	}
 	state, err := query.ReadCacheSyncState(a.analyticsDir)
 	if err != nil {
-		a.QueueCardDAVIdentityCacheRefresh(ctx)
+		if ctx.Err() == nil {
+			a.QueueCardDAVIdentityCacheRefresh(ctx)
+		}
 		return 0, fmt.Errorf("read refreshed cache revision: %w", err)
 	}
 	if a.activateAnalyticsCache != nil {

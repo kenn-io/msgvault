@@ -45,6 +45,7 @@ type IdentityCacheRefresher interface {
 var (
 	ErrIdentityCacheBuildRequired = errors.New("identity cache requires a build")
 	ErrIdentityCacheUnsupported   = errors.New("identity cache is unavailable on PostgreSQL")
+	errIdentityRefreshPaused      = errors.New("identity cache refresh paused for backup freeze")
 )
 
 const (
@@ -69,6 +70,8 @@ type identityCacheRefresher struct {
 	requestedGen     uint64
 	finishedGen      uint64
 	completedGen     uint64
+	lastRevision     int64
+	lastErr          error
 	pendingRequestID string
 	running          bool
 	paused           bool
@@ -158,6 +161,63 @@ func (r *identityCacheRefresher) refresh(
 	}
 }
 
+func (r *identityCacheRefresher) waitForResult(
+	reqCtx context.Context,
+	s *Server,
+	refresher IdentityCacheRefresher,
+) (int64, error) {
+	lifetimeCtx := s.importContext
+	if lifetimeCtx == nil {
+		lifetimeCtx = context.Background()
+	}
+	if err := lifetimeCtx.Err(); err != nil {
+		return 0, err
+	}
+	requestID := store.RequestIDFromContext(reqCtx)
+
+	r.mu.Lock()
+	if r.doneCh == nil {
+		r.doneCh = make(chan struct{})
+	}
+	r.refresher = refresher
+	if !r.running || r.requestedGen <= r.finishedGen {
+		r.requestedGen++
+		r.pendingRequestID = requestID
+	}
+	targetGen := r.requestedGen
+	if !r.running && !r.paused {
+		runGen := r.requestedGen
+		runReqID := r.pendingRequestID
+		if !s.startImportTask(func() {
+			r.loop(s, refresher, runGen, runReqID)
+		}) {
+			r.mu.Unlock()
+			return 0, context.Canceled
+		}
+		r.running = true
+	}
+	waitCh := r.doneCh
+	r.mu.Unlock()
+
+	for {
+		select {
+		case <-waitCh:
+			r.mu.Lock()
+			if r.finishedGen >= targetGen {
+				rev, err := r.lastRevision, r.lastErr
+				r.mu.Unlock()
+				return rev, err
+			}
+			waitCh = r.doneCh
+			r.mu.Unlock()
+		case <-reqCtx.Done():
+			return 0, reqCtx.Err()
+		case <-lifetimeCtx.Done():
+			return 0, lifetimeCtx.Err()
+		}
+	}
+}
+
 func (r *identityCacheRefresher) loop(
 	s *Server,
 	refresher IdentityCacheRefresher,
@@ -170,8 +230,11 @@ func (r *identityCacheRefresher) loop(
 	}
 	for {
 		r.runOnce(lifetimeCtx, s, refresher, runGen, requestID)
-		if r.afterRunOnce != nil {
-			r.afterRunOnce()
+		r.mu.Lock()
+		afterHook := r.afterRunOnce
+		r.mu.Unlock()
+		if afterHook != nil {
+			afterHook()
 		}
 		r.mu.Lock()
 		if r.paused || r.requestedGen <= r.finishedGen || lifetimeCtx.Err() != nil {
@@ -198,6 +261,8 @@ func (r *identityCacheRefresher) runOnce(
 		if !ok {
 			r.mu.Lock()
 			r.finishedGen = max(r.finishedGen, r.requestedGen)
+			r.lastRevision = 0
+			r.lastErr = context.Canceled
 			r.broadcastLocked()
 			r.mu.Unlock()
 			return
@@ -209,8 +274,10 @@ func (r *identityCacheRefresher) runOnce(
 	if requestID != "" {
 		runBase = store.WithRequestID(runBase, requestID)
 	}
-	runCtx, cancel := context.WithCancel(runBase)
-	defer cancel()
+	timeoutCtx, cancelTimeout := context.WithTimeout(runBase, DaemonLongRequestTimeout)
+	defer cancelTimeout()
+	runCtx, cancelPause := context.WithCancelCause(timeoutCtx)
+	defer cancelPause(nil)
 	runDone := make(chan struct{})
 	defer close(runDone)
 
@@ -219,16 +286,19 @@ func (r *identityCacheRefresher) runOnce(
 		r.mu.Unlock()
 		return
 	}
-	r.runCancel, r.runDone = cancel, runDone
+	r.runCancel = func() { cancelPause(errIdentityRefreshPaused) }
+	r.runDone = runDone
 	r.mu.Unlock()
 
-	_, err := refresher.RefreshIdentityDatasets(runCtx)
+	revision, err := refresher.RefreshIdentityDatasets(runCtx)
 
 	r.mu.Lock()
 	r.runCancel, r.runDone = nil, nil
-	interrupted := lifetimeCtx.Err() == nil && runCtx.Err() != nil
+	interrupted := err != nil && errors.Is(context.Cause(runCtx), errIdentityRefreshPaused)
 	if !interrupted {
 		r.finishedGen = max(r.finishedGen, runGen)
+		r.lastRevision = revision
+		r.lastErr = err
 		if err == nil {
 			r.completedGen = max(r.completedGen, runGen)
 		}
@@ -289,9 +359,10 @@ type IdentityLinkRequest struct {
 }
 
 // IdentityLinkResponse reports the identity revision after the mutation
-// committed and whether the synchronous cache refresh that followed it
-// succeeded. The mutation is durable regardless of cache_state: "stale"
-// only means the Parquet identity datasets have not caught up yet.
+// committed and whether the bounded identity cache refresh caught up before
+// the response returned. The mutation is durable regardless: cache_state
+// "stale" only means the Parquet identity datasets are still catching up in
+// the background or failed to refresh.
 type IdentityLinkResponse struct {
 	IdentityRevision int64  `json:"identity_revision"`
 	CacheState       string `json:"cache_state" enum:"ready,stale"`
@@ -313,18 +384,23 @@ func (s *Server) registerIdentityLinkRoutes(api huma.API) {
 }
 
 func (s *Server) handleRefreshIdentityCache(w http.ResponseWriter, r *http.Request) {
+	releaseOperationGate(r.Context())
+
 	refresher, ok := s.store.(IdentityCacheRefresher)
 	if !ok {
 		writeAPIHTTPError(w, cliStoreUnavailableError())
 		return
 	}
-	revision, err := refresher.RefreshIdentityDatasets(r.Context())
+	revision, err := s.identityRefresh.waitForResult(r.Context(), s, refresher)
 	if errors.Is(err, ErrIdentityCacheBuildRequired) {
 		writeError(w, http.StatusServiceUnavailable, "identity_cache_build_required", "Run msgvault build-cache to refresh related views.")
 		return
 	}
 	if errors.Is(err, ErrIdentityCacheUnsupported) {
 		writeError(w, http.StatusServiceUnavailable, "identity_cache_unsupported", "People and relationship analytics are unavailable with PostgreSQL.")
+		return
+	}
+	if s.writeIfContextError(w, err) {
 		return
 	}
 	if err != nil {
@@ -344,10 +420,10 @@ func (s *Server) handleUnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleIdentityLinkMutation is shared by the link and unlink handlers:
-// decode and validate the pair, run the requested mutation, then attempt a
-// synchronous identity cache refresh and report its outcome. The mutation
-// commits before the refresh is attempted, so a refresh failure never rolls
-// back or fails the request.
+// decode and validate the pair, run the requested mutation, then release the
+// operation gate and wait up to a bounded budget for the background identity
+// cache refresh to report its outcome. The mutation commits before the refresh
+// starts, so a slow or failing refresh never rolls back or fails the request.
 //
 // Store errors are mapped by kind, not lumped into one status: ErrAlreadyLinked
 // is a 409 (the edge is redundant, not invalid); ErrParticipantNotFound and
