@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/personscope"
 )
 
 type AssemblySource interface {
@@ -445,6 +446,32 @@ func assemblyEvidenceAllowed(
 	exactSubject := item.SubjectPersonID != nil && *item.SubjectPersonID == item.PersonID
 	return !item.Tombstone && exactSubject && item.Excerpt != "" &&
 		contextAllowsItem(item, profile.AllowedSources, after, before), nil
+}
+
+// briefEvidenceAllowed admits the native owner's outgoing direct-chat text
+// when it is retained by a brief event or contact state. Ordinary extraction
+// continues to use assemblyEvidenceAllowed and excludes that owner context.
+func briefEvidenceAllowed(
+	item EvidenceItem,
+	profile ProviderProfile,
+	after, before *time.Time,
+) (bool, error) {
+	if err := ValidatePersonSweepEvidenceItem(item); err != nil {
+		return false, fmt.Errorf("invalid host metadata: %w", err)
+	}
+	if item.Tombstone || item.Excerpt == "" || !contextAllowsItem(item, profile.AllowedSources, after, before) {
+		return false, nil
+	}
+	if item.SubjectPersonID != nil && *item.SubjectPersonID == item.PersonID {
+		return true, nil
+	}
+	return item.NativeOwner && item.SubjectPersonID == nil && item.Directness == personfacts.DirectOther &&
+		slices.Contains(item.Provenance.Roles, personscope.RoleTo), nil
+}
+
+func briefNativeOwner(item EvidenceItem) bool {
+	return item.NativeOwner && item.SubjectPersonID == nil && item.Directness == personfacts.DirectOther &&
+		slices.Contains(item.Provenance.Roles, personscope.RoleTo)
 }
 
 func evidenceMapValues(items map[string]EvidenceItem) []EvidenceItem {

@@ -382,7 +382,28 @@ func TestBuildBriefWindowReachesPersonMessagesBehindOwnerHeavyTraffic(t *testing
 	require.Len(archive.candidateCalls, 1)
 	assert.True(archive.candidateCalls[0].AuthoredByPerson,
 		"the listing filters authorship instead of leaving it to the window")
+	assert.True(archive.candidateCalls[0].IncludeNativeOwner,
+		"brief retrieval admits native owner context for retained evidence")
 	assert.Equal(request.MaxItems*briefCandidateHeadroom, archive.candidateCalls[0].Limit)
+	require.Len(archive.searchCalls, 1)
+	assert.True(archive.searchCalls[0].IncludeNativeOwner,
+		"brief search admits native owner context for retained evidence")
+}
+
+func TestBuildBriefWindowIncludesNativeOwnerLastContact(t *testing.T) {
+	last := briefWindowItem(12, SourceConversationText, 14, "the owner sent the latest message")
+	last.SubjectPersonID = nil
+	last.Directness = personfacts.DirectOther
+	last.Provenance.Roles = []personscope.Role{personscope.RoleTo}
+	last.NativeOwner = true
+	archive := &briefFakeArchive{
+		items:       []EvidenceItem{briefWindowItem(11, SourceConversationText, 12, "the person shared an update"), last},
+		lastContact: BriefLastContact{MessageID: 12, SourceID: 2, Channel: "chat"}, hasLastContact: true,
+	}
+	window, err := BuildBriefWindow(t.Context(), archive, briefWindowRequest(t))
+	require.NoError(t, err)
+	assert.True(t, window.LastContact.Included)
+	assert.Contains(t, briefMessageIDs(window.Items), int64(12))
 }
 
 // TestBuildBriefWindowStopsWhenNoCandidateIsPersonAuthored pins the guard in

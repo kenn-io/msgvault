@@ -377,7 +377,8 @@ func (s *Store) hydratePersonSweepMessageSet(
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.source_id, s.source_type, COALESCE(m.source_message_id, ''),
 		       COALESCE(m.subject, ''), COALESCE(mb.body_text, ''), COALESCE(m.snippet, ''),
-		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at
+		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at,
+		       COALESCE(m.source_is_from_me, FALSE)
 		FROM messages m JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources s ON s.id = m.source_id
 		LEFT JOIN message_bodies mb ON mb.message_id = m.id
@@ -392,13 +393,14 @@ func (s *Store) hydratePersonSweepMessageSet(
 		id, sourceID                                        int64
 		sourceType, sourceMessageID, subject, body, snippet string
 		event, recorded                                     time.Time
+		nativeOwner                                         bool
 	}
 	messageRowsByID := make(map[int64]messageRow, len(queryIDs))
 	messageIDs := make([]int64, 0, len(queryIDs))
 	for rows.Next() {
 		var row messageRow
 		var event, recorded requiredTimestamp
-		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.body, &row.snippet, &event, &recorded); err != nil {
+		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.body, &row.snippet, &event, &recorded, &row.nativeOwner); err != nil {
 			return nil, nil, fmt.Errorf("scan person sweep message: %w", err)
 		}
 		row.event, row.recorded = event.Time.UTC(), recorded.Time.UTC()
@@ -446,6 +448,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 			EventTime: row.event, RecordedTime: row.recorded, Excerpt: excerpt,
 			Highlight: peoplesweep.TextSpan{End: utf8.RuneCountInString(excerpt)}, Provenance: *prov,
 			IdentityBasisPoints: 1000, Directness: directness, Authority: personfacts.AuthorityOrdinary,
+			NativeOwner: includeNativeOwner && row.nativeOwner && subjectPersonID == nil,
 		}
 		items = append(items, item)
 		found[row.id] = true

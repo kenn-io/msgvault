@@ -55,7 +55,11 @@ func briefRetainedEvents(
 			if item.PersonID != request.PersonID || !sweepClassAllowed(lanes, item.SourceClass) {
 				continue
 			}
-			allowed, err := assemblyEvidenceAllowed(item, request.Profile, after, before)
+			if item.NativeOwner {
+				subject := request.PersonID
+				item.SubjectPersonID = &subject
+			}
+			allowed, err := briefEvidenceAllowed(item, request.Profile, after, before)
 			if err != nil {
 				return nil, nil, nil, err
 			}

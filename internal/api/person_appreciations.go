@@ -181,7 +181,7 @@ func (s *Server) projectCurrentBrief(w http.ResponseWriter, response *PersonBrie
 		}
 	}
 	response.Sentences = s.personBriefSentences(projected, response.Evidence)
-	if !matchedCitations {
+	if !matchedCitations && projection.Brief.ProgramVersion != "v3" {
 		for i := range response.Sentences {
 			response.Sentences[i].EvidenceOrdinals = []int{}
 		}

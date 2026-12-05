@@ -201,7 +201,7 @@ func BuildBriefWindow(
 		PersonID: request.PersonID, SourceClasses: lanes,
 		SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 		Limit: candidateLimit, ThroughSequence: request.ThroughSequence,
-		AuthoredByPerson: true,
+		AuthoredByPerson: true, IncludeNativeOwner: true,
 	})
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("list person brief candidates: %w", err)
@@ -219,7 +219,7 @@ func BuildBriefWindow(
 		retrieved, err = archive.SearchPersonSweepMessages(ctx, ContextRequest{
 			PersonID: request.PersonID, CandidateMessageIDs: candidates, SourceClasses: lanes,
 			SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
-			HistoricalCandidateLimit: candidateLimit, Limit: candidateLimit,
+			HistoricalCandidateLimit: candidateLimit, Limit: candidateLimit, IncludeNativeOwner: true,
 			ThroughSequence: request.ThroughSequence,
 		})
 		if err != nil {
@@ -239,7 +239,11 @@ func BuildBriefWindow(
 		if !sweepClassAllowed(lanes, item.SourceClass) {
 			return false, nil
 		}
-		allowed, allowErr := assemblyEvidenceAllowed(item, request.Profile, after, before)
+		if item.NativeOwner {
+			subject := request.PersonID
+			item.SubjectPersonID = &subject
+		}
+		allowed, allowErr := briefEvidenceAllowed(item, request.Profile, after, before)
 		if allowErr != nil || !allowed {
 			return false, allowErr
 		}
@@ -489,7 +493,11 @@ func briefLastContactItem(
 			!sweepClassAllowed(lanes, item.SourceClass) {
 			continue
 		}
-		allowed, allowErr := assemblyEvidenceAllowed(item, request.Profile, after, before)
+		if briefNativeOwner(item) {
+			subject := request.PersonID
+			item.SubjectPersonID = &subject
+		}
+		allowed, allowErr := briefEvidenceAllowed(item, request.Profile, after, before)
 		if allowErr != nil {
 			return BriefWindowLastContact{}, nil, allowErr
 		}

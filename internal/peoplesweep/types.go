@@ -394,6 +394,9 @@ type EvidenceItem struct {
 	Directness          personfacts.EvidenceDirectness
 	Authority           personfacts.EvidenceAuthority
 	Tombstone           bool
+	// NativeOwner marks authenticated outgoing owner context admitted only by
+	// brief retrieval. Ordinary extraction leaves it false.
+	NativeOwner bool
 }
 
 type WindowRequest struct {
