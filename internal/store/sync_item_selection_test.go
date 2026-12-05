@@ -247,6 +247,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
+		{SourceMessageID: "image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error:image_archiving_disabled"},
 	} {
 		item.SyncRunID = run
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
@@ -264,6 +265,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
 	assert.Equal(t, int64(2), byCause["download_failed"].Count)
 	assert.Equal(t, int64(1), byCause["delete_failed"].Count)
+	assert.Equal(t, int64(1), byCause["image_archiving_disabled"].Count)
 	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
 	require.NoError(t, err)
 	assert.Empty(t, groups)

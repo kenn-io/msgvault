@@ -65,6 +65,7 @@ var (
 	errAcquisitionFailureRecord  = errors.New("record acquisition failure")
 	errAttachmentMaterialization = errors.New("save attachments")
 	errRemoteImageArchival       = errors.New("archive remote images")
+	errRemoteImageDisabled       = errors.New("remote image archiving must be enabled to finish pending work")
 )
 
 type rawBatchWithErrors interface {
@@ -300,6 +301,8 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		var throttled *gmail.ThrottledError
 		var statusErr *gmail.StatusError
 		switch {
+		case errors.Is(err, errRemoteImageDisabled):
+			kind += ":image_archiving_disabled"
 		case errors.As(err, &throttled):
 			kind += ":gmail_rate_limited"
 		case errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusUnauthorized):

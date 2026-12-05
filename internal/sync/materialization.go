@@ -98,7 +98,7 @@ func (s *Syncer) requiredMaterialization(data *messageData) materializationWork 
 
 func (s *Syncer) archiveMessageRemoteImages(ctx context.Context, id int64, html string, mimePending bool) error {
 	if s.opts.RemoteImages == nil {
-		return fmt.Errorf("%w: remote image archiving must be enabled to finish pending work", errRemoteImageArchival)
+		return fmt.Errorf("%w: %w", errRemoteImageArchival, errRemoteImageDisabled)
 	}
 	archived := s.opts.RemoteImages.ArchiveWithOptions(ctx, s.store, s.opts.AttachmentsDir, id, html,
 		remoteimage.ArchiveOptions{PreserveExpectedAttachments: mimePending})

@@ -1254,7 +1254,7 @@ const unresolvedSkippedKinds = `
  'ingest_error', 'attachment_error', 'remote_image_error', 'attachment_remote_image_error',
  'msmail_download', 'msmail_attachment', 'mbox_ingest'`
 
-const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:parse_failed'`
+const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:parse_failed' OR COALESCE(error_kind, '') LIKE '%:image_archiving_disabled'`
 
 func SyncItemErrorKind(kind string, err error) string {
 	if errors.Is(err, syscall.ENOSPC) {
@@ -1292,6 +1292,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind LIKE '%:gmail_refused' THEN 'gmail_refused'
   WHEN i.error_kind LIKE '%:gmail_rate_limited' THEN 'gmail_rate_limited'
   WHEN i.error_kind LIKE '%:parse_failed' THEN 'parse_failed'
+  WHEN i.error_kind LIKE '%:image_archiving_disabled' THEN 'image_archiving_disabled'
   WHEN i.phase = 'delete' THEN 'delete_failed'
   WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
   WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'

@@ -89,10 +89,6 @@
   function count(n: number, noun: string): string {
     return `${n.toLocaleString()} ${n === 1 ? noun : `${noun}s`}`;
   }
-  function retryCommand(operation: string): string[] | undefined {
-    if (!operation.startsWith('sync') || mail && !source.can_sync || operation === 'sync' && source.can_sync) return undefined;
-    return ['msgvault', operation, `--source-id ${source.id}`];
-  }
   function causeLine(cause: string, n: number, attachmentPath?: string): string {
     switch (cause) {
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
@@ -107,6 +103,7 @@
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
+      case 'image_archiving_disabled': return `Enable remote image archiving to finish downloading images for ${count(n, 'message')}.`;
       default: return `Couldn't import ${count(n, 'message')}.`;
     }
   }
@@ -122,14 +119,13 @@
   <div class="panel">
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
-        <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
               {causeLine(group.cause, group.count, group.attachment_path)}
               {#if group.cause !== 'too_large'}
-                {@const command = retryCommand(group.retry)}
-                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
+                <div class="retry">{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
@@ -137,6 +133,7 @@
         </ul>
       </section>
     {/if}
+    {#if source.can_sync && unresolved?.groups.some(group => group.retry === 'sync-full')}<code>msgvault sync-full --source-id {source.id}</code>{/if}
     <div class="summary">
       {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
       <div class="status">
@@ -151,7 +148,11 @@
       {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">
         <span class="muted">{source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
+        {#if mail}
+        {#if mail && !syncRunning(source)}<code>msgvault {unresolved?.groups.some(group => group.retry === 'sync-full') || source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id {source.id}</code>{/if}
+        {:else}
         {#if command}<CommandLine {command} />{/if}
+        {/if}
       </section>
     {/if}
     {#if mail}
@@ -282,9 +283,6 @@
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
-  }
-  .retry code span {
-    white-space: nowrap;
   }
   .runs > li {
     display: flex;

@@ -155,7 +155,7 @@ describe('SourcesWorkspace', () => {
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
   });
   it('shows the sync command once when sync is unavailable', async () => {
-    const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, sync_unavailable_reason: 'sync_not_configured', latest_sync: run('completed', 1),
+    const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, sync_unavailable_reason: 'sync_not_configured', latest_sync: run('completed', 1), last_successful_sync: run('completed', 1),
       unresolved: { total: 3, groups: [{ cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
@@ -175,10 +175,18 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
   });
   it('keeps full sync guidance before Sync now', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 2, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const retry = (await screen.findByText("Couldn't download 1 message.")).querySelector('.retry');
-    expect([retry?.textContent, retry?.compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))]).toEqual(['Run msgvault sync-full --source-id 1 to retry.', Node.DOCUMENT_POSITION_FOLLOWING]);
+    const command = await screen.findByText('msgvault sync-full --source-id 1');
+    expect(screen.getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
+    expect(command.compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
+  });
+  it('shows image archiving guidance in the grouped summary', async () => {
+    const latest = run('completed', 1, { errors_count: 1 });
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', latest_sync: latest, unresolved: { total: 1, groups: [{ cause: 'image_archiving_disabled', retry: 'sync', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByRole('region', { name: 'Not imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
