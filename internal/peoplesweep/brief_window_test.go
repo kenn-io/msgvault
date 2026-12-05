@@ -144,7 +144,10 @@ func TestBriefWindowDropsOwnerContextWhenItsPeerIsTrimmed(t *testing.T) {
 		appreciationOwners: []BriefAppreciationOwner{{
 			EvidenceID: "owner:intervening", Ref: EvidenceRef{SourceLane: SourceConversationText, SourceID: newerPeer.Ref.SourceID, MessageID: 99},
 			ConversationID: 42, RawSHA256: strings.Repeat("e", 64), ExactExcerpt: "Thanks for carrying your boxes.",
-			EventTime: olderPeer.EventTime.Add(24 * time.Hour),
+			// The owner message sits between the two peer messages. Once the
+			// older peer is evicted, the newer peer must not retain this owner
+			// context merely because it shares a conversation.
+			EventTime: olderPeer.EventTime.Add(time.Hour),
 		}},
 	}
 	request := briefWindowRequest(t)
@@ -168,6 +171,8 @@ func TestBriefWindowDropsOwnerContextWhenItsPeerIsTrimmed(t *testing.T) {
 	require.Len(t, trimmed.Items, 1)
 	assert.Equal(t, newerPeer.Ref, trimmed.Items[0].Ref)
 	assert.Empty(t, trimmed.Batch.Packet.BriefOwners)
+	assert.True(t, archive.appreciationOwners[0].EventTime.Before(newerPeer.EventTime),
+		"the surviving peer is newer than the intervening owner message")
 }
 
 // visibleAt mirrors the store's journal bound: a positive sequence hides a

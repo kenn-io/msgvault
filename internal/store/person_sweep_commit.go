@@ -361,6 +361,22 @@ func (s *Store) applyPersonSweepWithAligner(
 			VCardRevisionBumped:        facts.vcardRevisionBumped,
 		}
 
+		if request.Brief != nil && len(request.Brief.Boundary.AppreciationMemory) > 0 {
+			current, err := s.revalidateAppreciationMemoryTx(ctx, tx, request.Lease.PersonID, request.Brief, false, true, true)
+			if err != nil {
+				return fmt.Errorf("revalidate person brief appreciations: %w", err)
+			}
+			if err := peoplesweep.FilterBriefAppreciations(request.Brief, current); err != nil {
+				return fmt.Errorf("filter person brief appreciations: %w", err)
+			}
+			briefEvidence, err = preparePersonSweepBriefEvidence(ctx, request, aligner)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(request.Brief.Rendered.Text) == "" {
+				request.Brief = nil
+			}
+		}
 		if request.Brief != nil {
 			briefIDs, evidenceErr := s.insertPersonSweepBriefEvidenceTx(
 				ctx, tx, request.Lease.PersonID, briefEvidence)
@@ -377,6 +393,9 @@ func (s *Store) applyPersonSweepWithAligner(
 			}
 			result.Mutations.BriefVersion = brief.Version
 			result.Mutations.BriefEvidenceRowsInserted = len(briefIDs)
+			if err := recordAppreciationProofsTx(ctx, tx, brief.ID, request.Brief.Boundary.AppreciationMemory); err != nil {
+				return err
+			}
 			if err := personSweepApplyStage(ctx, "brief"); err != nil {
 				return err
 			}

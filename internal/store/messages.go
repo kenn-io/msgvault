@@ -1345,8 +1345,9 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		var newID int64
 		err := tx.QueryRowContext(
 			ctx,
-			`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`,
-			sourceID, newSourceMessageID,
+			`SELECT id FROM messages
+			 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
+			sourceID, conversationID, newSourceMessageID,
 		).Scan(&newID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("find migrated message id: %w", err)
