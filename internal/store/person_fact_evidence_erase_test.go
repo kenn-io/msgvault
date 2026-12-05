@@ -269,6 +269,20 @@ func TestPrepareSchemaForDaemonDefersEvidenceErasure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.SchemaVersion-1, version, "schema version must not be stamped before deferred evidence erasure finishes")
 
+	// While deferred erasure is still pending, evidence reads must redact
+	// deleted-message excerpts and source URLs without blocking unrelated saved messages.
+	pendingRows, err := f.store.ListPersonFactEvidenceContext(ctx, f.personID, personfacts.EvidenceFilter{Limit: 50})
+	require.NoError(t, err)
+	require.Len(t, pendingRows, 2)
+	byID := map[int64]personfacts.Evidence{}
+	for _, row := range pendingRows {
+		byID[row.ID] = row
+	}
+	assert.Empty(t, byID[f.removedEvidence].Input.Excerpt, "deleted-message excerpt must be redacted while deferred erasure is pending")
+	assert.Empty(t, byID[f.removedEvidence].Input.SourceURL, "deleted-message source URL must be redacted while deferred erasure is pending")
+	assert.Equal(t, "I work at Example Labs", byID[f.keptEvidence].Input.Excerpt, "live-message excerpt must remain readable while deferred erasure is pending")
+	assert.Equal(t, "https://chat.example.test/kept", byID[f.keptEvidence].Input.SourceURL)
+
 	require.NoError(t, finish(ctx))
 
 	excerpt, sourceURL = f.evidenceText(t, f.removedEvidence)
