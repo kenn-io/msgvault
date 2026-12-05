@@ -113,7 +113,7 @@ func (s *Store) archiveEvidenceCitations(
 // its current source and provider ID, and the ones it had before a source
 // merge moved it, since evidence recorded before the merge cites those.
 func (s *Store) liveCitedMessages(
-	ctx context.Context, q ConversationPolicyTx, messageIDs []int64,
+	ctx context.Context, q SQLReader, messageIDs []int64,
 ) (map[int64][]citedMessage, error) {
 	query := `
 		SELECT m.id, m.source_id, COALESCE(m.source_message_id, ''),
@@ -196,6 +196,103 @@ func (s *Store) checkCitedMessageTx(
 	cited := citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}
 	if !slices.Contains(live[ref.MessageID], cited) {
 		return fmt.Errorf("person fact evidence cites deleted message %d", ref.MessageID)
+	}
+	return nil
+}
+
+// findDeletedEvidenceIndices returns the positions of archive evidence items
+// whose cited message no longer exists, using the same live-coordinate rule as
+// eraseDeletedMessageEvidence.
+func (s *Store) findDeletedEvidenceIndices(
+	ctx context.Context, q SQLReader, n int, refAt func(int) (string, bool),
+) ([]int, error) {
+	if !s.evidenceErasurePending() || n == 0 {
+		return nil, nil
+	}
+	type pendingCheck struct {
+		index int
+		cited citedMessage
+	}
+	byMessage := map[int64][]pendingCheck{}
+	for i := range n {
+		sourceRef, check := refAt(i)
+		if !check {
+			continue
+		}
+		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef)
+		if err != nil {
+			continue
+		}
+		byMessage[ref.MessageID] = append(byMessage[ref.MessageID], pendingCheck{
+			index: i,
+			cited: citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID},
+		})
+	}
+	if len(byMessage) == 0 {
+		return nil, nil
+	}
+	messageIDs := make([]int64, 0, len(byMessage))
+	for id := range byMessage {
+		messageIDs = append(messageIDs, id)
+	}
+	slices.Sort(messageIDs)
+	var deleted []int
+	for chunk := range slices.Chunk(messageIDs, personFactEvidenceEraseChunk) {
+		live, err := s.liveCitedMessages(ctx, q, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, messageID := range chunk {
+			for _, check := range byMessage[messageID] {
+				if !slices.Contains(live[messageID], check.cited) {
+					deleted = append(deleted, check.index)
+				}
+			}
+		}
+	}
+	return deleted, nil
+}
+
+// redactDeletedMessageEvidence clears excerpt and source_url in memory for
+// archive evidence rows citing permanently deleted messages while deferred
+// evidence erasure is still pending.
+func (s *Store) redactDeletedMessageEvidence(
+	ctx context.Context, q SQLReader, evidence []personfacts.Evidence,
+) error {
+	deleted, err := s.findDeletedEvidenceIndices(ctx, q, len(evidence), func(i int) (string, bool) {
+		in := evidence[i].Input
+		if in.SourceClass != personfacts.EvidenceArchive || (in.Excerpt == "" && in.SourceURL == "") {
+			return "", false
+		}
+		return in.SourceRef, true
+	})
+	if err != nil {
+		return err
+	}
+	for _, i := range deleted {
+		evidence[i].Input.Excerpt = ""
+		evidence[i].Input.SourceURL = ""
+	}
+	return nil
+}
+
+// redactDeletedMessageBriefEvidence clears source_url in memory for brief
+// evidence pointers citing permanently deleted messages while deferred
+// evidence erasure is still pending.
+func (s *Store) redactDeletedMessageBriefEvidence(
+	ctx context.Context, q SQLReader, pointers []PersonBriefEvidencePointer,
+) error {
+	deleted, err := s.findDeletedEvidenceIndices(ctx, q, len(pointers), func(i int) (string, bool) {
+		if pointers[i].SourceURL == "" {
+			return "", false
+		}
+		return pointers[i].SourceRef, true
+	})
+	if err != nil {
+		return err
+	}
+	for _, i := range deleted {
+		pointers[i].SourceURL = ""
 	}
 	return nil
 }

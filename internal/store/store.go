@@ -55,6 +55,7 @@ type Store struct {
 	fts5Available        atomic.Bool // Whether messages_fts exists and writes should maintain it
 	fts5SearchReady      atomic.Bool // Whether messages_fts is populated for search reads
 	schemaWriteUnready   atomic.Bool // True while deferred ON CONFLICT uniqueness migrations have not completed
+	evidenceErasePending atomic.Bool // True while deferred deleted-message evidence erasure has not completed
 	closeCleanup         func()
 	// directoryProjectionReady becomes true only after InitSchema has created
 	// the projection tables and dirty-marking triggers. Every writable Store
@@ -1608,6 +1609,21 @@ func (s *Store) setSchemaWriteReady(ready bool) {
 	s.schemaWriteUnready.Store(!ready)
 }
 
+func (s *Store) evidenceErasurePending() bool {
+	if s.syncBase != nil {
+		return s.syncBase.evidenceErasePending.Load()
+	}
+	return s.evidenceErasePending.Load()
+}
+
+func (s *Store) setEvidenceErasurePending(pending bool) {
+	if s.syncBase != nil {
+		s.syncBase.evidenceErasePending.Store(pending)
+		return
+	}
+	s.evidenceErasePending.Store(pending)
+}
+
 // IsBusyError reports whether err indicates another process holds the
 // database (SQLITE_BUSY or SQLITE_LOCKED). Callers running maintenance
 // operations that need exclusive access can use this to produce a
@@ -1860,6 +1876,13 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	); err != nil {
 		return fmt.Errorf("migrate person sweep attempt brief failure class: %w", err)
 	}
+	if deferred != nil {
+		applied, err := s.IsMigrationAppliedContext(ctx, migrationPersonFactEvidenceErase, 1)
+		if err != nil {
+			return fmt.Errorf("check person fact evidence erasure migration: %w", err)
+		}
+		s.setEvidenceErasurePending(!applied)
+	}
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(
 			ctx, migrationPersonFactEvidenceErase, 1, false,
@@ -1871,6 +1894,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		); err != nil {
 			return fmt.Errorf("erase person fact evidence of deleted messages: %w", err)
 		}
+		s.setEvidenceErasurePending(false)
 		return nil
 	}); err != nil {
 		return err

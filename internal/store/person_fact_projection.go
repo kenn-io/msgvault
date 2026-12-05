@@ -955,7 +955,7 @@ func (s *Store) loadPersonFactResolvedClaimsTx(
 	if err != nil {
 		return nil, nil, err
 	}
-	evidenceByClaim, err := loadPersonFactTargetEvidenceTx(ctx, tx, personID, descriptor)
+	evidenceByClaim, err := s.loadPersonFactTargetEvidenceTx(ctx, tx, personID, descriptor)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1067,7 +1067,7 @@ func loadPersonFactTargetChronologyTx(
 	return chronology, nil
 }
 
-func loadPersonFactTargetEvidenceTx(
+func (s *Store) loadPersonFactTargetEvidenceTx(
 	ctx context.Context, tx *loggedTx, personID int64, descriptor personfacts.TargetDescriptor,
 ) (map[int64][]personfacts.Evidence, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT ce.claim_id, `+personFactEvidenceColumns+`
@@ -1091,6 +1091,12 @@ func loadPersonFactTargetEvidenceTx(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate person fact target evidence: %w", err)
+	}
+	for claimID, items := range evidenceByClaim {
+		if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), items); err != nil {
+			return nil, err
+		}
+		evidenceByClaim[claimID] = items
 	}
 	return evidenceByClaim, nil
 }

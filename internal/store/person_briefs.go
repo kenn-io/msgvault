@@ -423,6 +423,9 @@ func (s *Store) ListPersonBriefEvidenceContext(
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate person brief evidence: %w", err)
 	}
+	if err := s.redactDeletedMessageBriefEvidence(ctx, ReadDBContext(ctx, s.db.DB), pointers); err != nil {
+		return nil, err
+	}
 	return pointers, nil
 }
 
