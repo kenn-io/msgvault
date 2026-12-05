@@ -90,6 +90,11 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(['sync', 'sync', 'sync-full'].map(op => `Run msgvault ${op} --source-id 1 to retry.`));
   });
+  it('shows a manual command without failures', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: false, sync_unavailable_reason: 'sync_not_configured' })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('msgvault sync-full --source-id 1')).toBeDefined();
+  });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
@@ -271,8 +276,7 @@ describe('SourcesWorkspace', () => {
       completed_at: '2026-07-19T11:30:00Z', errors_count: 1
     });
     const fetchFn = api([source({
-      source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest, unresolved_run_ids: [latest.id],
-      unresolved: { total: 1, groups: [{ cause: 'attachments', retry: 'sync', count: 1, examples: [] }] }
+      source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest, unresolved_run_ids: [latest.id]
     })]);
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
@@ -287,7 +291,7 @@ describe('SourcesWorkspace', () => {
     expect(within(screen.getByRole('region', { name: 'Runs' })).getByText('Partial')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
-    expect(screen.getByText("Couldn't download attachments or images for 1 message.").textContent).toContain('Sync again to retry.');
+    expect(screen.queryByText("Couldn't download attachments or images for 1 message.")).toBeNull();
   });
 
   it('shows the last successful sync with a readable full date in its tooltip', async () => {

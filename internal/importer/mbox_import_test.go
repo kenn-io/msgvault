@@ -948,7 +948,6 @@ func TestImportMboxReadFailureRecovers(t *testing.T) {
 				return nil
 			}
 			var partial strings.Builder
-			partial.WriteString(original)
 			for i := range 201 {
 				fmt.Fprintf(&partial, "%sBody %d\n", header, i)
 			}
@@ -1051,6 +1050,7 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 }
 
 func TestGCRetiresOnlyPurgedMboxErrors(t *testing.T) {
+	testutil.SkipIfPostgres(t, "garbage collection is SQLite-only")
 	f := storetest.New(t)
 	st := f.Store
 	path := filepath.Join(t.TempDir(), "mail.mbox")

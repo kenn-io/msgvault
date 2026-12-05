@@ -1304,8 +1304,6 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind LIKE '%:gmail_rate_limited' THEN 'gmail_rate_limited'
   WHEN i.error_kind LIKE '%:parse_failed' THEN 'parse_failed'
   WHEN i.phase = 'delete' THEN 'delete_failed'
-  WHEN i.error_kind = 'slack_fetch_error' AND i.error_message LIKE '%Slack refused access because the connected account%' THEN 'slack_access'
-  WHEN i.error_kind = 'beeper_reply_link_error' THEN 'reply_failed'
   WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
   WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'
   WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error') THEN 'not_stored'
@@ -1313,13 +1311,13 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
   ELSE 'unknown' END AS cause
  FROM sync_runs r CROSS JOIN sync_run_items i
- WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error') OR (i.phase = 'reply' AND i.error_kind = 'beeper_reply_link_error'))
+ WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
  AND i.status IN ('error', 'skipped')
  AND (i.status = 'error' OR (i.status = 'skipped' AND COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
- AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id) AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id WHERE lr.source_id = r.source_id AND later.phase = 'delete' AND later.source_message_id = i.source_message_id AND later.id > i.id)) OR (i.phase IN ('fetch', 'ingest', 'reply') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
+ AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id) AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id WHERE lr.source_id = r.source_id AND later.phase = 'delete' AND later.source_message_id = i.source_message_id AND later.id > i.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
    SELECT 1 FROM sync_run_items later JOIN sync_runs r ON r.id = later.sync_run_id
    WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
-   AND later.id > i.id AND ((i.phase = 'reply' AND later.phase = 'reply') OR (i.phase IN ('fetch', 'ingest') AND later.phase IN ('fetch', 'ingest')))
+   AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
  ))))
 ), unresolved AS (
  SELECT selected.*, MAX(sync_run_id) OVER () AS latest_run_id, COUNT(*) OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END) AS cause_count,
@@ -1391,10 +1389,6 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 		}
 		example := strings.Join(parts, " · ")
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
-		case "slack_fetch_error":
-			if cause == "slack_access" {
-				example, _, _ = strings.Cut(location, ": Slack refused access")
-			}
 		case "directory_read_error", "directory_ingest_error", "directory_too_large":
 			example = id
 		case "mbox_read", "mbox_too_large", "mbox_ingest":
