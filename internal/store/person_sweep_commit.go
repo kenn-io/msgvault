@@ -370,7 +370,7 @@ func (s *Store) applyPersonSweepWithAligner(
 				return fmt.Errorf("filter person brief appreciations: %w", err)
 			}
 			if strings.TrimSpace(request.Brief.Rendered.Text) == "" {
-				return peoplesweep.ErrEmptyBrief
+				return errors.Join(peoplesweep.ErrEmptyBrief, peoplesweep.ErrInvalidStructuredOutput)
 			}
 			briefEvidence, err = preparePersonSweepBriefEvidence(ctx, request, aligner)
 			if err != nil {
