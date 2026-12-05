@@ -1,0 +1,1 @@
+Beeper sources marked as needing re-anchor report unscheduled status with sync_unavailable_reason reanchor_required and reject manual sync triggers with 409 Conflict.

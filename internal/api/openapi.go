@@ -456,7 +456,7 @@ import (
 // 5.41.0 reports sources that keep failing to sync in health and source status.
 // 5.42.0 adds mode=auto with opportunistic FTS fallback to GET /api/v1/search.
 // 5.43.0 reports the shared embedding server in local search status.
-const APISchemaVersion = "5.43.0"
+const APISchemaVersion = "5.44.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

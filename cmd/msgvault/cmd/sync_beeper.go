@@ -69,7 +69,7 @@ Examples:
 			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
 			defer stop()
 
-			syncErrors := runBeeperSyncAccounts(ctx, cmd.OutOrStdout(), s, accountIDs,
+			syncErrors := runBeeperSyncAccounts(ctx, cmd.OutOrStdout(), s, accountIDs, len(syncBeeperAccounts) > 0,
 				func(ctx context.Context, accountID string) (*beeper.ImportSummary, error) {
 					opts := beeperImportOptions(accountID, cfg)
 					opts.Limit = syncBeeperLimit
@@ -103,10 +103,11 @@ Examples:
 	cmd.Flags().BoolVar(&syncBeeperFull, "full", false, "ignore stored cursors and re-fetch every message (repairs/backfills existing rows in place)")
 	cmd.Flags().StringArrayVar(&syncBeeperAccounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&syncBeeperNoMedia, "no-media", false, "skip attachment downloads for this run")
+	cmd.AddCommand(newSyncBeeperReanchorCmd())
 	return cmd
 }
 
-func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string,
+func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string, explicitSelection bool,
 	importAccount func(context.Context, string) (*beeper.ImportSummary, error),
 ) []string {
 	var syncErrors []string
@@ -118,6 +119,15 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 		sum, err := importAccount(ctx, accountID)
 		if ctx.Err() != nil {
 			break
+		}
+		if _, ok := errors.AsType[*beeper.ReanchorPausedError](err); ok {
+			safeAccount := textutil.SanitizeTerminal(accountID)
+			_, _ = fmt.Fprintf(out, "  %s paused: re-anchor required; run 'msgvault sync-beeper reanchor --account %s' to preview candidate anchors without deleting archived history\n",
+				safeAccount, safeAccount)
+			if explicitSelection {
+				syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+			}
+			continue
 		}
 		var partial *beeper.PartialSyncError
 		if sum != nil && (err == nil || errors.As(err, &partial)) {
@@ -351,7 +361,9 @@ func filterBeeperReanchorMarkedAccounts(
 		}
 		if marked {
 			slog.Warn("skipping scheduled Beeper sync until manual anchor verification",
-				"account", accountID, "reason", reason)
+				"account", accountID,
+				"hint", "msgvault sync-beeper reanchor --account "+accountID,
+				"reason", reason)
 			continue
 		}
 		eligible = append(eligible, accountID)

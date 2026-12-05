@@ -2,6 +2,7 @@ package beeper
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -511,6 +512,20 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 	if err != nil {
 		return nil, err
 	}
+	markerReason, alreadyMarked, err := imp.store.GetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(src.ID))
+	if err != nil {
+		return sum, err
+	}
+	if alreadyMarked {
+		verifyErr := imp.verifyAnchorsReadOnly(ctx, src.ID, opts.AccountID, state)
+		if errors.Is(verifyErr, ErrNeedsReanchor) {
+			sum.ReanchorRequired = true
+			return sum, &ReanchorPausedError{AccountID: opts.AccountID, Reason: markerReason, Err: verifyErr}
+		}
+		if verifyErr != nil {
+			return sum, verifyErr
+		}
+	}
 	syncID, err := imp.store.StartSync(src.ID, "beeper_media")
 	if err != nil {
 		return nil, err
@@ -548,8 +563,9 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 		// Preserve the established guard-refresh behavior for ordinary media
 		// runs. Only a pass whose remaining work was entirely excluded by the
 		// current policy can safely remain local.
-		if err = imp.verifyAnchors(ctx, syncID, src.ID, state); err != nil {
+		if err = imp.verifyAnchors(ctx, syncID, src.ID, opts.AccountID, state); err != nil {
 			if errors.Is(err, ErrNeedsReanchor) {
+				sum.ReanchorRequired = true
 				err = imp.recordReanchorRequired(ctx, opts, src.ID, err)
 			}
 			return sum, err
@@ -594,6 +610,29 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			// A gone chat falls through: the message fetch below observes it
 			// and clears the markers.
 		}
+		if isRetiredBeeperSourceMessageID(item.SourceMessageID) {
+			archived, aerr := imp.store.GetBeeperArchivedMessageByID(ctx, src.ID, item.ConversationID, item.MessageID)
+			if aerr != nil && !errors.Is(aerr, sql.ErrNoRows) {
+				err = aerr
+				return sum, err
+			}
+			var rawMsg Message
+			if archived != nil && len(archived.Raw) > 0 && json.Unmarshal(archived.Raw, &rawMsg) == nil && len(rawMsg.Attachments) > 0 {
+				rawMsg.ID = item.SourceMessageID
+				itemOpts := opts
+				itemOpts.MediaConversation = attachmentpolicy.Conversation{
+					Type: item.ConversationType, ParticipantCount: item.ParticipantCount,
+				}
+				imp.persistAttachments(ctx, syncID, item.MessageID, item.ChatID, &rawMsg, itemOpts, sum)
+				sum.MessagesProcessed++
+				continue
+			}
+			// Do not query Beeper with a synthetic retired ID: a 404 would
+			// discard pending retry markers for media that may still exist.
+			imp.recordItem(syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_retired_source_id", nil)
+			sum.AttachmentsPending++
+			continue
+		}
 		m, gerr := imp.client.GetMessage(ctx, item.ChatID, item.SourceMessageID)
 		if errors.Is(gerr, ErrNotFound) {
 			// The source message is permanently gone; its pending media can
@@ -636,4 +675,9 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 	}
 	sum.Duration = time.Since(start)
 	return sum, nil
+}
+
+func isRetiredBeeperSourceMessageID(sourceMessageID string) bool {
+	return strings.HasPrefix(sourceMessageID, "msgvault-invalidated:") ||
+		strings.HasPrefix(sourceMessageID, "msgvault-archive:")
 }

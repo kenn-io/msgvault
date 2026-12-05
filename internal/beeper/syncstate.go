@@ -42,6 +42,9 @@ type ChatState struct {
 	// reconcile pass rewrites them instead of skipping them as unchanged, and
 	// drops entries once they fall outside its window.
 	Unfinished map[string]time.Time `json:"unfinished,omitempty"`
+	// ReconcileAfter prevents reconcileChat from walking behind a re-anchor
+	// boundary before the 24-hour reconcile window naturally passes it.
+	ReconcileAfter string `json:"reconcile_after,omitempty"`
 }
 
 func (cs *ChatState) markUnfinished(messageID string, timestamp time.Time) {
@@ -162,6 +165,7 @@ func (s *SyncState) Merge(other *SyncState) {
 		cs.RosterRetryAfter = ocs.RosterRetryAfter
 		cs.RosterWork = ocs.RosterWork
 		cs.Unfinished = ocs.Unfinished
+		cs.ReconcileAfter = ocs.ReconcileAfter
 		if ocs.TailProbed > cs.TailProbed {
 			cs.TailProbed = ocs.TailProbed
 		}
