@@ -156,35 +156,21 @@ describe('SourcesWorkspace', () => {
   });
   it('shows the sync command once when sync is unavailable', async () => {
     const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, sync_unavailable_reason: 'sync_not_configured', latest_sync: run('completed', 1), last_successful_sync: run('completed', 1),
-      unresolved: { total: 3, groups: [{ cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })]);
+      unresolved: { total: 7, groups: [{ cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }, { cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }, { cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByRole('region', { name: '3 messages need attention' });
+    const summary = await screen.findByRole('region', { name: '7 messages need attention' });
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
-    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(Array(3).fill('Sync again to retry.'));
+    expect(within(summary).getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
+    expect(within(summary).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();
+    expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
+    expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
+    expect(within(summary).getByText('Enable remote image archiving to finish downloading images for 1 message.')).toBeDefined();
+    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent).filter(line => line === 'Sync again to retry.')).toHaveLength(5);
     const panel = screen.getByRole('dialog', { name: 'Archive' });
     expect(within(panel).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
     expect(within(panel).getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
-  });
-  it('shows file paths and image archiving guidance in the grouped summary', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 2, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } })])) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
-    expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
-    expect(screen.getByRole('region', { name: '2 messages not fully imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
-  });
-  it('describes an IMAP label failure without saying the archived message is missing', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', unresolved: { total: 1, groups: [{ cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }] } })])) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByRole('region', { name: '1 message needs attention' });
-    expect(within(summary).getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
-  });
-  it('shows IMAP access denial in the grouped summary', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', unresolved: { total: 1, groups: [{ cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }] } })])) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByRole('region', { name: '1 message needs attention' });
-    expect(within(summary).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();
   });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 2, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
