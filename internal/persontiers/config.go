@@ -105,10 +105,14 @@ func (c Config) validate() error {
 	if c.Tier1.BreadthMinMeetingDaysLong < 0 || c.Tier2.MinMeetingDaysLong < 0 {
 		return errors.New("people.tiers meeting thresholds must be 0 (disabled) or at least 1")
 	}
-	for _, patterns := range [][]string{c.ExcludeAddressPatterns, c.ExcludeDomainPatterns} {
+	for i, patterns := range [][]string{c.ExcludeAddressPatterns, c.ExcludeDomainPatterns} {
 		for _, p := range patterns {
-			if p == "" || p != strings.ToLower(p) || strings.ContainsAny(p, "@ \t\r\n") || strings.Contains(strings.TrimSuffix(p, "*"), "*") {
-				return fmt.Errorf("people.tiers exclusion pattern %q must be nonempty lower-case with at most one trailing * and no @", p)
+			plain := strings.TrimSuffix(p, "*")
+			if i == 1 && strings.HasPrefix(p, "*.") {
+				plain = strings.TrimPrefix(p, "*.")
+			}
+			if p == "" || p == "*." || p != strings.ToLower(p) || strings.ContainsAny(p, "@ \t\r\n") || strings.Contains(plain, "*") {
+				return fmt.Errorf("people.tiers exclusion pattern %q must be nonempty lower-case with no @ and at most one trailing * (or leading *. for domains)", p)
 			}
 		}
 	}
