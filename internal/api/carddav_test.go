@@ -1735,6 +1735,7 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), `"carddav_paused_for_upgrade"`)
 			assert.Contains(t, w.Body.String(), "archive upgrade")
 		})
 	}

@@ -201,7 +201,7 @@ export class CardDAVController {
     let reconcile = false;
     let committed = false;
     try {
-      const { data, response } = await generatedUpdateCardDAVBookRoles({ id: id }, intended, {
+      const { data, error, response } = await generatedUpdateCardDAVBookRoles({ id: id }, intended, {
         ...this.client,
         signal: requestController.signal,
       });
@@ -211,6 +211,8 @@ export class CardDAVController {
         reconcile = true;
         this.drafts.delete(id);
         this.bookStatus = 'Address-book roles saved. All books were refreshed.';
+      } else if (response.status === 503 && error?.error === 'carddav_paused_for_upgrade') {
+        this.bookError = 'CardDAV changes are paused until the archive upgrade finishes. Try again then.';
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.bookError = 'Address-book roles may have changed. Current books were refreshed; review and apply again.';
@@ -256,7 +258,7 @@ export class CardDAVController {
     let refreshBooks = false;
     let reconcile = false;
     try {
-      const { data, response } = await generatedSyncCardDAV(
+      const { data, error, response } = await generatedSyncCardDAV(
         { full: false, connection },
         {
           ...this.client,
@@ -278,6 +280,8 @@ export class CardDAVController {
         if (succeeded) {
           this.syncStatus = 'CardDAV sync completed.';
         }
+      } else if (response.status === 503 && error?.error === 'carddav_paused_for_upgrade') {
+        this.syncError = 'CardDAV changes are paused until the archive upgrade finishes. Try again then.';
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.syncError = 'Unable to complete CardDAV sync. Current state was refreshed.';

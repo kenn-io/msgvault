@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -450,6 +451,41 @@ func TestHasFTSTable_ErrorDoesNotCache(t *testing.T) {
 
 	thirdResult := env.Engine.hasFTSTable(validCtx)
 	assert.True(t, thirdResult, "hasFTSTable cached result is false, expected true")
+}
+
+func TestHasFTSTable_RespectsStoreSearchReadinessWithoutCachingFalse(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	env := newTestEnv(t)
+	env.EnableFTS()
+
+	// Empty messages_fts to simulate an archive where messages_fts exists but
+	// deferred backfill has not finished yet.
+	_, err := env.DB.ExecContext(env.Ctx, `DELETE FROM messages_fts`)
+	require.NoError(err)
+
+	var ready atomic.Bool
+	env.Engine.SetFTSSearchReady(ready.Load)
+
+	assert.False(env.Engine.hasFTSTable(env.Ctx), "hasFTSTable must stay false while store search readiness is false")
+	// Search must use the subject/snippet fallback and find matching messages
+	// even though messages_fts is empty.
+	fallbackResults, err := env.Engine.Search(env.Ctx, &search.Query{TextTerms: []string{"World"}}, 100, 0)
+	require.NoError(err)
+	assert.NotEmpty(fallbackResults, "subject/snippet fallback must find messages while messages_fts is unpopulated")
+
+	// Once backfill finishes and readiness flips true, the same engine instance
+	// must switch to FTS5 without caching false.
+	_, err = env.DB.ExecContext(env.Ctx, `INSERT INTO messages_fts (rowid, subject, body) VALUES (1, 'Hello World', 'DeferredFTSSwitchBodyNeedle')`)
+	require.NoError(err)
+	ready.Store(true)
+
+	assert.True(env.Engine.hasFTSTable(env.Ctx), "hasFTSTable must return true once store search readiness becomes true")
+	ftsResults, err := env.Engine.Search(env.Ctx, &search.Query{TextTerms: []string{"DeferredFTSSwitchBodyNeedle"}}, 100, 0)
+	require.NoError(err)
+	require.Len(ftsResults, 1, "body-only FTS query must succeed on the same engine once readiness flips true")
+	assert.Equal(int64(1), ftsResults[0].ID)
 }
 
 func TestSearchWithDomainFilter(t *testing.T) {

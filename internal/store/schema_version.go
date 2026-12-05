@@ -120,8 +120,10 @@ func (s *Store) ensureSQLiteFTSSchemaContext(ctx context.Context) (bool, error) 
 // across builds with different FTS5 support. Steady-state restarts run only
 // read-only probes. Removing stale triggers in a non-FTS5 build runs
 // synchronously so live writes do not fail. When FTS5 support returns and
-// messages_fts needs population, s.fts5Available stays false until backfill
-// finishes so search keeps using the subject/snippet fallback.
+// messages_fts or metadata FTS needs reconciliation, FTS write maintenance turns
+// on immediately while s.fts5SearchReady stays false until backfill finishes so
+// search keeps using the subject/snippet fallback and live writes keep
+// messages_fts current across retries.
 func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferred *[]func(context.Context) error) error {
 	if s.IsPostgreSQL() {
 		return nil
@@ -150,32 +152,26 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 		}
 		return nil
 	}
-	// Check whether messages_fts still needs backfill whenever it was just
-	// created or metadata FTS reconciliation is incomplete (for example after an
-	// interrupted capability switch). Healthy steady-state restarts skip this.
-	needsFTSBackfill := false
-	if ftsCreatedNow || needsMetadata {
-		needsFTSBackfill, err = s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
+	if !ftsCreatedNow && !needsMetadata {
+		s.setFTS5Available(true)
+		return nil
+	}
+	// Enable write maintenance immediately so live updates and deletes keep
+	// messages_fts current while backfill is pending or retrying, and defer the
+	// completeness scan plus backfill so daemon startup stays non-blocking.
+	s.setFTS5Available(true)
+	s.setFTSSearchReady(false)
+	reconcile := func(ctx context.Context) error {
+		needsFTSBackfill, err := s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
 		if err != nil {
 			return fmt.Errorf("probe FTS backfill state: %w", err)
 		}
-	}
-	if !needsFTSBackfill {
-		s.setFTS5Available(true)
-	} else {
-		// Keep search on subject/snippet fallback until messages_fts is filled.
-		s.setFTS5Available(false)
-	}
-	if !needsFTSBackfill && !needsMetadata {
-		return nil
-	}
-	reconcile := func(ctx context.Context) error {
 		if needsFTSBackfill {
 			if _, err := s.backfillFTSMissingContext(ctx, nil); err != nil {
 				return fmt.Errorf("backfill full-text search index: %w", err)
 			}
-			s.setFTS5Available(true)
 		}
+		s.setFTSSearchReady(true)
 		if needsMetadata {
 			if err := s.ensureMetadataFTS(ctx, true); err != nil {
 				return fmt.Errorf("initialize metadata substring index: %w", err)

@@ -26,9 +26,10 @@ type SQLiteEngine struct {
 
 	// FTS availability cache - thread-safe with mutex.
 	// Only caches successful checks; errors cause retries on next call.
-	ftsMu      sync.Mutex
-	ftsResult  bool
-	ftsChecked bool
+	ftsMu          sync.Mutex
+	ftsResult      bool
+	ftsChecked     bool
+	ftsSearchReady func() bool
 
 	metadataFTSMu     sync.Mutex
 	metadataFTSProbed bool
@@ -56,12 +57,26 @@ func NewEngineWithDialect(db *sql.DB, d Dialect) *SQLiteEngine {
 	return &SQLiteEngine{db: db, dialect: d}
 }
 
+// SetFTSSearchReady configures an optional store-backed readiness check for FTS
+// search queries. While fn returns false (for example during deferred FTS
+// backfill), hasFTSTable returns false without caching it so search uses the
+// subject/snippet fallback and switches to FTS5 as soon as backfill completes.
+func (e *SQLiteEngine) SetFTSSearchReady(fn func() bool) {
+	e.ftsMu.Lock()
+	defer e.ftsMu.Unlock()
+	e.ftsSearchReady = fn
+}
+
 // hasFTSTable checks if the FTS index is available for this dialect.
 // Result is cached after first successful check. Errors cause retries on next call.
 // Thread-safe via mutex.
 func (e *SQLiteEngine) hasFTSTable(ctx context.Context) bool {
 	e.ftsMu.Lock()
 	defer e.ftsMu.Unlock()
+
+	if e.ftsSearchReady != nil && !e.ftsSearchReady() {
+		return false
+	}
 
 	// Fast path: already successfully checked
 	if e.ftsChecked {
