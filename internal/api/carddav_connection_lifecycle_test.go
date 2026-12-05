@@ -179,3 +179,37 @@ func TestCardDAVSaveRejectsDuplicateGoogleEmailBeforeAuthorization(t *testing.T)
 	_, err := controller.Save(t.Context(), CardDAVAccountRequest{Connection: "copy", Provider: "google", Username: "Person@example.com", OAuthApp: "personal", Enabled: new(true)})
 	require.ErrorContains(t, err, "already belongs to connection")
 }
+
+func TestCardDAVSavedConnectionReadsRemainAvailableAfterConfigRemoval(t *testing.T) {
+	require := require.New(t)
+	controller, baseURL := multipleCardDAVController(t)
+	_, err := controller.Save(t.Context(), CardDAVAccountRequest{Connection: "work", BaseURL: baseURL, Username: "work", Password: "work-" + "synthetic-secret", Enabled: new(true)})
+	require.NoError(err)
+	account, err := controller.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	require.NoError(err)
+	books, err := controller.store.ListCardDAVAddressBooksContext(t.Context(), account.ID)
+	require.NoError(err)
+	require.Len(books, 1)
+	run, err := controller.store.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: account.ID, Trigger: store.CardDAVSyncTriggerManual})
+	require.NoError(err)
+	_, err = controller.store.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded, Books: 1})
+	require.NoError(err)
+	_, err = config.EditConfigTables(controller.cfg.ConfigFilePath(), mustReadMultipleConfig(t, controller.cfg.ConfigFilePath()).ETag, []config.TableEdit{{Path: []string{"carddav_connections", "work"}, Remove: true}})
+	require.NoError(err)
+	cfg, err := config.LoadConfigFile(mustReadMultipleConfig(t, controller.cfg.ConfigFilePath()), controller.cfg.HomeDir)
+	require.NoError(err)
+	restarted := &CardDAVController{cfg: cfg, store: controller.store}
+	server := cardDAVReadServer(t, cfg, restarted, nil)
+	response := getCardDAVRead(t, server, "/api/v1/carddav/books?connection=work")
+	require.Equal(http.StatusOK, response.Code, response.Body.String())
+	var booksResponse CardDAVBooksResponse
+	require.NoError(json.Unmarshal(response.Body.Bytes(), &booksResponse))
+	require.Len(booksResponse.Books, 1)
+	assert.Equal(t, "work", booksResponse.Books[0].Connection)
+	response = getCardDAVRead(t, server, "/api/v1/carddav/runs?connection=work")
+	require.Equal(http.StatusOK, response.Code, response.Body.String())
+	var runsResponse CardDAVRunsResponse
+	require.NoError(json.Unmarshal(response.Body.Bytes(), &runsResponse))
+	require.Len(runsResponse.Runs, 1)
+	assert.Equal(t, "work", runsResponse.Runs[0].Connection)
+}

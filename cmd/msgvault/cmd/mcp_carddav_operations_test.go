@@ -376,12 +376,16 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"resolve_carddav_conflict", "carddav_upstream_failed", "operation_refused", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_remote_protected", "carddav_remote_protected", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_publication_pending", "carddav_publication_pending", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
+		{"resolve_carddav_conflict", "google_authorization_required", "google_authorization_required", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
+		{"resolve_carddav_conflict", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"unpublish_carddav_person", "not_found", "not_found", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_publication_changed", "carddav_publication_changed", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_publication_pending", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "conflict", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_upstream_failed", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "server_busy", "server_busy", map[string]any{"person_id": 1}, false},
+		{"unpublish_carddav_person", "google_authorization_required", "google_authorization_required", map[string]any{"person_id": 1}, false},
+		{"unpublish_carddav_person", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"person_id": 1}, false},
 		{"resolve_carddav_conflict", "server_busy", "server_busy", map[string]any{"conflict_id": 1, "choice": "keep_local"}, false},
 	} {
 		daemonCode = tc.code

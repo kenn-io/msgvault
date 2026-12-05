@@ -1050,18 +1050,19 @@ func (c *CardDAVController) Runs(ctx context.Context, limit int, beforeID *int64
 	}
 	accountID := store.AllCardDAVAccounts
 	if name != "" {
-		selected, err := c.Select(name, false)
-		if err != nil {
-			return CardDAVRunsResponse{}, err
+		if name == config.DefaultCardDAVConnection {
+			accountID = store.DefaultCardDAVAccountID
+		} else {
+			// Saved account history remains readable after its configuration is removed.
+			account, err := c.store.GetCardDAVAccountByNameContext(ctx, name)
+			if err != nil {
+				return CardDAVRunsResponse{}, err
+			}
+			if account == nil {
+				return CardDAVRunsResponse{}, errCardDAVValidation
+			}
+			accountID = account.ID
 		}
-		id, err := selected.storedAccountID(ctx)
-		if err != nil {
-			return CardDAVRunsResponse{}, err
-		}
-		if id == 0 {
-			return CardDAVRunsResponse{Runs: []CardDAVRunResponse{}}, nil
-		}
-		accountID = id
 	}
 	runs, err := c.store.ListCardDAVSyncRunsContext(ctx, limit, beforeID, accountID)
 	if err != nil {
@@ -1485,12 +1486,19 @@ func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 	var books []store.CardDAVAddressBook
 	if s.cardDAV.store != nil {
 		if present {
-			selected, selectErr := s.cardDAV.Select(name, false)
-			if selectErr != nil {
-				writeError(w, 400, "bad_request", "Invalid connection selector")
-				return
+			// Saved account books remain readable after their configuration is removed.
+			account, lookupErr := s.cardDAV.store.GetCardDAVAccountByNameContext(r.Context(), name)
+			if lookupErr != nil {
+				err = lookupErr
+			} else if account == nil {
+				if name != config.DefaultCardDAVConnection {
+					writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+					return
+				}
+				books, err = s.cardDAV.store.ListCardDAVAddressBooksContext(r.Context(), store.DefaultCardDAVAccountID)
+			} else {
+				books, err = s.cardDAV.store.ListCardDAVAddressBooksContext(r.Context(), account.ID)
 			}
-			books, err = selected.scopedStoredBooks(r.Context())
 		} else {
 			books, err = s.cardDAV.store.ListCardDAVAddressBooksContext(r.Context(), store.AllCardDAVAccounts)
 		}

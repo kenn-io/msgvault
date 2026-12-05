@@ -291,7 +291,7 @@ An API client can send `expected` with
 `lookup_source` roles and the current `write_target_book_id` (`0` when there
 is none). If any of them changed since the client read them, the daemon makes
 no change and returns `409 carddav_roles_changed`. This needs API schema
-5.31.0 or newer.
+5.43.0 or newer.
 
 ## Connect cards to archived identities
 
