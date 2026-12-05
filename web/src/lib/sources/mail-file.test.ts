@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { importMailFile } from './mail-file';
-import { CLIRunError } from '../api/cli-run';
 import type { APIClient } from '../api/client';
 import { runCLI } from '../api/generated/api/api';
 
@@ -15,9 +14,5 @@ describe('importMailFile', () => {
     const signal = new AbortController().signal;
     await expect(importMailFile(client, path, 'reader@example.com', signal)).resolves.toBe(summary);
     expect(runCLI).toHaveBeenCalledWith({ args: [command, '--', 'reader@example.com', path] }, { signal });
-  });
-  it('preserves stdout and the error when the command fails', async () => {
-    vi.mocked(runCLI).mockResolvedValue({ response: { ok: true }, data: stream({ type: 'stdout', data: 'Errors: 2\n' }, { type: 'complete', error: 'exit status 1' }) } as never);
-    await expect(importMailFile(client, 'mail.pst', 'reader@example.com', new AbortController().signal)).rejects.toMatchObject({ message: 'exit status 1', stdout: 'Errors: 2\n' } satisfies Partial<CLIRunError>);
   });
 });

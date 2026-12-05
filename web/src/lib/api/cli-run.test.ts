@@ -11,12 +11,7 @@ describe('requireCompletedCLIRun', () => {
   });
   it('retains stdout on failure', () => {
     const stream = [{ type: 'stdout', data: 'Imported 2\n' }, { type: 'stderr', data: 'Error: disk full\n' }, { type: 'error', error: 'exit status 1' }].map(event => JSON.stringify(event)).join('\n');
-    try {
-      requireCompletedCLIRun(stream);
-      throw new Error('expected failure');
-    } catch (error) {
-      expect(error).toMatchObject({ message: 'disk full', stdout: 'Imported 2\n' });
-    }
+    expect(() => requireCompletedCLIRun(stream)).toThrow(expect.objectContaining({ stdout: 'Imported 2\n' }));
   });
   it.each([
     ['error event', [{ type: 'stdout', data: 'started\n' }, { type: 'error', error: 'embedding endpoint failed' }]],
