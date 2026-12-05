@@ -54,6 +54,9 @@ func RegisterExtension() error {
 				if _, err := conn.Exec(`PRAGMA foreign_keys = ON`, nil); err != nil {
 					return fmt.Errorf("enable foreign_keys: %w", err)
 				}
+				if _, err := conn.Exec(`PRAGMA busy_timeout = 5000`, nil); err != nil {
+					return fmt.Errorf("set busy_timeout: %w", err)
+				}
 				return sqliteutil.RegisterUnicodeLower(conn)
 			},
 		})

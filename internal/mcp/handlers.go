@@ -463,6 +463,7 @@ type HybridSearchMatch struct {
 
 type HybridSearchHit struct {
 	ID               int64
+	Summary          *query.MessageSummary
 	RRFScore         *float64
 	BM25Score        *float64
 	VectorScore      *float64
@@ -482,9 +483,17 @@ type HybridSearchResult struct {
 }
 
 type HybridSearchTimings struct {
-	QueryEmbeddingMS int64 `json:"query_embedding_ms"`
-	RetrievalMS      int64 `json:"retrieval_ms"`
-	HydrationMS      int64 `json:"hydration_ms"`
+	QueryEmbeddingMS   int64 `json:"query_embedding_ms"`
+	RetrievalMS        int64 `json:"retrieval_ms"`
+	HydrationMS        int64 `json:"hydration_ms"`
+	DaemonForwardingMS int64 `json:"daemon_forwarding_ms,omitzero"`
+}
+
+type SimilarSearchTimings struct {
+	SeedLookupMS       int64 `json:"seed_lookup_ms"`
+	RetrievalMS        int64 `json:"retrieval_ms"`
+	HydrationMS        int64 `json:"hydration_ms"`
+	DaemonForwardingMS int64 `json:"daemon_forwarding_ms,omitzero"`
 }
 
 type SimilarSearcher interface {
@@ -504,7 +513,10 @@ type SimilarSearchRequest struct {
 
 type SimilarSearchResult struct {
 	SeedMessageID int64
+	Accelerator   string
 	Generation    HybridGeneration
+	TookMS        int64
+	Timings       SimilarSearchTimings
 	Messages      []query.MessageSummary
 }
 
@@ -560,6 +572,10 @@ func translateDaemonRequestError(err error) *toolResult {
 		message = "body_search_index_unavailable: message body search index is unavailable; ask the archive owner to search or run rebuild-fts, then retry"
 	case "invalid_message_id":
 		message = "invalid_message_id: seed message ID is invalid"
+	case "query_timeout":
+		message = "query_timeout: the search exceeded its time limit; narrow the query and retry"
+	case "query_canceled":
+		message = "query_canceled: the search was canceled before it completed"
 	default:
 		return nil
 	}
@@ -983,14 +999,19 @@ func (h *handlers) searchMessageBodiesHybrid(
 
 	// Resolve account filter to a source ID for the structured Filter.
 	account, _ := args[toolArgAccount].(string)
+	limit := searchLimitArg(args)
+	offset := intArg(args, toolArgOffset, 0)
 	selection, err := h.resolveAccount(ctx, account)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "", limit, false, searchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(started).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("resolve semantic-search account", err)
 	}
 	sourceID := selection.sourceID
-
-	limit := searchLimitArg(args)
-	offset := intArg(args, toolArgOffset, 0)
 
 	freeText := strings.Join(parsed.TextTerms, " ")
 
@@ -1011,12 +1032,19 @@ func (h *handlers) searchMessageBodiesHybrid(
 
 	filter, err := h.hybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "", limit, false, searchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(started).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return nil, newInternalError("build semantic-search filter", err)
 	}
 	if sourceID != nil {
 		filter.SourceIDs = []int64{*sourceID}
 	}
 	filter.AccountScopes = append(filter.AccountScopes, selection.scopes()...)
+	scoped := !filter.IsEmpty()
 
 	maxPage := h.vectorCfg.Search.MaxPageSizeHybridClamp()
 	requestedEnd := offset + limit
@@ -1048,6 +1076,19 @@ func (h *handlers) searchMessageBodiesHybrid(
 
 	hits, meta, err := h.hybridEngine.Search(ctx, req)
 	if err != nil {
+		phase := meta.FailedPhase
+		if phase == "" {
+			phase = "retrieval"
+		}
+		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, scoped, limit, false, searchPhaseDiagnostics{
+			Phase:            phase,
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(started).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("search semantic index", err)
 	}
 	hydrationStarted := time.Now()
@@ -1062,6 +1103,16 @@ func (h *handlers) searchMessageBodiesHybrid(
 	}
 	summaries, err := h.engine.GetMessageSummariesByIDs(ctx, hitIDs)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, scoped, limit, false, searchPhaseDiagnostics{
+			Phase:            "hydration",
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(started).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return nil, newInternalError("hydrate semantic-search results", err)
 	}
 	byID := make(map[int64]query.MessageSummary, len(summaries))
@@ -1102,6 +1153,16 @@ func (h *handlers) searchMessageBodiesHybrid(
 
 	minScore := floatArg(args, toolArgMinScore, 0)
 	if err := h.attachVectorChunkMatches(ctx, meta.Generation.ID, meta.QueryVector, page, minScore); err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, scoped, limit, false, searchPhaseDiagnostics{
+			Phase:            "hydration",
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(started).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return nil, err
 	}
 	hydrationDuration := time.Since(hydrationStarted)
@@ -1141,6 +1202,7 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 	ctx context.Context, args map[string]any,
 	queryStr string, parsed *search.Query, mode string, explain bool,
 ) (*toolResult, error) {
+	started := time.Now()
 	limit := searchLimitArg(args)
 	offset := intArg(args, toolArgOffset, 0)
 
@@ -1152,10 +1214,19 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 		), nil
 	}
 
-	account, accountScopes, err := h.resolveForwardedAccount(ctx, stringArgument(args, toolArgAccount))
+	rawAccount := stringArgument(args, toolArgAccount)
+	account, accountScopes, err := h.resolveForwardedAccount(ctx, rawAccount)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, rawAccount != "", limit, true, searchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(started).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("resolve semantic-search account", err)
 	}
+	scoped := account != "" || len(accountScopes) > 0
+	forwardStarted := time.Now()
 	result, err := h.hybridSearcher.SearchHybrid(ctx, HybridSearchRequest{
 		Query:          queryStr,
 		Mode:           mode,
@@ -1166,7 +1237,15 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 		IncludeMatches: true,
 		MinScore:       floatArg(args, toolArgMinScore, 0),
 	})
+	forwardDuration := time.Since(forwardStarted)
 	if err != nil {
+		if toolErr, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, scoped, limit, true, searchPhaseDiagnostics{
+			Phase:              "daemon_forwarding",
+			TookMS:             time.Since(started).Milliseconds(),
+			DaemonForwardingMS: forwardDuration.Milliseconds(),
+		}); ok {
+			return toolErr, nil
+		}
 		return dependencyError("search daemon semantic index", err)
 	}
 	if result == nil {
@@ -1177,17 +1256,37 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 	hasMore := result.HasMore
 	pageHits := hits
 
-	hitIDs := make([]int64, len(pageHits))
-	for i, hit := range pageHits {
-		hitIDs[i] = hit.ID
+	byID := make(map[int64]query.MessageSummary, len(pageHits))
+	var missingIDs []int64
+	for _, hit := range pageHits {
+		if hit.Summary != nil {
+			byID[hit.ID] = *hit.Summary
+			continue
+		}
+		missingIDs = append(missingIDs, hit.ID)
 	}
-	summaries, err := h.engine.GetMessageSummariesByIDs(ctx, hitIDs)
-	if err != nil {
-		return nil, newInternalError("hydrate daemon semantic-search results", err)
-	}
-	byID := make(map[int64]query.MessageSummary, len(summaries))
-	for _, s := range summaries {
-		byID[s.ID] = s
+	var extraHydration time.Duration
+	if len(missingIDs) > 0 {
+		hydrationStarted := time.Now()
+		summaries, err := h.engine.GetMessageSummariesByIDs(ctx, missingIDs)
+		extraHydration = time.Since(hydrationStarted)
+		if err != nil {
+			if toolErr, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, scoped, limit, true, searchPhaseDiagnostics{
+				Phase:              "hydration",
+				Accelerator:        result.Accelerator,
+				TookMS:             time.Since(started).Milliseconds(),
+				QueryEmbeddingMS:   result.Timings.QueryEmbeddingMS,
+				RetrievalMS:        result.Timings.RetrievalMS,
+				HydrationMS:        result.Timings.HydrationMS + extraHydration.Milliseconds(),
+				DaemonForwardingMS: forwardDuration.Milliseconds(),
+			}); ok {
+				return toolErr, nil
+			}
+			return nil, newInternalError("hydrate daemon semantic-search results", err)
+		}
+		for _, s := range summaries {
+			byID[s.ID] = s
+		}
 	}
 
 	items := make([]searchMessageItem, 0, len(pageHits))
@@ -1221,14 +1320,22 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 		items = append(items, item)
 	}
 
+	timings := result.Timings
+	timings.HydrationMS += extraHydration.Milliseconds()
+	timings.DaemonForwardingMS = forwardDuration.Milliseconds()
+	tookMS := result.TookMS
+	if elapsed := time.Since(started).Milliseconds(); elapsed > tookMS {
+		tookMS = elapsed
+	}
+
 	return jsonResult(searchMessageBodiesResponse{
 		paginatedResponse: newPaginatedResponseNoTotal(items, offset, hasMore),
 		Mode:              mode,
 		PoolSaturated:     result.PoolSaturated,
 		Accelerator:       result.Accelerator,
 		Generation:        result.Generation,
-		TookMS:            result.TookMS,
-		Timings:           result.Timings,
+		TookMS:            tookMS,
+		Timings:           timings,
 	})
 }
 
@@ -1237,7 +1344,10 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 type similarMessagesResponse struct {
 	SeedMessageID int64                   `json:"seed_message_id"`
 	Returned      int                     `json:"returned"`
+	Accelerator   string                  `json:"accelerator,omitempty"`
 	Generation    hybridGenerationSummary `json:"generation"`
+	TookMS        int64                   `json:"took_ms"`
+	Timings       SimilarSearchTimings    `json:"timings"`
 	Messages      []query.MessageSummary  `json:"messages"`
 }
 
@@ -1254,6 +1364,7 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 			"vector_not_enabled: vector search is not configured on this server",
 		), nil
 	}
+	started := time.Now()
 	args := req.GetArguments()
 
 	seedID, err := getIDArg(args, toolArgMessageID)
@@ -1268,11 +1379,26 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 
 	filter, err := h.filterFromFindSimilarArgs(ctx, args)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", stringArgument(args, toolArgAccount) != "", limit, false, searchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(started).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("build similar-message filter", err)
 	}
+	scoped := !filter.IsEmpty()
 
+	seedLookupStarted := time.Now()
 	active, err := vector.ResolveActiveForFingerprint(ctx, h.backend, h.vectorCfg.GenerationFingerprint())
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", scoped, limit, false, searchPhaseDiagnostics{
+			Phase:        "seed_lookup",
+			TookMS:       time.Since(started).Milliseconds(),
+			SeedLookupMS: time.Since(seedLookupStarted).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("resolve active vector generation", err)
 	}
 	if err := hybrid.ValidateBuildScope(h.vectorCfg.Embed.Scope.BuildScope(), filter); err != nil {
@@ -1280,16 +1406,42 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 	}
 
 	seed, err := h.backend.LoadVector(ctx, seedID)
+	seedLookupDuration := time.Since(seedLookupStarted)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", scoped, limit, false, searchPhaseDiagnostics{
+			Phase:        "seed_lookup",
+			TookMS:       time.Since(started).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("load seed vector", err)
 	}
 
 	// +1 so we can drop the seed itself from results without coming up short.
-	hits, err := h.backend.Search(ctx, active.ID, seed, limit+1, filter)
+	retrievalStarted := time.Now()
+	var hits []vector.Hit
+	var searchMeta vector.SearchMetadata
+	if metaBackend, ok := h.backend.(vector.MetadataSearchingBackend); ok {
+		hits, searchMeta, err = metaBackend.SearchWithMetadata(ctx, active.ID, seed, limit+1, filter)
+	} else {
+		hits, err = h.backend.Search(ctx, active.ID, seed, limit+1, filter)
+	}
+	retrievalDuration := time.Since(retrievalStarted)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", scoped, limit, false, searchPhaseDiagnostics{
+			Phase:        "retrieval",
+			Accelerator:  searchMeta.Accelerator,
+			TookMS:       time.Since(started).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("search similar-message vectors", err)
 	}
 
+	hydrationStarted := time.Now()
 	// Bulk-hydrate keeping rank order. Drop the seed first so the +1
 	// over-fetch is paid for in the size budget rather than the
 	// hydration round-trip.
@@ -1305,6 +1457,16 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 	}
 	summaries, err := h.engine.GetMessageSummariesByIDs(ctx, wantIDs)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", scoped, limit, false, searchPhaseDiagnostics{
+			Phase:        "hydration",
+			Accelerator:  searchMeta.Accelerator,
+			TookMS:       time.Since(started).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+			HydrationMS:  time.Since(hydrationStarted).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return nil, newInternalError("hydrate similar-message results", err)
 	}
 	byID := make(map[int64]query.MessageSummary, len(summaries))
@@ -1317,10 +1479,12 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 			messages = append(messages, msg)
 		}
 	}
+	hydrationDuration := time.Since(hydrationStarted)
 
 	return jsonResult(similarMessagesResponse{
 		SeedMessageID: seedID,
 		Returned:      len(messages),
+		Accelerator:   searchMeta.Accelerator,
 		Generation: hybridGenerationSummary{
 			ID:          int64(active.ID),
 			Model:       active.Model,
@@ -1328,11 +1492,18 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 			Fingerprint: active.Fingerprint,
 			State:       string(active.State),
 		},
+		TookMS: time.Since(started).Milliseconds(),
+		Timings: SimilarSearchTimings{
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+			HydrationMS:  hydrationDuration.Milliseconds(),
+		},
 		Messages: messages,
 	})
 }
 
 func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolRequest) (*toolResult, error) {
+	started := time.Now()
 	args := req.GetArguments()
 
 	seedID, err := getIDArg(args, toolArgMessageID)
@@ -1344,8 +1515,15 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	if maxPage := h.vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 && limit > maxPage {
 		limit = maxPage
 	}
-	account, accountScopes, err := h.resolveForwardedAccount(ctx, stringArgument(args, toolArgAccount))
+	rawAccount := stringArgument(args, toolArgAccount)
+	account, accountScopes, err := h.resolveForwardedAccount(ctx, rawAccount)
 	if err != nil {
+		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", rawAccount != "", limit, true, searchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(started).Milliseconds(),
+		}); ok {
+			return result, nil
+		}
 		return dependencyError("resolve similar-search account", err)
 	}
 	messageType, _ := args["message_type"].(string)
@@ -1361,7 +1539,9 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	if v, ok := args["has_attachment"].(bool); ok {
 		hasAttachment = &v
 	}
+	scoped := account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
 
+	forwardStarted := time.Now()
 	result, err := h.similarSearcher.FindSimilar(ctx, SimilarSearchRequest{
 		AccountScopes: accountScopes,
 		MessageID:     seedID,
@@ -1372,7 +1552,15 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 		Before:        before,
 		HasAttachment: hasAttachment,
 	})
+	forwardDuration := time.Since(forwardStarted)
 	if err != nil {
+		if toolErr, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", scoped, limit, true, searchPhaseDiagnostics{
+			Phase:              "daemon_forwarding",
+			TookMS:             time.Since(started).Milliseconds(),
+			DaemonForwardingMS: forwardDuration.Milliseconds(),
+		}); ok {
+			return toolErr, nil
+		}
 		return dependencyError("search daemon similar messages", err)
 	}
 	if result == nil {
@@ -1381,11 +1569,20 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	if result.SeedMessageID == 0 {
 		result.SeedMessageID = seedID
 	}
+	timings := result.Timings
+	timings.DaemonForwardingMS = forwardDuration.Milliseconds()
+	tookMS := result.TookMS
+	if elapsed := time.Since(started).Milliseconds(); elapsed > tookMS {
+		tookMS = elapsed
+	}
 
 	return jsonResult(similarMessagesResponse{
 		SeedMessageID: result.SeedMessageID,
 		Returned:      len(result.Messages),
+		Accelerator:   result.Accelerator,
 		Generation:    result.Generation,
+		TookMS:        tookMS,
+		Timings:       timings,
 		Messages:      result.Messages,
 	})
 }
@@ -1688,8 +1885,14 @@ func (h *handlers) attachVectorChunkMatches(
 		return nil
 	}
 	for i := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		msg, err := h.engine.GetMessage(ctx, items[i].ID)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return err
+			}
 			return newInternalError("load message for semantic match context", err)
 		}
 		if msg == nil {
@@ -1697,6 +1900,9 @@ func (h *handlers) attachVectorChunkMatches(
 		}
 		chunkHits, err := scorer.ScoreMessageChunks(ctx, genID, msg.ID, queryVec)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return err
+			}
 			return newInternalError("score semantic match chunks", err)
 		}
 		matches, truncated := chunkmatch.Build(

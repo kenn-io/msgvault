@@ -47,14 +47,14 @@ func (b *Backend) SearchWithMetadata(
 ) ([]vector.Hit, vector.SearchMetadata, error) {
 	hits, metadata, err := b.searchAccelerator(ctx, gen, queryVec, k, filter)
 	if err != nil || (metadata.Accelerator != "" && metadata.Accelerator != "exact-fallback") {
-		return hits, metadata, err
+		return hits, metadata, normalizeContextErr(ctx, err)
 	}
 	path := metadata.Accelerator
 	if path == "" {
 		path = "exact"
 	}
 	hits, err = b.searchExact(ctx, gen, queryVec, k, filter)
-	return hits, exactSearchMetadata(hits, k, path), err
+	return hits, exactSearchMetadata(hits, k, path), normalizeContextErr(ctx, err)
 }
 
 // searchAccelerator leaves exact retrieval to the caller when no accelerator
@@ -112,7 +112,7 @@ func (b *Backend) searchAccelerator(
 		messageIDs, probeErr := b.filteredMessageIDsLimit(ctx, filter, threshold+1)
 		if probeErr != nil {
 			if ctx.Err() != nil {
-				return nil, vector.SearchMetadata{}, ctx.Err()
+				return nil, vector.SearchMetadata{Accelerator: acceleratorKind}, normalizeContextErr(ctx, probeErr)
 			}
 			_ = tx.Rollback()
 			return acceleratorFallback(gen, probeErr)
@@ -122,7 +122,7 @@ func (b *Backend) searchAccelerator(
 		)
 		if fitErr != nil {
 			if ctx.Err() != nil {
-				return nil, vector.SearchMetadata{}, ctx.Err()
+				return nil, vector.SearchMetadata{Accelerator: acceleratorKind}, normalizeContextErr(ctx, fitErr)
 			}
 			_ = tx.Rollback()
 			return acceleratorFallback(gen, fitErr)
@@ -133,14 +133,14 @@ func (b *Backend) searchAccelerator(
 			)
 			if err == nil {
 				if err := tx.Commit(); err != nil {
-					return nil, vector.SearchMetadata{}, fmt.Errorf("finish exact-filter accelerator read: %w", err)
+					return nil, vector.SearchMetadata{Accelerator: "exact-filter"}, normalizeContextErr(ctx, fmt.Errorf("finish exact-filter accelerator read: %w", err))
 				}
 				return hits, vector.SearchMetadata{
 					PoolSaturated: len(hits) >= k, Accelerator: "exact-filter",
 				}, nil
 			}
 			if ctx.Err() != nil {
-				return nil, vector.SearchMetadata{}, ctx.Err()
+				return nil, vector.SearchMetadata{Accelerator: "exact-filter"}, normalizeContextErr(ctx, err)
 			}
 			_ = tx.Rollback()
 			return acceleratorFallback(gen, err)
@@ -152,12 +152,12 @@ func (b *Backend) searchAccelerator(
 	hits, metadata, err := b.searchAccelerated(ctx, tx, *accelerator, queryVec, k, filter)
 	if err == nil {
 		if err := tx.Commit(); err != nil {
-			return nil, vector.SearchMetadata{}, fmt.Errorf("finish accelerated read: %w", err)
+			return nil, metadata, normalizeContextErr(ctx, fmt.Errorf("finish accelerated read: %w", err))
 		}
 		return hits, metadata, nil
 	}
 	if ctx.Err() != nil {
-		return nil, vector.SearchMetadata{}, ctx.Err()
+		return nil, vector.SearchMetadata{Accelerator: acceleratorKind}, normalizeContextErr(ctx, err)
 	}
 	_ = tx.Rollback()
 	return acceleratorFallback(gen, err)
@@ -189,13 +189,16 @@ func (b *Backend) searchAccelerated(
 	maxNProbe := acceleratorNBuckets(accelerator.ModelConfig, b.annNProbe)
 	nprobe := min(b.annNProbe, maxNProbe)
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, vector.SearchMetadata{Accelerator: acceleratorKind}, err
+		}
 		rowIDs, err := b.acceleratedRowIDs(ctx, queryer, accelerator.TableName, queryVec, pool, nprobe)
 		if err != nil {
-			return nil, vector.SearchMetadata{}, err
+			return nil, vector.SearchMetadata{Accelerator: acceleratorKind}, normalizeContextErr(ctx, err)
 		}
 		hits, err := b.rerankAcceleratedCandidates(ctx, queryer, accelerator, queryVec, k, filter, rowIDs)
 		if err != nil {
-			return nil, vector.SearchMetadata{}, err
+			return nil, vector.SearchMetadata{Accelerator: acceleratorKind}, normalizeContextErr(ctx, err)
 		}
 		metadata := vector.SearchMetadata{
 			Accelerator: acceleratorKind,

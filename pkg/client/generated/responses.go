@@ -3845,7 +3845,9 @@ func (s *SearchMessagesResponse) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type SearchMessagesErrorResponse = ErrorResponse
+type SearchMessagesErrorResponse = SearchErrorResponse
+
+type SearchMessagesErrorResponseJSON = ErrorResponse
 
 type SearchVisualAttachmentsResponse = SearchResponse
 
@@ -3917,7 +3919,9 @@ type FastSearchErrorResponse = ErrorResponse
 
 type FindSimilarMessagesResponse = SimilarSearchResponse
 
-type FindSimilarMessagesErrorResponse = ErrorResponse
+type FindSimilarMessagesErrorResponse = SearchErrorResponse
+
+type FindSimilarMessagesErrorResponseJSON = ErrorResponse
 
 type GetSettingsResponse = SettingsResponse
 
@@ -7769,7 +7773,8 @@ type SearchMessagesResp struct {
 	Body         []byte
 	StatusCode   int
 	JSON200      *SearchMessagesResponse
-	JSONDefault  *SearchMessagesErrorResponse
+	JSON503      *SearchMessagesErrorResponse
+	JSONDefault  *SearchMessagesErrorResponseJSON
 }
 
 type SearchVisualAttachmentsResp struct {
@@ -7823,7 +7828,8 @@ type FindSimilarMessagesResp struct {
 	Body         []byte
 	StatusCode   int
 	JSON200      *FindSimilarMessagesResponse
-	JSONDefault  *FindSimilarMessagesErrorResponse
+	JSON503      *FindSimilarMessagesErrorResponse
+	JSONDefault  *FindSimilarMessagesErrorResponseJSON
 }
 
 type GetSettingsResp200Headers struct {
