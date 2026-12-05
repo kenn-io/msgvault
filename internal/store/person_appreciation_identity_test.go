@@ -36,7 +36,8 @@ func TestTeamsMigrationTransfersAppreciationDismissal(t *testing.T) {
 				_, err = st.RecordPersonAppreciationDismissalContext(t.Context(), newKey, "other-person", "first-owner", at.Add(-time.Hour))
 				require.NoError(t, err)
 			}
-			require.NoError(t, st.MigrateSourceMessageID(t.Context(), source.ID, conversation, "legacy", "scoped"))
+			_, err = st.MigrateSourceMessageID(t.Context(), source.ID, conversation, "legacy", "scoped")
+			require.NoError(t, err)
 			states, err := st.GetPersonAppreciationStatesContext(t.Context(), []string{oldKey, newKey})
 			require.NoError(t, err)
 			require.Len(t, states, 2)

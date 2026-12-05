@@ -1308,7 +1308,8 @@ func TestPersonAppreciationDismissalSerializesWithSourceIDMigration(t *testing.T
 				dismissDone <- err
 			}
 			migrate := func() {
-				migrateDone <- f.journal.store.MigrateSourceMessageID(t.Context(), f.journal.sourceID, f.journal.conversationID, oldID, newID)
+				_, err := f.journal.store.MigrateSourceMessageID(t.Context(), f.journal.sourceID, f.journal.conversationID, oldID, newID)
+				migrateDone <- err
 			}
 			if dismissalFirst {
 				go dismiss()
