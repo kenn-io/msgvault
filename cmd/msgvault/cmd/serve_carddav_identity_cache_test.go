@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -123,7 +124,6 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 }
 
 func TestRefreshIdentityDatasetsDoesNotQueueRecoveryOnCanceledContext(t *testing.T) {
-	req := require.New(t)
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "msgvault.db")
 	analyticsDir := filepath.Join(dir, "analytics")
@@ -134,32 +134,38 @@ func TestRefreshIdentityDatasetsDoesNotQueueRecoveryOnCanceledContext(t *testing
 	cfg.Data.DatabaseURL = dbPath
 	cfg.Analytics.AutoBuildCache = true
 
-	queued := make(chan string, 1)
-	refresher := newBackgroundCacheRefresher(t.Context(), func(_ context.Context, id string) error {
-		queued <- id
-		return nil
-	}, nil)
-	oldRefresher := daemonCacheRefresher
-	daemonCacheRefresher = refresher
-	t.Cleanup(func() {
-		daemonCacheRefresher = oldRefresher
-		req.NoError(refresher.Shutdown(context.WithoutCancel(t.Context())))
+	synctest.Test(t, func(t *testing.T) {
+		req := require.New(t)
+		queued := make(chan string, 1)
+		refresher := newBackgroundCacheRefresher(t.Context(), func(_ context.Context, id string) error {
+			queued <- id
+			return nil
+		}, nil)
+		oldRefresher := daemonCacheRefresher
+		daemonCacheRefresher = refresher
+		defer func() {
+			daemonCacheRefresher = oldRefresher
+			req.NoError(refresher.Shutdown(t.Context()))
+		}()
+
+		oldDerived := runDerivedCacheSubprocess
+		runDerivedCacheSubprocess = func(ctx context.Context, _ string) error { return ctx.Err() }
+		defer func() { runDerivedCacheSubprocess = oldDerived }()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		adapter := &storeAPIAdapter{store: st, config: cfg, analyticsDir: analyticsDir}
+		_, err := adapter.RefreshIdentityDatasets(ctx)
+		req.ErrorIs(err, context.Canceled)
+
+		// Let any goroutine spawned by daemonCacheRefresher.Request run and
+		// settle before asserting no recovery rebuild was queued.
+		synctest.Wait()
+		select {
+		case id := <-queued:
+			req.FailNowf("unexpected background cache rebuild queued on canceled context", "identifier=%q", id)
+		default:
+		}
 	})
-
-	oldDerived := runDerivedCacheSubprocess
-	runDerivedCacheSubprocess = func(ctx context.Context, _ string) error { return ctx.Err() }
-	t.Cleanup(func() { runDerivedCacheSubprocess = oldDerived })
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	adapter := &storeAPIAdapter{store: st, config: cfg, analyticsDir: analyticsDir}
-	_, err := adapter.RefreshIdentityDatasets(ctx)
-	req.ErrorIs(err, context.Canceled)
-
-	select {
-	case id := <-queued:
-		req.FailNowf("unexpected background cache rebuild queued on canceled context", "identifier=%q", id)
-	default:
-	}
 }
