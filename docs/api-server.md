@@ -179,7 +179,7 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.42.0**.
+it is separate from the binary release version. The current schema is **5.44.0**.
 
 Schema 5.42.0 adds `mode=auto` to `GET /api/v1/search`, which runs hybrid search when vector search is ready and falls back to full-text search in the same HTTP 200 response with `mode: "fts"` and `fallback_reason` otherwise.
 
@@ -251,6 +251,7 @@ Schema 5.3.0 adds `auth_method` to IMAP accounts in `GET /api/v1/cli/accounts`:
 Schema 5.2.0 adds open Kata issue search and optional task search queries.
 
 Schema 5.1.0 adds time-zone-aware Month and Year grouping, group overviews, and item totals for time groups.
+
 
 Schema 5.0.0 changes `content_available` in file lists and suggestions from a
 boolean to a nullable boolean. A null value means storage has not been checked;
@@ -2857,29 +2858,16 @@ user workflow and coverage meanings.
 | `POST /api/v1/meetings/actions` | Optional `scope` or `explore`, plus action filters; returns rows, coverage, count, and cursor |
 | `POST /api/v1/meetings/metrics` | Optional `scope` or `explore`; returns totals, duration bases, monthly rows, and undated count |
 
-Call `GET /api/v1/meetings/suggestions?ref=...` (API schema 5.11.0) to rank
-overlapping meeting notes and calendar events, and post to
-`POST /api/v1/meetings/links/decisions` to link a suggested pair. Without
-`verification.read`, withheld titles contribute no title words and withheld
-partner titles are masked.
+Context accepts 1–100 meetings, `format: "json"`, `"markdown"`, `"srt"`, or `"vtt"`,
+`include_transcript` (default false), and `max_bytes` (default 131072, range
+4096–1048576). The budget applies to the UTF-8 bytes of `content`, not the HTTP
+envelope. Save `content` directly; `content_bytes`, `truncated`, and
+`omitted_message_ids` describe that exact download. Mixed selections fail with
+`selection_not_all_meetings`.
 
-Call `GET /api/v1/meetings/record?ref=...` (API schema 5.9.0) to fetch the
-notes and calendar copies for a `msg:<id>` or `evt:<id>[@occurrence key]`
-reference. A `message.read` grant returns notes and calendar copies from its
-authorized sources.
 
-Post owner requests to `POST /api/v1/meetings/links/decisions` (API schema
-5.10.0) with `left`, `right`, and `decision` (`link`, `unlink`, or `clear`).
-It returns the canonical refs and `state` (`link`, `split`, or `automatic`).
-`link` and `unlink` replace the saved choice, while `clear` restores automatic
-matching; a conflicting choice returns 409.
-
-`POST /api/v1/meetings/context` accepts 1–100 meetings, `format: "json"` or
-`"markdown"`, `include_transcript` (default `false`), and `max_bytes` (default
-131072, range 4096–1048576). The byte budget applies to the UTF-8 bytes of
-`content`, not the HTTP envelope. Save `content` directly; `content_bytes`,
-`truncated`, and `omitted_message_ids` describe that exact payload. Mixed
-selections fail with `selection_not_all_meetings`.
+SRT and VTT require one distinct meeting ID and API schema 5.44.0. See
+[subtitle export](usage/meetings.md#export-subtitles) for timing and format limits.
 
 A direct `scope` supports `message_ids`, `source_ids`, `participant_id` or
 `participant_ids`, `person_id`, `domains`, `after`, `before`, and `deletion`.
@@ -3977,3 +3965,5 @@ draft output can include verification content; these known limits are covered
 by later slices for search confirmation and draft quotes. Grant
 `verification.read` only when the delegated reader should receive verification
 content.
+
+Meeting context exports also support `srt` and `vtt` for one distinct meeting ID with retained timing. See [subtitle export](usage/meetings.md#export-subtitles) for limits and failure behavior. Subtitle formats require API schema 5.44.0.

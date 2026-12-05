@@ -17,12 +17,17 @@ func (c *Client) GetMeetingContext(
 	ctx context.Context,
 	body generated.GetMeetingContextBody,
 ) (*meetingcontent.PacketResult, error) {
+
 	response, err := APIResponse(c,
 		func(client *apiclient.Client) (*generated.GetMeetingContextResp, error) {
 			return client.GetMeetingContextWithResponse(ctx,
 				&generated.GetMeetingContextRequestOptions{Body: &body})
 		})
 	if err != nil {
+		var apiErr *APIError
+		if body.Format != nil && (*body.Format == "srt" || *body.Format == "vtt") && errors.As(err, &apiErr) && apiErr.Code == "invalid_meeting_format" {
+			return nil, &APIError{Status: apiErr.Status, Code: apiErr.Code, Message: "Subtitle export requires daemon API schema 5.44.0 or newer; upgrade the daemon"}
+		}
 		return nil, err
 	}
 	if response.JSON200 == nil {
