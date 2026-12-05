@@ -43,7 +43,7 @@
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
   const unresolved = $derived(source.unresolved);
-  const runs = $derived([latest, source.last_successful_sync, source.unresolved_sync]
+  const runs = $derived([latest, source.last_successful_sync, mailSummary ? source.unresolved_sync : undefined]
     .filter((run, index, all): run is NonNullable<typeof run> => Boolean(run) && all.findIndex(other => other?.id === run?.id) === index));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
