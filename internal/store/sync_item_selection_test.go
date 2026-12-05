@@ -248,8 +248,6 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
-		{SourceMessageID: "channel", Phase: "fetch", Status: "error", ErrorKind: "slack_fetch_error", ErrorMessage: "general: Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."},
-		{SourceMessageID: "reply", Phase: "reply", Status: "error", ErrorKind: "beeper_reply_link_error"},
 	} {
 		item.SyncRunID = run
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
@@ -264,8 +262,6 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
 	assert.Equal(t, int64(2), byCause["download_failed"].Count)
 	assert.Equal(t, int64(1), byCause["delete_failed"].Count)
-	assert.Equal(t, []string{"general"}, byCause["slack_access"].Examples)
-	assert.Equal(t, int64(1), byCause["reply_failed"].Count)
 	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
 	require.NoError(t, err)
 	assert.Empty(t, groups)

@@ -2312,7 +2312,8 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
 	status.LatestSync = syncRunStatus(latest)
-	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync, source.SourceType == "gmail" || source.SourceType == "msmail" || latest != nil && strings.HasPrefix(latest.SyncType, "import-")); err != nil {
+	mailSource := slices.Contains([]string{"gmail", "msmail", "imap", "mbox", "eml", "maildir"}, source.SourceType)
+	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync, mailSource && (source.SourceType == "gmail" || source.SourceType == "msmail" || latest != nil && strings.HasPrefix(latest.SyncType, "import-"))); err != nil {
 		return SourceStatus{}, err
 	}
 
@@ -2329,12 +2330,21 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
-	importOnly := source.SourceType != "gmail" && source.SourceType != "msmail" && source.SourceType != "imap" && source.SourceType != "slack" && source.SourceType != "beeper"
+	status.Unresolved.Groups = []UnresolvedGroup{}
+	status.UnresolvedRunIDs = []int64{}
+	if !mailSource {
+		for _, run := range []*SyncRunStatus{status.LatestSync, status.LastSuccessfulSync} {
+			if run != nil && run.ErrorsCount > 0 {
+				status.UnresolvedRunIDs = append(status.UnresolvedRunIDs, run.ID)
+			}
+		}
+		return status, nil
+	}
+	importOnly := source.SourceType != "gmail" && source.SourceType != "msmail" && source.SourceType != "imap"
 	groups, err := statusStore.SummarizeUnresolvedItems(ctx, source.ID, importOnly)
 	if err != nil {
 		return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
 	}
-	status.UnresolvedRunIDs = []int64{}
 	if len(groups) > 0 {
 		run, err := statusStore.GetSyncRunContext(ctx, source.ID, groups[0].LatestRunID)
 		if err != nil {
@@ -2370,7 +2380,6 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 			status.UnresolvedRunIDs = append(status.UnresolvedRunIDs, displayed.ID)
 		}
 	}
-	status.Unresolved.Groups = []UnresolvedGroup{}
 	for _, group := range groups {
 		if group.Retry == "sync" && source.SourceType == "gmail" && (!source.SyncCursor.Valid || source.SyncCursor.String == "") {
 			group.Retry = "sync-full"

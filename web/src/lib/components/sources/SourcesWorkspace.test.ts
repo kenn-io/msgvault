@@ -164,6 +164,11 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(['sync', 'sync', 'sync-full'].map(op => `Run msgvault ${op} --source-id 1 to retry.`));
   });
+  it('shows a manual command without failures', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: false, sync_unavailable_reason: 'sync_not_configured' })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('msgvault sync-full --source-id 1')).toBeDefined();
+  });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));

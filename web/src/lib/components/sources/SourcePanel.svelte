@@ -34,6 +34,7 @@
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
+  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir'].includes(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -90,7 +91,7 @@
   }
   function retryCommand(operation: string): string[] | undefined {
     if (!operation.startsWith('sync') || operation === 'sync' && source.can_sync) return undefined;
-    return ['msgvault', ...source.source_type === 'slack' ? ['sync-slack', source.identifier] : source.source_type === 'beeper' ? ['sync-beeper', `--account ${source.identifier}`] : [operation, `--source-id ${source.id}`]];
+    return ['msgvault', operation, `--source-id ${source.id}`];
   }
   function causeLine(cause: string, n: number): string {
     switch (cause) {
@@ -103,8 +104,6 @@
       case 'attachment_permission': return `Couldn't save attachments for ${count(n, 'message')}. Check permission to write the attachment folder.`;
       case 'parse_failed': return `Couldn't parse ${count(n, 'message')}.`;
       case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}.`;
-      case 'slack_access': return `Slack refused access to ${count(n, 'channel')}. Add the connected account to the channel.`;
-      case 'reply_failed': return `Couldn't link ${n.toLocaleString()} ${n === 1 ? 'reply' : 'replies'}.`;
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
@@ -121,9 +120,9 @@
 
 <SidePanel {title} {onclose}>
   <div class="panel">
-    {#if unresolved && unresolved.total > 0}
+    {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
-        <h3>{count(unresolved.total, unresolved.groups.every(group => group.cause === 'slack_access') ? 'channel' : unresolved.groups.some(group => group.cause === 'slack_access') ? 'item' : 'message')} {unresolved.groups.some(group => ['delete_failed', 'slack_access', 'reply_failed'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
@@ -177,11 +176,11 @@
     {#if runs.length > 0}
       <section class="block" aria-label="Runs">
         <h3>Runs</h3>
-        <ul class="runs">
+        <ul class="runs" class:mail-runs={mailSummary}>
           {#each runs as run (run.id)}
-            {@const runChip = operationStateChip((run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
-            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}</span>
-              {#if run.id === latest?.id && run.item_errors?.length}
+            {@const runChip = operationStateChip((mailSummary && run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
+            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, !mailSummary && run.id === latest?.id && !!run.item_errors?.length)}</span>
+              {#if !mailSummary && run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}
                 <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
               {/if}
@@ -294,5 +293,8 @@
     gap: var(--label-gap) var(--control-gap);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
+  }
+  .mail-runs > li .muted {
+    flex-basis: 100%;
   }
 </style>
