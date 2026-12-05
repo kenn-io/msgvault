@@ -1283,15 +1283,29 @@ type UnresolvedItemGroup struct {
 const discordSkipUnresolved = `r.sync_type = 'import-discord-package' AND i.status = 'skipped'
  AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id
   WHERE lr.source_id = r.source_id AND lr.sync_type = r.sync_type AND later.source_message_id = i.source_message_id AND later.id > i.id
-  AND ((later.status = 'resolved' AND i.source_message_id <> '')
-   OR (later.status = 'skipped' AND (i.source_message_id <> ''
+  AND ((later.status = 'resolved' AND TRIM(i.source_message_id) <> '')
+   OR (later.status = 'skipped' AND (TRIM(i.source_message_id) <> ''
     OR (later.phase = i.phase AND COALESCE(later.error_kind, '') = COALESCE(i.error_kind, '') AND COALESCE(later.error_message, '') = COALESCE(i.error_message, ''))))))`
 
-// HasUnresolvedDiscordSkip checks whether saving this message should resolve a package skip.
-func (s *Store) HasUnresolvedDiscordSkip(ctx context.Context, sourceID int64, messageID string) (bool, error) {
-	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id WHERE r.source_id = ? AND i.source_message_id = ? AND `+discordSkipUnresolved+`)`, sourceID, messageID).Scan(&found)
-	return found, err
+// UnresolvedDiscordSkipIDs returns message IDs that a successful package import can resolve.
+func (s *Store) UnresolvedDiscordSkipIDs(ctx context.Context, sourceID int64) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.source_message_id FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id WHERE r.source_id = ? AND TRIM(i.source_message_id) <> '' AND `+discordSkipUnresolved, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("load unresolved Discord skips: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan unresolved Discord skip: %w", err)
+		}
+		ids[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate unresolved Discord skips: %w", err)
+	}
+	return ids, nil
 }
 
 // SummarizeUnresolvedItems counts outstanding acquisition failures and retains

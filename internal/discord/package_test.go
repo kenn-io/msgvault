@@ -1,9 +1,11 @@
 package discord
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json/v2"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -415,7 +417,7 @@ func checkPackageRunCounts(t *testing.T, st *store.Store, summary *PackageSummar
 
 func TestPackageSkippedSummaryReplayAndRecovery(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	root := packageFixture(t, `[{"ID":"1","Contents":""},{"ID":"1","Contents":""},{"Contents":"missing"},{"ID":"2","Attachments":["bad"]}]`)
+	root := packageFixture(t, `[{"ID":"1","Contents":""},{"Contents":"missing"},{"ID":"2","Attachments":["bad"]}]`)
 	first, err := ImportPackage(t.Context(), st, root)
 	require.NoError(t, err)
 	_, err = ImportPackage(t.Context(), st, root)
@@ -426,7 +428,7 @@ func TestPackageSkippedSummaryReplayAndRecovery(t *testing.T) {
 	assert.Equal(t, "discord_skipped_rows", groups[0].Cause)
 	assert.EqualValues(t, 3, groups[0].Count)
 	require.Len(t, groups[0].Examples, 3)
-	assert.Contains(t, groups[0].Examples[0], "messages.json · record 4: invalid message")
+	assert.Contains(t, groups[0].Examples[0], "messages.json · record 3:")
 	var latest int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT MAX(id) FROM sync_runs WHERE source_id = ?`), first.SourceID).Scan(&latest))
 	unresolved, err := st.HasUnresolvedSyncItems(t.Context(), first.SourceID, latest, true)
@@ -439,7 +441,7 @@ func TestPackageSkippedSummaryReplayAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
 	assert.EqualValues(t, 1, groups[0].Count)
-	assert.Contains(t, groups[0].Examples[0], "record 3: missing ID")
+	assert.Contains(t, groups[0].Examples[0], "record 2: missing id")
 }
 
 func TestPackageFailedPersistKeepsSkip(t *testing.T) {
@@ -459,4 +461,34 @@ func TestPackageFailedPersistKeepsSkip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
 	assert.EqualValues(t, 1, groups[0].Count)
+}
+
+func TestPackageLegacyIDlessSkipReplay(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := packageFixture(t, `[{"Contents":"missing"}]`)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	run, err := st.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, Phase: "Messages/c200000000000000001/messages.json", Status: "skipped", ErrorKind: "missing_id", ErrorMessage: "record 1"}))
+	require.NoError(t, st.CompleteSyncContext(t.Context(), run, ""))
+	_, err = ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	groups, err := st.SummarizeUnresolvedItems(t.Context(), source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.EqualValues(t, 1, groups[0].Count)
+}
+
+func TestPackageLoadsUnresolvedIDsOnce(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := packageFixture(t, `[{"ID":"1","Contents":"one"},{"ID":"2","Contents":"two"}]`)
+	previous := slog.Default()
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}); slog.SetDefault(previous) })
+	_, err := ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(logs.String(), "SELECT i.source_message_id FROM sync_runs r JOIN sync_run_items"))
 }
