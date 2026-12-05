@@ -94,6 +94,7 @@
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
       case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions.`;
+      case 'imap_access_denied': return `IMAP denied access to ${count(n, 'message')}. Check your mailbox permissions.`;
       case 'gmail_rate_limited': return `Gmail temporarily limited requests for ${count(n, 'message')}.`;
       case 'disk_full': return `Couldn't save ${count(n, 'message')} because the disk is full. Free up space.`;
       case 'permission': return `Couldn't save ${count(n, 'message')} because permission was denied.`;
@@ -120,7 +121,7 @@
   <div class="panel">
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-labelledby="unresolved-heading">
-        <h3 id="unresolved-heading">{count(unresolved.total, 'message')} {unresolved.groups.some(group => ['delete_failed', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <h3 id="unresolved-heading">{count(unresolved.total, 'message')} {unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>

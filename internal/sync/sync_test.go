@@ -6067,7 +6067,7 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 		MockAPI:  env.Mock,
 		filtered: true,
 		labelErrors: map[string]error{
-			vanishedID: errors.New("UID vanished before metadata fetch"),
+			vanishedID: fmt.Errorf("SELECT mailbox: %w", &imapv2.Error{Type: imapv2.StatusResponseTypeNo, Code: imapv2.ResponseCodeNoPerm, Text: "permission denied"}),
 		},
 	}
 	env.Syncer = New(filteredAPI, env.Store, opts)
@@ -6084,6 +6084,12 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 	source, err := env.Store.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeIMAP, testEmail)
 	require.NoError(t, err)
 	groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.Equal(t, "imap_access_denied", groups[0].Cause)
+	filteredAPI.labelErrors[vanishedID] = errors.New("UID vanished before metadata fetch")
+	runFullSync(t, env)
+	groups, err = env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
 	assert.Equal(t, "label_refresh_failed", groups[0].Cause)

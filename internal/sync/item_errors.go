@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	imapv2 "github.com/emersion/go-imap/v2"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -303,7 +304,10 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		kind = store.SyncItemErrorKind(kind, err)
 		var throttled *gmail.ThrottledError
 		var statusErr *gmail.StatusError
+		var imapErr *imapv2.Error
 		switch {
+		case s.opts.SourceType == sourceTypeIMAP && errors.As(err, &imapErr) && imapErr.Type == imapv2.StatusResponseTypeNo && (imapErr.Code == imapv2.ResponseCodeNoPerm || imapErr.Code == imapv2.ResponseCodeAuthorizationFailed):
+			kind += ":imap_access_denied"
 		case errors.Is(err, errRemoteImageDisabled):
 			kind += ":image_archiving_disabled"
 		case errors.As(err, &throttled):

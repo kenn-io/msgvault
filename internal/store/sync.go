@@ -1254,7 +1254,7 @@ const unresolvedSkippedKinds = `
  'ingest_error', 'attachment_error', 'remote_image_error', 'attachment_remote_image_error',
  'msmail_download', 'msmail_attachment', 'mbox_ingest'`
 
-const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:parse_failed' OR COALESCE(error_kind, '') LIKE '%:image_archiving_disabled'`
+const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:imap_access_denied' OR COALESCE(error_kind, '') LIKE '%:parse_failed' OR COALESCE(error_kind, '') LIKE '%:image_archiving_disabled'`
 
 func SyncItemErrorKind(kind string, err error) string {
 	if errors.Is(err, syscall.ENOSPC) {
@@ -1286,6 +1286,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
  SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
+  WHEN i.error_kind LIKE '%:imap_access_denied' THEN 'imap_access_denied'
   WHEN i.error_kind = 'label_fetch_error' OR i.error_kind LIKE 'label_fetch_error:%' THEN 'label_refresh_failed'
   WHEN i.error_kind LIKE '%:disk_full' THEN 'disk_full'
   WHEN i.error_kind LIKE '%:attachment_permission' THEN 'attachment_permission'

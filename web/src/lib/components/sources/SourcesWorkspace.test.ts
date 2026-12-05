@@ -180,6 +180,12 @@ describe('SourcesWorkspace', () => {
     const summary = await screen.findByRole('region', { name: '1 message needs attention' });
     expect(within(summary).getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
   });
+  it('shows IMAP access denial in the grouped summary', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', unresolved: { total: 1, groups: [{ cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message needs attention' });
+    expect(within(summary).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();
+  });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 2, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
