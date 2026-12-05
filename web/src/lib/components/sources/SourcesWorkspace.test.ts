@@ -103,7 +103,7 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Discord archive' }));
     const summary = await screen.findByRole('region', { name: 'Not imported' });
     expect(within(summary).getByRole('heading', { name: '4 messages not imported' })).toBeDefined();
-    expect(within(summary).getByText('4 messages skipped in the Discord package.')).toBeDefined();
+    expect(within(summary).getByText('Discord package import skipped these messages.')).toBeDefined();
     expect(within(summary).getByText(example)).toBeDefined();
   });
 
