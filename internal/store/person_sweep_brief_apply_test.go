@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -54,8 +55,12 @@ func briefApplyResult(personID int64, refs ...string) *peoplesweep.BriefResult {
 	for _, ref := range refs {
 		evidence = append(evidence, briefApplyEvidence(personID, ref))
 	}
-	structured := json.RawMessage(`{"last_meaningful_interaction":null,"highlights":[],` +
-		`"follow_ups":[],"appreciations":[],"uncertainties":[],"possible_attributes":[]}`)
+	evidenceID := ""
+	if len(refs) > 0 {
+		evidenceID = peoplesweep.PersonSweepEvidenceID(refs[0], "source-v1", strings.Repeat("f", 64))
+	}
+	structured := json.RawMessage(fmt.Sprintf(`{"last_meaningful_interaction":{"evidence_id":%q,"summary":"they start a new role"},"highlights":[],`+
+		`"follow_ups":[],"appreciations":[],"thanks_suggestions":[],"uncertainties":[],"possible_attributes":[]}`, evidenceID))
 	return &peoplesweep.BriefResult{
 		ProgramID: peoplesweep.BriefProgramID, ProgramVersion: peoplesweep.BriefProgramVersion,
 		ProgramFingerprint: peoplesweep.BriefProgramFingerprint(),
@@ -68,7 +73,7 @@ func briefApplyResult(personID int64, refs ...string) *peoplesweep.BriefResult {
 		},
 		Structured: structured,
 		Rendered: peoplesweep.RenderedBrief{
-			Policy: peoplesweep.BriefRendererPolicyV1,
+			Policy: peoplesweep.BriefRendererPolicyV3,
 			Text:   "Last time you talked (Aug 22): they start a new role.",
 			Sentences: []peoplesweep.RenderedSentence{{
 				Kind: "last_interaction", Index: 0,
@@ -135,7 +140,7 @@ func TestApplyPersonSweepStoresBriefWithExtractionBatches(t *testing.T) {
 	checks.Equal("fixture-model", stored.Model)
 	checks.Equal("model-v1", stored.ModelVersion)
 	checks.Equal(2, stored.DroppedItemCount)
-	checks.Equal(peoplesweep.BriefRendererPolicyV1, stored.RendererPolicy)
+	checks.Equal(peoplesweep.BriefRendererPolicyV3, stored.RendererPolicy)
 	checks.Equal(f.request.Generation.PersonID, stored.PersonID)
 
 	var boundary peoplesweep.BriefBoundary
@@ -149,6 +154,10 @@ func TestApplyPersonSweepStoresBriefWithExtractionBatches(t *testing.T) {
 	checks.Equal("person-sweep/v1:brief-a", pointers[0].SourceRef,
 		"pointers are written in citation order")
 	checks.Equal("person-sweep/v1:brief-b", pointers[1].SourceRef)
+	for index, pointer := range pointers {
+		input := f.request.Brief.Evidence[index]
+		checks.Equal(peoplesweep.PersonSweepEvidenceID(input.SourceRef, input.SourceVersion, input.ContentSHA256), pointer.PacketEvidenceID)
+	}
 	checks.True(pointers[0].Supported)
 	checks.Equal([]string{"person-sweep/v1:brief-a", "person-sweep/v1:brief-b"}, aligner.seen,
 		"brief evidence goes through the same aligner claim evidence uses")

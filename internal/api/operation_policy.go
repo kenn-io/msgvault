@@ -31,6 +31,9 @@ var operationPolicies = map[string]OperationPolicy{
 	"getMCPCapabilities":         {},
 	"getMessageTags":             {},
 	"getPersonMessagingRoutes":   {},
+	"dismissPersonAppreciation":  {},
+	"listPersonAppreciations":    {},
+	"listPersonBriefEnrollments": {},
 	"importMessage":              {},
 	"importMuesliRecording":      {},
 	// Calendar occurrences are read without grant-scoped filtering.

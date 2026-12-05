@@ -4729,6 +4729,7 @@ msgvault person brief enroll <person-id> [--track] [--json]
 msgvault person brief generate <person-id> [--json]
 msgvault person brief show <person-id> [--json]
 msgvault person brief history <person-id> [--limit 20] [--json]
+msgvault person brief enrollments [--after-id <id>] [--limit <n>] [--json]
 msgvault person brief reject <person-id> [--reason "..."] [--json]
 msgvault person brief unenroll <person-id> [--json]
 ```
@@ -4738,8 +4739,26 @@ uses the consented provider and its budget. `history` accepts limits from 1 to
 200. Rejecting a brief hides the current version while keeping it in history,
 and unenrolling stops future generation without deleting saved versions.
 
+Enrollment pages list tracked, enrolled people, default to 20 rows, and accept limits from 1 to 1000. JSON retains the daemon response.
+
 See [person briefs](usage/people-briefs.md) for provider setup, supported
 sources, and a first-run example.
+
+---
+
+## person appreciations
+
+```bash
+msgvault person appreciations list <person-id> [--json]
+msgvault person appreciations dismiss <person-id> <key> [--json]
+```
+
+List reads supported, undismissed suggestions and exact citations without inference.
+Pass a returned opaque key unchanged to dismiss it durably. JSON retains the daemon
+response, including dismissal audit fields. A missing current brief or retired key
+returns 404; unavailable policy returns 503. Other operational failures are errors.
+See [person briefs](usage/people-briefs.md#review-reasons-to-say-thanks) and the
+[API reference](api-server.md#person-appreciation-suggestions) for details.
 
 ---
 
@@ -5625,8 +5644,8 @@ msgvault skills uninstall
 ```
 
 `skills install` detects Claude Code and Codex from their agent directories and
-writes four bundled skills (`msgvault-analytics`, `msgvault-attachments`,
-`msgvault-feedback`, and `msgvault-search`) to their user-level skill
+writes five bundled skills (`msgvault-analytics`, `msgvault-appreciations`,
+`msgvault-attachments`, `msgvault-feedback`, and `msgvault-search`) to their user-level skill
 directories. Existing generated copies update in place, while files without
 msgvault's generation marker stay untouched unless you pass `--force`. Set
 `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to override the default agent directories.

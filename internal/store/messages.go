@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -1327,9 +1328,17 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		return false, err
 	}
 	var existed bool
-	// Deleting a legacy copy and repointing its replies can lower activity in
-	// several rooms, so this marks them under the shared policy fence.
-	err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
+	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		var legacyID int64
+		legacyErr := tx.QueryRowContext(
+			ctx,
+			`SELECT id FROM messages
+			 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
+			sourceID, conversationID, legacySourceMessageID,
+		).Scan(&legacyID)
+		if legacyErr != nil && !errors.Is(legacyErr, sql.ErrNoRows) {
+			return fmt.Errorf("find legacy message id: %w", legacyErr)
+		}
 		var newID int64
 		err := tx.QueryRowContext(
 			ctx,
@@ -1341,6 +1350,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		}
 		if err == nil {
 			existed = true
+			rooms := []int64{conversationID}
 			if _, err = tx.ExecContext(
 				ctx,
 				`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
@@ -1349,17 +1359,6 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 				return fmt.Errorf("clear migrated message deletion marker: %w", err)
 			}
 
-			var legacyID int64
-			legacyErr := tx.QueryRowContext(
-				ctx,
-				`SELECT id FROM messages
-				 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
-				sourceID, conversationID, legacySourceMessageID,
-			).Scan(&legacyID)
-			if legacyErr != nil && !errors.Is(legacyErr, sql.ErrNoRows) {
-				return fmt.Errorf("find legacy message id: %w", legacyErr)
-			}
-			var rooms []int64
 			if legacyErr == nil {
 				replyRows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM messages WHERE reply_to_message_id = ? AND conversation_id IS NOT NULL`, legacyID)
 				if err != nil {
@@ -1373,6 +1372,9 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 					return fmt.Errorf("find legacy reply rooms: %w", err)
 				}
 				rooms = append(rooms, conversationID)
+				if err := copyAppreciationMessageDismissalTx(ctx, tx, legacyID, newID); err != nil {
+					return err
+				}
 				if _, err = tx.ExecContext(
 					ctx,
 					`UPDATE messages SET reply_to_message_id = ?
@@ -1417,6 +1419,13 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, rooms)
 		}
 
+		var oldKey string
+		if legacyErr == nil {
+			oldKey, err = appreciationMessageKeyTx(ctx, tx, legacyID)
+			if err != nil {
+				return err
+			}
+		}
 		result, err := tx.ExecContext(
 			ctx,
 			`UPDATE messages
@@ -1427,12 +1436,25 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		if err != nil {
 			return fmt.Errorf("migrate source_message_id: %w", err)
 		}
+		if legacyErr == nil {
+			var sourceType, identifier string
+			if err := tx.QueryRowContext(ctx, `SELECT source_type, identifier FROM sources WHERE id = ?`, sourceID).Scan(&sourceType, &identifier); err != nil {
+				return fmt.Errorf("read migrated source identity: %w", err)
+			}
+			newKey, err := peoplesweep.AppreciationContributionKey(sourceType, identifier, newSourceMessageID)
+			if err != nil {
+				return fmt.Errorf("derive migrated appreciation identity: %w", err)
+			}
+			if err := copyAppreciationDismissalTx(ctx, tx, oldKey, newKey); err != nil {
+				return err
+			}
+		}
 		rows, err := result.RowsAffected()
 		if err != nil {
 			return fmt.Errorf("count migrated messages: %w", err)
 		}
 		existed = rows > 0
-		return nil
+		return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, []int64{conversationID})
 	})
 	return existed, err
 }

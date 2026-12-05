@@ -456,7 +456,8 @@ import (
 // 5.41.0 reports sources that keep failing to sync in health and source status.
 // 5.42.0 adds mode=auto with opportunistic FTS fallback to GET /api/v1/search.
 // 5.43.0 reports the shared embedding server in local search status.
-const APISchemaVersion = "5.43.0"
+// 5.44.0 adds person appreciation listing and dismissal routes.
+const APISchemaVersion = "5.44.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -464,6 +465,7 @@ func OpenAPIDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(false)
 	hardenSourceStatusPublicSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, false)
+	nullablePublicObjectRefs(doc, "BriefThanksSuggestion", "thanked")
 	relaxResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	return doc
@@ -473,10 +475,33 @@ func openAPIClientDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(true)
 	hardenSourceStatusClientSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, true)
+	hardenBriefThanksClientSchema(doc)
 	clearResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	applyClientCodegenExtensions(doc)
 	return doc
+}
+
+func hardenBriefThanksClientSchema(doc *huma.OpenAPI) {
+	if doc == nil || doc.Components == nil || doc.Components.Schemas == nil {
+		return
+	}
+	schema := doc.Components.Schemas.Map()["BriefThanksSuggestion"]
+	if schema == nil {
+		return
+	}
+	property := schema.Properties["thanked"]
+	if property == nil {
+		return
+	}
+	if property.Ref != "" {
+		property.AllOf = []*huma.Schema{{Ref: property.Ref}}
+		property.Ref = ""
+		property.Type = "object"
+	}
+	property.Nullable = true
+	schema.Required = slices.DeleteFunc(schema.Required, func(required string) bool { return required == "thanked" })
+	nullableSchemaProperty(schema, "thanked")
 }
 
 func hardenOperationSchemas(doc *huma.OpenAPI) {

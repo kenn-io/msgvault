@@ -479,19 +479,38 @@ func TestPersonSweepAttributesImazingCSVOutgoingMessagesToPerson(t *testing.T) {
 	_, err = st.SetPersonTrackingContext(t.Context(), person.ID, true)
 	requirements.NoError(err)
 
-	items, err := st.HydratePersonSweepMessages(t.Context(), person.ID, []int64{messageID}, 0)
+	_, err = st.HydratePersonSweepMessages(t.Context(), person.ID, []int64{messageID}, 0)
+	requirements.ErrorIs(err, peoplesweep.ErrPersonSweepMessageUnavailable,
+		"ordinary hydration excludes native-owner messages")
+	items, err := st.HydratePersonSweepMessagesForBrief(t.Context(), person.ID, []int64{messageID}, 0)
 	requirements.NoError(err)
 	requirements.Len(items, 1)
 	requirements.NotNil(items[0].SubjectPersonID)
 	checks.Equal(person.ID, *items[0].SubjectPersonID)
 	checks.Equal(personfacts.DirectSelf, items[0].Directness)
 
-	candidates, err := st.ListPersonSweepHistoricalCandidates(t.Context(), peoplesweep.HistoricalCandidateRequest{
+	ordinaryCandidates, err := st.ListPersonSweepHistoricalCandidates(t.Context(), peoplesweep.HistoricalCandidateRequest{
 		PersonID: person.ID, AuthoredByPerson: true, Limit: 10,
 	})
 	requirements.NoError(err)
-	checks.Equal([]int64{messageID}, candidates,
-		"outgoing imazing_csv messages must count as person authorship")
+	checks.Empty(ordinaryCandidates, "ordinary candidate listing excludes native-owner messages before LIMIT")
+	candidates, err := st.ListPersonSweepHistoricalCandidates(t.Context(), peoplesweep.HistoricalCandidateRequest{
+		PersonID: person.ID, AuthoredByPerson: true, IncludeNativeOwner: true, Limit: 10,
+	})
+	requirements.NoError(err)
+	checks.Equal([]int64{messageID}, candidates, "brief candidate listing admits native-owner authorship")
+	ordinarySearch, err := st.SearchPersonSweepMessages(t.Context(), peoplesweep.ContextRequest{
+		PersonID: person.ID, CandidateMessageIDs: []int64{messageID},
+		SourceClasses: []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
+	})
+	requirements.NoError(err)
+	checks.Empty(ordinarySearch)
+	briefSearch, err := st.SearchPersonSweepMessages(t.Context(), peoplesweep.ContextRequest{
+		PersonID: person.ID, CandidateMessageIDs: []int64{messageID},
+		SourceClasses: []peoplesweep.SourceClass{peoplesweep.SourceConversationText}, IncludeNativeOwner: true,
+	})
+	requirements.NoError(err)
+	requirements.Len(briefSearch, 1)
 }
 
 func TestPersonSweepEvidenceStatusChangesCoalesceToTerminalEffect(t *testing.T) {
