@@ -270,6 +270,25 @@ func (g *SerialOperationGate) state() (chan struct{}, chan struct{}) {
 	return g.sem, g.drainCh
 }
 
+type operationGateReleaseKey struct{}
+
+func withOperationGateRelease(ctx context.Context, release func()) context.Context {
+	return context.WithValue(ctx, operationGateReleaseKey{}, release)
+}
+
+// releaseOperationGate releases the middleware-acquired operation gate early,
+// after all archive mutations for the request have committed. Later deferred
+// cleanup in operationGateMiddleware is a no-op because the stored release
+// callback is wrapped in sync.Once.
+func releaseOperationGate(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if release, ok := ctx.Value(operationGateReleaseKey{}).(func()); ok && release != nil {
+		release()
+	}
+}
+
 // operationGateMiddleware serializes mutating requests behind the operation
 // gate. authorized guards gate state from unauthenticated callers: requests
 // that fail it pass straight through — without registering as request
@@ -308,8 +327,10 @@ func operationGateMiddleware(gate OperationGate, authorized func(*http.Request) 
 				writeOperationGateBusy(w, r, gate)
 				return
 			}
-			defer done()
-			next.ServeHTTP(w, r)
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(done) }
+			defer release()
+			next.ServeHTTP(w, r.WithContext(withOperationGateRelease(r.Context(), release)))
 		})
 	}
 }

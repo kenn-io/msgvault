@@ -134,13 +134,27 @@ func (s *Server) handleBackupFreezeBegin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	release := done
+	quiesceCtx, cancelQuiesce := context.WithTimeout(r.Context(), backupFreezeQuiesceTimeout)
+	resumeIdentity, err := s.identityRefresh.pause(quiesceCtx, s)
+	if err != nil {
+		cancelQuiesce()
+		done()
+		state.mu.Lock()
+		state.active = false
+		state.mu.Unlock()
+		s.logger.Warn("backup freeze could not stop daemon archive readers", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "backup_readers_busy", err.Error())
+		return
+	}
+	release := func() {
+		resumeIdentity()
+		done()
+	}
 	if s.backupQuiesce != nil {
-		quiesceCtx, cancelQuiesce := context.WithTimeout(r.Context(), backupFreezeQuiesceTimeout)
 		resume, err := s.backupQuiesce(quiesceCtx)
 		cancelQuiesce()
 		if err != nil {
-			done()
+			release()
 			state.mu.Lock()
 			state.active = false
 			state.mu.Unlock()
@@ -150,8 +164,11 @@ func (s *Server) handleBackupFreezeBegin(w http.ResponseWriter, r *http.Request)
 		}
 		release = func() {
 			resume()
+			resumeIdentity()
 			done()
 		}
+	} else {
+		cancelQuiesce()
 	}
 
 	token := pack.NewPackID()

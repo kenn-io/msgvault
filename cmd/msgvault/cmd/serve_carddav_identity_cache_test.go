@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -120,4 +121,51 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	req.NoError(err)
 	checks.Equal(revision, after.IdentityRevision)
 	checks.False(cacheNeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)
+}
+
+func TestRefreshIdentityDatasetsDoesNotQueueRecoveryOnCanceledContext(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "msgvault.db")
+	analyticsDir := filepath.Join(dir, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = dir
+	cfg.Data.DatabaseURL = dbPath
+	cfg.Analytics.AutoBuildCache = true
+
+	synctest.Test(t, func(t *testing.T) {
+		req := require.New(t)
+		queued := make(chan string, 1)
+		refresher := newBackgroundCacheRefresher(t.Context(), func(_ context.Context, id string) error {
+			queued <- id
+			return nil
+		}, nil)
+		oldRefresher := daemonCacheRefresher
+		daemonCacheRefresher = refresher
+		defer func() {
+			daemonCacheRefresher = oldRefresher
+			req.NoError(refresher.Shutdown(t.Context()))
+		}()
+
+		oldDerived := runDerivedCacheSubprocess
+		runDerivedCacheSubprocess = func(ctx context.Context, _ string) error { return ctx.Err() }
+		defer func() { runDerivedCacheSubprocess = oldDerived }()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		adapter := &storeAPIAdapter{store: st, config: cfg, analyticsDir: analyticsDir}
+		_, err := adapter.RefreshIdentityDatasets(ctx)
+		req.ErrorIs(err, context.Canceled)
+
+		// Let any goroutine spawned by daemonCacheRefresher.Request run and
+		// settle before asserting no recovery rebuild was queued.
+		synctest.Wait()
+		select {
+		case id := <-queued:
+			req.FailNowf("unexpected background cache rebuild queued on canceled context", "identifier=%q", id)
+		default:
+		}
+	})
 }

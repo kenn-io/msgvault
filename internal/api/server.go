@@ -264,9 +264,11 @@ type Server struct {
 	// context that Shutdown cancels.
 	statsSnapshots snapshotCache[*StoreStats]
 	// virtualAccountSnapshots bounds the account picker catalog the same way.
-	virtualAccountSnapshots snapshotCache[map[int64][]store.VirtualAccount]
-	statsSnapshotWait       time.Duration
-	vectorStatsTimeout      time.Duration
+	virtualAccountSnapshots  snapshotCache[map[int64][]store.VirtualAccount]
+	statsSnapshotWait        time.Duration
+	identityCacheRefreshWait time.Duration
+	identityRefresh          identityCacheRefresher
+	vectorStatsTimeout       time.Duration
 
 	senderAuthPins         map[int64][]string
 	cfg                    *config.Config
@@ -710,17 +712,18 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		virtualAccountSnapshots: snapshotCache[map[int64][]store.VirtualAccount]{
 			logger: opts.Logger, freshFor: virtualAccountCatalogFreshFor,
 		},
-		statsSnapshotWait:  statsSnapshotWait,
-		vectorStatsTimeout: vectorStatsTimeout,
-		blobStore:          opts.BlobStore,
-		messageRecordings:  opts.MessageRecordings,
-		docbankAttachments: opts.DocbankAttachments,
-		failingSources:     opts.FailingSources,
-		remoteImages:       remoteimage.NewFetcher(),
-		inlineCache:        newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
-		spaHandler:         opts.SPAHandler,
-		telemetryCapture:   opts.TelemetryCapture,
-		sessions:           newSessionStore(defaultSessionTTL),
+		statsSnapshotWait:        statsSnapshotWait,
+		identityCacheRefreshWait: identityCacheRefreshWait,
+		vectorStatsTimeout:       vectorStatsTimeout,
+		blobStore:                opts.BlobStore,
+		messageRecordings:        opts.MessageRecordings,
+		docbankAttachments:       opts.DocbankAttachments,
+		failingSources:           opts.FailingSources,
+		remoteImages:             remoteimage.NewFetcher(),
+		inlineCache:              newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
+		spaHandler:               opts.SPAHandler,
+		telemetryCapture:         opts.TelemetryCapture,
+		sessions:                 newSessionStore(defaultSessionTTL),
 		agentGrants: func() *agentgrant.Registry {
 			if opts.Config != nil && opts.Config.Server.AgentAccess {
 				return agentgrant.NewRegistry()
