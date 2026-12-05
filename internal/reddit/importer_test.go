@@ -208,7 +208,7 @@ func TestImportLargeCSV(t *testing.T) {
 func TestImportLargeDirectory(t *testing.T) {
 	require := require.New(t)
 	root := t.TempDir()
-	for i := range 10001 {
+	for i := 0; i < 10001; i++ {
 		require.NoError(os.WriteFile(filepath.Join(root, fmt.Sprintf("entry-%d", i)), nil, 0600))
 	}
 	require.NoError(os.WriteFile(filepath.Join(root, "posts.csv"), []byte("id,title\none,hello\n"), 0600))
