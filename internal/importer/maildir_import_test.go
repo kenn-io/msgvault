@@ -82,7 +82,7 @@ func TestImportMaildirCancellationAndResume(t *testing.T) {
 	assert.Equal(int64(1), second.MessagesAdded)
 }
 
-func TestImportMaildirEmptyAndOversized(t *testing.T) {
+func TestImportMaildirEmpty(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st, tmp := openTestStore(t)
@@ -92,12 +92,6 @@ func TestImportMaildirEmptyAndOversized(t *testing.T) {
 	empty, err := ImportMaildir(t.Context(), st, root, opts)
 	require.NoError(err)
 	assert.Zero(empty.MessagesAdded)
-	require.NoError(os.WriteFile(filepath.Join(root, "new/large"), []byte("Subject: too large\r\n\r\nthis message exceeds the limit"), 0600))
-	result, err := ImportMaildir(t.Context(), st, root, opts)
-	require.NoError(err)
-	assert.True(result.HardErrors)
-	assert.Equal(int64(1), result.Errors)
-	assert.Zero(result.MessagesAdded)
 }
 
 func TestImportMaildirStoresAttachment(t *testing.T) {

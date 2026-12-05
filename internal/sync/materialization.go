@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
@@ -31,6 +32,7 @@ func materializationKind(work materializationWork) string {
 }
 
 func materializationFromKind(kind string) materializationWork {
+	kind, _, _ = strings.Cut(kind, ":")
 	switch kind {
 	case syncItemKindAttachmentError:
 		return materializeMIME

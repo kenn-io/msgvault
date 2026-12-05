@@ -4316,6 +4316,14 @@ func (a *storeAPIAdapter) GetLatestSyncExcludingTypeContext(ctx context.Context,
 	return a.store.GetLatestSyncExcludingTypeContext(ctx, sourceID, syncType)
 }
 
+func (a *storeAPIAdapter) GetSyncRunContext(ctx context.Context, sourceID, runID int64) (*store.SyncRun, error) {
+	return a.store.GetSyncRunContext(ctx, sourceID, runID)
+}
+
+func (a *storeAPIAdapter) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int64, importOnly bool) (bool, error) {
+	return a.store.HasUnresolvedSyncItems(ctx, sourceID, runID, importOnly)
+}
+
 func (a *storeAPIAdapter) GetSyncOperation(operationID string) (*store.SyncOperation, error) {
 	return a.store.GetSyncOperation(operationID)
 }
@@ -4336,8 +4344,12 @@ func (a *storeAPIAdapter) CountSyncRunItemsContext(ctx context.Context, syncRunI
 	return a.store.CountSyncRunItemsContext(ctx, syncRunID, status)
 }
 
-func (a *storeAPIAdapter) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, status string, limit int) ([]store.SyncRunItem, error) {
-	return a.store.ListSyncRunItemsContext(ctx, syncRunID, status, limit)
+func (a *storeAPIAdapter) CountTrackedSyncErrorsContext(ctx context.Context, syncRunID int64) (int64, error) {
+	return a.store.CountTrackedSyncErrorsContext(ctx, syncRunID)
+}
+
+func (a *storeAPIAdapter) ListSourceStatusItemErrorsContext(ctx context.Context, syncRunID int64, limit int, acquisitionSummary bool) ([]store.SyncRunItem, error) {
+	return a.store.ListSourceStatusItemErrorsContext(ctx, syncRunID, limit, acquisitionSummary)
 }
 
 const personEnrichmentJob = "person-enrichment"
@@ -5107,4 +5119,8 @@ func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportO
 
 func (a *storeAPIAdapter) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]store.SearchMetadata, error) {
 	return a.store.GetSearchMetadata(ctx, ids, q, includeSnippet)
+}
+
+func (a *storeAPIAdapter) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]store.UnresolvedItemGroup, error) {
+	return a.store.SummarizeUnresolvedItems(ctx, sourceID, importOnly)
 }

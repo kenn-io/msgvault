@@ -153,6 +153,20 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
   });
+  it('gives a retry command when sync is unavailable', async () => {
+    const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, latest_sync: run('completed', 1),
+      unresolved: { total: 3, groups: [{ cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: 'Not imported' });
+    expect(within(summary).getByRole('heading', { name: '3 messages need attention' })).toBeDefined();
+    expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space. Run msgvault sync you@example.com to retry.")).toBeDefined();
+    expect(within(summary).getByText('Gmail temporarily limited requests for 1 message. Run msgvault sync you@example.com to retry.')).toBeDefined();
+    expect(within(summary).getByText("Couldn't record deletion for 1 message. Run msgvault sync-full you@example.com to retry.")).toBeDefined();
+    expect(within(summary).queryByRole('button', { name: /Copy/ })).toBeNull();
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,

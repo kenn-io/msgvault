@@ -52,7 +52,7 @@ func TestNullableObjectReferenceSchemas(t *testing.T) {
 		"EmbeddingStatus":      {"active_generation": "EmbeddingGenerationStatus", "diagnostics": "EmbeddingDiagnostics"},
 		"EmbeddingDiagnostics": {"current_batch": "EmbeddingBatch", "last_error": "OperationPublicError"},
 		"EmbeddingBatch":       {"error": "OperationPublicError"},
-		"SourceStatus":         {"active_sync": "SyncRunStatus", "latest_sync": "SyncRunStatus", "last_successful_sync": "SyncRunStatus"},
+		"SourceStatus":         {"active_sync": "SyncRunStatus", "latest_sync": "SyncRunStatus", "last_successful_sync": "SyncRunStatus", "unresolved_sync": "SyncRunStatus"},
 	} {
 		requirements.NotNil(public[schemaName], schemaName)
 		for name, ref := range refs {

@@ -16404,9 +16404,22 @@ components:
           type: string
         sync_unavailable_reason:
           type: string
+        unresolved:
+          $ref: "#/components/schemas/UnresolvedSummary"
+        unresolved_run_ids:
+          items:
+            format: int64
+            type: integer
+          type: array
+        unresolved_sync:
+          $ref: "#/components/schemas/SyncRunStatus"
+          nullable: true
+          type: ""
         updated_at:
           type: string
       required:
+        - unresolved
+        - unresolved_run_ids
         - id
         - source_type
         - identifier
@@ -17483,6 +17496,40 @@ components:
       required:
         - status
         - message
+      type: object
+    UnresolvedGroup:
+      properties:
+        cause:
+          type: string
+        count:
+          format: int64
+          type: integer
+        examples:
+          items:
+            type: string
+          type: array
+        retry:
+          type: string
+        retry_path:
+          type: string
+      required:
+        - cause
+        - retry
+        - count
+        - examples
+      type: object
+    UnresolvedSummary:
+      properties:
+        groups:
+          items:
+            $ref: "#/components/schemas/UnresolvedGroup"
+          type: array
+        total:
+          format: int64
+          type: integer
+      required:
+        - total
+        - groups
       type: object
     UpdateRequest:
       additionalProperties: false

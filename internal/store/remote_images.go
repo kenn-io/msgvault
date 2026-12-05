@@ -73,8 +73,8 @@ func (s *Store) RecomputeRemoteImageAttachmentStatsContext(ctx context.Context, 
 		// ListUnresolvedSyncItemErrors. Image-only debt does not retain MIME counts.
 		var pending bool
 		if err := q.QueryRow(`SELECT EXISTS (
-			SELECT 1 FROM sync_run_items WHERE id = (`+latestSyncItemIDsQuery(true)+`)
-			AND status = 'error' AND error_kind IN ('attachment_error', 'attachment_remote_image_error')
+			SELECT 1 FROM sync_run_items WHERE id = (`+latestSyncItemIDsQuery(true, "")+`)
+			AND status = 'error' AND (error_kind IN ('attachment_error', 'attachment_remote_image_error') OR error_kind LIKE 'attachment_error:%' OR error_kind LIKE 'attachment_remote_image_error:%')
 		)`, sourceID, sourceMessageID, sourceID, "incremental").Scan(&pending); err != nil {
 			return err
 		}

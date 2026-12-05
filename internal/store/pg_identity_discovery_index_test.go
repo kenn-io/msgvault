@@ -14,6 +14,8 @@ import (
 // owns on PostgreSQL; none of them appear in schema_pg.sql, so these tests are
 // the only guard that the concurrent path actually creates them.
 var concurrentlyBuiltIndexes = []struct{ index, table string }{
+	{"idx_sync_run_items_unresolved", "sync_run_items"},
+	{"idx_sync_run_items_identity", "sync_run_items"},
 	{"idx_messages_source_id", "messages"},
 	{"idx_messages_mbox_key", "messages"},
 	{"idx_messages_source_sent_at", "messages"},

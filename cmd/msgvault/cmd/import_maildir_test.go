@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,8 +11,29 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+func TestDirectoryImportReportsOmittedPaths(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		t.Run(format, func(t *testing.T) {
+			cfg := lifecycleTestConfig(t.TempDir())
+			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+			cmd := newImportRawDirectoryCommand(format, func(context.Context, *store.Store, string, importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+				return &importer.EMLImportSummary{Errors: 4, HardErrors: true, NotImported: []importer.DirectoryImportFailure{
+					{Path: "/mail/one", Cause: "disk full"}, {Path: "/mail/two", Cause: "permission denied"}, {Path: "/mail/three", Cause: "couldn't read file"},
+				}}, nil
+			})
+			var out bytes.Buffer
+			cmd.SetContext(withStoreResolverConfig(t, cfg))
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"/mail", "--identifier", "user@example.com"})
+			require.Error(t, cmd.Execute())
+			assert.Contains(t, out.String(), "Not imported:\n  /mail/one: disk full\n  /mail/two: permission denied\n  /mail/three: couldn't read file\n  and 1 more")
+		})
+	}
+}
 
 func TestImportMaildirCommandArchivesMail(t *testing.T) {
 	assert := assert.New(t)

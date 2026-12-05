@@ -6033,6 +6033,16 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 	assertMessageNotHasLabel(t, env.Store, vanishedID, "Archive")
 	assert.Equal(t, [][2]string{{firstID, ""}}, filteredAPI.seedCalls,
 		"failed label metadata must not seed dedup state")
+	source, err := env.Store.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeIMAP, testEmail)
+	require.NoError(t, err)
+	groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	delete(filteredAPI.labelErrors, vanishedID)
+	runFullSync(t, env)
+	groups, err = env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	assert.Empty(t, groups)
 }
 
 // TestIncrementalSyncLabelRemovedWithMissingRaw verifies that removing a label

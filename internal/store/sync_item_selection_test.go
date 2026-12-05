@@ -35,6 +35,8 @@ func TestSyncItemSelectionConsumers(t *testing.T) {
 		{"mime", []outcome{mime}, nil, "attachment_error", 4},
 		{"images", []outcome{{"ingest", "error", "remote_image_error"}}, nil, "remote_image_error", 1},
 		{"mime-and-images", []outcome{{"ingest", "error", "attachment_remote_image_error"}}, nil, "attachment_remote_image_error", 4},
+		{"mime-disk-full", []outcome{{"ingest", "error", "attachment_error:disk_full"}}, nil, "attachment_error:disk_full", 4},
+		{"mime-and-images-permission", []outcome{{"ingest", "error", "attachment_remote_image_error:attachment_permission"}}, nil, "attachment_remote_image_error:attachment_permission", 4},
 		{"resolved", []outcome{mime, resolved}, nil, "", 1},
 		{"reopened", []outcome{mime, resolved, mime}, nil, "attachment_error", 4},
 		{"unknown", []outcome{mime, {"ingest", "error", "future_error"}}, nil, "future_error", 1},
@@ -227,4 +229,38 @@ func TestSyncItemSelectionWaitsForMessageLock(t *testing.T) {
 			assertSelectionAttachmentCount(t, f.Store, id, want)
 		})
 	}
+}
+
+func TestSummarizeUnresolvedItems(t *testing.T) {
+	f := storetest.New(t)
+	run := f.StartSync()
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "/mail/one.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "/mail/two.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "/mail/three.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "/mail/four.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "mbox:1", Phase: "fetch", Status: "error", ErrorKind: "mbox_read", ErrorMessage: "mbox-location:/mail/export.mbox, message 1"},
+		{SourceMessageID: "gone", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
+		{SourceMessageID: "gone", Phase: "fetch", Status: "skipped", ErrorKind: "gmail_not_found"},
+		{SourceMessageID: "recovered", Phase: "ingest", Status: "error", ErrorKind: "ingest_error"},
+		{SourceMessageID: "recovered", Phase: "ingest", Status: "resolved"},
+		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
+		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
+	} {
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, false)
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	byCause := map[string]store.UnresolvedItemGroup{}
+	for _, group := range groups {
+		byCause[group.Cause] = group
+	}
+	assert.Equal(t, int64(5), byCause["unreadable"].Count)
+	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
+	assert.Equal(t, int64(2), byCause["download_failed"].Count)
+	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
+	require.NoError(t, err)
+	assert.Empty(t, groups)
 }
