@@ -88,10 +88,6 @@ func (s *Server) handleListPersonAppreciations(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	if len(projection.Appreciations) == 0 {
-		writeError(w, http.StatusNotFound, "appreciation_not_found", "Eligible appreciation not found")
-		return
-	}
 	response := PersonAppreciationsResponse{Appreciations: []PersonAppreciation{}}
 	for _, memory := range projection.Appreciations {
 		suggestion := memory.Suggestion
@@ -169,6 +165,10 @@ func (s *Server) projectCurrentBrief(w http.ResponseWriter, response *PersonBrie
 	}
 	result := peoplesweep.BriefResult{Structured: projection.Brief.Structured, Evidence: inputs, Rendered: rendered}
 	if err := peoplesweep.FilterBriefAppreciations(&result, current); err != nil {
+		if errors.Is(err, peoplesweep.ErrEmptyBrief) {
+			writeError(w, http.StatusNotFound, "brief_not_found", "Person brief not found")
+			return false
+		}
 		writeError(w, http.StatusServiceUnavailable, "brief_projection_failed", "Person brief projection is unavailable")
 		return false
 	}

@@ -119,10 +119,31 @@ func TestAppreciationHTTPProjectsDismissalAndPreservesHistory(t *testing.T) {
 	f.server.cfg.People.Sweep.Enabled = true
 	response = doRequest(t, f.server.Router(), http.MethodPost, base+"/"+key+"/dismiss", nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	response = doRequest(t, f.server.Router(), http.MethodGet, base, nil, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var empty PersonAppreciationsResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &empty))
+	assert.Empty(t, empty.Appreciations)
 	response = doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.NotContains(t, response.Body.String(), "carrying the boxes")
 	assert.NotContains(t, response.Body.String(), key)
+	// Once the final appreciation is dismissed, a brief containing no other
+	// sections has no renderable current projection. The immutable history must
+	// remain available below, so exercise the projection path directly by
+	// reducing the current stored structure to its appreciation section.
+	emptyOutput := peoplesweep.BriefOutput{ThanksSuggestions: []peoplesweep.BriefThanksSuggestion{suggestion}}
+	emptyStructured, err := json.Marshal(emptyOutput)
+	require.NoError(t, err)
+	emptyRendered, err := peoplesweep.RenderBrief(peoplesweep.ParsedBrief{Output: emptyOutput}, peoplesweep.BriefWindow{})
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+		`UPDATE person_briefs SET structured_json = `+personBriefAPIJSONBind()+`, rendered_text = ? WHERE person_id = ? AND status = ?`),
+		emptyStructured, emptyRendered.Text, f.personID, store.PersonBriefStatusCurrent)
+	require.NoError(t, err)
+	response = doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
+	require.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "brief_not_found")
 	response = doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, "/versions"), nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "carrying the boxes")

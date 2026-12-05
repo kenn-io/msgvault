@@ -55,9 +55,10 @@ func briefRetainedEvents(
 			if item.PersonID != request.PersonID || !sweepClassAllowed(lanes, item.SourceClass) {
 				continue
 			}
+			// Retained events must remain person-authored evidence. Outgoing
+			// owner text is admitted only through appreciation checks.
 			if item.NativeOwner {
-				subject := request.PersonID
-				item.SubjectPersonID = &subject
+				continue
 			}
 			allowed, err := briefEvidenceAllowed(item, request.Profile, after, before)
 			if err != nil {
