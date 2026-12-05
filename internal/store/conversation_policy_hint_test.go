@@ -432,3 +432,26 @@ func TestExpireConversationPolicyConsumesRevisitForMissingRoom(t *testing.T) {
 	requirements.NoError(err)
 	assert.False(t, due)
 }
+
+// Importers store a new message's sender and mentions after the message. An
+// added sender or mention can only raise activity, so the new-message scan
+// still covers it and the room needs no full rescan.
+func TestConversationPolicyNewMessageRecipientsKeepIncrementalHint(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	f.message(t, "old", activityNow.Add(-3*time.Hour), false)
+	f.refresh(t)
+	requirements.Empty(activityHint(t, f.s, f.room))
+	at := activityNow.Add(-time.Hour)
+	id := f.message(t, "new", at, false)
+	since := "since:" + strconv.FormatInt(id, 10)
+	requirements.Equal(since, activityHint(t, f.s, f.room))
+
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "from", []int64{f.other}, []string{"Other"}))
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, []string{"Self"}))
+	assert.Equal(t, since, activityHint(t, f.s, f.room))
+
+	_, err := f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assert.Equal(t, at, f.stored(t), "the new-message scan counts the added mention")
+}

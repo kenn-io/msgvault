@@ -138,8 +138,9 @@ func markConversationPolicyActivitySinceWith(q querier, conversationID, messageI
 	return err
 }
 
-// markConversationPolicyMessageMutationDirtyWith records a first reply link on
-// messageID, which can only add activity. If the room already has an active
+// markConversationPolicyMessageMutationDirtyWith records a change on
+// messageID that can only add activity, such as a first reply link or a new
+// sender or mention. If the room already has an active
 // 'since:K' hint with K <= messageID, the delta scan covers messageID;
 // otherwise the room is marked for a full recompute.
 func markConversationPolicyMessageMutationDirtyWith(q querier, conversationID, messageID int64) error {

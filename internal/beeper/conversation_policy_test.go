@@ -3,6 +3,7 @@ package beeper
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -85,15 +86,22 @@ func TestBeeperIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
 		}},
 	}
 	f.addChat(chat)
-	imp, st, closeServer := newTestImporter(t, f)
+	// The connected account lets the import record a usable self proof, so
+	// the second sync renews proof that actually feeds room activity.
+	imp, st, closeServer := coldPolicyImporter(t, f)
 	t.Cleanup(closeServer)
-
-	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now().UTC())
-	requirements.NoError(err)
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	requirements.NoError(err)
 	requirements.Zero(sum.Errors)
+	var raw string
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT CAST(metadata AS TEXT) FROM conversations WHERE source_conversation_id=?`), chat.ID).Scan(&raw))
+	var metadata struct {
+		Route store.MessagingRouteEvidence `json:"messaging_route"`
+	}
+	requirements.NoError(json.Unmarshal([]byte(raw), &metadata))
+	requirements.Empty(metadata.Route.Failure, "the first import must record a usable self proof")
+	requirements.NotEmpty(metadata.Route.SelfParticipantIDs, "the first import must record a usable self proof")
 
 	// Hold the shared policy fence during a second idle sync where Beeper
 	// refreshes route evidence with a newer ObservedAt timestamp on the same

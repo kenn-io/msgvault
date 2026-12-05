@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -2756,15 +2755,13 @@ func (s *Store) persistMessageWith(
 	}
 
 	// A new message already has its room's incremental hint from the upsert.
-	// Changed sender or mention rows on an existing message can withdraw
-	// activity, which only a full rescan can lower.
 	for _, rs := range data.Recipients {
-		activityChanged, err := replaceMessageRecipientsTx(ctx, tx, messageID, rs, inserted)
+		change, err := replaceMessageRecipientsTx(ctx, tx, messageID, rs, inserted)
 		if err != nil {
 			return 0, fmt.Errorf("store %s recipients: %w", rs.Type, err)
 		}
-		if activityChanged && !inserted {
-			if err := markConversationPolicyActivityDirtyWith(q, message.ConversationID); err != nil {
+		if !inserted {
+			if err := markRecipientActivityChangeWith(q, message.ConversationID, messageID, change); err != nil {
 				return 0, fmt.Errorf("mark conversation policy dirty after %s recipients: %w", rs.Type, err)
 			}
 		}
@@ -3005,7 +3002,7 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 		if err := s.requireSyncMessageSourceTx(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
 			return err
 		}
-		activityChanged, err := replaceMessageRecipientsTx(ctx, tx, messageID, RecipientSet{
+		change, err := replaceMessageRecipientsTx(ctx, tx, messageID, RecipientSet{
 			Type:           recipientType,
 			ParticipantIDs: participantIDs,
 			DisplayNames:   displayNames,
@@ -3024,10 +3021,15 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 		if _, err := s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{}); err != nil {
 			return err
 		}
-		if activityChanged {
-			return markMessageConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, messageID)
+		if change == recipientActivityUnchanged {
+			return nil
 		}
-		return nil
+		q := boundQuerier{ctx: ctx, q: tx}
+		var room sql.NullInt64
+		if err := q.QueryRow(`SELECT conversation_id FROM messages WHERE id=?`, messageID).Scan(&room); err != nil {
+			return err
+		}
+		return markRecipientActivityChangeWith(q, room.Int64, messageID, change)
 	})
 }
 
@@ -3046,9 +3048,33 @@ func (s *Store) lockMessageForRecipientWrite(q querier, messageID int64) error {
 	return nil
 }
 
-// replaceMessageRecipientsTx reports whether the sender or mention set
-// changed. A newly inserted message has no rows to compare or delete.
-func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int64, rs RecipientSet, inserted bool) (bool, error) {
+// recipientActivityChange says how a message's sender or mention set changed.
+// Only a withdrawal can lower a room's activity.
+type recipientActivityChange int
+
+const (
+	recipientActivityUnchanged recipientActivityChange = iota
+	recipientActivityAdded
+	recipientActivityWithdrawn
+)
+
+// markRecipientActivityChangeWith requests the rescan a recipient change
+// needs. An addition can only raise activity, so a new-message scan that
+// already covers messageID is enough; a withdrawal needs a full rescan.
+func markRecipientActivityChangeWith(q querier, conversationID, messageID int64, change recipientActivityChange) error {
+	switch change {
+	case recipientActivityAdded:
+		return markConversationPolicyMessageMutationDirtyWith(q, conversationID, messageID)
+	case recipientActivityWithdrawn:
+		return markConversationPolicyActivityDirtyWith(q, conversationID)
+	default:
+		return nil
+	}
+}
+
+// replaceMessageRecipientsTx reports how the sender or mention set changed.
+// A newly inserted message has no rows to compare or delete.
+func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int64, rs RecipientSet, inserted bool) (recipientActivityChange, error) {
 	q := boundQuerier{ctx: ctx, q: tx}
 	recipients := normalizedMessageRecipients(rs)
 	var existing []messageRecipientRow
@@ -3056,26 +3082,28 @@ func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int
 		var err error
 		existing, err = loadMessageRecipientRowsTx(ctx, tx, messageID, rs.Type)
 		if err != nil {
-			return false, err
+			return recipientActivityUnchanged, err
 		}
 		if sameMessageRecipientRows(existing, recipients) {
-			return false, nil
+			return recipientActivityUnchanged, nil
 		}
 		if _, err := q.Exec(`
 		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = ?
 	`, messageID, rs.Type); err != nil {
-			return false, err
+			return recipientActivityUnchanged, err
 		}
 	}
 
-	activityChanged := (rs.Type == recipientTypeFrom || rs.Type == "mention") &&
-		!sameRecipientActivitySet(existing, recipients)
+	change := recipientActivityUnchanged
+	if rs.Type == recipientTypeFrom || rs.Type == "mention" {
+		change = recipientActivityChangeOf(existing, recipients)
+	}
 
 	if len(recipients) == 0 {
-		return activityChanged, nil
+		return change, nil
 	}
 	if err := enqueueChatMembersForMessage(q, messageID); err != nil {
-		return false, err
+		return recipientActivityUnchanged, err
 	}
 
 	err := insertInChunks(q, chunkInsert{
@@ -3092,7 +3120,7 @@ func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int
 		}
 		return values, args
 	})
-	return activityChanged, err
+	return change, err
 }
 
 func loadMessageRecipientRowsTx(ctx context.Context, tx *loggedTx, messageID int64, recipientType string) ([]messageRecipientRow, error) {
@@ -3136,20 +3164,28 @@ func sameMessageRecipientRows(a, b []messageRecipientRow) bool {
 	return true
 }
 
-func sameRecipientActivitySet(a, b []messageRecipientRow) bool {
+func recipientActivityChangeOf(before, after []messageRecipientRow) recipientActivityChange {
 	type activityKey struct {
 		participantID int64
 		email         string
 	}
-	setA := make(map[activityKey]struct{}, len(a))
-	for _, r := range a {
-		setA[activityKey{r.participantID, strings.ToLower(strings.TrimSpace(r.email))}] = struct{}{}
+	keys := func(rows []messageRecipientRow) map[activityKey]struct{} {
+		set := make(map[activityKey]struct{}, len(rows))
+		for _, r := range rows {
+			set[activityKey{r.participantID, strings.ToLower(strings.TrimSpace(r.email))}] = struct{}{}
+		}
+		return set
 	}
-	setB := make(map[activityKey]struct{}, len(b))
-	for _, r := range b {
-		setB[activityKey{r.participantID, strings.ToLower(strings.TrimSpace(r.email))}] = struct{}{}
+	old, next := keys(before), keys(after)
+	for k := range old {
+		if _, ok := next[k]; !ok {
+			return recipientActivityWithdrawn
+		}
 	}
-	return maps.Equal(setA, setB)
+	if len(next) > len(old) {
+		return recipientActivityAdded
+	}
+	return recipientActivityUnchanged
 }
 
 type messageRecipientRow struct {
