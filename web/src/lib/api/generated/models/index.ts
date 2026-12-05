@@ -558,6 +558,8 @@ export * from "./loopItem";
 export * from "./loopItemChannel";
 export * from "./loopItemKind";
 export * from "./loopListResponse";
+export * from "./mailFile";
+export * from "./mailFilesResponse";
 export * from "./mailSignInEvent";
 export * from "./mailSignInRequest";
 export * from "./mailSignInRequestProvider";

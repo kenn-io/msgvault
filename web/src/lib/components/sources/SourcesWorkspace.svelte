@@ -6,7 +6,7 @@
     triggerSync as generatedTriggerSync,
   } from '../../api/generated/api/api';
   import { Button, Chip, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { CardDAVConnectionResponse, SourceStatus } from '../../api/generated/models';
   import { CardDAVController } from '../../carddav/controller.svelte';
@@ -18,6 +18,7 @@
   import { operationStateChip } from '../../operations/labels';
   import AddSourceDialog from './AddSourceDialog.svelte';
   import type { CommandSourceKind } from '../../sources/add-source';
+  import { mailFileImport } from '../../sources/mail-file-import.svelte';
   import ContactPanel from './ContactPanel.svelte';
   import SourcePanel from './SourcePanel.svelte';
 
@@ -110,6 +111,14 @@
     refresh();
     return () => document.removeEventListener('visibilitychange', visibilityChanged);
   });
+  // A mail-file import can add a source and messages whether it finishes, fails, or is stopped.
+  let importsSeen = mailFileImport.ended;
+  $effect(() => {
+    if (mailFileImport.ended === importsSeen) return;
+    importsSeen = mailFileImport.ended;
+    untrack(() => { refresh(); onStatusChange(); });
+  });
+  const importFile = $derived(mailFileImport.path.trim().split(/[\\/]/).pop());
   onDestroy(() => {
     disposed = true;
     stopPolling();
@@ -424,6 +433,10 @@
   {#if lockStatusStale}<div class="notice" role="status"><span>{STALE_STATUS_MESSAGE}</span><Button size="sm" label="Refresh" onclick={refresh} /></div>{/if}
   {#if awaitingState === 'awaiting'}<p role="status">Awaiting accepted sync run…</p>{:else if awaitingState === 'not_observed'}<div class="notice" role="status"><span>The sync was requested, but it hasn't started yet.</span><Button size="sm" label="Refresh" onclick={refresh} /></div>{/if}
   {#if triggerError}{@render syncErrorNotice()}{/if}
+  {#if mailFileImport.state === 'running'}<InlineNotice tone="info" message={`Importing ${importFile}… a large file can take a while`} actionLabel="Cancel" onaction={() => mailFileImport.cancel()} />
+  {:else if mailFileImport.state === 'done'}<InlineNotice tone="info" message="Import finished" actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
+  {:else if mailFileImport.state === 'failed'}<InlineNotice message={mailFileImport.error} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
+  {:else if mailFileImport.state === 'stopped'}<InlineNotice tone="info" message={`Stopped importing ${importFile}. Import it again to resume.`} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />{/if}
   {#if initialLoading}<p class="muted" role="status">Loading…</p>
   {:else if sources.length === 0 && contacts.length === 0}
     {#if !loading && !contactsLoading && !statusError && !contactsError}<AddSourceDialog {client} inline onchoose={openAddSource} {onOpenSettings} />{/if}
@@ -580,6 +593,17 @@
     flex-direction: column;
     gap: var(--section-gap);
     padding: var(--space-5) var(--page-gutter) var(--space-4);
+  }
+  /* The importer pads its summary into columns, so it keeps a fixed-width font. */
+  .import-output {
+    max-height: 16rem;
+    margin: 0;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: var(--type-small-size);
+    line-height: var(--type-small-line);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .muted {
     color: var(--text-muted);

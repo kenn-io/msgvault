@@ -625,6 +625,20 @@ the command to run, quoted for macOS or Linux or for Windows when the two
 differ. Selecting **Copy** changes the button label to "Copied" for two
 seconds. Run the command, then select **Done** to reload Sources.
 
+The source choices, on an empty Sources page and in **Add source**, also
+offer **Import a mail file** for a Google Takeout `.mbox` or Outlook `.pst`
+file on the computer running msgvault. Enter the file's location and the
+email address it belongs to, then select **Import**; it runs
+`msgvault import-mbox` or `msgvault import-pst`. **Look in Downloads** lists
+`.mbox` and `.pst` files in Downloads and in an unzipped Takeout's
+`Takeout/Mail` folder there; select one to fill in its location.
+
+A notice at the top of Sources follows the import while you use other pages.
+Select **Cancel** to stop it; importing the same file again resumes where it
+stopped. When the import ends, the notice shows the importer's summary, or
+its error with what it imported before failing, and Sources reloads. After a
+failure, select **Add source** to reopen the form with the file and address filled in.
+
 Viewing Sources does not repair runs left marked as running after a crash. They
 stay active until the daemon restarts or another sync for that source acquires
 its lock and recovers them. Until then, **Sync now** stays unavailable and

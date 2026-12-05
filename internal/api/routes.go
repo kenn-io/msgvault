@@ -356,6 +356,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerRawHumaRoute(apiV1, restartOp, s.handleDaemonRestart)
 	s.registerImportJobRoutes(apiV1)
 	s.registerMailSignInRoutes(apiV1)
+	s.registerMailFileRoutes(apiV1)
 	s.registerLocalEmbeddingsRoutes(apiV1)
 	s.registerSettingsRoutes(apiV1)
 	s.registerCardDAVRoutes(apiV1)

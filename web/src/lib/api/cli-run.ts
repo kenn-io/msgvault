@@ -1,3 +1,9 @@
+export class CLIRunError extends Error {
+  constructor(message: string, public readonly stdout: string) {
+    super(message);
+  }
+}
+
 export function requireCompletedCLIRun(stream: string): string {
   let completed = false;
   let stderr = '';
@@ -27,7 +33,7 @@ export function requireCompletedCLIRun(stream: string): string {
     ) {
       const errorStart = stderr.search(/^Error:/m);
       const detail = errorStart < 0 ? '' : stderr.slice(errorStart + 6).trim();
-      throw new Error(detail || (typeof event.error === 'string' && event.error ? event.error : 'The operation failed.'));
+      throw new CLIRunError(detail || (typeof event.error === 'string' && event.error ? event.error : 'The operation failed.'), stdout);
     }
     if (event.type === 'complete') completed = true;
   }

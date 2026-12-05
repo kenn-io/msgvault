@@ -308,3 +308,8 @@ it.each([
   expect(await screen.findByRole('button', { name: `Copy ${command}` })).toBeDefined();
   if (provider === 'microsoft' && redirectURI.startsWith('https:')) expect(screen.getByText(/self-signed certificate/)).toBeDefined();
 });
+
+it('offers a mail file import among the Add source choices', () => {
+  render(AddSourceDialog, { client: daemon().client, onOpenSettings: () => {} });
+  screen.getByRole('heading', { name: 'Import a mail file' });
+});

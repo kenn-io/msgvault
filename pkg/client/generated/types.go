@@ -7556,6 +7556,38 @@ func (m MCPRouteDescriptor) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(m))
 }
 
+type MailFile struct {
+	Name      string `json:"name" validate:"required"`
+	Path      string `json:"path" validate:"required"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+func (m MailFile) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailFilesResponse struct {
+	Files []MailFile `json:"files" validate:"required"`
+}
+
+func (m MailFilesResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(m.Files, "required"); err != nil {
+		errors = errors.Append("Files", err)
+	}
+	for i, item := range m.Files {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Files[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type MailSignInEvent struct {
 	ErrorData *string `json:"error,omitzero"`
 	Readonly  *bool   `json:"readonly,omitempty"`
