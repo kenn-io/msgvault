@@ -250,9 +250,6 @@ backend checks for action permissions, source scope, and sender identity, and
 | `patch_attribute_definition` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `set_person_attribute` | attribute_write | `--allow-attribute-writes` | owner-only |
 
-| `generate_person_brief` | brief_write | `--allow-brief-writes` | owner-only |
-| `reject_person_brief` | brief_write | `--allow-brief-writes` | owner-only |
- f23110482 (fix(mcp): page brief history and confirm enrollment)
 | `set_person_brief_enrollment` | brief_write | `--allow-brief-writes` | owner-only |
 | `calendar_create` | calendar_write | `--allow-calendar-writes` | backend-dependent |
 | `calendar_delete` | calendar_write | `--allow-calendar-writes` | backend-dependent |

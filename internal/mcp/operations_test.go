@@ -179,32 +179,23 @@ func TestPersonRecordCatalogRequiresCuratedWriteOptIn(t *testing.T) {
 }
 
 func TestBriefCatalogIsOwnerOnlyAndIndependentlyGated(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
 	names := []string{"list_person_brief_versions", "set_person_brief_enrollment"}
 	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: names}
 	for _, family := range []OperationFamily{OperationFamilyLoops, OperationFamilyRecords, OperationFamilySources} {
 		opts.OperationWriteFamilies = []OperationFamily{family}
 		tools := toolsByName(t, rawListTools(t, opts, true))
-		assert.Contains(tools, names[0])
-		for _, name := range names[1:] {
-			assert.NotContains(tools, name)
-		}
+		assert.Contains(t, tools, names[0])
+		assert.NotContains(t, tools, names[1])
 	}
 	opts.OperationWriteFamilies = []OperationFamily{OperationFamilyBriefs}
 	tools := toolsByName(t, rawListTools(t, opts, true))
 	for _, name := range names {
-		assert.Contains(tools, name)
+		assert.Contains(t, tools, name)
 	}
-
-	assert.NotContains(t, toolsByName(t, rawListTools(t, opts, false)), names[2])
-	opts.DelegatedOnly = true
-	assert.Empty(t, rawListTools(t, opts, true))
-	assert.ElementsMatch(t, []string{"person_id", "enrolled", "track"}, toolRequiredPropertyNames(t, tools["set_person_brief_enrollment"]))
-	assert.ElementsMatch(t, []string{"person_id", "enrolled", "track"}, toolRequiredPropertyNames(t, tools["set_person_brief_enrollment"]))
- f23110482 (fix(mcp): page brief history and confirm enrollment)
+	assert.NotContains(t, toolsByName(t, rawListTools(t, opts, false)), names[1])
+	assert.ElementsMatch(t, []string{"person_id", "enrolled"}, toolRequiredPropertyNames(t, tools["set_person_brief_enrollment"]))
 	for _, definition := range operationalCatalog(opts, true) {
-		require.NotNil(definition.definition.annotations.OpenWorldHint)
-		assert.False(*definition.definition.annotations.OpenWorldHint)
+		require.NotNil(t, definition.definition.annotations.OpenWorldHint)
+		assert.False(t, *definition.definition.annotations.OpenWorldHint)
 	}
 }

@@ -558,13 +558,10 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 	flags.BoolVar(bind(&mcpAllowCalendarWrites), prefix+"allow-calendar-writes", false,
 		"Expose calendar event mutation tools. Calendar event text is untrusted input; enable only when the user explicitly authorizes calendar writes.")
 
-
 	flags.BoolVar(bind(&mcpAllowAttributeWrites), prefix+"allow-attribute-writes", false,
 		"Expose person attribute and definition writes. Each call requires client confirmation; HTTP also requires the general write opt-in.")
 
-	flags.BoolVar(bind(&mcpAllowBriefWrites), prefix+"allow-brief-writes", false, "Allow approved person brief enrollment, generation and rejection")
 	flags.BoolVar(bind(&mcpAllowBriefWrites), prefix+"allow-brief-writes", false, "Allow approved person brief enrollment changes")
- f23110482 (fix(mcp): page brief history and confirm enrollment)
 	flags.BoolVar(bind(&mcpAllowLoopWrites), prefix+"allow-loop-writes", false,
 		"Allow approved open-loop done, snooze, and reopen decisions")
 	flags.BoolVar(bind(&mcpAllowImportWrites), prefix+"allow-import-writes", false,
@@ -590,7 +587,7 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-attribute-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyAttributes)
-
+	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-brief-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyBriefs)
 	}
