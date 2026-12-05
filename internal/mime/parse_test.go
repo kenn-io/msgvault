@@ -664,6 +664,14 @@ func TestMessage_GetBodyText(t *testing.T) {
 	msg := &Message{BodyText: "plain", BodyHTML: "<p>html</p>"}
 	assert.Equal(t, "plain", msg.GetBodyText())
 
+	// Keeps the whitespace of plain text with content
+	msg = &Message{BodyText: "  plain\n", BodyHTML: "<p>html</p>"}
+	assert.Equal(t, "  plain\n", msg.GetBodyText())
+
+	// Keeps blank plain text when there is no HTML
+	msg = &Message{BodyText: " \n"}
+	assert.Equal(t, " \n", msg.GetBodyText())
+
 	// Falls back to HTML
 	msg = &Message{BodyHTML: "<p>html only</p>"}
 	assert.Equal(t, "html only", msg.GetBodyText())
@@ -671,6 +679,19 @@ func TestMessage_GetBodyText(t *testing.T) {
 	// Empty
 	msg = &Message{}
 	assert.Empty(t, msg.GetBodyText())
+}
+
+func TestParse_BlankPlainPartUsesHTMLBody(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\n" +
+		"Content-Type: multipart/alternative; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n \r\n\r\n" +
+		"--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Visible <b>text</b></p>\r\n" +
+		"--b--\r\n")
+
+	msg := mustParse(t, raw)
+
+	require.NotEmpty(t, msg.BodyText, "fixture must keep a blank plain part")
+	assert.Equal(t, "Visible text", msg.GetBodyText())
 }
 
 // TestParse_MinimalMessage tests our Parse wrapper with a minimal valid message.
