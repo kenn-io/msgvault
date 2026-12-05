@@ -1337,8 +1337,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
  FROM sync_runs r CROSS JOIN sync_run_items i
  WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (
   (`+discordSkipUnresolved+`)
-  OR (r.sync_type <> 'import-discord-package'
-   AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+  OR ((i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
  AND i.status IN ('error', 'skipped')
  AND (i.status = 'error' OR (i.status = 'skipped' AND COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
  AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id) AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id WHERE lr.source_id = r.source_id AND later.phase = 'delete' AND later.source_message_id = i.source_message_id AND later.id > i.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
@@ -1481,8 +1480,7 @@ func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int6
  SELECT 1 FROM sync_runs r CROSS JOIN sync_run_items i
  WHERE i.sync_run_id = r.id AND r.source_id = ? AND r.id = ?`+runFilter+` AND (
   (`+discordSkipUnresolved+`)
-  OR (r.sync_type <> 'import-discord-package'
-   AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+  OR ((i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
  AND i.status IN ('error', 'skipped')
  AND (i.status = 'error' OR (COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
  AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
