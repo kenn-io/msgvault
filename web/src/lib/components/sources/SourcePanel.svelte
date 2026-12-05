@@ -67,6 +67,7 @@
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
     const skipped = run.skipped_count ?? 0;
     if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
+    if (sourceType === 'discord_package' && skipped > 0) parts.push(`${skipped.toLocaleString()} skipped`);
     if (run.errors_count > 0) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
@@ -76,6 +77,7 @@
   function causeLine(cause: string, n: number, operation: string, path?: string): string {
     const retry = operation.startsWith('sync') ? source.can_sync ? 'Sync again to retry.' : `Run msgvault ${operation} ${source.identifier} to retry.` : path ? `Import ${path} again to retry.` : 'Run the import again to retry.';
     switch (cause) {
+      case 'discord_skipped_rows': return 'Discord package import skipped these messages.';
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them. ${retry}`;
       case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions. ${retry}`;

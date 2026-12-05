@@ -264,3 +264,69 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, groups)
 }
+
+func TestSummarizeDiscordSkippedRows(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	startRun := func(syncType string) int64 {
+		t.Helper()
+		run, err := f.Store.StartSyncContext(t.Context(), source.ID, syncType)
+		require.NoError(t, err)
+		return run
+	}
+	record := func(run int64, item store.SyncRunItem) {
+		t.Helper()
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	complete := func(run int64) {
+		t.Helper()
+		require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
+	}
+	path := "Messages/c200000000000000001/messages.json"
+	skips := []store.SyncRunItem{
+		{SourceMessageID: "123", Phase: path, Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"},
+		{Phase: path, Status: "skipped", ErrorKind: "missing_id", ErrorMessage: "record 2"},
+		{SourceMessageID: "456", Phase: path, Status: "skipped", ErrorKind: "malformed_record", ErrorMessage: "record 3"},
+		{SourceMessageID: "789", Phase: path, Status: "skipped", ErrorKind: "unsupported_attachment_only", ErrorMessage: "record 4"},
+	}
+	first := startRun("import-discord-package")
+	for _, item := range skips {
+		record(first, item)
+	}
+	complete(first)
+	replay := startRun("import-discord-package")
+	record(replay, skips[0])
+	record(replay, skips[1])
+	complete(replay)
+
+	other := startRun("import-other")
+	record(other, store.SyncRunItem{SourceMessageID: "123", Phase: "ingest", Status: "resolved"})
+	complete(other)
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.EqualValues(t, 4, groups[0].Count)
+	assert.Equal(t, []string{
+		path + " · record 1: empty record",
+		path + " · record 2: missing id",
+		path + " · record 4: unsupported attachment only",
+	}, groups[0].Examples)
+	assert.Len(t, groups[0].Examples, 3)
+	found, err := f.Store.HasUnresolvedSyncItems(t.Context(), source.ID, replay, true)
+	require.NoError(t, err)
+	assert.True(t, found)
+
+	recovered := startRun("import-discord-package")
+	record(recovered, store.SyncRunItem{SourceMessageID: "123", Phase: "ingest", Status: "resolved"})
+	complete(recovered)
+	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.EqualValues(t, 3, groups[0].Count)
+	assert.Contains(t, groups[0].Examples, path+" · record 2: missing id")
+	found, err = f.Store.HasUnresolvedSyncItems(t.Context(), source.ID, recovered, true)
+	require.NoError(t, err)
+	assert.False(t, found)
+}
