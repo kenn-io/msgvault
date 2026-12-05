@@ -169,6 +169,28 @@ func TestFilteredReconciliation_FallbackDiscardMailboxes(t *testing.T) {
 			wantReconciles: false,
 			wantTrash:      "Trash",
 		},
+		{
+			name:           "fallback junk name with archive role rejected",
+			counts:         map[string]int{"INBOX": 1, "Junk": 0},
+			roles:          map[string][]imapv2.MailboxAttr{"Junk": {imapv2.MailboxAttrArchive}},
+			skip:           []string{"Junk"},
+			wantReconciles: false,
+		},
+		{
+			name:           "fallback trash name with sent role rejected",
+			counts:         map[string]int{"INBOX": 1, "Trash": 0},
+			roles:          map[string][]imapv2.MailboxAttr{"Trash": {imapv2.MailboxAttrSent}},
+			skip:           []string{"Trash"},
+			wantReconciles: false,
+		},
+		{
+			name:           "conflicting advertised trash and archive role rejected",
+			counts:         map[string]int{"INBOX": 1, "Trash": 0},
+			roles:          map[string][]imapv2.MailboxAttr{"Trash": {imapv2.MailboxAttrTrash, imapv2.MailboxAttrArchive}},
+			skip:           []string{"Trash"},
+			wantReconciles: false,
+			wantTrash:      "Trash",
+		},
 	}
 
 	for _, tc := range tests {
@@ -182,4 +204,52 @@ func TestFilteredReconciliation_FallbackDiscardMailboxes(t *testing.T) {
 			assert.Equal(tc.wantJunk, client.junkMailbox)
 		})
 	}
+}
+
+func TestFilteredReconciliation_FallbackTrashDeltaRoleAndGmailFallbackJunk(t *testing.T) {
+	t.Run("fallback deleted items carries trash delta role", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 0, "Deleted Items": 1})
+		client := newTestClient(t, addr, WithSavedFolderExclusions([]string{"Trash"}))
+		require.NotEmpty(listAllMessages(t, client))
+		require.True(client.ReconcilesFilteredDeletions())
+		assert.Equal("Trash", client.trashMailbox)
+		deltaTrash := make(map[string]bool)
+		for _, delta := range client.ObservedMailboxDeltas() {
+			deltaTrash[delta.Mailbox] = delta.Trash
+		}
+		require.Contains(deltaTrash, "Deleted Items")
+		assert.True(deltaTrash["Deleted Items"])
+	})
+
+	t.Run("advertised trash keeps fallback deleted items non-trash", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t,
+			map[string]int{"INBOX": 1, "Bin": 0, "Deleted Items": 1},
+			map[string][]imapv2.MailboxAttr{"Bin": {imapv2.MailboxAttrTrash}},
+		)
+		client := newTestClient(t, addr, WithSavedFolderExclusions([]string{"Bin"}))
+		require.NotEmpty(listAllMessages(t, client))
+		require.True(client.ReconcilesFilteredDeletions())
+		deltaTrash := make(map[string]bool)
+		for _, delta := range client.ObservedMailboxDeltas() {
+			deltaTrash[delta.Mailbox] = delta.Trash
+		}
+		require.Contains(deltaTrash, "Deleted Items")
+		assert.False(deltaTrash["Deleted Items"])
+	})
+
+	t.Run("gmail all mail enumerates fallback junk when spam is skipped", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		addr, user := testutil.StartIMAPMemServerWithSpecialUse(t,
+			map[string]int{"INBOX": 0, "[Gmail]/All Mail": 0, "Spam": 0, "Junk": 0},
+			map[string][]imapv2.MailboxAttr{"[Gmail]/All Mail": {imapv2.MailboxAttrAll}},
+		)
+		testutil.AppendIMAPMessageWithMessageID(t, user, "Junk", "<junk-only@example.com>")
+		client := newTestClient(t, addr, WithSavedFolderExclusions([]string{"Spam"}))
+		ids := listAllMessages(t, client)
+		assert.Equal([]string{"Junk|1"}, ids)
+		assert.True(client.ReconcilesFilteredDeletions())
+		require.NotNil(client.ObservedMailboxDeltas())
+	})
 }

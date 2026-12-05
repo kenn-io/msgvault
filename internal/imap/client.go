@@ -128,9 +128,10 @@ type Client struct {
 	selectedNumMessages         uint32               // EXISTS count from the last SELECT
 	mailboxCache                []string             // cached list of selectable mailboxes
 	messageListCache            []gmailapi.MessageID // full message ID list, built once per session
-	trashMailboxes              map[string]bool      // LIST-advertised \Trash mailboxes, or the fallback Trash
-	trashMailbox                string               // cached trash mailbox name
-	junkMailbox                 string               // cached junk/spam mailbox name
+	trashMailboxes              map[string]bool      // LIST-advertised \Trash mailboxes, or fallback Trash names
+	trashMailbox                string               // cached primary trash mailbox name
+	junkMailboxes               map[string]bool      // LIST-advertised \Junk mailboxes, or fallback Junk names
+	junkMailbox                 string               // cached primary junk/spam mailbox name
 	allMailFolder               string               // mailbox with \All attribute (empty if not detected)
 	advertisedOutgoingMailboxes map[string]bool      // unambiguous LIST-advertised \Sent or \Drafts placement
 	advertisedSentMailboxes     map[string]bool      // unambiguous LIST-advertised \Sent placement
@@ -745,38 +746,49 @@ func (c *Client) listMailboxesLocked(ctx context.Context) ([]string, error) {
 		if c.allMailFolder == "" && hasAttr(item.Attrs, imap.MailboxAttrAll) {
 			c.allMailFolder = item.Mailbox
 		}
-		if c.junkMailbox == "" && hasAttr(item.Attrs, imap.MailboxAttrJunk) {
-			c.junkMailbox = item.Mailbox
+		if hasAttr(item.Attrs, imap.MailboxAttrJunk) {
+			if c.junkMailboxes == nil {
+				c.junkMailboxes = make(map[string]bool)
+			}
+			c.junkMailboxes[item.Mailbox] = true
+			if c.junkMailbox == "" {
+				c.junkMailbox = item.Mailbox
+			}
 		}
 	}
 
-	// Fallback: look for common junk/spam folder names
-	if c.junkMailbox == "" {
+	// Fallback: look for common junk/spam folder names when no mailbox
+	// advertises \Junk, skipping folders with non-discard special-use roles.
+	if len(c.junkMailboxes) == 0 {
 		for _, candidate := range commonJunkMailboxes {
 			for _, mb := range names {
-				if strings.EqualFold(mb, candidate) {
-					c.junkMailbox = mb
-					break
+				if strings.EqualFold(mb, candidate) && !hasNonDiscardRole(c.mailboxAttrs[mb]) {
+					if c.junkMailboxes == nil {
+						c.junkMailboxes = make(map[string]bool)
+					}
+					c.junkMailboxes[mb] = true
+					if c.junkMailbox == "" {
+						c.junkMailbox = mb
+					}
 				}
-			}
-			if c.junkMailbox != "" {
-				break
 			}
 		}
 	}
 
-	// Fallback: look for common trash folder names
-	if c.trashMailbox == "" {
+	// Fallback: look for common trash folder names when no mailbox
+	// advertises \Trash, skipping folders with non-discard special-use roles.
+	if len(c.trashMailboxes) == 0 {
 		for _, candidate := range commonTrashMailboxes {
 			for _, mb := range names {
-				if strings.EqualFold(mb, candidate) {
-					c.trashMailbox = mb
-					c.trashMailboxes = map[string]bool{mb: true}
-					break
+				if strings.EqualFold(mb, candidate) && !hasNonDiscardRole(c.mailboxAttrs[mb]) {
+					if c.trashMailboxes == nil {
+						c.trashMailboxes = make(map[string]bool)
+					}
+					c.trashMailboxes[mb] = true
+					if c.trashMailbox == "" {
+						c.trashMailbox = mb
+					}
 				}
-			}
-			if c.trashMailbox != "" {
-				break
 			}
 		}
 	}
@@ -795,6 +807,7 @@ func (c *Client) clearMailboxDiscoveryLocked() {
 	c.trashMailbox = ""
 	c.trashMailboxes = nil
 	c.junkMailbox = ""
+	c.junkMailboxes = nil
 	c.allMailFolder = ""
 	c.advertisedOutgoingMailboxes = nil
 	c.advertisedSentMailboxes = nil
@@ -1308,9 +1321,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 				// mailbox remains in the effective folder filter.
 				listMailboxes = []string{c.allMailFolder}
 				for _, mailbox := range allMailboxes {
-					if mailbox == c.trashMailbox || mailbox == c.junkMailbox ||
-						hasAttr(c.mailboxAttrs[mailbox], imap.MailboxAttrTrash) ||
-						hasAttr(c.mailboxAttrs[mailbox], imap.MailboxAttrJunk) {
+					if mailbox != c.allMailFolder && (c.trashMailboxes[mailbox] || c.junkMailboxes[mailbox]) {
 						listMailboxes = append(listMailboxes, mailbox)
 					}
 				}
