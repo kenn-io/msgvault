@@ -70,7 +70,8 @@
   /* A field's label (Meta, 600) is 4 above it; fields are 16 apart. */
   .fields { display: grid; gap: var(--space-pane); }
   label, .field { display: grid; gap: var(--space-tight); min-width: 0; color: var(--text-primary); font-size: var(--type-meta-size); font-weight: 600; line-height: var(--type-meta-line); }
-  .submit { display: grid; grid-template-columns: 1fr auto; gap: var(--space-group); align-items: center; }
+  /* The button takes the field's height (32 in a dialog) instead of the 28 control height. */
+  .submit { display: grid; grid-template-columns: 1fr auto; gap: var(--space-group); align-items: stretch; }
   footer { display: grid; gap: var(--space-group); justify-items: start; }
   ul { display: grid; gap: var(--space-tight); margin: 0; padding: 0; list-style: none; }
   p { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); font-weight: 400; line-height: var(--type-meta-line); }
