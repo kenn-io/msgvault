@@ -413,6 +413,7 @@ import (
 // 4.1.0 adds recorded names, saved contacts, and reconciled addresses to merge-list and detail responses,
 // registered service labels to current contact points, and identity keys to observations.
 // 4.2.0 adds attachment retrieval modes, coverage, and degradations to media search.
+// APISchemaVersion identifies the versioned HTTP API contract.
 // 5.0.0 makes file list and suggestion content availability nullable when storage has not been checked.
 // 5.1.0 adds keyed group overviews, time-group item totals, saved view schema 3, and saved view run timezones.
 // 5.2.0 adds open Kata issue search and optional task search queries.
@@ -456,7 +457,8 @@ import (
 // 5.41.0 reports sources that keep failing to sync in health and source status.
 // 5.42.0 adds mode=auto with opportunistic FTS fallback to GET /api/v1/search.
 // 5.43.0 reports the shared embedding server in local search status.
-const APISchemaVersion = "5.43.0"
+// 5.44.0 adds paged person brief history and enrollment state to MCP-facing routes.
+const APISchemaVersion = "5.44.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1083,6 +1085,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		{"MessagingRoute", "network"},
 		{"MessagingRoute", "network_label"},
 		{"MessagingRoute", "provider_chat_id"},
+		{"PersonBriefEnrollment", "actor"},
 		{"PersonMessagingRoutesPage", "alias_reason"},
 		{"ParticipantAddress", "display_value"},
 		{"ParticipantAddress", "service_slug"},

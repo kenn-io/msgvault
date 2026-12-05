@@ -177,3 +177,25 @@ func TestPersonRecordCatalogRequiresCuratedWriteOptIn(t *testing.T) {
 	opts.OperationWriteFamilies = []OperationFamily{OperationFamilyCurated}
 	assert.Contains(t, names(opts, true), "patch_person_record")
 }
+
+func TestBriefCatalogIsOwnerOnlyAndIndependentlyGated(t *testing.T) {
+	names := []string{"list_person_brief_versions", "set_person_brief_enrollment"}
+	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: names}
+	for _, family := range []OperationFamily{OperationFamilyLoops, OperationFamilyRecords, OperationFamilySources} {
+		opts.OperationWriteFamilies = []OperationFamily{family}
+		tools := toolsByName(t, rawListTools(t, opts, true))
+		assert.Contains(t, tools, names[0])
+		assert.NotContains(t, tools, names[1])
+	}
+	opts.OperationWriteFamilies = []OperationFamily{OperationFamilyBriefs}
+	tools := toolsByName(t, rawListTools(t, opts, true))
+	for _, name := range names {
+		assert.Contains(t, tools, name)
+	}
+	assert.NotContains(t, toolsByName(t, rawListTools(t, opts, false)), names[1])
+	assert.ElementsMatch(t, []string{"person_id", "enrolled"}, toolRequiredPropertyNames(t, tools["set_person_brief_enrollment"]))
+	for _, definition := range operationalCatalog(opts, true) {
+		require.NotNil(t, definition.definition.annotations.OpenWorldHint)
+		assert.False(t, *definition.definition.annotations.OpenWorldHint)
+	}
+}

@@ -66,15 +66,14 @@ func mcpOperationDescribed(operationID string) bool {
 	case "listChangedMessages", "listSourceStatus", "listSourceIdentities", "getSchedulerStatus", "triggerSync", "runCLI",
 		"getSettings", "patchSettings", "getParticipant", "getCacheBuildStatus",
 		"getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
-		"listDeletions", "getDeletion",
-		"createImportJob", "getImportJob",
+		"listDeletions", "getDeletion", "createImportJob", "getImportJob",
 		"listLoops", "markLoopDone", "snoozeLoop", "reopenLoop",
 		"listPersonAttributes", "setPersonAttribute", "clearPersonAttribute",
 		"listAttributeDefinitions", "getAttributeDefinition", "createAttributeDefinition",
 		"patchAttributeDefinition", "deleteAttributeDefinition",
 		"getPersonStructuredProfile", "patchPersonStructuredProfile", "getPersonProfileHistory", "getPersonProfileMediaContent",
-		"getOperationStatus", "listOperationRuns", "getOperationRun",
-		"getDocbankAttachmentStatus":
+		"getOperationStatus", "listOperationRuns", "getOperationRun", "getDocbankAttachmentStatus",
+		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment":
 		return true
 	default:
 		return false

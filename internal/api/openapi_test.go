@@ -1703,6 +1703,19 @@ func TestOpenAPIContactCandidateAllowsEmptySavedDisplayName(t *testing.T) {
 	assertions.Equal(map[string]any{"validate": "omitempty"}, displayName.Extensions["x-oapi-codegen-extra-tags"])
 }
 
+func TestOpenAPIPersonBriefEnrollmentAllowsEmptyActor(t *testing.T) {
+	t.Parallel()
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	enrollment := openAPIClientDocument().Components.Schemas.Map()["PersonBriefEnrollment"]
+	requirements.NotNil(enrollment)
+	actor := enrollment.Properties["actor"]
+	requirements.NotNil(actor)
+	assertions.Contains(enrollment.Required, "actor")
+	assertions.Equal(false, actor.Extensions["x-omitempty"])
+	assertions.Equal(map[string]any{"validate": "omitempty"}, actor.Extensions["x-oapi-codegen-extra-tags"])
+}
+
 func TestOpenAPIPersonMergeSnapshotUsesLosslessGoType(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)

@@ -110,6 +110,8 @@ func ToolSummaries() []ToolSummary {
 				summary.Security, summary.Flag = "import_write", "--allow-import-writes"
 			case OperationFamilyAttributes:
 				summary.Security, summary.Flag = "attribute_write", "--allow-attribute-writes"
+			case OperationFamilyBriefs:
+				summary.Security, summary.Flag = "brief_write", "--allow-brief-writes"
 			case OperationFamilyLoops:
 				summary.Security, summary.Flag = "loop_write", "--allow-loop-writes"
 			case OperationFamilyCurated:
