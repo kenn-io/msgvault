@@ -451,8 +451,17 @@ type hybridSearchTimings struct {
 type similarSearchResponse struct {
 	SeedMessageID int64                   `json:"seed_message_id"`
 	Returned      int                     `json:"returned"`
+	Accelerator   string                  `json:"accelerator,omitempty"`
 	Generation    hybridGenerationSummary `json:"generation"`
+	TookMS        int64                   `json:"took_ms"`
+	Timings       similarSearchTimings    `json:"timings"`
 	Messages      []MessageSummary        `json:"messages"`
+}
+
+type similarSearchTimings struct {
+	SeedLookupMS int64 `json:"seed_lookup_ms"`
+	RetrievalMS  int64 `json:"retrieval_ms"`
+	HydrationMS  int64 `json:"hydration_ms"`
 }
 
 // generationSummary describes the active vector-index generation used to
@@ -1198,10 +1207,13 @@ func (s *Server) handleAutoSearch(
 		if _, genErr := vector.ResolveActiveForFingerprint(ctx, backend, vectorCfg.GenerationFingerprint()); genErr != nil {
 			fallbackReason = s.generationFallbackReason(ctx, genErr)
 			if fallbackReason == "" {
-				if s.writeIfContextError(w, genErr) {
+				if s.writeSearchDeadlineOrCancelError(ctx, w, genErr, "auto_search", searchModeAuto, len(baseAccountIDs) > 0, pageSize, SearchPhaseDiagnostics{
+					Phase:  "generation",
+					TookMS: time.Since(start).Milliseconds(),
+				}) {
 					return
 				}
-				s.logger.Error("resolve vector generation failed", "query", searchText, "error", genErr)
+				s.logger.Error("resolve vector generation failed", "mode", searchModeAuto, "error", genErr)
 				writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
 				return
 			}
@@ -1217,7 +1229,7 @@ func (s *Server) handleAutoSearch(
 			return
 		}
 		var ok bool
-		hybridFilter, ok = s.buildHybridFilter(w, r, hybridEngine, searchText, parsedQuery, structuredFilter)
+		hybridFilter, ok = s.buildHybridFilter(w, r, hybridEngine, parsedQuery, structuredFilter, searchModeAuto, pageSize, start)
 		if !ok {
 			return
 		}
@@ -1447,7 +1459,7 @@ func (s *Server) handleHybridSearch(
 			"mode=vector|hybrid requires at least one free-text term; use mode=fts for filter-only queries")
 		return
 	}
-	filter, ok := s.buildHybridFilter(w, r, hybridEngine, q, parsed, structuredFilter)
+	filter, ok := s.buildHybridFilter(w, r, hybridEngine, parsed, structuredFilter, mode, pageSize, start)
 	if !ok {
 		return
 	}
@@ -1463,12 +1475,16 @@ func (s *Server) handleHybridSearch(
 // error response when resolution fails.
 func (s *Server) buildHybridFilter(
 	w http.ResponseWriter, r *http.Request, hybridEngine *hybrid.Engine,
-	q string, parsed *search.Query, structuredFilter query.MessageFilter,
+	parsed *search.Query, structuredFilter query.MessageFilter,
+	mode string, limit int, start time.Time,
 ) (vector.Filter, bool) {
 	filter, err := hybridEngine.BuildFilter(r.Context(), parsed, structuredFilter)
 	if err != nil {
-		if !s.writeIfContextError(w, err) {
-			s.logger.Error("build hybrid filter failed", "query", q, "error", err)
+		if !s.writeSearchDeadlineOrCancelError(r.Context(), w, err, "hybrid_search", mode, len(parsed.AccountIDs) > 0, limit, SearchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(start).Milliseconds(),
+		}) {
+			s.logger.Error("build hybrid filter failed", "mode", mode, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
 		}
 		return vector.Filter{}, false
@@ -1542,16 +1558,32 @@ func (s *Server) executeHybridSearch(
 		Explain:      explain,
 	}
 
+	scoped := !filter.IsEmpty()
 	hits, meta, err := hybridEngine.Search(searchCtx, req)
 	if err != nil {
+		phase := meta.FailedPhase
+		if phase == "" {
+			phase = "retrieval"
+		}
+		diag := SearchPhaseDiagnostics{
+			Phase:            phase,
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(start).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+		}
 		if allowFallback {
 			// A canceled or expired request has no time left for word search.
-			if s.writeIfContextError(w, reqCtx.Err()) {
+			if reqCtx.Err() != nil && s.writeSearchDeadlineOrCancelError(reqCtx, w, reqCtx.Err(), "auto_search", mode, scoped, pageSize, diag) {
 				return "", true
 			}
 			if reason := s.hybridFallbackReason(reqCtx, searchCtx, err); reason != "" {
 				// The caller sees only the reason, so keep the cause for operators.
-				s.logger.Warn("hybrid search failed; using word search", "query", q, "reason", reason, "error", err)
+				s.logger.Warn("hybrid search failed; using word search",
+					"mode", mode, "scoped", scoped, "limit", pageSize,
+					"reason", reason, "phase", diag.Phase, "accelerator", diag.Accelerator,
+					"took_ms", diag.TookMS, "query_embedding_ms", diag.QueryEmbeddingMS,
+					"retrieval_ms", diag.RetrievalMS, "error", err)
 				return reason, false
 			}
 		}
@@ -1564,13 +1596,17 @@ func (s *Server) executeHybridSearch(
 		case errors.Is(err, vector.ErrIndexBuilding):
 			writeError(w, http.StatusServiceUnavailable, "index_building",
 				"the initial vector index is still being built")
-		case errors.Is(err, vector.ErrEmbeddingTimeout):
-			writeError(w, http.StatusServiceUnavailable, "embedding_timeout",
-				"the embedding endpoint did not respond in time; retry, or raise [vector.embeddings].timeout")
 		case errors.Is(err, vector.ErrIndexScopeMismatch):
 			writeError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
 		default:
-			s.logger.Error("hybrid search failed", "query", q, "mode", mode, "error", err)
+			if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, diag) {
+				return "", true
+			}
+			s.logger.Error("hybrid search failed",
+				"mode", mode, "scoped", scoped, "limit", pageSize,
+				"phase", diag.Phase, "accelerator", diag.Accelerator,
+				"took_ms", diag.TookMS, "query_embedding_ms", diag.QueryEmbeddingMS,
+				"retrieval_ms", diag.RetrievalMS, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
 		}
 		return "", true
@@ -1604,7 +1640,15 @@ func (s *Server) executeHybridSearch(
 	}
 	summaries, err := s.getMessagesSummariesByIDs(reqCtx, hitIDs)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		hydrationDiag := SearchPhaseDiagnostics{
+			Phase:            "hydration",
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(start).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
 			return "", true
 		}
 		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
@@ -1616,7 +1660,15 @@ func (s *Server) executeHybridSearch(
 	}
 	metadata, err := s.searchMetadata(reqCtx, hitIDs, nil, false)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		hydrationDiag := SearchPhaseDiagnostics{
+			Phase:            "hydration",
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(start).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
 			return "", true
 		}
 		s.logger.Warn("hybrid attachment names failed", "ids", len(hitIDs), "error", err)
@@ -1655,7 +1707,19 @@ func (s *Server) executeHybridSearch(
 		items = append(items, item)
 	}
 	if includeMatches {
-		s.enrichHybridMatches(reqCtx, backend, vectorCfg, meta.Generation.ID, meta.QueryVector, items, minScore)
+		if err := s.enrichHybridMatches(reqCtx, backend, vectorCfg, meta.Generation.ID, meta.QueryVector, items, minScore); err != nil {
+			hydrationDiag := SearchPhaseDiagnostics{
+				Phase:            "hydration",
+				Accelerator:      meta.Accelerator,
+				TookMS:           time.Since(start).Milliseconds(),
+				QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+				RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+				HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+			}
+			if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+				return "", true
+			}
+		}
 	}
 	hydrationDuration := time.Since(hydrationStarted)
 
@@ -1696,20 +1760,32 @@ func (s *Server) enrichHybridMatches(
 	queryVec []float32,
 	items []hybridSearchItem,
 	minScore float64,
-) {
+) error {
 	scorer, ok := backend.(vector.ChunkScoringBackend)
 	if !ok || len(queryVec) == 0 {
-		return
+		return nil
 	}
 	for i := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		msg, err := s.getMessage(ctx, items[i].ID)
-		if err != nil || msg == nil {
-			s.logger.Warn("hydrate hybrid match body failed", "message_id", items[i].ID, "error", err)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return err
+			}
+			s.logger.Warn("hydrate hybrid match body failed", "error", err)
+			continue
+		}
+		if msg == nil {
 			continue
 		}
 		hits, err := scorer.ScoreMessageChunks(ctx, genID, msg.ID, queryVec)
 		if err != nil {
-			s.logger.Warn("score hybrid match chunks failed", "message_id", items[i].ID, "error", err)
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return err
+			}
+			s.logger.Warn("score hybrid match chunks failed", "error", err)
 			continue
 		}
 		matches, truncated := chunkmatch.Build(
@@ -1727,6 +1803,7 @@ func (s *Server) enrichHybridMatches(
 		}
 		items[i].MatchesTruncated = truncated
 	}
+	return nil
 }
 
 func embeddingBodyText(msg *APIMessage) string {
@@ -1752,6 +1829,7 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
+	start := time.Now()
 
 	seedID, err := parseRequiredInt64Query(r, "message_id")
 	if err != nil {
@@ -1771,15 +1849,31 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		limit = maxPage
 	}
 
+	ctx := r.Context()
 	filter, apiErr := s.similarSearchFilter(r)
 	if apiErr != nil {
+		if ctx.Err() != nil && s.writeSearchDeadlineOrCancelError(ctx, w, ctx.Err(), "similar_search", "similar", r.URL.Query().Get("account") != "", limit, SearchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(start).Milliseconds(),
+		}) {
+			return
+		}
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
+	scoped := !filter.IsEmpty()
 
-	ctx := r.Context()
+	seedLookupStarted := time.Now()
 	active, err := vector.ResolveActiveForFingerprint(ctx, backend, vectorCfg.GenerationFingerprint())
 	if err != nil {
+		diag := SearchPhaseDiagnostics{
+			Phase:        "seed_lookup",
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: time.Since(seedLookupStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
+			return
+		}
 		s.writeVectorSearchError(ctx, w, err, "active generation")
 		return
 	}
@@ -1789,17 +1883,45 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	seed, err := backend.LoadVector(ctx, seedID)
+	seedLookupDuration := time.Since(seedLookupStarted)
 	if err != nil {
+		diag := SearchPhaseDiagnostics{
+			Phase:        "seed_lookup",
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
+			return
+		}
 		s.writeVectorSearchError(ctx, w, err, "load seed vector")
 		return
 	}
 
-	hits, err := backend.Search(ctx, active.ID, seed, limit+1, filter)
+	retrievalStarted := time.Now()
+	var hits []vector.Hit
+	var searchMeta vector.SearchMetadata
+	if metaBackend, ok := backend.(vector.MetadataSearchingBackend); ok {
+		hits, searchMeta, err = metaBackend.SearchWithMetadata(ctx, active.ID, seed, limit+1, filter)
+	} else {
+		hits, err = backend.Search(ctx, active.ID, seed, limit+1, filter)
+	}
+	retrievalDuration := time.Since(retrievalStarted)
 	if err != nil {
+		diag := SearchPhaseDiagnostics{
+			Phase:        "retrieval",
+			Accelerator:  searchMeta.Accelerator,
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
+			return
+		}
 		s.writeVectorSearchError(ctx, w, err, "similar search")
 		return
 	}
 
+	hydrationStarted := time.Now()
 	wantIDs := make([]int64, 0, limit)
 	for _, hit := range hits {
 		if hit.MessageID == seedID {
@@ -1811,9 +1933,17 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		wantIDs = append(wantIDs, hit.MessageID)
 	}
 
-	summaries, err := s.getMessagesSummariesByIDs(r.Context(), wantIDs)
+	summaries, err := s.getMessagesSummariesByIDs(ctx, wantIDs)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		diag := SearchPhaseDiagnostics{
+			Phase:        "hydration",
+			Accelerator:  searchMeta.Accelerator,
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+			HydrationMS:  time.Since(hydrationStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
 			return
 		}
 		s.logger.Warn("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
@@ -1831,16 +1961,24 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		messages = append(messages, toMessageSummary(msg))
 	}
+	hydrationDuration := time.Since(hydrationStarted)
 
 	writeJSON(w, http.StatusOK, similarSearchResponse{
 		SeedMessageID: seedID,
 		Returned:      len(messages),
+		Accelerator:   searchMeta.Accelerator,
 		Generation: hybridGenerationSummary{
 			ID:          int64(active.ID),
 			Model:       active.Model,
 			Dimension:   active.Dimension,
 			Fingerprint: active.Fingerprint,
 			State:       string(active.State),
+		},
+		TookMS: time.Since(start).Milliseconds(),
+		Timings: similarSearchTimings{
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+			HydrationMS:  hydrationDuration.Milliseconds(),
 		},
 		Messages: messages,
 	})
@@ -1924,6 +2062,9 @@ func (s *Server) writeVectorSearchError(ctx context.Context, w http.ResponseWrit
 	case errors.Is(err, vector.ErrIndexScopeMismatch):
 		writeError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
 	default:
+		if s.writeIfContextError(w, err) {
+			return
+		}
 		s.logger.Error("vector search failed", "operation", operation, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", operation+" failed")
 	}

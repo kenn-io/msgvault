@@ -599,7 +599,10 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusUnsupportedMediaType,
 		http.StatusBadGateway,
 	)
-	registerAPIV1RawHumaJSONOneOfRoute(apiV1, "searchMessages", http.MethodGet, "/search", "Search messages", s.handleSearch, reflect.TypeFor[SearchResult](), reflect.TypeFor[hybridSearchResponse]())
+	searchOp := rawAPIV1Operation("searchMessages", http.MethodGet, "/search", "Search messages")
+	searchOp.Responses = oneOfJSONResponses(apiV1, reflect.TypeFor[SearchResult](), reflect.TypeFor[hybridSearchResponse]())
+	searchOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = searchErrorResponseFor(apiV1)
+	registerRawHumaRoute(apiV1, searchOp, s.handleSearch)
 
 	for _, route := range []struct {
 		id, path, summary string
@@ -667,7 +670,10 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[GmailIDsResponse](apiV1, "getGmailIDsByFilter", http.MethodGet, "/messages/gmail-ids", "List Gmail message IDs matching a filter", s.handleGmailIDsByFilter)
 	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", s.handleTotalStats)
 	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "searchMessagesByDomains", http.MethodGet, "/search/domains", "Search messages by participant domains", s.handleSearchByDomains)
-	registerAPIV1RawHumaJSONRoute[similarSearchResponse](apiV1, "findSimilarMessages", http.MethodGet, "/search/similar", "Find messages similar to a seed message", s.handleSimilarSearch)
+	similarOp := rawAPIV1Operation("findSimilarMessages", http.MethodGet, "/search/similar", "Find messages similar to a seed message")
+	similarOp.Responses = jsonResponsesFor[similarSearchResponse](apiV1)
+	similarOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = searchErrorResponseFor(apiV1)
+	registerRawHumaRoute(apiV1, similarOp, s.handleSimilarSearch)
 	registerAPIV1RawHumaJSONRoute[SearchFastResponse](apiV1, "fastSearch", http.MethodGet, "/search/fast", "Run fast aggregate search", s.handleFastSearch)
 	registerAPIV1RawHumaJSONRoute[DeepSearchResponse](apiV1, "deepSearch", http.MethodGet, "/search/deep", "Run full-text message search", s.handleDeepSearch)
 	registerAPIV1RawHumaJSONRoute[TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", s.handleTextConversations)
@@ -775,20 +781,6 @@ func registerAPIV1RawHumaJSONRouteWithRequest[Req any, Resp any](
 	op := rawAPIV1Operation(operationID, method, path, summary)
 	op.RequestBody = jsonRequestBodyFor[Req](api)
 	op.Responses = jsonResponsesFor[Resp](api, successStatuses...)
-	registerRawHumaRoute(api, op, handler)
-}
-
-func registerAPIV1RawHumaJSONOneOfRoute(
-	api huma.API,
-	operationID string,
-	method string,
-	path string,
-	summary string,
-	handler http.HandlerFunc,
-	responseTypes ...reflect.Type,
-) {
-	op := rawAPIV1Operation(operationID, method, path, summary)
-	op.Responses = oneOfJSONResponses(api, responseTypes...)
 	registerRawHumaRoute(api, op, handler)
 }
 
@@ -1472,6 +1464,15 @@ func ndjsonResponsesFor[T any](api huma.API) map[string]*huma.Response {
 			},
 		},
 		"default": errorResponseFor(api),
+	}
+}
+
+func searchErrorResponseFor(api huma.API) *huma.Response {
+	return &huma.Response{
+		Description: http.StatusText(http.StatusServiceUnavailable),
+		Content: map[string]*huma.MediaType{
+			applicationJSONMediaType: {Schema: schemaFor[SearchErrorResponse](api)},
+		},
 	}
 }
 

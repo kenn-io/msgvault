@@ -3,11 +3,15 @@
  */
 import type { HybridGenerationSummary } from "./hybridGenerationSummary";
 import type { MessageSummary } from "./messageSummary";
+import type { SimilarSearchTimings } from "./similarSearchTimings";
 
 export interface SimilarSearchResponse {
+  accelerator?: string;
   generation: HybridGenerationSummary;
   messages: MessageSummary[];
   returned: number;
   seed_message_id: number;
+  timings: SimilarSearchTimings;
+  took_ms: number;
   [key: string]: unknown;
 }

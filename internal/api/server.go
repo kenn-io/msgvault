@@ -1229,7 +1229,7 @@ func serveWithProtectiveRequestDeadline(
 	r *http.Request,
 	next http.Handler,
 ) {
-	ctx, cancel := context.WithTimeout(r.Context(), DaemonLongRequestTimeout)
+	ctx, cancel := context.WithTimeoutCause(r.Context(), DaemonLongRequestTimeout, errServerRequestTimeout)
 	defer cancel()
 
 	if deadline, ok := ctx.Deadline(); ok {
@@ -1269,7 +1269,7 @@ func (s *Server) timeoutMiddleware(next http.Handler) http.Handler {
 			serveWithoutWriteDeadline(w, r, next)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		ctx, cancel := context.WithTimeoutCause(r.Context(), timeout, errServerRequestTimeout)
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

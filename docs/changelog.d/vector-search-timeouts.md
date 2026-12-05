@@ -1,0 +1,4 @@
+### Bug fixes
+
+- Scoped exact SQLite vector searches now push filtered `embedding_id` membership into `vec0` instead of rescanning the full index in a doubling loop, and guard against `sqlite-vec`'s `k <= 4096` cap. Stored-vector lookups (`LoadVector`) and chunk scoring use the covering `(generation_id, message_id, chunk_index)` index, and daemon-forwarded MCP semantic searches reuse daemon-hydrated summaries instead of issuing N+1 message fetches.
+- Semantic and similar-message searches over HTTP and MCP now return typed deadline/cancellation errors (`embedding_timeout`, `query_timeout`, `query_canceled`) with privacy-safe phase timings, retrieval mode (`accelerator`), and cancellation origin, and `GET /api/v1/search/similar` and `find_similar_messages` include phase timings and retrieval mode on success.
