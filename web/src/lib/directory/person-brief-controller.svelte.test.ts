@@ -55,7 +55,7 @@ function sentences() {
     { kind: 'last_interaction', index: 0, text: 'Last time you talked (Aug 29, chat): talked about the role change.', evidence_ordinals: [0] },
     { kind: 'highlight', index: 0, text: 'They were preparing for a role change.', evidence_ordinals: [0] },
     { kind: 'highlight', index: 1, text: 'You offered to review the offer letter.', evidence_ordinals: [1] },
-    { kind: 'follow_up', index: 0, text: 'You may want to ask how the transition went.', evidence_ordinals: [0] },
+	    { kind: 'follow_up', index: 0, text: 'You may want to ask how the transition went.', evidence_ordinals: [0] },
     { kind: 'appreciation', index: 0, text: 'You said you appreciated how candid they were.', evidence_ordinals: [] },
     { kind: 'uncertainty', index: 0, text: 'Check before assuming: the move may have changed.', evidence_ordinals: [1] }
   ];
@@ -168,6 +168,32 @@ describe('PersonBriefController', () => {
     expect(controller.brief?.sentences[4]?.evidence).toEqual([]);
     expect(controller.brief?.evidence).toEqual([citedEvidence.first, citedEvidence.second]);
     expect(JSON.stringify(controller.brief)).not.toMatch(/forbidden|sha256|evidence_key|source_url|possible_attributes/i);
+    controller.destroy();
+  });
+
+  it.each([
+    ['follow_up', { state: 'follow_up', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, 'You may want to ask about they were preparing for a role change: How did it go?', 'You may want to ask about They were preparing for a role change: How did it go?'],
+    ['upcoming', { state: 'upcoming', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, 'Upcoming: moving soon.', 'Upcoming: moving soon.'],
+    ['resolved', { state: 'resolved', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, 'Resolved: the move.', 'Resolved: the move.'],
+    ['v1', undefined, 'Old sentence.', 'They were preparing for a role change.'],
+    ['null', null, 'Old sentence.', 'They were preparing for a role change.'],
+    ['malformed', { state: 'follow_up' }, 'Old sentence.', 'They were preparing for a role change.'],
+    ['empty sentence', { state: 'follow_up', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, '', 'They were preparing for a role change.'],
+  ] as const)('uses saved event sentence for %s with the same citations', async (_name, event, sentenceText, expected) => {
+    const data = structured();
+    const highlights = data.highlights.map((item, index) => index === 0 ? { ...item, life_event: event } : item);
+    const values = sentences();
+    values[1] = { ...values[1], text: sentenceText };
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(requestOf(input).url);
+      if (url.pathname.endsWith('/brief-enrollment')) return Response.json(enrollment(true));
+      return Response.json(brief({ structured: { ...data, highlights }, sentences: values }));
+    });
+    const controller = new PersonBriefController(createAPIClient(fetchFn));
+    await controller.setPerson(7);
+    expect(controller.brief?.sentences[1]?.detail).toBe(expected);
+    expect(controller.brief?.sentences[1]?.text).toBe(sentenceText);
+    expect(controller.brief?.sentences[1]?.evidence).toEqual([citedEvidence.first]);
     controller.destroy();
   });
 
@@ -468,6 +494,40 @@ describe('PersonBriefController', () => {
     expect(outcome.kind).toBe('confirmed');
     expect(controller.runOutcome).toBe('No new brief version. Reason: Provider budget exhausted.');
     expect(controller.brief).toBeUndefined();
+    controller.destroy();
+  });
+
+  it('refreshes a retired current brief and its visible history after a run with no new version', async () => {
+    let retired = false;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = requestOf(input);
+      const path = new URL(request.url).pathname;
+      if (request.method === 'POST' && path === '/api/v1/people/7/brief/generate') {
+        retired = true;
+        return Response.json({ run_id: 'run-1', attempt_id: 'attempt-1', brief_version: 0, brief_failure_class: '' });
+      }
+      if (path === '/api/v1/people/7/brief-enrollment') return Response.json(enrollment(true));
+      if (path === '/api/v1/people/7/brief/versions') {
+        return Response.json({ versions: [brief(retired ? { status: 'superseded', superseded_at: '2026-08-30T00:00:00Z' } : {})] });
+      }
+      if (path === '/api/v1/people/7/brief') {
+        return retired ? Response.json({ error: 'person_brief_not_found' }, { status: 404 }) : Response.json(brief());
+      }
+      throw new Error(`Unexpected ${request.method} ${path}`);
+    });
+    const controller = new PersonBriefController(createAPIClient(fetchFn));
+    await controller.setPerson(7);
+    await controller.showVersions();
+    expect(controller.brief?.version).toBe(2);
+    expect(controller.versions[0]?.status).toBe('current');
+
+    const outcome = await controller.generate();
+
+    expect(outcome.kind).toBe('confirmed');
+    expect(controller.runOutcome).toBe('No new brief version.');
+    expect(controller.brief).toBeUndefined();
+    expect(controller.briefMissing).toBe(true);
+    expect(controller.versions[0]?.status).toBe('superseded');
     controller.destroy();
   });
 

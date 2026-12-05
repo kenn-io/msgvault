@@ -62,6 +62,10 @@ func (a *assemblyContextArchive) HydratePersonSweepMessages(context.Context, int
 	return []EvidenceItem{}, nil
 }
 
+func (a *assemblyContextArchive) HydratePersonSweepMessagesForBrief(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
+	return []EvidenceItem{}, nil
+}
+
 func TestAssemblerUsesTargetDescriptionsForBoundedContext(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)

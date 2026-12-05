@@ -431,6 +431,10 @@ type ContextRequest struct {
 	// sequence as its boundary never sees archive state the boundary omits.
 	// Messages with no journal row for the person are always admitted.
 	ThroughSequence int64
+	// IncludeNativeOwner keeps owner-authored messages from authenticated
+	// sources in the brief's primary candidate retrieval path. Retained brief
+	// evidence uses the explicit brief hydration capability.
+	IncludeNativeOwner bool
 }
 
 type HistoricalCandidateRequest struct {
@@ -448,6 +452,10 @@ type HistoricalCandidateRequest struct {
 	// listing without this filter can spend its whole limit on the owner's
 	// side of a conversation and never reach the person's older messages.
 	AuthoredByPerson bool
+	// IncludeNativeOwner admits authenticated owner-authored messages. Brief
+	// retrieval opts in explicitly; ordinary extraction leaves this false so
+	// the candidate list agrees with ordinary hydration before LIMIT.
+	IncludeNativeOwner bool
 }
 
 var ErrSourceTextUnavailable = errors.New("person sweep source has no durable text")

@@ -146,8 +146,10 @@ type workerFailureStore struct {
 
 	// renewFailure is returned by every renewal while failRenewals is set,
 	// whichever heartbeat sends it.
-	renewFailure error
-	failRenewals atomic.Bool
+	renewFailure    error
+	failRenewals    atomic.Bool
+	renewExpiry     *time.Time
+	failNextRenewal atomic.Bool
 }
 
 func (s *workerFailureStore) StartPersonSweepRun(context.Context, StartRun) (Run, error) {
@@ -189,8 +191,11 @@ func (s *workerFailureStore) ClaimPersonSweep(context.Context, ClaimRequest) (*L
 }
 func (s *workerFailureStore) RenewPersonSweep(_ context.Context, lease Lease, _ time.Duration) (*Lease, error) {
 	s.renewCalls.Add(1)
-	if s.failRenewals.Load() {
+	if s.failRenewals.Load() || s.failNextRenewal.CompareAndSwap(true, false) {
 		return nil, s.renewFailure
+	}
+	if s.renewExpiry != nil {
+		lease.ExpiresAt = *s.renewExpiry
 	}
 	return &lease, nil
 }
@@ -259,6 +264,9 @@ func (workerFailureSource) SearchPersonSweepMessages(context.Context, ContextReq
 	return nil, nil
 }
 func (workerFailureSource) HydratePersonSweepMessages(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
+	return nil, nil
+}
+func (workerFailureSource) HydratePersonSweepMessagesForBrief(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
 	return nil, nil
 }
 
@@ -404,6 +412,9 @@ func (s *workerProductionSource) SearchPersonSweepMessages(_ context.Context, re
 	return append([]EvidenceItem(nil), s.context...), nil
 }
 func (*workerProductionSource) HydratePersonSweepMessages(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
+	return nil, nil
+}
+func (*workerProductionSource) HydratePersonSweepMessagesForBrief(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
 	return nil, nil
 }
 
@@ -886,6 +897,7 @@ type workerProductionSink struct {
 	// stored brief; zero leaves the applied result without one.
 	briefVersion int
 	err          error
+	briefErr     error
 }
 
 func (s *workerProductionSink) ApplyPersonSweepStatusOnly(_ context.Context, request StatusOnlyApplyRequest) (Lease, error) {
@@ -903,6 +915,9 @@ func (s *workerProductionSink) ApplyPersonSweep(ctx context.Context, request App
 		return ApplyResult{}, err
 	}
 	s.requests = append(s.requests, request)
+	if request.Brief != nil && s.briefErr != nil {
+		return ApplyResult{}, s.briefErr
+	}
 	mutations := ApplyMutationMetadata{ProjectionRowsWritten: 1}
 	if request.Brief != nil {
 		mutations.BriefVersion = s.briefVersion

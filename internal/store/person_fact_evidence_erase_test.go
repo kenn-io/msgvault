@@ -187,7 +187,7 @@ func TestHardDeletePathsEraseEvidenceExcerpts(t *testing.T) {
 		{name: "source message id migration", messageType: "chat", remove: func(t *testing.T, f evidenceEraseFixture) {
 			t.Helper()
 			f.persist(t, f.removedSourceID, "migrated-message", "chat", "Synthetic migrated body")
-			_, err := f.store.MigrateSourceMessageID(t.Context(), f.removedSourceID,
+			err := f.store.MigrateSourceMessageID(t.Context(), f.removedSourceID,
 				f.removedConvID, "removed-message", "migrated-message")
 			require.NoError(t, err)
 		}},

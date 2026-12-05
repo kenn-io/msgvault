@@ -96,7 +96,7 @@ func (s *Store) LoadPersonSweepWindow(ctx context.Context, request peoplesweep.W
 		}
 	}
 	if request.Lane == peoplesweep.SourceConversationText || request.Lane == peoplesweep.SourceMeetingText {
-		items, found, hydrateErr := s.hydratePersonSweepMessageSet(ctx, request.PersonID, request.Lane, messageIDs, 0)
+		items, found, hydrateErr := s.hydratePersonSweepMessageSet(ctx, request.PersonID, request.Lane, messageIDs, 0, false)
 		if hydrateErr != nil {
 			return window, hydrateErr
 		}
@@ -130,7 +130,7 @@ func (s *Store) LoadPersonSweepWindow(ctx context.Context, request peoplesweep.W
 		for _, change := range reconcileChanges {
 			ids = append(ids, change.MessageID)
 		}
-		reconcile, _, err := s.hydratePersonSweepMessageSet(ctx, request.PersonID, request.Lane, ids, 0)
+		reconcile, _, err := s.hydratePersonSweepMessageSet(ctx, request.PersonID, request.Lane, ids, 0, false)
 		if err != nil {
 			return window, err
 		}
@@ -335,7 +335,7 @@ func personSweepJournalBoundPredicate(personID, throughSequence int64) (string, 
 // saw after that sequence; see personSweepJournalBoundPredicate.
 func (s *Store) hydratePersonSweepMessageSet(
 	ctx context.Context, personID int64, lane peoplesweep.SourceClass, ids []int64,
-	throughSequence int64,
+	throughSequence int64, includeNativeOwner bool,
 ) ([]peoplesweep.EvidenceItem, map[int64]bool, error) {
 	found := make(map[int64]bool)
 	if len(ids) == 0 {
@@ -367,6 +367,13 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	args = append(args, scopeArgs...)
 	args = append(args, boundArgs...)
+	ownerPredicate := ""
+	if !includeNativeOwner {
+		ownerPredicate = " AND COALESCE(m.source_is_from_me, FALSE) = FALSE"
+	}
+	// In ordinary extraction, a native owner direction is positive evidence
+	// that this text cannot support facts about the tracked person, even if the
+	// owner is tracked. Appreciation retrieval opts in explicitly.
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.source_id, s.source_type, COALESCE(m.source_message_id, ''),
 		       COALESCE(m.subject, ''), COALESCE(mb.body_text, ''), COALESCE(m.snippet, ''),
@@ -374,9 +381,9 @@ func (s *Store) hydratePersonSweepMessageSet(
 		FROM messages m JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources s ON s.id = m.source_id
 		LEFT JOIN message_bodies mb ON mb.message_id = m.id
-		WHERE m.id IN (%s) AND %s AND %s AND (%s)%s
+		WHERE m.id IN (%s) AND %s AND %s AND (%s)%s%s
 		ORDER BY m.id`, placeholders, LiveMessagesWhere("m", true), laneSQL, predicate,
-		boundSQL)), args...)
+		boundSQL, ownerPredicate)), args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read person sweep messages: %w", err)
 	}
@@ -543,10 +550,14 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 	boundSQL, boundArgs := personSweepJournalBoundPredicate(request.PersonID, request.ThroughSequence)
 	args = append(args, boundArgs...)
 	args = append(args, request.Limit)
+	ownerPredicate := ""
+	if !request.IncludeNativeOwner {
+		ownerPredicate = " AND COALESCE(m.source_is_from_me, FALSE) = FALSE"
+	}
 	return s.Rebind(fmt.Sprintf(`SELECT m.id FROM messages m
-		JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s
+		JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s%s
 		ORDER BY %s DESC,m.id DESC LIMIT ?`, LiveMessagesWhere("m", true), predicate,
-		lanePredicate, authorshipPredicate, datePredicate, boundSQL, eventTime)), args, nil
+		lanePredicate, authorshipPredicate, datePredicate, boundSQL, ownerPredicate, eventTime)), args, nil
 }
 
 func personSweepHistoricalLanePredicate(classes []peoplesweep.SourceClass) string {
@@ -575,13 +586,28 @@ func personSweepHistoricalLanePredicate(classes []peoplesweep.SourceClass) strin
 func (s *Store) HydratePersonSweepMessages(
 	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
 ) ([]peoplesweep.EvidenceItem, error) {
+	return s.hydratePersonSweepMessages(ctx, personID, messageIDs, throughSequence, false)
+}
+
+// HydratePersonSweepMessagesForBrief reads brief evidence, including native-owner
+// messages retained by the brief's appreciation, event, and last-contact state.
+func (s *Store) HydratePersonSweepMessagesForBrief(
+	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
+) ([]peoplesweep.EvidenceItem, error) {
+	return s.hydratePersonSweepMessages(ctx, personID, messageIDs, throughSequence, true)
+}
+
+func (s *Store) hydratePersonSweepMessages(
+	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
+	includeNativeOwner bool,
+) ([]peoplesweep.EvidenceItem, error) {
 	conversation, foundConversation, err := s.hydratePersonSweepMessageSet(
-		ctx, personID, peoplesweep.SourceConversationText, messageIDs, throughSequence)
+		ctx, personID, peoplesweep.SourceConversationText, messageIDs, throughSequence, includeNativeOwner)
 	if err != nil {
 		return nil, err
 	}
 	meeting, foundMeeting, err := s.hydratePersonSweepMessageSet(
-		ctx, personID, peoplesweep.SourceMeetingText, messageIDs, throughSequence)
+		ctx, personID, peoplesweep.SourceMeetingText, messageIDs, throughSequence, includeNativeOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -607,18 +633,19 @@ func (s *Store) SearchPersonSweepMessages(ctx context.Context, request peopleswe
 			PersonID: request.PersonID, SourceClasses: request.SourceClasses,
 			SourceSince: request.SourceSince, SourceUntil: request.SourceUntil,
 			ThroughSequence: request.ThroughSequence, Limit: maxPersonSweepEvidenceRows,
+			IncludeNativeOwner: request.IncludeNativeOwner,
 		})
 		if err != nil {
 			return nil, err
 		}
 	}
 	conversation, _, err := s.hydratePersonSweepMessageSet(
-		ctx, request.PersonID, peoplesweep.SourceConversationText, ids, request.ThroughSequence)
+		ctx, request.PersonID, peoplesweep.SourceConversationText, ids, request.ThroughSequence, request.IncludeNativeOwner)
 	if err != nil {
 		return nil, err
 	}
 	meeting, _, err := s.hydratePersonSweepMessageSet(
-		ctx, request.PersonID, peoplesweep.SourceMeetingText, ids, request.ThroughSequence)
+		ctx, request.PersonID, peoplesweep.SourceMeetingText, ids, request.ThroughSequence, request.IncludeNativeOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -737,7 +764,7 @@ func (a PersonSweepEvidenceAligner) Align(ctx context.Context, input personfacts
 	var err error
 	var current peoplesweep.EvidenceItem
 	{
-		items, _, loadErr := a.Store.hydratePersonSweepMessageSet(ctx, input.PersonID, ref.SourceLane, []int64{ref.MessageID}, 0)
+		items, _, loadErr := a.Store.hydratePersonSweepMessageSet(ctx, input.PersonID, ref.SourceLane, []int64{ref.MessageID}, 0, false)
 		err = loadErr
 		if err == nil && len(items) == 1 {
 			current = items[0]

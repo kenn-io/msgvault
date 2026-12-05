@@ -1319,28 +1319,41 @@ func (s *Store) updateMessageOnDedup(
 // for one conversation. If the new ID already exists, dependents are repointed
 // and the legacy row is removed so future imports converge on the new key.
 // It reports whether either message ID already existed.
-func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string) (bool, error) {
+func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string) error {
 	if legacySourceMessageID == "" || legacySourceMessageID == newSourceMessageID {
-		return false, nil
+		return nil
 	}
 	if err := s.requireSyncSource(sourceID); err != nil {
-		return false, err
+		return err
 	}
-	var existed bool
-	// Deleting a legacy copy and repointing its replies can lower activity in
-	// several rooms, so this marks them under the shared policy fence.
-	err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
+	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		var legacyID int64
+		legacyErr := tx.QueryRowContext(ctx, `SELECT id FROM messages
+		 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
+			sourceID, conversationID, legacySourceMessageID).Scan(&legacyID)
+		if legacyErr != nil && !errors.Is(legacyErr, sql.ErrNoRows) {
+			return fmt.Errorf("find legacy message id: %w", legacyErr)
+		}
+		var oldKey string
+		if legacyErr == nil {
+			var err error
+			oldKey, err = appreciationMessageKeyTx(ctx, tx, legacyID)
+			if err != nil {
+				return err
+			}
+		}
 		var newID int64
 		err := tx.QueryRowContext(
 			ctx,
-			`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`,
-			sourceID, newSourceMessageID,
+			`SELECT id FROM messages
+			 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
+			sourceID, conversationID, newSourceMessageID,
 		).Scan(&newID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("find migrated message id: %w", err)
 		}
 		if err == nil {
-			existed = true
+			rooms := []int64{conversationID}
 			if _, err = tx.ExecContext(
 				ctx,
 				`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
@@ -1349,17 +1362,6 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 				return fmt.Errorf("clear migrated message deletion marker: %w", err)
 			}
 
-			var legacyID int64
-			legacyErr := tx.QueryRowContext(
-				ctx,
-				`SELECT id FROM messages
-				 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
-				sourceID, conversationID, legacySourceMessageID,
-			).Scan(&legacyID)
-			if legacyErr != nil && !errors.Is(legacyErr, sql.ErrNoRows) {
-				return fmt.Errorf("find legacy message id: %w", legacyErr)
-			}
-			var rooms []int64
 			if legacyErr == nil {
 				replyRows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM messages WHERE reply_to_message_id = ? AND conversation_id IS NOT NULL`, legacyID)
 				if err != nil {
@@ -1384,6 +1386,13 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 				if err := s.copyLoopDecisionTx(ctx, tx, legacyID, newID); err != nil {
 					return fmt.Errorf("transfer legacy loop decision: %w", err)
 				}
+				newKey, err := appreciationMessageKeyTx(ctx, tx, newID)
+				if err != nil {
+					return err
+				}
+				if err := copyAppreciationDismissalTx(ctx, tx, oldKey, newKey); err != nil {
+					return err
+				}
 			}
 
 			if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ? AND conversation_id = ? AND source_message_id = ?`, sourceID, conversationID, legacySourceMessageID); err != nil {
@@ -1398,13 +1407,9 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			if err != nil {
 				return fmt.Errorf("delete legacy source_message_id: %w", err)
 			}
-			deletedRows, err := deleted.RowsAffected()
-			if err != nil {
+			if deletedRows, err := deleted.RowsAffected(); err != nil {
 				return fmt.Errorf("count deleted legacy messages: %w", err)
-			}
-			// Teams rereads land here for every message already on its new key,
-			// so only scan evidence when a legacy row was actually removed.
-			if deletedRows > 0 {
+			} else if deletedRows > 0 {
 				if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
 					return err
 				}
@@ -1417,7 +1422,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, rooms)
 		}
 
-		result, err := tx.ExecContext(
+		_, err = tx.ExecContext(
 			ctx,
 			`UPDATE messages
 			 SET source_message_id = ?, deleted_from_source_at = NULL
@@ -1427,14 +1432,18 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		if err != nil {
 			return fmt.Errorf("migrate source_message_id: %w", err)
 		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("count migrated messages: %w", err)
+		if legacyErr == nil {
+			newKey, err := appreciationMessageKeyTx(ctx, tx, legacyID)
+			if err != nil {
+				return err
+			}
+			if err := copyAppreciationDismissalTx(ctx, tx, oldKey, newKey); err != nil {
+				return err
+			}
 		}
-		existed = rows > 0
-		return nil
+		return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, []int64{conversationID})
 	})
-	return existed, err
+	return err
 }
 
 // MessageExistsWithRawBatch checks which message IDs already exist in the database

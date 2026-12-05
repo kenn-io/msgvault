@@ -914,7 +914,12 @@ func (imp *Importer) refreshMembership(
 
 // persistMessage returns the internal ID and whether the message is new.
 func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64, sourceMessageID string, gm *ChatMessage, opts ImportOptions, sum *ImportSummary, toRecips []recipientRef) (int64, bool, error) {
-	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
+	existing, err := imp.store.MessageExistsBatchContext(ctx, sourceID, []string{gm.ID, sourceMessageID})
+	if err != nil {
+		return 0, false, err
+	}
+	exists := len(existing) > 0
+	err = imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
 	if err != nil {
 		return 0, false, err
 	}
