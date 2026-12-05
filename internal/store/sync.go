@@ -1373,6 +1373,10 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			}
 		}
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
+		case "pst_message_oversized", "pst_ingest_failed", "pst_build_failed", "pst_attachment_omitted", "pst_attachment_unreadable", "pst_attachments_unreadable":
+			if location != "" {
+				example = location
+			}
 		case "pst_subfolders_unreadable", "pst_messages_unreadable":
 			example = ""
 			prefix := "pst-folder-"
@@ -1625,7 +1629,7 @@ func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, re
 			AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
 			AND id <> COALESCE((SELECT id `+selection+`), 0)
 			AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)
-			AND (sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox') OR NOT EXISTS (
+			AND (sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox', 'import-pst') OR NOT EXISTS (
 			 SELECT 1 FROM sync_run_items i WHERE i.sync_run_id = sync_runs.id
 			 AND i.phase IN ('fetch', 'ingest') AND i.status = 'error'
 			 AND NOT EXISTS (
