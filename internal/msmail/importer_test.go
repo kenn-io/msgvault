@@ -625,14 +625,16 @@ func TestImportStoreFailureDoesNotAdvanceCursor(t *testing.T) {
 		WHEN NEW.source_message_id = 'm2' BEGIN SELECT RAISE(ABORT, 'boom'); END`)
 	require.NoError(err)
 
-	_, err = f.sync(t, st)
+	sum, err := f.sync(t, st)
 	require.Error(err)
+	assertUnresolvedCount(t, st, sum.SourceID, 1)
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_m2`)
 	require.NoError(err)
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal(map[string]string{"m1": "Inbox", "m2": "Inbox"}, state(t, st))
+	assertUnresolvedCount(t, st, sum.SourceID, 0)
 }
 
 // A walk after an expired cursor that is interrupted starts over on the next
@@ -753,12 +755,18 @@ func TestImportNewMessageAttachmentWriteFails(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, sum.Errors)
 	assert.Equal([2]int{0, 0}, attachments(t, st))
+	assertUnresolvedCount(t, st, sum.SourceID, 1)
+	sum, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(1, sum.Errors)
+	assertUnresolvedCount(t, st, sum.SourceID, 1)
 
 	f.attachDir = ""
 	f.expired["inbox"] = true // the next sync walks, and a walk skips known messages
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal([2]int{1, 1}, attachments(t, st))
+	assertUnresolvedCount(t, st, sum.SourceID, 0)
 	var hasDate bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT internal_date IS NOT NULL FROM messages WHERE source_message_id = 'm1'`).Scan(&hasDate))
 	assert.True(hasDate, "the retry keeps the receipt time")
@@ -939,6 +947,7 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err := f.sync(t, st)
 			require.NoError(err)
 			assert.Equal(1, sum.Errors)
+			assertUnresolvedCount(t, st, sum.SourceID, 1)
 			assert.Equal("Archive", state(t, st)["good2"])
 			assert.Equal("Inbox", state(t, st)["good1"])
 
@@ -961,6 +970,7 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err = f.sync(t, st)
 			require.NoError(err)
 			assert.Zero(sum.Errors)
+			assertUnresolvedCount(t, st, sum.SourceID, 0)
 			assert.Equal("Archive", state(t, st)["bad"])
 			want := "body bad v0"
 			if archived {
@@ -1033,4 +1043,15 @@ func TestImportRetryDeletionErrorKeepsMarker(t *testing.T) {
 	var cursors map[string]string
 	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
 	assert.Equal(t, "inbox", cursors["retry:m1"])
+}
+
+func assertUnresolvedCount(t *testing.T, st *store.Store, sourceID, want int64) {
+	t.Helper()
+	groups, err := st.SummarizeUnresolvedItems(t.Context(), sourceID, false)
+	require.NoError(t, err)
+	var total int64
+	for _, group := range groups {
+		total += group.Count
+	}
+	require.Equal(t, want, total)
 }

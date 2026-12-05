@@ -372,9 +372,26 @@ func ExtractMboxFromZipWithLimits(zipPath, destDir string, limits ExtractLimits,
 
 type expectedMboxFile struct {
 	Path      string
+	Member    string
 	Size      int64
 	SizeKnown bool
 	CRC32     uint32
+}
+
+// MemberNames maps extracted paths to their original ZIP entry names.
+func MemberNames(zipPath string, files []string) (map[string]string, error) {
+	if len(files) == 0 || !strings.EqualFold(filepath.Ext(zipPath), ".zip") {
+		return map[string]string{}, nil
+	}
+	expected, err := expectedMboxFilesFromZip(zipPath, filepath.Dir(files[0]), ExtractLimits{})
+	if err != nil {
+		return nil, err
+	}
+	members := make(map[string]string, len(expected))
+	for _, file := range expected {
+		members[file.Path] = file.Member
+	}
+	return members, nil
 }
 
 func zipCacheValidateCRC32() bool {
@@ -558,6 +575,7 @@ func expectedMboxFilesFromZip(zipPath, destDir string, limits ExtractLimits) ([]
 		}
 		expected = append(expected, expectedMboxFile{
 			Path:      outPath,
+			Member:    zf.Name,
 			Size:      int64(zf.UncompressedSize64),
 			SizeKnown: zf.UncompressedSize64 != 0 || (zf.UncompressedSize64 == 0 && zf.CompressedSize64 == 0),
 			CRC32:     zf.CRC32,

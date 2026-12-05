@@ -44,7 +44,7 @@ func TestHydrateSyncRunStatusSettledFileObligations(t *testing.T) {
 	require.NoError(err)
 	hydrate := func() *SyncRunStatus {
 		status := syncRunStatus(run)
-		require.NoError((&Server{}).hydrateSyncRunStatus(t.Context(), st, status))
+		require.NoError((&Server{}).hydrateSyncRunStatus(t.Context(), st, status, false))
 		return status
 	}
 	rawBefore, err := st.CountSyncRunItems(runID, "")

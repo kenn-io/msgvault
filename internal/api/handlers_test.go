@@ -9781,3 +9781,65 @@ func TestCLIAccountsIncludeIMAPAuthMethod(t *testing.T) {
 	assert.Equal(t, "password", *methods["imaps://other@example.com@outlook.office365.com:993"])
 	assert.Nil(t, methods["gmail@example.com"])
 }
+
+func sourceStatusForTest(t *testing.T, srv *Server) SourceStatus {
+	t.Helper()
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var result SourceStatusResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+	require.Len(t, result.Sources, 1)
+	return result.Sources[0]
+}
+
+func TestSourceStatusIMAPReportsSyncAndImportFailures(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+	source, err := st.GetOrCreateSource("imap", "mail@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "native", Subject: sql.NullString{String: "IMAP message", Valid: true}})
+	require.NoError(t, err)
+	importID, err := st.StartSync(source.ID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: importID, SourceMessageID: "imported", Phase: "ingest", Status: "error", ErrorKind: "mbox_ingest"}))
+	require.NoError(t, st.CompleteSync(importID, ""))
+	syncID, err := st.StartSync(source.ID, "full")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "native", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "sync failed"}))
+	status := sourceStatusForTest(t, srv)
+	assert.Equal(t, int64(2), status.Unresolved.Total)
+	assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "download_failed", Retry: "sync", Count: 1, Examples: []string{"IMAP message"}})
+}
+
+func TestSourceStatusGmailRetryAndDeletionFailure(t *testing.T) {
+	f := storetest.New(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, f.Store, newMockScheduler(), testLogger())
+	message := f.NewMessage().WithSourceMessageID("deleted").WithSubject("Archived message").WithSentAt(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)).Build()
+	message.SenderID = sql.NullInt64{Int64: f.EnsureParticipant("sender@example.test", "Sender", "example.test"), Valid: true}
+	_, err := f.Store.UpsertMessage(message)
+	require.NoError(t, err)
+	run := f.StartSync()
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "fetch", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
+	status := sourceStatusForTest(t, srv)
+	require.Len(t, status.Unresolved.Groups, 1)
+	assert.Equal(t, "sync-full", status.Unresolved.Groups[0].Retry)
+	require.NoError(t, f.Store.FailSync(run, "failed"))
+	require.NoError(t, f.Store.UpdateSourceSyncCursor(f.Source.ID, "100"))
+	run, err = f.Store.StartSync(f.Source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"}))
+	status = sourceStatusForTest(t, srv)
+	assert.Equal(t, int64(2), status.Unresolved.Total)
+	assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "delete_failed", Retry: "sync", Count: 1, Examples: []string{"Archived message · Sender · 2026-01-02"}})
+	require.NoError(t, f.Store.FailSync(run, "failed"))
+	run, err = f.Store.StartSync(f.Source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CompleteSync(run, "101"))
+	status = sourceStatusForTest(t, srv)
+	for _, group := range status.Unresolved.Groups {
+		assert.NotEqual(t, "delete_failed", group.Cause)
+	}
+}

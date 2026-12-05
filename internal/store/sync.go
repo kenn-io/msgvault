@@ -1,12 +1,16 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -416,7 +420,7 @@ func scanSyncRun(sc scanner) (*SyncRun, error) {
 	err := sc.Scan(
 		&run.ID, &run.SourceID, &startedAt, &run.CompletedAt, &run.Status,
 		&run.MessagesProcessed, &run.MessagesAdded, &run.MessagesUpdated, &run.ErrorsCount,
-		&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter, &run.RequestFingerprint,
+		&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter, &run.RequestFingerprint, &run.SyncType,
 	)
 	if err != nil {
 		return nil, err
@@ -430,6 +434,7 @@ func scanSyncRun(sc scanner) (*SyncRun, error) {
 
 // SyncRun represents a sync operation in progress or completed.
 type SyncRun struct {
+	SyncType           string
 	ID                 int64
 	SourceID           int64
 	StartedAt          time.Time
@@ -1125,6 +1130,20 @@ func (s *Store) CountSyncRunItemsContext(ctx context.Context, syncRunID int64, s
 	return count, nil
 }
 
+// CountTrackedSyncErrorsContext includes errors retired by message purging.
+func (s *Store) CountTrackedSyncErrorsContext(ctx context.Context, syncRunID int64) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = ? AND
+		(status = 'error' OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND error_kind IN (
+		'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error', 'remote_image_error',
+		'attachment_remote_image_error', 'msmail_download', 'msmail_attachment', 'mbox_read', 'mbox_too_large',
+		'mbox_ingest', 'directory_read_error', 'directory_too_large', 'directory_ingest_error') OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND (`+classifiedSyncItemKind+`))))`, syncRunID).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count tracked sync errors: %w", err)
+	}
+	return count, nil
+}
+
 // ListSyncRunItems returns the newest recorded per-item sync outcomes for a
 // run. If status is non-empty, only items with that status are returned.
 func (s *Store) ListSyncRunItems(syncRunID int64, status string, limit int) ([]SyncRunItem, error) {
@@ -1135,6 +1154,15 @@ func (s *Store) ListSyncRunItems(syncRunID int64, status string, limit int) ([]S
 // Error projection omits settled synthetic file obligations before applying
 // the limit. An empty status still returns the unfiltered durable ledger.
 func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, status string, limit int) ([]SyncRunItem, error) {
+	return s.listSyncRunItemsContext(ctx, syncRunID, status, limit, false)
+}
+
+// ListSourceStatusItemErrorsContext returns bounded diagnostics for the source panel.
+func (s *Store) ListSourceStatusItemErrorsContext(ctx context.Context, syncRunID int64, limit int, acquisitionSummary bool) ([]SyncRunItem, error) {
+	return s.listSyncRunItemsContext(ctx, syncRunID, SyncRunItemStatusError, limit, acquisitionSummary)
+}
+
+func (s *Store) listSyncRunItemsContext(ctx context.Context, syncRunID int64, status string, limit int, acquisitionSummary bool) ([]SyncRunItem, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -1169,6 +1197,11 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		)`
 		args = append(args, SyncRunItemFilesPendingMessage)
 	}
+	if acquisitionSummary {
+		query += ` AND (phase NOT IN ('fetch', 'ingest') OR COALESCE(error_kind, '') IN (
+			'attachment_error', 'remote_image_error', 'attachment_remote_image_error', 'msmail_attachment',
+			'directory_read_error', 'directory_too_large', 'directory_ingest_error', 'fetch_error', 'batch_fetch_error', 'msmail_download', 'ingest_error') OR (` + classifiedSyncItemKind + `))`
+	}
 	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 
@@ -1197,7 +1230,7 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 		SELECT id, sync_run_id, source_message_id, phase, status,
 		       error_kind, error_message, created_at
 		FROM sync_run_items
-		WHERE id IN (`+latestSyncItemIDsQuery(false)+`) AND status = ?
+		WHERE id IN (`+latestSyncItemIDsQuery(false, "")+`) AND status = ?
 		ORDER BY id
 	`, sourceID, lowerBound, SyncRunItemStatusError)
 	if err != nil {
@@ -1205,6 +1238,199 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	}
 	defer func() { _ = rows.Close() }()
 	return scanSyncRunItems(rows)
+}
+
+// ListUnresolvedDirectoryItemErrors returns unresolved items for a directory import type.
+func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID int64, syncType string) ([]SyncRunItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
+		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, " AND r.sync_type = ?")+`) AND status = ? ORDER BY id
+	`, sourceID, syncType, 0, SyncRunItemStatusError)
+	if err != nil {
+		return nil, fmt.Errorf("list unresolved directory item errors: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanSyncRunItems(rows)
+}
+
+const unresolvedSkippedKinds = `
+ 'gmail_not_found', 'message_gone', 'excluded_gmail_label', 'fetch_error', 'batch_fetch_error',
+ 'ingest_error', 'attachment_error', 'remote_image_error', 'attachment_remote_image_error',
+ 'msmail_download', 'msmail_attachment', 'mbox_ingest'`
+
+const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:parse_failed'`
+
+// SyncItemErrorKind keeps the retry kind while recording a known storage cause.
+func SyncItemErrorKind(kind string, err error) string {
+	if errors.Is(err, syscall.ENOSPC) {
+		return kind + ":disk_full"
+	}
+	if (kind == "attachment_error" || kind == "msmail_attachment") && errors.Is(err, os.ErrPermission) {
+		return kind + ":attachment_permission"
+	}
+	if kind == "directory_ingest_error" && errors.Is(err, os.ErrPermission) {
+		return kind + ":permission"
+	}
+	return kind
+}
+
+// UnresolvedItemGroup holds unresolved outcomes of one cause and retry operation.
+type UnresolvedItemGroup struct {
+	Cause       string
+	Retry       string
+	Count       int64
+	Examples    []string
+	LatestRunID int64
+	RetryPath   string
+}
+
+// SummarizeUnresolvedItems counts outstanding acquisition failures and retains
+// up to three identifiable examples for each cause and retry operation.
+func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]UnresolvedItemGroup, error) {
+	runFilter := ""
+	if importOnly {
+		runFilter = " AND r.sync_type LIKE 'import-%'"
+	}
+	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
+ SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
+ CASE
+  WHEN i.error_kind LIKE '%:disk_full' THEN 'disk_full'
+  WHEN i.error_kind LIKE '%:attachment_permission' THEN 'attachment_permission'
+  WHEN i.error_kind LIKE '%:permission' THEN 'permission'
+  WHEN i.error_kind LIKE '%:gmail_refused' THEN 'gmail_refused'
+  WHEN i.error_kind LIKE '%:gmail_rate_limited' THEN 'gmail_rate_limited'
+  WHEN i.error_kind LIKE '%:parse_failed' THEN 'parse_failed'
+  WHEN i.phase = 'delete' THEN 'delete_failed'
+  WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
+  WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'
+  WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error') THEN 'not_stored'
+  WHEN i.error_kind IN ('fetch_error', 'batch_fetch_error', 'msmail_download') THEN 'download_failed'
+  WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
+  ELSE 'unknown' END AS cause
+ FROM sync_runs r CROSS JOIN sync_run_items i
+ WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+ AND i.status IN ('error', 'skipped')
+ AND (i.status = 'error' OR (i.status = 'skipped' AND COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
+ AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
+   SELECT 1 FROM sync_run_items later JOIN sync_runs r ON r.id = later.sync_run_id
+   WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
+   AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
+ ))))
+), unresolved AS (
+ SELECT selected.*, MAX(sync_run_id) OVER () AS latest_run_id, COUNT(*) OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END) AS cause_count,
+ ROW_NUMBER() OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END ORDER BY id DESC) AS rank FROM selected
+)
+ SELECT COALESCE(i.error_kind, ''), i.cause, i.retry, i.cause_count, i.latest_run_id, i.source_message_id, COALESCE(i.error_message, ''), i.cursor_before,
+  COALESCE(m.subject, ''), COALESCE(NULLIF(p.display_name, ''), p.email_address, ''), m.sent_at
+ FROM unresolved i
+ LEFT JOIN messages m ON m.id = (SELECT candidate.id FROM messages candidate
+  WHERE candidate.source_id = ? AND (candidate.source_message_id = i.source_message_id
+   OR (i.error_kind LIKE 'mbox_ingest%' AND candidate.source_message_id LIKE 'mbox-' || substr(i.source_message_id, length(i.source_message_id) - 63) || '-%'))
+  ORDER BY candidate.id LIMIT 1)
+ LEFT JOIN participants p ON p.id = m.sender_id
+ WHERE i.rank <= 3 ORDER BY i.id DESC`, sourceID, sourceID, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("summarize unresolved items: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	groups := make([]UnresolvedItemGroup, 0)
+	indexes := make(map[[3]string]int)
+	partitions := make(map[[4]string]bool)
+	for rows.Next() {
+		var kind, cause, retry, id, location, subject, sender string
+		var count, latestRunID int64
+		var sent sql.NullTime
+		var cursor sql.NullString
+		if err := rows.Scan(&kind, &cause, &retry, &count, &latestRunID, &id, &location, &cursor, &subject, &sender, &sent); err != nil {
+			return nil, fmt.Errorf("scan unresolved item: %w", err)
+		}
+		var retryPath string
+		if strings.HasPrefix(retry, "import-") {
+			var checkpoint struct {
+				RootDir string `json:"root_dir"`
+				File    string `json:"file"`
+				Export  string `json:"export"`
+			}
+			if json.Unmarshal([]byte(cursor.String), &checkpoint) == nil {
+				retryPath = checkpoint.RootDir
+				if retry == "import-mbox" {
+					retryPath = cmp.Or(checkpoint.Export, checkpoint.File)
+				}
+			}
+		}
+		key := [3]string{cause, retry, retryPath}
+		index, ok := indexes[key]
+		if !ok {
+			index = len(groups)
+			indexes[key] = index
+			groups = append(groups, UnresolvedItemGroup{Cause: cause, Retry: retry, LatestRunID: latestRunID, RetryPath: retryPath, Examples: []string{}})
+		}
+		partitionCursor := ""
+		if strings.HasPrefix(retry, "import-") {
+			partitionCursor = cursor.String
+		}
+		partition := [4]string{cause, retry, retryPath, partitionCursor}
+		if !partitions[partition] {
+			groups[index].Count += count
+			partitions[partition] = true
+		}
+		parts := make([]string, 0, 3)
+		if subject != "" {
+			parts = append(parts, subject)
+		}
+		if sender != "" {
+			parts = append(parts, sender)
+		}
+		if sent.Valid {
+			parts = append(parts, sent.Time.UTC().Format("2006-01-02"))
+		}
+		example := strings.Join(parts, " · ")
+		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
+		case "directory_read_error", "directory_ingest_error", "directory_too_large":
+			example = id
+		case "mbox_read", "mbox_too_large", "mbox_ingest":
+			if path, ok := strings.CutPrefix(location, "mbox-location:"); ok && path != "" {
+				path, _, _ = strings.Cut(path, " · ")
+				if example != "" {
+					example = path + " · " + example
+				} else {
+					example = path
+				}
+			}
+		}
+
+		if example != "" && len(groups[index].Examples) < 3 {
+			groups[index].Examples = append(groups[index].Examples, example)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate unresolved items: %w", err)
+	}
+	return groups, nil
+}
+
+// HasUnresolvedSyncItems checks whether a run still owns an acquisition failure.
+func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int64, importOnly bool) (bool, error) {
+	runFilter := ""
+	if importOnly {
+		runFilter = " AND r.sync_type LIKE 'import-%'"
+	}
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM sync_runs r CROSS JOIN sync_run_items i
+ WHERE i.sync_run_id = r.id AND r.source_id = ? AND r.id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+ AND i.status IN ('error', 'skipped')
+ AND (i.status = 'error' OR (COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
+ AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
+  SELECT 1 FROM sync_run_items later JOIN sync_runs r ON r.id = later.sync_run_id
+  WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
+  AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
+ ))))
+ )`, sourceID, runID, sourceID).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("check unresolved sync items: %w", err)
+	}
+	return found, nil
 }
 
 // ListAcquisitionOutcomesContext returns every retained fetch or ingest
@@ -1412,7 +1638,17 @@ func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, re
 			WHERE source_id = ? AND id < ? AND `+typeFilter+`
 			AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
 			AND id <> COALESCE((SELECT id `+selection+`), 0)
-			AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)`, args...)
+			AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)
+			AND (sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox') OR NOT EXISTS (
+			 SELECT 1 FROM sync_run_items i WHERE i.sync_run_id = sync_runs.id
+			 AND i.phase IN ('fetch', 'ingest') AND i.status = 'error'
+			 AND NOT EXISTS (
+			  SELECT 1 FROM sync_run_items later JOIN sync_runs newer ON newer.id = later.sync_run_id
+			  WHERE newer.source_id = sync_runs.source_id AND newer.sync_type = sync_runs.sync_type
+			  AND later.source_message_id = i.source_message_id AND later.id > i.id
+			  AND later.phase IN ('fetch', 'ingest')
+			 )
+			))`, args...)
 	}
 	if err != nil {
 		slog.Warn("clear superseded sync cursors failed", "sync_id", syncID, "error", err)
@@ -1674,7 +1910,7 @@ func (s *Store) getActiveSyncContext(ctx context.Context, sourceID int64) (*Sync
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after, request_fingerprint
+		       error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		FROM sync_runs
 		WHERE source_id = ? AND status = 'running'
 		ORDER BY started_at DESC, id DESC
@@ -1699,7 +1935,7 @@ func (s *Store) GetLatestSyncContext(ctx context.Context, sourceID, excludeID in
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after, request_fingerprint
+		       error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		FROM sync_runs
 		WHERE source_id = ? AND id <> ?
 		ORDER BY started_at DESC, id DESC
@@ -1713,13 +1949,26 @@ func (s *Store) GetLatestSyncContext(ctx context.Context, sourceID, excludeID in
 	return run, err
 }
 
+// GetSyncRunContext returns a run belonging to the source.
+func (s *Store) GetSyncRunContext(ctx context.Context, sourceID, runID int64) (*SyncRun, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, source_id, started_at, completed_at, status,
+		messages_processed, messages_added, messages_updated, errors_count,
+		error_message, cursor_before, cursor_after, request_fingerprint, sync_type
+		FROM sync_runs WHERE source_id = ? AND id = ?`, sourceID, runID)
+	run, err := scanSyncRun(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("sync run %d for source %d: %w", runID, sourceID, ErrSyncRunNotFound)
+	}
+	return run, err
+}
+
 // GetLatestSyncExcludingTypeContext returns the most recent sync run for a
 // source whose sync_type is not syncType.
 func (s *Store) GetLatestSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after, request_fingerprint
+		       error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		FROM sync_runs
 		WHERE source_id = ? AND sync_type <> ?
 		ORDER BY started_at DESC, id DESC
@@ -1740,7 +1989,7 @@ func (s *Store) GetLatestStartedSyncContext(ctx context.Context, sourceID, exclu
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after, request_fingerprint
+		       error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		FROM sync_runs
 		WHERE source_id = ? AND id <> ? AND sync_type <> ?
 		ORDER BY started_at DESC, id DESC
@@ -1767,7 +2016,7 @@ func (s *Store) GetLatestCheckpointedSyncContext(ctx context.Context, sourceID i
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after, request_fingerprint
+		       error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		FROM sync_runs sr
 		WHERE sr.source_id = ?
 		  AND status IN ('running', 'failed', 'cancelled', 'paused')
@@ -1795,7 +2044,7 @@ func (s *Store) GetLatestCheckpointedSyncByType(ctx context.Context, sourceID in
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after, request_fingerprint
+		       error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		FROM sync_runs sr
 		WHERE sr.source_id = ?
 		  AND sr.sync_type = ?
@@ -1945,7 +2194,7 @@ func lastSuccessfulSyncQuery(typeOp string) string {
 	return `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after, request_fingerprint
+		       error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		` + lastSuccessfulSyncSelection(typeOp)
 }
 

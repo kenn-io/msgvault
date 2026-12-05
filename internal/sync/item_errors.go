@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
@@ -30,6 +32,7 @@ const (
 
 // AcquisitionFailureDescription describes an acquisition error kind for users.
 func AcquisitionFailureDescription(kind string) string {
+	kind, _, _ = strings.Cut(kind, ":")
 	switch kind {
 	case syncItemKindFetchError, syncItemKindBatchFetchError:
 		return "message download failed"
@@ -49,6 +52,7 @@ func AcquisitionFailureDescription(kind string) string {
 // isAcquisitionReplayCandidate reports whether a failed fetch or ingest names
 // a usable Gmail message ID.
 func isAcquisitionReplayCandidate(item store.SyncRunItem) bool {
+	item.ErrorKind, _, _ = strings.Cut(item.ErrorKind, ":")
 	return ((item.Phase == syncItemPhaseFetch &&
 		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError)) ||
 		(item.Phase == syncItemPhaseIngest && (item.ErrorKind == syncItemKindIngestError || materializationFromKind(item.ErrorKind) != 0))) &&
@@ -57,6 +61,7 @@ func isAcquisitionReplayCandidate(item store.SyncRunItem) bool {
 
 var (
 	errRawBatchMissing           = errors.New("missing raw message in batch result")
+	errMessageParse              = errors.New("message parse failed")
 	errAcquisitionFailureRecord  = errors.New("record acquisition failure")
 	errAttachmentMaterialization = errors.New("save attachments")
 	errRemoteImageArchival       = errors.New("archive remote images")
@@ -290,6 +295,19 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		sourceMessageID = "(unknown)"
 	}
 	errMsg := syncItemErrorMessage(err, kind)
+	if status == store.SyncRunItemStatusError {
+		kind = store.SyncItemErrorKind(kind, err)
+		var throttled *gmail.ThrottledError
+		var statusErr *gmail.StatusError
+		switch {
+		case errors.As(err, &throttled):
+			kind += ":gmail_rate_limited"
+		case errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusUnauthorized):
+			kind += ":gmail_refused"
+		case errors.Is(err, errMessageParse):
+			kind += ":parse_failed"
+		}
+	}
 	return s.store.RecordSyncRunItem(store.SyncRunItem{
 		SyncRunID:       syncID,
 		SourceMessageID: sourceMessageID,

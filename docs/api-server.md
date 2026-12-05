@@ -2810,12 +2810,29 @@ sync runs without triggering a sync.
         "item_errors": [
           {
             "source_message_id": "18fedcba12345678",
-            "phase": "ingest",
-            "error_kind": "ingest_error",
-            "error_message": "parse MIME: malformed header",
+            "phase": "delete",
+            "error_kind": "delete_error",
+            "error_message": "Could not delete item",
             "created_at": "2026-06-18T13:01:44Z"
           }
         ]
+      },
+      "unresolved": {
+        "total": 1,
+        "groups": [{"cause": "not_stored", "retry": "sync", "count": 1, "examples": []}]
+      },
+      "unresolved_run_ids": [42],
+      "unresolved_sync": {
+        "id": 42,
+        "source_id": 1,
+        "started_at": "2026-06-18T13:00:00Z",
+        "completed_at": "2026-06-18T13:02:11Z",
+        "status": "completed",
+        "messages_processed": 250,
+        "messages_added": 12,
+        "messages_updated": 3,
+        "errors_count": 1,
+        "error_message": null
       },
       "last_successful_sync": {
         "id": 41,
@@ -2834,9 +2851,11 @@ sync runs without triggering a sync.
 }
 ```
 
-`active_sync`, `latest_sync`, and `last_successful_sync` are `null`
+`unresolved` counts outstanding acquisition failures across runs, grouped by cause and retry operation, with up to three examples per group. File import groups include `retry_path` when the original import path is known. `unresolved_sync` is the newest run that still owns an unresolved item, and `unresolved_run_ids` identifies which of that run, `latest_sync`, and `last_successful_sync` still own unresolved items.
+
+`active_sync`, `latest_sync`, `last_successful_sync`, and `unresolved_sync` are `null`
 when no matching run exists. `item_errors` contains up to the 10 most
-recent per-item errors for that run. `skipped_count` counts expected
+recent per-item errors for that run; acquisition errors covered by `unresolved` are omitted from the latest run. `skipped_count` counts expected
 per-item skips, such as Gmail messages that disappeared between list
 and fetch. `error_message` is `null` unless the sync run itself failed
 with a run-level error.

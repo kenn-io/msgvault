@@ -2466,6 +2466,11 @@ AFTER UPDATE ON sync_runs
 WHEN OLD.started_at IS NOT NEW.started_at OR OLD.status IS NOT NEW.status
 BEGIN UPDATE operation_history_state SET membership_revision = membership_revision + 1 WHERE singleton = 1; END;
 
+CREATE INDEX IF NOT EXISTS idx_sync_run_items_unresolved ON sync_run_items(status, sync_run_id, source_message_id) WHERE phase IN ('fetch', 'ingest') AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (
+ 'gmail_not_found', 'message_gone', 'excluded_gmail_label', 'fetch_error', 'batch_fetch_error',
+ 'ingest_error', 'attachment_error', 'remote_image_error', 'attachment_remote_image_error',
+ 'msmail_download', 'msmail_attachment', 'mbox_ingest')));
+CREATE INDEX IF NOT EXISTS idx_sync_run_items_identity ON sync_run_items(source_message_id, sync_run_id, id);
 CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
     ON sync_run_items(sync_run_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider

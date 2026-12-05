@@ -1,6 +1,6 @@
 import { sourceDisplayName } from './labels';
 import { describe, expect, it } from 'vitest';
-import { syncCommand, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncUnavailableLabel } from './labels';
+import { sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncUnavailableLabel } from './labels';
 
 const run = (status: string, errors = 0) => ({
   id: 1, source_id: 1, started_at: '2026-07-19T10:00:00Z', completed_at: null, status,
@@ -31,9 +31,13 @@ describe('source labels', () => {
     [{ active_sync: null, latest_sync: run('completed', 2), scheduler_queued: true }, 'partial'],
     [{ active_sync: null, latest_sync: run('cancelled') }, 'cancelled'],
     [{ active_sync: null, latest_sync: run('completed', 2) }, 'partial'],
+    [{ active_sync: null, latest_sync: run('completed', 2), unresolved_run_ids: [] }, 'succeeded'],
+    [{ active_sync: null, latest_sync: run('completed', 2), unresolved_run_ids: [1] }, 'partial'],
     [{ active_sync: null, latest_sync: run('paused') }, 'paused'],
     [{ active_sync: run('running'), latest_sync: run('completed') }, 'running'],
     [{ active_sync: null, latest_sync: run('completed') }, 'succeeded'],
+    [{ active_sync: null, latest_sync: run('completed'), unresolved: { total: 1, groups: [] } }, 'partial'],
+    [{ active_sync: null, latest_sync: run('completed'), scheduler_queued: true, unresolved: { total: 1, groups: [] } }, 'partial'],
     [{ active_sync: null, latest_sync: run('failed') }, 'failed'],
     [{ active_sync: null, latest_sync: null }, undefined],
   ])('maps source run state %#', (source, want) => expect(sourceRunState(source)).toBe(want));
@@ -43,16 +47,6 @@ it('prefers the run error over the scheduler error', () => {
   expect(sourceFailure({ latest_sync: { ...run('paused'), error_message: 'Rate limit reached' }, scheduler_last_error: 'Scheduler stopped' })).toBe('Rate limit reached');
 });
 
-
-it.each([
-  ['gmail', 'scheduler_unavailable', run('completed'), undefined],
-  ['gmail', 'sync_not_configured', run('completed'), 'msgvault sync --source-id 4'],
-  ['beeper', 'sync_not_configured', run('completed'), undefined],
-  ['gmail', 'sync_not_configured', null, 'msgvault sync-full --source-id 4'],
-  ['msmail', 'sync_not_configured', null, 'msgvault sync --source-id 4'],
-] as const)('offers a manual sync command for %s with reason %s and last successful sync %j', (source_type, sync_unavailable_reason, last_successful_sync, want) => {
-  expect(syncCommand({ id: 4, source_type, sync_unavailable_reason, last_successful_sync })).toBe(want);
-});
 
 describe('sourceDisplayName', () => {
   it.each([

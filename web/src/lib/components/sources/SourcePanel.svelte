@@ -1,16 +1,15 @@
 <script lang="ts">
-  import { Disclosure, Button, Chip } from '@kenn-io/kit-ui';
+  import { Button, Chip } from '@kenn-io/kit-ui';
   import { onMount, onDestroy, type Snippet } from 'svelte';
   import { getSettings } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
   import type { SourceStatus, Setting } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
-  import { isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
+  import { isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
-  import CommandLine from './CommandLine.svelte';
   import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
   let { client, source, syncing = false, starting = false, notice, onSync, onRestart, onclose, onOpenSettings }: {
@@ -41,7 +40,9 @@
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
-  const runs = $derived([latest, source.last_successful_sync?.id !== latest?.id ? source.last_successful_sync : undefined].filter((run): run is NonNullable<typeof run> => Boolean(run)));
+  const unresolved = $derived(source.unresolved);
+  const runs = $derived([latest, source.last_successful_sync, source.unresolved_sync]
+    .filter((run, index, all): run is NonNullable<typeof run> => Boolean(run) && all.findIndex(other => other?.id === run?.id) === index));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
     return setting ? [{ setting, label }] : [];
@@ -69,6 +70,34 @@
     if (run.errors_count > 0) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
+  function count(n: number, noun: string): string {
+    return `${n.toLocaleString()} ${n === 1 ? noun : `${noun}s`}`;
+  }
+  function causeLine(cause: string, n: number, operation: string, path?: string): string {
+    const retry = operation.startsWith('sync') ? source.can_sync ? 'Sync again to retry.' : `Run msgvault ${operation} ${source.identifier} to retry.` : path ? `Import ${path} again to retry.` : 'Run the import again to retry.';
+    switch (cause) {
+      case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
+      case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them. ${retry}`;
+      case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions. ${retry}`;
+      case 'gmail_rate_limited': return `Gmail temporarily limited requests for ${count(n, 'message')}. ${retry}`;
+      case 'disk_full': return `Couldn't save ${count(n, 'message')} because the disk is full. Free up space. ${retry}`;
+      case 'permission': return `Couldn't save ${count(n, 'message')} because permission was denied. ${retry}`;
+      case 'attachment_permission': return `Couldn't save attachments for ${count(n, 'message')}. Check permission to write the attachment folder. ${retry}`;
+      case 'parse_failed': return `Couldn't parse ${count(n, 'message')}. ${retry}`;
+      case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}. ${retry}`;
+      case 'download_failed': return `Couldn't download ${count(n, 'message')}. ${retry}`;
+      case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive. ${retry}`;
+      case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}. ${retry}`;
+      default: return `Couldn't import ${count(n, 'message')}. ${retry}`;
+    }
+  }
+  // Older MBOX failures may only record the export in an example.
+  function importPath(group: { retry: string; retry_path?: string; examples: string[] }): string | undefined {
+    if (group.retry_path) return group.retry_path;
+    if (group.retry !== 'import-mbox') return undefined;
+    const exportPath = /^((?:\/|[A-Za-z]:[\\/]|\\\\).*?)(?:, member .+?)?, message \d+(?: · |$)/;
+    return group.examples.map(example => exportPath.exec(example)?.[1]).find(Boolean);
+  }
 </script>
 
 <SidePanel {title} {onclose}>
@@ -83,11 +112,22 @@
     </div>
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
+    {#if unresolved && unresolved.total > 0}
+      <section class="block" aria-label="Not imported">
+        <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <ul class="causes">
+          {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
+            <li>
+              {causeLine(group.cause, group.count, group.retry, importPath(group))}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
-      {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">
         <span class="muted">{source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-        {#if command}<CommandLine {command} />{/if}
       </section>
     {/if}
     {#if mail}
@@ -114,33 +154,16 @@
         <h3>Runs</h3>
         <ul class="runs">
           {#each runs as run (run.id)}
-            {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
+            {@const runChip = operationStateChip((run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span></li>
           {/each}
         </ul>
-        {#if latest?.item_errors?.length}
-          {@const itemErrors = latest.item_errors}
-          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
-        {/if}
       </section>
     {/if}
   </div>
 </SidePanel>
 
 <style>
-  .panel :global(.item-errors .kit-disclosure__summary) {
-    cursor: pointer;
-  }
-
-  .panel :global(.item-errors ul) {
-    display: grid;
-    gap: var(--space-1);
-    margin: var(--space-2) 0 0;
-    padding-left: var(--space-4);
-    color: var(--text-danger);
-    font-size: var(--font-size-xs);
-  }
-
   .panel {
     display: grid;
     gap: var(--section-gap);
@@ -194,6 +217,26 @@
     padding: 0;
     list-style: none;
   }
+  .causes,
+  .examples {
+    display: grid;
+    gap: var(--field-gap);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .causes {
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+  }
+  .examples {
+    gap: var(--label-gap);
+    margin-top: var(--label-gap);
+    padding-left: var(--space-4);
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
   .runs li {
     display: flex;
     flex-wrap: wrap;
@@ -201,5 +244,8 @@
     gap: var(--label-gap) var(--control-gap);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
+  }
+  .runs li .muted {
+    flex-basis: 100%;
   }
 </style>

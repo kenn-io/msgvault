@@ -1548,11 +1548,9 @@ func (s *Syncer) full(
 	s = &scoped
 	summary.SyncRunID = state.syncID
 
-	if s.opts.SourceType != sourceTypeIMAP {
-		if err := s.initAcquisitionReplay(ctx, source.ID, state.syncID); err != nil {
-			s.failStoppedSync(state.syncID, err)
-			return nil, fmt.Errorf("find pending acquisition replays: %w", err)
-		}
+	if err := s.initAcquisitionReplay(ctx, source.ID, state.syncID); err != nil {
+		s.failStoppedSync(state.syncID, err)
+		return nil, fmt.Errorf("find pending acquisition replays: %w", err)
 	}
 	summary.WasResumed = state.wasResumed
 	summary.ResumedFromToken = state.pageToken
@@ -1699,6 +1697,14 @@ func (s *Syncer) full(
 		}
 
 		discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
+		if s.opts.SourceType == sourceTypeIMAP {
+			for _, id := range result.acknowledged {
+				if err := s.settleAcquisition(id); err != nil {
+					s.failStoppedSync(state.syncID, err)
+					return nil, err
+				}
+			}
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
 			s.failStoppedSync(state.syncID, err)
@@ -2012,7 +2018,7 @@ func (s *Syncer) prepareMessage(
 	if strict {
 		parsed, parseErr = mime.Parse(raw.Raw)
 		if parseErr != nil {
-			return nil, fmt.Errorf("strictly parse MIME message %s: %w", raw.ID, parseErr)
+			return nil, fmt.Errorf("strictly parse MIME message %s: %w: %w", raw.ID, errMessageParse, parseErr)
 		}
 	} else {
 		parsed, parseErr = mime.ParseWithRecovery(
