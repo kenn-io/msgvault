@@ -263,7 +263,7 @@ func (b *daemonMCPOperations) executeRelationshipWrite(ctx context.Context, name
 		options = &generated.DeletePersonRelationshipRequestOptions{PathParams: &generated.DeletePersonRelationshipPath{ID: input.ID}, Header: &generated.DeletePersonRelationshipHeaders{IfMatch: input.ETag}}
 	}
 	if method == http.MethodDelete {
-		_, _, failure, err := readMCPOperationBytes(ctx, b.client, method, path, options, 1<<20, relationshipRefusal, http.StatusNoContent)
+		_, _, failure, err := readMCPOperationBytes(ctx, b.client, method, path, options, relationshipRefusal, http.StatusNoContent)
 		if failure != nil || err != nil {
 			return failure, true, err
 		}
