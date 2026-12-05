@@ -28,7 +28,7 @@ func TestAttachmentReviewFTSOverflowCommitsOriginal(t *testing.T) {
 	// Each field fits the production caps and an individual tsvector. Their
 	// distinct lexemes overflow PostgreSQL's combined vector during ingestion.
 	var subject, body strings.Builder
-	for i := range 45000 {
+	for i := range 45000 { //nolint:kennlint // benchtest: PostgreSQL's hard 1 MiB tsvector limit requires ~45k distinct lexemes per field so each fits its cap while their combined vector triggers SQLSTATE 54000
 		fmt.Fprintf(&subject, "subject%05d ", i)
 		fmt.Fprintf(&body, "body%05d ", i)
 	}

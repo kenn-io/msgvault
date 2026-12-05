@@ -67,9 +67,13 @@ func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.
 		return response, err
 	}
 	request.Fence = &fence
+	maxVersions := docbankmedia.MaxSearchVersions
+	if reader.maxSearchVersions > 0 {
+		maxVersions = reader.maxSearchVersions
+	}
 	var hits []docbankmedia.SearchHit
 	batchSucceeded := false
-	for chunk := range slices.Chunk(versions, docbankmedia.MaxSearchVersions) {
+	for chunk := range slices.Chunk(versions, maxVersions) {
 		fence.ContentVersionIDs = chunk
 		report, err := reader.Client.SearchDocuments(remoteCtx, request)
 		if err != nil {
@@ -104,7 +108,7 @@ func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.
 		hits = append(hits, report.Results...)
 		response.Truncated = response.Truncated || report.Truncated
 	}
-	if len(versions) > docbankmedia.MaxSearchVersions {
+	if len(versions) > maxVersions {
 		slices.SortStableFunc(hits, func(a, b docbankmedia.SearchHit) int { return cmp.Compare(a.Rank, b.Rank) })
 	}
 	if err := reader.visible(ctx, &response, hits, limit, resolve); err != nil {

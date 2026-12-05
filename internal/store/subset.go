@@ -263,9 +263,9 @@ func CopySubsetWithOptions(
 		closeAndCleanup()
 		return nil, fmt.Errorf("reset copied conversation policy bootstrap: %w", err)
 	}
-	// Copied rooms arrive without the source's next-eligible times, so the
+	// Copied rooms arrive without the source's future-activity times, so the
 	// empty destination's finished backfill must run again over them.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key = ?`, conversationPolicyActivityNextBackfillKey); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key = ?`, conversationPolicyFutureActivityBackfillKey); err != nil {
 		_ = tx.Rollback()
 		closeAndCleanup()
 		return nil, fmt.Errorf("reset copied conversation policy activity backfill: %w", err)

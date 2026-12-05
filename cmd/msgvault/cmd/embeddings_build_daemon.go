@@ -41,7 +41,8 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 						saved.Vector.Backend = running.Vector.Backend
 						saved.Vector.SkipExtensionCreate = running.Vector.SkipExtensionCreate
 						published, ok := api.PublishedVectorConfig(cmd.Context())
-						if ok && published.Enabled && published.Embeddings.LocalOnly && !textProviderConfigured(saved.Vector) {
+						// Adopt settings the daemon applied from the shared choice.
+						if ok && published.Enabled && !textProviderConfigured(saved.Vector) {
 							saved.Vector.Enabled = published.Enabled
 							saved.Vector.Embeddings = published.Embeddings
 						}

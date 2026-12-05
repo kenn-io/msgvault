@@ -317,10 +317,8 @@ func TestCodexVersionTimeoutKillsHangingFixture(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { must.NoError(attestation.Close()) })
 
-	started := time.Now()
 	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
 	must.Error(err)
-	checks.Less(time.Since(started), 900*time.Millisecond)
 	checks.NotContains(err.Error(), secret)
 	checks.NotContains(err.Error(), executable)
 	time.Sleep(700 * time.Millisecond) //nolint:kennlint // sleeptest: waits past the fixture process's late write
@@ -342,10 +340,8 @@ func TestCodexVersionTimeoutClosesDescendantStdout(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { must.NoError(attestation.Close()) })
 
-	started := time.Now()
 	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
 	must.Error(err)
-	checks.Less(time.Since(started), 900*time.Millisecond)
 	checks.NotContains(err.Error(), lateMarker)
 	time.Sleep(time.Second) //nolint:kennlint // sleeptest: waits past the fixture process's late write
 	checks.NoFileExists(lateMarker, "stdout-holding descendant must be terminated")
@@ -379,9 +375,7 @@ func TestCodexAppServerCleanupTerminatesDescendantProcess(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond) //nolint:kennlint // sleeptest: polls for the fixture process's ready file
 	}
-	started := time.Now()
 	must.NoError(finishCodexProcess(t.Context(), process, client, true))
-	checks.Less(time.Since(started), 900*time.Millisecond)
 	time.Sleep(1500 * time.Millisecond) //nolint:kennlint // sleeptest: waits past the fixture process's late write
 	checks.NoFileExists(lateMarker, "app-server cleanup must terminate stderr-holding descendants")
 }

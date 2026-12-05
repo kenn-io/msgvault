@@ -118,7 +118,7 @@ func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int6
 		if tier == "" && conversationpolicy.Supported(sourceType) {
 			// A caller-owned transaction cannot read a snapshot outside this
 			// lock, so it applies pending activity here.
-			if plan.dirtyHints, err = s.claimConversationPolicyActivityDirtyTx(ctx, tx, []int64{id}); err != nil {
+			if plan.dirtyHints, err = claimConversationPolicyActivityDirtyTx(ctx, tx, []int64{id}); err != nil {
 				return err
 			}
 		}
@@ -209,7 +209,7 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 		if err != nil {
 			return err
 		}
-		snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, tx, []int64{targetID})
+		snap.dirtyHints, err = loadConversationPolicyDirtyHintsWith(ctx, tx, []int64{targetID})
 		if err != nil {
 			return err
 		}

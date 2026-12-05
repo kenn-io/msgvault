@@ -69,6 +69,12 @@ func TestRewriteGeneratedValidatorsAllowsEmptyAndNullableFields(t *testing.T) {
 	assertions.Contains(string(got), "DisplayName   string `json:\"display_name\"`\n")
 	assertions.Contains(string(got), "End   *time.Time `json:\"end\"`\n\tStart *time.Time `json:\"start\"`\n")
 	assertions.NotContains(string(got), `typesValidator.Var(l.Summary, "required")`)
+	for _, receiver := range []string{"h", "m"} {
+		for _, field := range []string{"From", "Snippet", "Subject"} {
+			assertions.NotContains(string(got), `typesValidator.Var(`+receiver+"."+field+`, "required")`)
+		}
+		assertions.Contains(string(got), `typesValidator.Var(`+receiver+`.Labels, "required")`, "only the listed fields lose their check")
+	}
 }
 
 func TestRewriteNullableMeetingLinkBoundsRejectsMissingStart(t *testing.T) {
@@ -239,7 +245,7 @@ func (c CreateDailyNoteEntryRequest) Validate() error {
 }
 
 ` + contactRouteEmptyStringValidatorFixture() + contactCandidateEmptyStringValidatorFixture() + cardDAVBindingEmptyRemoteUIDValidatorFixture() +
-		loopCounterpartyEmptyStringValidatorFixture()
+		loopCounterpartyEmptyStringValidatorFixture() + messageSummaryEmptyStringValidatorFixture()
 }
 
 func contactRouteEmptyStringValidatorFixture() string {
@@ -276,6 +282,20 @@ func loopCounterpartyEmptyStringValidatorFixture() string {
 		"func (l LoopItem) Validate() error {\n\tvar errors runtime.ValidationErrors\n" +
 		"\tif err := typesValidator.Var(l.Summary, \"required\"); err != nil {\n\t\terrors = errors.Append(\"Summary\", err)\n\t}\n" +
 		"\tif len(errors) == 0 {\n\t\treturn nil\n\t}\n\treturn errors\n}\n"
+}
+
+func messageSummaryEmptyStringValidatorFixture() string {
+	var fixture strings.Builder
+	for _, target := range [][2]string{{"HybridSearchItem", "h"}, {"MessageSummary", "m"}} {
+		typeName, receiver := target[0], target[1]
+		fixture.WriteString("type " + typeName + " struct {\n\tFrom string\n\tLabels []string\n\tSnippet string\n\tSubject string\n}\n" +
+			"func (" + receiver + " " + typeName + ") Validate() error {\n\tvar errors runtime.ValidationErrors\n")
+		for _, field := range []string{"From", "Labels", "Snippet", "Subject"} {
+			fixture.WriteString("\tif err := typesValidator.Var(" + receiver + "." + field + ", \"required\"); err != nil {\n\t\terrors = errors.Append(\"" + field + "\", err)\n\t}\n")
+		}
+		fixture.WriteString("\tif len(errors) == 0 {\n\t\treturn nil\n\t}\n\treturn errors\n}\n")
+	}
+	return fixture.String()
 }
 
 func exploreCacheRecoveryActionRequiredValidatorBlock() string {

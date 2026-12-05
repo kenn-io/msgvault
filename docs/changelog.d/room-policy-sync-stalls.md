@@ -1,3 +1,3 @@
 ### Improvements
 
-- Slack, Discord, Teams, and Beeper syncs no longer stall other archive writes while room activity is recalculated. New messages update a room's activity without rescanning its whole history, and member-count or other metadata changes no longer trigger a rescan.
+- Rescanning a chat room's history after an edit, a deletion, or a change to the account owner's identities no longer blocks other archive writes while the scan runs. The once-a-minute room policy check also stops rescanning every room that received messages since its last run.

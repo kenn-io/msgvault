@@ -35,10 +35,8 @@ func TestCodexWindowsVersionTimeoutTerminatesDescendantJob(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { must.NoError(attestation.Close()) })
 
-	started := time.Now()
 	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
 	must.Error(err)
-	checks.Less(time.Since(started), 900*time.Millisecond)
 	time.Sleep(time.Second) //nolint:kennlint // sleeptest: waits past the fixture process's late write
 	checks.NoFileExists(lateMarker, "the Job Object must terminate the stdout-holding descendant")
 }

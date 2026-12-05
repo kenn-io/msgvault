@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -50,6 +51,20 @@ func (f activityFixture) activity(t *testing.T, at time.Time) time.Time {
 	got, err := f.s.ConversationLastActivityContext(t.Context(), f.room, at)
 	require.NoError(t, err)
 	return got
+}
+
+// stored reads the room's persisted last activity, which refreshes write.
+func (f activityFixture) stored(t *testing.T) time.Time {
+	t.Helper()
+	rows, err := f.s.ListConversationPolicies(t.Context())
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.ConversationID == f.room {
+			return row.LastActivity.UTC()
+		}
+	}
+	require.FailNow(t, "room has no policy row")
+	return time.Time{}
 }
 func (f activityFixture) refresh(t *testing.T) {
 	t.Helper()
@@ -626,16 +641,16 @@ func TestConversationPolicyRefreshDue(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, f.tier(t))
 	assertions.False(due(later.Add(time.Second)))
 
-	// A roster repair hides the room's size until it finishes. Clearing the
-	// marker must leave a refresh request, so a failed final refresh is
-	// retried by the minute loop even with no activity or identity change.
+	// A roster change leaves a tier hint. The minute loop runs for it only
+	// when the room's tier would change, so a failed importer refresh is
+	// still retried, and a roster change that keeps the tier costs nothing.
 	requirements.NoError(f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, true))
-	assertions.True(due(later.Add(time.Second)), "starting a roster repair is due")
-	refresh(later.Add(time.Second))
-	assertions.False(due(later.Add(2 * time.Second)))
+	assertions.False(due(later.Add(time.Second)), "a roster repair that keeps the room cold is not due")
 	requirements.NoError(f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, false))
-	assertions.True(due(later.Add(2*time.Second)), "finishing a roster repair is due")
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 2))
+	assertions.True(due(later.Add(2*time.Second)), "a roster change that makes the room full is due")
 	refresh(later.Add(2 * time.Second))
+	assertions.Equal(conversationpolicy.Full, f.tier(t))
 	assertions.False(due(later.Add(3 * time.Second)))
 
 	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES (?, 'unclassified', 'group_chat', 'Unclassified')`), f.source)
@@ -1034,10 +1049,438 @@ func TestRefreshConversationPolicyActivityCombinedPathsAndPrecedence(t *testing.
 	assertions.True(replyAt.Equal(got[roomReplyToRecip].LastActivity))
 }
 
-// Clean explicit refreshes must skip both the archive-wide exclusive policy
+// When a room has a recent source_is_from_me message, PostgreSQL's base_max
+// pruning must still surface newer replies to older own messages (both
+// source_is_from_me and fallback-attributed parents), newer mentions, and
+// non-future replies to future-dated own parents.
+func TestRefreshConversationPolicyActivityBaseMaxReplyAndMentionEdgeCases(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+
+	src, err := s.GetOrCreateSource("slack", "T88:UOWNER")
+	requirements.NoError(err)
+	ownerP, err := s.EnsureParticipant("owner@example.test", "Owner", "example.test")
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(
+		`INSERT INTO participant_identifiers(participant_id, identifier_type, identifier_value, display_value) VALUES (?, 'slack', 'T88:UOWNER', 'Owner')`,
+	), ownerP)
+	requirements.NoError(err)
+	otherP, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	requirements.NoError(err)
+
+	roomReplyOldFallback, err := s.EnsureConversationWithType(src.ID, "reply-old-fallback", "channel", "ReplyOldFallback")
+	requirements.NoError(err)
+	roomReplyOldFromMe, err := s.EnsureConversationWithType(src.ID, "reply-old-fromme", "channel", "ReplyOldFromMe")
+	requirements.NoError(err)
+	roomNewerMention, err := s.EnsureConversationWithType(src.ID, "newer-mention", "channel", "NewerMention")
+	requirements.NoError(err)
+	roomFutureParent, err := s.EnsureConversationWithType(src.ID, "future-parent", "channel", "FutureParent")
+	requirements.NoError(err)
+
+	baseAt := activityNow.Add(-5 * time.Hour)
+	newerAt := activityNow.Add(-1 * time.Hour)
+	oldParentAt := activityNow.AddDate(-2, 0, 0)
+	futureParentAt := activityNow.Add(2 * time.Hour)
+
+	// 1. Recent source_is_from_me + even newer reply to an old fallback-attributed own parent.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFallback, SourceMessageID: "rof-base",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: baseAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	oldFallbackParent, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFallback, SourceMessageID: "rof-old-parent",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: oldParentAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), oldFallbackParent, "from", []int64{ownerP}, nil))
+	newerFallbackReply, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFallback, SourceMessageID: "rof-reply",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), newerFallbackReply, oldFallbackParent))
+
+	// 2. Recent source_is_from_me + even newer reply to an old source_is_from_me parent.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFromMe, SourceMessageID: "rfm-base",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: baseAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	oldFromMeParent, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFromMe, SourceMessageID: "rfm-old-parent",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: oldParentAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	newerFromMeReply, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFromMe, SourceMessageID: "rfm-reply",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), newerFromMeReply, oldFromMeParent))
+
+	// 3. Recent source_is_from_me + even newer mention on another participant's message.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomNewerMention, SourceMessageID: "nm-base",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: baseAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	mentionMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomNewerMention, SourceMessageID: "nm-mention",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), mentionMsg, "mention", []int64{ownerP}, nil))
+
+	// 4. Future-dated own parent (> now) with a non-future reply (<= now).
+	futureParent, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomFutureParent, SourceMessageID: "fp-parent",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: futureParentAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	replyToFuture, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomFutureParent, SourceMessageID: "fp-reply",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), replyToFuture, futureParent))
+
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{
+		roomReplyOldFallback, roomReplyOldFromMe, roomNewerMention, roomFutureParent,
+	}, activityNow)
+	requirements.NoError(err)
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	got := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		got[row.ConversationID] = row
+	}
+	assertions.True(newerAt.Equal(got[roomReplyOldFallback].LastActivity))
+	assertions.True(newerAt.Equal(got[roomReplyOldFromMe].LastActivity))
+	assertions.True(newerAt.Equal(got[roomNewerMention].LastActivity))
+	assertions.True(newerAt.Equal(got[roomFutureParent].LastActivity))
+}
+
+// RefreshConversationPolicyIfNeeded must skip the exclusive policy fence when
+// requested rooms are already classified, not dirty, and evaluate to their
+// stored tier, while still acquiring the exclusive fence and refreshing when a
+// room becomes dirty or its saved activity expires.
+func TestRefreshConversationPolicyIfNeededSkipsSteadyStateExclusiveLock(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+
+	src, err := s.GetOrCreateSource("slack", "T77:UOWNER")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "steady", "channel", "Steady")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, 25))
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	holdSharedFence := func() func() {
+		t.Helper()
+		if s.IsPostgreSQL() {
+			tx, txErr := s.DB().BeginTx(t.Context(), nil)
+			requirements.NoError(txErr)
+			requirements.NoError(s.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+			return func() { _ = tx.Rollback() }
+		}
+		release, fenceErr := s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+		requirements.NoError(fenceErr)
+		return release
+	}
+
+	release := holdSharedFence()
+	boundedCtx, cancelBounded := context.WithTimeout(t.Context(), 5*time.Second)
+	_, err = s.RefreshConversationPolicyIfNeeded(boundedCtx, []int64{room}, activityNow)
+	cancelBounded()
+	requirements.NoError(err, "steady-state room must not block on the exclusive policy fence")
+
+	// Writing an own message marks the room dirty; now RefreshConversationPolicyIfNeeded
+	// must attempt the exclusive fence and block while the shared fence stays held.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: room, SourceMessageID: "own-1",
+		MessageType: "slack", SentAt: sql.NullTime{Time: activityNow.Add(-time.Hour), Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+
+	shortCtx, cancelShort := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result while the shared policy fence stays held
+	_, err = s.RefreshConversationPolicyIfNeeded(shortCtx, []int64{room}, activityNow)
+	cancelShort()
+	requirements.Error(err, "dirty room must wait for the exclusive policy fence")
+
+	release()
+
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	tier := func() conversationpolicy.Tier {
+		t.Helper()
+		rows, listErr := s.ListConversationPolicies(t.Context())
+		requirements.NoError(listErr)
+		for _, row := range rows {
+			if row.ConversationID == room {
+				return row.EffectiveTier
+			}
+		}
+		requirements.FailNow("missing policy row")
+		return ""
+	}
+	assertions.Equal(conversationpolicy.Full, tier())
+
+	// Once saved activity ages past the 180-day window, RefreshConversationPolicyIfNeeded
+	// must detect the tier transition even without a dirty hint and demote to Cold.
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow.Add(181*24*time.Hour))
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Cold, tier())
+}
+
+// Unrelated identity_revision bumps, idempotent message/recipient re-upserts,
+// tier-preserving member-count updates, and Beeper ObservedAt-only evidence
+// refreshes must not force RefreshConversationPolicyIfNeeded onto the exclusive
+// policy lock.
+func TestRefreshConversationPolicyIfNeededSurvivesUnrelatedIdentityAndNoiseWrites(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+
+	slackSrc, err := s.GetOrCreateSource("slack", "T88:UOWNER")
+	requirements.NoError(err)
+	beeperSrc, err := s.GetOrCreateSource("beeper", "acct-beeper")
+	requirements.NoError(err)
+	otherPID, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	requirements.NoError(err)
+	beeperSelf, err := s.EnsureParticipant("beeper-self@example.test", "Beeper Self", "example.test")
+	requirements.NoError(err)
+
+	slackRoom, err := s.EnsureConversationWithType(slackSrc.ID, "C-NOISE", "channel", "Noise")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), slackRoom, 25))
+	msgAt := activityNow.Add(-2 * time.Minute)
+	msgID, err := s.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID: slackSrc.ID, ConversationID: slackRoom, SourceMessageID: "overlap-1",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+		SentAt: sql.NullTime{Time: msgAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgID, "from", []int64{otherPID}, []string{"Other"}))
+
+	beeperRoom, err := s.EnsureConversationWithType(beeperSrc.ID, "!room:example.test", "group_chat", "Beeper Room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), beeperRoom, 25))
+	proofAt := activityNow.Add(-2 * time.Minute)
+	proof := store.MessagingRouteEvidence{
+		ChatID: "!room:example.test", AccountID: "acct-beeper", Network: "signal",
+		ProviderType: "group", ObservedAt: proofAt, MembershipComplete: true,
+		ParticipantIDs: []int64{beeperSelf, otherPID}, SelfParticipantIDs: []int64{beeperSelf},
+	}
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), beeperRoom, proof))
+
+	_, err = s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{slackRoom, beeperRoom}, activityNow)
+	requirements.NoError(err)
+
+	// 1. Unrelated identity_revision bump (non-self participant identifier / person).
+	unrelatedA, err := s.EnsureParticipant("unrelated-a@example.test", "Unrelated A", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.SetParticipantIdentifier(unrelatedA, "slack", "T88:UUNRELATED"))
+	_, err = s.DB().ExecContext(t.Context(), `INSERT INTO archive_metadata(key, value) VALUES('identity_revision', '999') ON CONFLICT(key) DO UPDATE SET value='999'`)
+	requirements.NoError(err)
+
+	// 2. Identical message re-upsert and identical recipient / 'to' recipient rewrite.
+	_, err = s.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID: slackSrc.ID, ConversationID: slackRoom, SourceMessageID: "overlap-1",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+		SentAt: sql.NullTime{Time: msgAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgID, "from", []int64{otherPID}, []string{"Other"}))
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgID, "to", []int64{unrelatedA}, []string{"Unrelated A"}))
+
+	// 3. Tier-preserving member-count increase (25 -> 26, still Cold).
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), slackRoom, 26))
+
+	// 4. Beeper ObservedAt-only route evidence refresh on unchanged self proof.
+	proof.ObservedAt = proofAt.Add(time.Minute)
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), beeperRoom, proof))
+
+	func() {
+		rowsMeta, queryErr := s.DB().QueryContext(t.Context(), `SELECT key, value FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' OR key LIKE 'conversation_policy_future_activity:%'`)
+		requirements.NoError(queryErr)
+		defer func() { _ = rowsMeta.Close() }()
+		for rowsMeta.Next() {
+			var k, v string
+			requirements.NoError(rowsMeta.Scan(&k, &v))
+			requirements.Equal("tier", v, "unexpected non-tier dirty key %s=%s", k, v)
+		}
+		requirements.NoError(rowsMeta.Err())
+	}()
+
+	// Hold the shared policy fence: RefreshConversationPolicyIfNeeded must skip
+	// the exclusive lock for both rooms.
+	var release func()
+	if s.IsPostgreSQL() {
+		tx, txErr := s.DB().BeginTx(t.Context(), nil)
+		requirements.NoError(txErr)
+		requirements.NoError(s.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+		release = func() { _ = tx.Rollback() }
+	} else {
+		var fenceErr error
+		release, fenceErr = s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+		requirements.NoError(fenceErr)
+	}
+	defer release()
+
+	boundedCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	_, err = s.RefreshConversationPolicyIfNeeded(boundedCtx, []int64{slackRoom, beeperRoom}, activityNow)
+	cancel()
+	requirements.NoError(err, "noise writes and unrelated identity bumps must not acquire the exclusive policy fence")
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	byRoom := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		byRoom[row.ConversationID] = row
+	}
+	assertions.Equal(conversationpolicy.Cold, byRoom[slackRoom].EffectiveTier)
+	assertions.Equal(conversationpolicy.Cold, byRoom[beeperRoom].EffectiveTier)
+}
+
+// Brand-new messages record a 'since:<id>' incremental dirty hint so normal
+// syncs evaluate only newly added messages (and their direct reply parents)
+// while withdrawals and edits to older messages upgrade to a full recompute.
+func TestRefreshConversationPolicyDeltaSinceIDIncrementalAndWithdrawal(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := newActivityFixture(t)
+	oldOwnAt := activityNow.AddDate(-2, 0, 0)
+	f.message(t, "old-own", oldOwnAt, true)
+	f.message(t, "old-other", activityNow.Add(-24*time.Hour), false)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Cold, f.tier(t))
+
+	dirtyKey := "conversation_policy_activity_dirty:" + strconv.FormatInt(f.room, 10)
+	readDirty := func() string {
+		t.Helper()
+		var val string
+		scanErr := f.s.DB().QueryRowContext(t.Context(), f.s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`), dirtyKey).Scan(&val)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return ""
+		}
+		requirements.NoError(scanErr)
+		return withoutHintToken(t, val)
+	}
+
+	// Brand-new reply to an old own parent uses 'since:<id>' and stays incremental
+	// through SetReplyToContext.
+	replyAt := activityNow.Add(-30 * time.Minute)
+	replyID := f.message(t, "new-reply", replyAt, false)
+	assertions.Equal("since:"+strconv.FormatInt(replyID, 10), readDirty())
+	requirements.NoError(f.s.SetReplyToContext(t.Context(), f.source, "new-reply", "old-own"))
+	assertions.Equal("since:"+strconv.FormatInt(replyID, 10), readDirty())
+
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Full, f.tier(t))
+	assertions.Equal(replyAt, f.stored(t))
+	assertions.Empty(readDirty())
+
+	// A later non-own message keeps 'since:<id>' and preserves the monotonic
+	// last_activity_at timestamp from the earlier reply.
+	botID := f.message(t, "new-bot", activityNow.Add(-5*time.Minute), false)
+	assertions.Equal("since:"+strconv.FormatInt(botID, 10), readDirty())
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Full, f.tier(t))
+	assertions.Equal(replyAt, f.stored(t))
+
+	// Clearing the reply upgrades to 'full' and demotes the room back to Cold.
+	requirements.NoError(f.s.ClearMessageRepliesContext(t.Context(), f.source, []int64{replyID}))
+	assertions.Equal("full", readDirty())
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Cold, f.tier(t))
+	assertions.Equal(oldOwnAt, f.stored(t))
+}
+
+// RefreshConversationPolicyIfNeeded must revisit rooms whose previously
+// future-dated messages have crossed into the present, without waiting for
+// ExpireConversationPolicy.
+func TestRefreshConversationPolicyIfNeededRevisitsFutureActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		own     bool
+		newRoom bool
+	}{
+		{name: "own post", own: true},
+		{name: "explicit mention"},
+		{name: "brand-new room with future own post", own: true, newRoom: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			f := newActivityFixture(t)
+			_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+			requirements.NoError(err)
+
+			if tc.newRoom {
+				f.room, err = f.s.EnsureConversation(t.Context(), f.source, "brand-new-future-room", "Brand new room")
+				requirements.NoError(err)
+			}
+
+			future := activityNow.Add(time.Minute)
+			id := f.message(t, "future-ifneeded", future, tc.own)
+			if !tc.own {
+				requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, []string{"Self"}))
+			}
+
+			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Cold, f.tier(t))
+
+			// Before the future timestamp arrives, the room stays steady-state.
+			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, future.Add(-time.Second))
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Cold, f.tier(t))
+
+			// Once now passes the future timestamp, RefreshConversationPolicyIfNeeded
+			// promotes the room directly.
+			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, future.Add(time.Second))
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Full, f.tier(t))
+			assertions.Equal(future, f.stored(t))
+		})
+	}
+}
+
+// Clean refreshes must skip both the archive-wide exclusive policy
 // lock and full-history message scans, while still recomputing when a room is
 // dirty or the clock moves behind its saved last_activity_at.
-func TestRefreshConversationPolicySkipsCleanHistoryAndExclusiveFence(t *testing.T) {
+func TestRefreshConversationPolicyIfNeededSkipsCleanHistoryAndExclusiveFence(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
@@ -1074,7 +1517,7 @@ func TestRefreshConversationPolicySkipsCleanHistoryAndExclusiveFence(t *testing.
 		requirements.NoError(err)
 	}
 	boundedCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	cleanRes, err := s.RefreshConversationPolicy(boundedCtx, []int64{roomClean, roomDirty}, activityNow)
+	cleanRes, err := s.RefreshConversationPolicyIfNeeded(boundedCtx, []int64{roomClean, roomDirty}, activityNow)
 	cancel()
 	release()
 	requirements.NoError(err, "clean refresh must not wait on the exclusive policy fence")
@@ -1084,7 +1527,7 @@ func TestRefreshConversationPolicySkipsCleanHistoryAndExclusiveFence(t *testing.
 	// Hide messages: a clean refresh must never scan message history.
 	_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
 	requirements.NoError(err)
-	cleanHiddenRes, err := s.RefreshConversationPolicy(t.Context(), []int64{roomClean, roomDirty}, activityNow)
+	cleanHiddenRes, err := s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{roomClean, roomDirty}, activityNow)
 	requirements.NoError(err, "clean refresh must not scan messages")
 	assertions.Equal(initial.Revision, cleanHiddenRes.Revision)
 	assertions.Empty(cleanHiddenRes.ChangedConversationIDs)
@@ -1098,13 +1541,13 @@ func TestRefreshConversationPolicySkipsCleanHistoryAndExclusiveFence(t *testing.
 		MessageType: "slack", SentAt: sql.NullTime{Time: dirtyAt, Valid: true}, IsFromMe: true,
 	})
 	requirements.NoError(err)
-	dirtyRes, err := s.RefreshConversationPolicy(t.Context(), []int64{roomClean, roomDirty}, activityNow)
+	dirtyRes, err := s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{roomClean, roomDirty}, activityNow)
 	requirements.NoError(err)
 	assertions.Equal([]int64{roomDirty}, dirtyRes.ChangedConversationIDs)
 
 	// Moving now behind a saved last_activity_at must still recompute activity
 	// even without a dirty key so now-future activity cannot keep a room Full.
-	backwardRes, err := s.RefreshConversationPolicy(t.Context(), []int64{roomClean}, ownAt.Add(-time.Minute))
+	backwardRes, err := s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{roomClean}, ownAt.Add(-time.Minute))
 	requirements.NoError(err)
 	assertions.Equal([]int64{roomClean}, backwardRes.ChangedConversationIDs)
 	rows, err := s.ListConversationPolicies(t.Context())
@@ -1121,7 +1564,7 @@ func TestRefreshConversationPolicySkipsCleanHistoryAndExclusiveFence(t *testing.
 
 // Retrying SetReplyTo for an orphaned reply whose parent is still absent must
 // not dirty the room or force a full-history activity rescan on the next refresh.
-func TestRefreshConversationPolicyUnresolvedReplyDoesNotDirtyRoom(t *testing.T) {
+func TestRefreshConversationPolicyIfNeededUnresolvedReplyDoesNotDirtyRoom(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
@@ -1144,7 +1587,7 @@ func TestRefreshConversationPolicyUnresolvedReplyDoesNotDirtyRoom(t *testing.T) 
 
 	_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
 	requirements.NoError(err)
-	after, err := s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	after, err := s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
 	requirements.NoError(err, "unchanged unresolved reply must not dirty activity history")
 	assertions.Equal(initial.Revision, after.Revision)
 	assertions.Empty(after.ChangedConversationIDs)
@@ -1255,7 +1698,7 @@ func TestRefreshConversationPolicyBackwardClockAndFutureRecovery(t *testing.T) {
 	settings := conversationpolicy.RecommendedSettings()
 	// Apply the fixture's identity first: a pending self-attribution change
 	// would make every refresh below a full recompute and hide the
-	// next-eligible scheduling under test.
+	// future-activity scheduling under test.
 	_, err := f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
 	requirements.NoError(err)
 	ownAt := activityNow.Add(-time.Hour)
@@ -1299,55 +1742,10 @@ func TestRefreshConversationPolicyBackwardClockAndFutureRecovery(t *testing.T) {
 	assertions.Equal(conversationpolicy.Full, f2.tier(t))
 }
 
-// Creating or reassigning a Slack owner mapping or adding/removing a confirmed
-// account identity must dirty the affected source's rooms so explicit refreshes
-// and periodic due-checks recompute activity without message or roster writes.
-func TestRefreshConversationPolicyOwnerMappingAndIdentityInvalidation(t *testing.T) {
-	t.Run("slack owner mapping via SetParticipantIdentifier", func(t *testing.T) {
-		requirements := require.New(t)
-		assertions := assert.New(t)
-
-		s := testutil.NewTestStore(t)
-		settings := conversationpolicy.RecommendedSettings()
-		_, err := s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
-		requirements.NoError(err)
-		src, err := s.GetOrCreateSource("slack", "T1OWNER:UOWNER")
-		requirements.NoError(err)
-		room, err := s.EnsureConversationWithType(src.ID, "chan", "channel", "Chan")
-		requirements.NoError(err)
-		ownerP, err := s.EnsureParticipant("owner@example.test", "Owner", "example.test")
-		requirements.NoError(err)
-		mentionAt := activityNow.Add(-time.Hour)
-		msgID, err := s.UpsertMessage(&store.Message{
-			SourceID: src.ID, ConversationID: room, SourceMessageID: "m1",
-			MessageType: "slack", SentAt: sql.NullTime{Time: mentionAt, Valid: true},
-		})
-		requirements.NoError(err)
-		requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgID, "mention", []int64{ownerP}, nil))
-		_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
-		requirements.NoError(err)
-		_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
-		requirements.NoError(err)
-
-		rows, err := s.ListConversationPolicies(t.Context())
-		requirements.NoError(err)
-		requirements.Len(rows, 1)
-		requirements.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
-
-		// Bind the Slack owner identifier without any message or roster write.
-		requirements.NoError(s.SetParticipantIdentifierContext(t.Context(), ownerP, "slack", "T1OWNER:UOWNER"))
-		due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
-		requirements.NoError(err)
-		assertions.True(due)
-
-		_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
-		requirements.NoError(err)
-		rows, err = s.ListConversationPolicies(t.Context())
-		requirements.NoError(err)
-		assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
-		assertions.True(mentionAt.Equal(rows[0].LastActivity))
-	})
-
+// Adding or removing a confirmed account identity changes which messages are
+// the owner's, so explicit refreshes and periodic due-checks must recompute
+// activity without message or roster writes.
+func TestRefreshConversationPolicyAccountIdentityInvalidation(t *testing.T) {
 	t.Run("account identity add and remove on explicit refresh", func(t *testing.T) {
 		requirements := require.New(t)
 		assertions := assert.New(t)
@@ -1413,7 +1811,7 @@ func TestConversationPolicyOverrideOnUnclassifiedRoom(t *testing.T) {
 	assertions.True(found)
 }
 
-// A deleted room's saved next-eligible time must go with it; otherwise every
+// Expiry must drop a deleted room's future-activity time; otherwise every
 // later due-check reports work that no refresh can clear.
 func TestConversationPolicyDeletedRoomDoesNotStayDue(t *testing.T) {
 	settings := conversationpolicy.RecommendedSettings()
@@ -1434,14 +1832,6 @@ func TestConversationPolicyDeletedRoomDoesNotStayDue(t *testing.T) {
 		require.NoError(t, err)
 		return f, future.Add(time.Minute)
 	}
-
-	t.Run("channel purge", func(t *testing.T) {
-		f, later := setup(t)
-		require.NoError(t, f.s.PurgeChannelContext(t.Context(), f.source, "room"))
-		due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, later)
-		require.NoError(t, err)
-		assert.False(t, due)
-	})
 
 	t.Run("expiry drops keys a deletion left behind", func(t *testing.T) {
 		f, later := setup(t)
@@ -1524,7 +1914,7 @@ func TestConversationPolicyContendedRoomKeepsTierUntilReadAgain(t *testing.T) {
 	assertions.True(recentAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
 }
 
-// Archives classified before next-eligible times were recorded must still
+// Archives classified before future-activity times were recorded must still
 // notice future-dated activity once it enters the present.
 func TestConversationPolicyExpiryBackfillsFutureActivityRecord(t *testing.T) {
 	requirements := require.New(t)
@@ -1541,8 +1931,8 @@ func TestConversationPolicyExpiryBackfillsFutureActivityRecord(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Equal(conversationpolicy.Cold, f.tier(t))
 
-	// State written by an earlier version: no next-eligible keys or marker.
-	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_next%'`)
+	// State written by an earlier version: no future-activity keys or marker.
+	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_future_activity%'`)
 	requirements.NoError(err)
 	due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
 	requirements.NoError(err)
@@ -1580,8 +1970,8 @@ func TestConversationPolicyExpiryBackfillFindsActivityThatBecameCurrentBeforeUpg
 	requirements.NoError(err)
 	requirements.Equal(conversationpolicy.Cold, f.tier(t))
 
-	// State written by an earlier version: no next-eligible keys or marker.
-	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_next%'`)
+	// State written by an earlier version: no future-activity keys or marker.
+	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_future_activity%'`)
 	requirements.NoError(err)
 
 	upgradedAt := futureAt.Add(time.Minute)
@@ -1599,7 +1989,7 @@ func TestConversationPolicyExpiryBackfillFindsActivityThatBecameCurrentBeforeUpg
 // Beeper ObservedAt-only refreshes) and unchanged message re-upserts must not
 // force message-history scans, and ConversationPolicyRefreshDue must never
 // query messages.
-func TestRefreshConversationPolicyMetadataOnlyAndNoopWritesSkipHistoryScan(t *testing.T) {
+func TestRefreshConversationPolicyIfNeededMetadataOnlyAndNoopWritesSkipHistoryScan(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
@@ -1659,7 +2049,7 @@ func TestRefreshConversationPolicyMetadataOnlyAndNoopWritesSkipHistoryScan(t *te
 
 	_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
 	requirements.NoError(err)
-	_, err = s.RefreshConversationPolicy(t.Context(), []int64{beeperRoom, discordRoom}, activityNow)
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{beeperRoom, discordRoom}, activityNow)
 	requirements.NoError(err, "member count and guild floor shifts must not scan messages")
 	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow.Add(2*time.Minute))
 	requirements.NoError(err)
@@ -1706,97 +2096,6 @@ func TestRefreshConversationPolicyIncrementalAppendAndReplyResolution(t *testing
 	rows, err = f.s.ListConversationPolicies(t.Context())
 	requirements.NoError(err)
 	assertions.True(mentionAt.Equal(rows[0].LastActivity))
-}
-
-// Renaming a Slack source identifier must refresh the self-attribution
-// fingerprint so a subsequent ConfigureConversationPolicy does not rescan
-// unrelated sources across the archive.
-func TestUpdateSourceIdentifierKeepsSelfFingerprintFreshForUnrelatedSources(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	s := testutil.NewTestStore(t)
-	now := time.Now().UTC().Truncate(time.Second)
-	settings := conversationpolicy.RecommendedSettings()
-	_, err := s.ConfigureConversationPolicy(t.Context(), settings, now)
-	requirements.NoError(err)
-
-	slackSrc, err := s.GetOrCreateSource("slack", "T0FP:UALICE")
-	requirements.NoError(err)
-	_, err = s.EnsureConversationWithType(slackSrc.ID, "s-chan", "channel", "Slack")
-	requirements.NoError(err)
-	discordSrc, err := s.GetOrCreateSource("discord", "guild-other")
-	requirements.NoError(err)
-	_, err = s.EnsureConversationWithType(discordSrc.ID, "d-chan", "channel", "Discord")
-	requirements.NoError(err)
-	// Unrelated identity edits move the identity revision, so each configure
-	// below re-checks the self-attribution fingerprint instead of trusting
-	// an unchanged revision.
-	unrelatedA, err := s.EnsureParticipant("unrelated-a@example.test", "A", "example.test")
-	requirements.NoError(err)
-	unrelatedB, err := s.EnsureParticipant("unrelated-b@example.test", "B", "example.test")
-	requirements.NoError(err)
-	_, err = s.LinkParticipants(unrelatedA, unrelatedB)
-	requirements.NoError(err)
-	_, err = s.ConfigureConversationPolicy(t.Context(), settings, now)
-	requirements.NoError(err)
-
-	requirements.NoError(s.UpdateSourceIdentifier(t.Context(), slackSrc.ID, "T0FP:UBOB"))
-	_, err = s.UnlinkParticipants(unrelatedA, unrelatedB)
-	requirements.NoError(err)
-
-	// Hide messages: the Slack source's own rooms were already refreshed by
-	// UpdateSourceIdentifier, and the self-attribution fingerprint must already
-	// match so ConfigureConversationPolicy does not trigger an archive-wide rescan.
-	_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
-	requirements.NoError(err)
-	after, err := s.ConfigureConversationPolicy(t.Context(), settings, now)
-	requirements.NoError(err)
-	assertions.Empty(after.ChangedConversationIDs)
-}
-
-// A Slack owner mapping on another source must not mark earlier, still
-// unapplied self-attribution changes as applied. Confirming the archive owner
-// in a batch marks no rooms, so only the next configure can promote a room
-// that mentions them.
-func TestConversationPolicySlackOwnerMappingKeepsPendingIdentityConfirmation(t *testing.T) {
-	requirements := require.New(t)
-
-	settings := conversationpolicy.RecommendedSettings()
-	f := newActivityFixture(t)
-	_, err := f.s.RemoveAccountIdentity(f.source, "self@example.test")
-	requirements.NoError(err)
-	id := f.message(t, "mention", activityNow.Add(-time.Hour), false)
-	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, nil))
-	_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
-	requirements.NoError(err)
-	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
-	requirements.NoError(err)
-	requirements.Equal(conversationpolicy.Cold, f.tier(t))
-	storedFingerprint := func() string {
-		var value string
-		requirements.NoError(f.s.DB().QueryRowContext(t.Context(), f.s.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`),
-			"conversation_policy_self_attribution_fingerprint").Scan(&value))
-		return value
-	}
-	applied := storedFingerprint()
-
-	_, err = f.s.AddAccountIdentitiesBatchContext(t.Context(), f.source, []store.IdentityConfirmation{{Identifier: "self@example.test", Signals: []string{"manual"}}})
-	requirements.NoError(err)
-	other, err := f.s.GetOrCreateSource("slack", "T2OWNER:U2OWNER")
-	requirements.NoError(err)
-	_, err = f.s.EnsureConversationWithType(other.ID, "chan2", "channel", "Chan2")
-	requirements.NoError(err)
-	otherOwner, err := f.s.EnsureParticipant("owner2@example.test", "Owner2", "example.test")
-	requirements.NoError(err)
-	requirements.NoError(f.s.SetParticipantIdentifierContext(t.Context(), otherOwner, "slack", "T2OWNER:U2OWNER"))
-	// Batch confirmation also queues the room, so the tier below cannot tell
-	// whether the mapping wrongly recorded the pending confirmation as applied.
-	assert.Equal(t, applied, storedFingerprint(), "an unrelated Slack mapping must not record the pending confirmation as applied")
-
-	_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
-	requirements.NoError(err)
-	assert.Equal(t, conversationpolicy.Full, f.tier(t))
 }
 
 // Merging the archive owner into a participant with another primary email
@@ -1988,9 +2287,14 @@ func TestConversationPolicyTypeChangeRecomputesBeeperRoom(t *testing.T) {
 	assertions.True(rows[0].LastActivity.IsZero(), "saved activity %s", rows[0].LastActivity)
 
 	// A title-only update keeps the room's saved state and leaves it clean.
-	_, err = s.EnsureConversationWithType(src.ID, "room", "direct_chat", "Renamed")
+	_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
 	requirements.NoError(err)
 	due, err := s.ConversationPolicyRefreshDue(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	requirements.False(due, "the room must be clean before the title change")
+	_, err = s.EnsureConversationWithType(src.ID, "room", "direct_chat", "Renamed")
+	requirements.NoError(err)
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
 	requirements.NoError(err)
 	assertions.False(due, "a title change must not queue a recompute")
 }
@@ -2084,7 +2388,8 @@ func TestConversationPolicyClearedMetadataDropsBeeperSelfProofActivity(t *testin
 	cleared, err := s.GetConversationMetadataContext(t.Context(), room)
 	requirements.NoError(err)
 	requirements.False(cleared.Valid)
-	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	// Only the write's hint can make this refresh read the room again.
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
 	requirements.NoError(err)
 	rows, err := s.ListConversationPolicies(t.Context())
 	requirements.NoError(err)

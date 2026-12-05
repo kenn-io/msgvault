@@ -528,39 +528,40 @@ func (s *Store) SetConversationMetadata(conversationID int64, metadata sql.NullS
 
 // SetConversationMetadataContext honors cancellation during SetConversationMetadata.
 func (s *Store) SetConversationMetadataContext(ctx context.Context, conversationID int64, metadata sql.NullString) error {
-	// The dirty kind depends on the metadata this write replaces, so the read
-	// locks the row on PostgreSQL. On SQLite the read takes a snapshot first,
-	// and a writer that commits before our UPDATE fails the snapshot upgrade
-	// with SQLITE_BUSY, which the busy timeout cannot wait out.
-	err := retryContendedWriteErr(ctx, s, "set conversation metadata", func() error {
+	// The write reads the prior metadata first, so a SQLite transaction can
+	// lose its snapshot to a concurrent commit; retry it then.
+	err := retryBusyWriteErr(ctx, s, "set conversation metadata", func() error {
 		return s.withTxContext(ctx, func(tx *loggedTx) error {
 			q := boundQuerier{ctx: ctx, q: tx}
 			if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
 				return err
 			}
-			var prior sql.NullString
-			err := q.QueryRow(`SELECT metadata FROM conversations WHERE id = ?`+s.dialect.SelectForUpdate(), conversationID).Scan(&prior)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
+			// Lock the row so the hint below compares against the value this
+			// write replaces, not one a concurrent writer already changed.
+			var previous sql.NullString
+			if err := q.QueryRow(`SELECT metadata FROM conversations WHERE id = ?`+s.dialect.SelectForUpdate(), conversationID).Scan(&previous); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil
+				}
 				return err
 			}
 			res, err := q.Exec(fmt.Sprintf(`
-				UPDATE conversations
-				SET metadata = %s
-				WHERE id = ? AND %s
-			`, s.dialect.JSONBindExpr(), s.dialect.JSONIsDistinctExpr("metadata")), metadata, conversationID, metadata)
+			UPDATE conversations
+			SET metadata = %s
+			WHERE id = ? AND %s
+		`, s.dialect.JSONBindExpr(), s.dialect.JSONIsDistinctExpr("metadata")), metadata, conversationID, metadata)
 			if err != nil {
 				return err
 			}
 			affected, err := res.RowsAffected()
-			if err != nil || affected == 0 {
+			if err != nil {
 				return err
 			}
+			if affected == 0 {
+				return nil
+			}
 			// An invalid NullString stores NULL whatever text it still carries.
-			kind := conversationMetadataDirtyKind(prior.String, nullStringValue(metadata), time.Now().UTC())
-			return markConversationPolicyDirtyForKindWith(q, conversationID, kind)
+			return markConversationPolicyMetadataDirtyWith(q, conversationID, previous.String, nullStringValue(metadata))
 		})
 	})
 	if err != nil {
@@ -664,14 +665,8 @@ func (s *Store) updateConversationMetadataContext(
 	conversationID int64,
 	mutate func(map[string]jsontext.Value) (bool, error),
 ) error {
-	// The read-modify-write locks the row on PostgreSQL so a concurrent
-	// update cannot be lost or classified against stale metadata. On SQLite a
-	// writer that commits between the read and the UPDATE fails the snapshot
-	// upgrade with SQLITE_BUSY, which only a retry recovers.
-	return retryContendedWriteErr(ctx, s, "update conversation metadata", func() error {
-		return s.withTxContext(ctx, func(tx *loggedTx) error {
-			return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, mutate)
-		})
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, mutate)
 	})
 }
 
@@ -714,7 +709,7 @@ func (s *Store) updateConversationMetadataWith(
 		return fmt.Errorf("encode conversation metadata (id=%d): %w", conversationID, err)
 	}
 	next := sql.NullString{String: string(encoded), Valid: len(metadata) != 0}
-	res, err := q.Exec(fmt.Sprintf(`
+	_, err = q.Exec(fmt.Sprintf(`
 		UPDATE conversations
 		SET metadata = %s
 		WHERE id = ? AND %s
@@ -722,14 +717,8 @@ func (s *Store) updateConversationMetadataWith(
 	if err != nil {
 		return fmt.Errorf("set conversation metadata (id=%d): %w", conversationID, err)
 	}
-	affected, err := res.RowsAffected()
-	if err != nil || affected == 0 {
-		return err
-	}
-	// Roster changes need only a tier re-evaluation; self-proof changes need
-	// activity recomputation; freshness-only route updates need neither.
-	kind := conversationMetadataDirtyKind(stored.String, next.String, time.Now().UTC())
-	return markConversationPolicyDirtyForKindWith(q, conversationID, kind)
+	// Only roster/tier changes or Beeper self-proof changes need a policy hint.
+	return markConversationPolicyMetadataDirtyWith(q, conversationID, stored.String, next.String)
 }
 
 // ConversationMetadataRow carries one archived conversation's ID and metadata

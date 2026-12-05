@@ -7,35 +7,30 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const maxInlineSelfParticipantIDs = 200
-
-type conversationPolicyActivityResult struct {
-	latest       time.Time
-	nextEligible time.Time
-}
-
-func mergeActivityResult(base, delta conversationPolicyActivityResult) conversationPolicyActivityResult {
-	out := base
-	if delta.latest.After(out.latest) {
-		out.latest = delta.latest
-	}
-	if !delta.nextEligible.IsZero() && (out.nextEligible.IsZero() || delta.nextEligible.Before(out.nextEligible)) {
-		out.nextEligible = delta.nextEligible
-	}
-	return out
-}
+const (
+	conversationPolicyActivityDirtyPrefix = "conversation_policy_activity_dirty:"
+	maxInlineSelfParticipantIDs           = 200
+)
 
 // ConversationLastActivityContext attributes activity from envelope/provider
 // metadata, including cold history. The signal's time, not its parent's time,
 // must be no later than now. Bodies and display names are never inputs.
 func (s *Store) ConversationLastActivityContext(ctx context.Context, id int64, now time.Time) (time.Time, error) {
+	if s.IsPostgreSQL() {
+		var latest time.Time
+		err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+			var innerErr error
+			latest, innerErr = s.conversationLastActivityWith(ctx, tx, id, now)
+			return innerErr
+		})
+		return latest, err
+	}
 	return s.conversationLastActivityWith(ctx, s.db, id, now)
 }
 
@@ -48,7 +43,9 @@ type conversationPolicyActivityRoom struct {
 	conversationType string
 	metadata         string
 	failure          string
-	messageIDs       []int64 // non-empty selects incremental PK-scoped evaluation
+	// sinceID, when positive, limits the scan to messages from that ID on
+	// and the messages they reply to.
+	sinceID int64
 }
 
 type conversationPolicySourceSelf struct {
@@ -58,29 +55,34 @@ type conversationPolicySourceSelf struct {
 }
 
 func (s *Store) conversationLastActivityWith(ctx context.Context, q accountIdentityQuerier, id int64, now time.Time) (time.Time, error) {
+	latest, _, err := s.conversationLastActivityAndFutureWith(ctx, q, id, now)
+	return latest, err
+}
+
+func (s *Store) conversationLastActivityAndFutureWith(ctx context.Context, q accountIdentityQuerier, id int64, now time.Time) (time.Time, time.Time, error) {
 	if now.IsZero() {
-		return time.Time{}, errors.New("policy time must be set")
+		return time.Time{}, time.Time{}, errors.New("policy time must be set")
 	}
 	var room conversationPolicyActivityRoom
 	room.id = id
 	err := q.QueryRowContext(ctx, `SELECT c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(srf.failure,'')
  FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN source_messaging_route_failures srf ON srf.source_id=c.source_id WHERE c.id=?`, id).Scan(&room.sourceID, &room.sourceType, &room.identifier, &room.providerID, &room.conversationType, &room.metadata, &room.failure)
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, nil
+		return time.Time{}, time.Time{}, nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, time.Time{}, err
 	}
 	sourceSelf, err := resolveConversationPolicySourceSelfWith(ctx, q, room.sourceID, room.sourceType, room.identifier)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, time.Time{}, err
 	}
-	selfIDs, _ := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
-	results, err := s.conversationsLastActivityWith(ctx, q, room.sourceID, []int64{id}, nil, sourceSelf.hasConfirmed, selfIDs, now)
+	selfIDs := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
+	latest, earliestFuture, err := s.conversationsLastActivityWith(ctx, q, room.sourceID, []int64{id}, sourceSelf.hasConfirmed, selfIDs, now, 0)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("attribute conversation %d activity: %w", id, err)
+		return time.Time{}, time.Time{}, fmt.Errorf("attribute conversation %d activity: %w", id, err)
 	}
-	return results[id].latest, nil
+	return latest[id], earliestFuture[id], nil
 }
 
 // roomSelfParticipantIDs combines source-level self participants with any
@@ -88,17 +90,27 @@ func (s *Store) conversationLastActivityWith(ctx context.Context, q accountIdent
 // account/chat/network bindings. Roster completeness describes size; it does
 // not withdraw an independently attributed self participant when the provider
 // cannot count all members.
-//
-// Proof observed more than a minute after now (the clock stepped back after
-// the route was captured) is not used yet. eligibleAt then reports when it
-// becomes usable, so the room is read again once the clock passes it.
-func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs []int64, now time.Time) (ids []int64, eligibleAt time.Time) {
+func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs []int64, now time.Time) []int64 {
+	extra := roomSelfProofIDs(room, now)
+	if len(extra) == 0 {
+		return sourceSelfIDs
+	}
+	combined := make([]int64, 0, len(sourceSelfIDs)+len(extra))
+	combined = append(combined, sourceSelfIDs...)
+	combined = append(combined, extra...)
+	slices.Sort(combined)
+	return slices.Compact(combined)
+}
+
+// roomSelfProofIDs returns the sorted self participant IDs that a valid
+// room-scoped Beeper self proof adds, or nil when the room has none.
+func roomSelfProofIDs(room conversationPolicyActivityRoom, now time.Time) []int64 {
 	if room.sourceType != sourceTypeBeeper || room.failure != "" {
-		return sourceSelfIDs, time.Time{}
+		return nil
 	}
 	var m routeMetadata
 	if json.Unmarshal([]byte(room.metadata), &m) != nil || m.Route == nil {
-		return sourceSelfIDs, time.Time{}
+		return nil
 	}
 	e := m.Route
 	route := MessagingRoute{AccountID: room.identifier, ProviderChatID: room.providerID, ConversationType: room.conversationType}
@@ -108,9 +120,9 @@ func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs [
 	selfProofIntact := e.Failure == "" || e.Failure == "membership_fetch_failed" || e.Failure == "source_messages_deleted"
 	selfProofBounded := len(e.SelfParticipantIDs) <= maxRouteEvidenceIDs &&
 		(e.SelfParticipantIDsComplete || !e.Truncated || len(e.SelfParticipantIDs) < maxRouteEvidenceIDs)
-	if len(route.Reasons) != 0 || !selfProofIntact || !selfProofBounded || e.Merged || e.ObservedAt.IsZero() ||
+	if len(route.Reasons) != 0 || !selfProofIntact || !selfProofBounded || e.Merged || e.ObservedAt.IsZero() || e.ObservedAt.After(now.Add(time.Minute)) ||
 		ValidatePersonMessagingRouteQuery(PersonMessagingRouteQuery{PersonUID: "activity", Network: e.Network}) != nil || e.Network == "" {
-		return sourceSelfIDs, time.Time{}
+		return nil
 	}
 	var extra []int64
 	for _, self := range e.SelfParticipantIDs {
@@ -118,17 +130,18 @@ func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs [
 			extra = append(extra, self)
 		}
 	}
-	if len(extra) == 0 {
-		return sourceSelfIDs, time.Time{}
+	slices.Sort(extra)
+	return slices.Compact(extra)
+}
+
+// roomSelfProofEligibleAt returns when a Beeper self proof observed ahead of
+// the clock becomes eligible, or zero when the room has no such proof.
+func roomSelfProofEligibleAt(room conversationPolicyActivityRoom, now time.Time) time.Time {
+	proof := decodeRouteActivityProof(room.metadata)
+	if room.sourceType != sourceTypeBeeper || !routeHasSelfProof(proof) || !proof.ObservedAt.After(now.Add(time.Minute)) {
+		return time.Time{}
 	}
-	if e.ObservedAt.After(now.Add(time.Minute)) {
-		return sourceSelfIDs, e.ObservedAt.Add(-time.Minute).UTC()
-	}
-	combined := make([]int64, 0, len(sourceSelfIDs)+len(extra))
-	combined = append(combined, sourceSelfIDs...)
-	combined = append(combined, extra...)
-	slices.Sort(combined)
-	return slices.Compact(combined), time.Time{}
+	return proof.ObservedAt.Add(-time.Minute)
 }
 
 func (s *Store) conversationsLastActivityWith(
@@ -136,76 +149,49 @@ func (s *Store) conversationsLastActivityWith(
 	q accountIdentityQuerier,
 	sourceID int64,
 	conversationIDs []int64,
-	messageIDs []int64,
 	hasConfirmed bool,
 	selfIDs []int64,
 	now time.Time,
-) (map[int64]conversationPolicyActivityResult, error) {
-	results := make(map[int64]conversationPolicyActivityResult)
+	sinceID int64,
+) (map[int64]time.Time, map[int64]time.Time, error) {
+	latest := make(map[int64]time.Time)
+	earliestFuture := make(map[int64]time.Time)
 	if len(conversationIDs) == 0 {
-		return results, nil
+		return latest, earliestFuture, nil
 	}
-	fixedArgs := 8
-	if len(selfIDs) > maxInlineSelfParticipantIDs {
-		fixedArgs += len(selfIDs)
-	} else {
-		fixedArgs += 2 * len(selfIDs)
-	}
-	// Keep bound parameters safely within SQLite and PostgreSQL limits.
-	budget := max(1, 800-fixedArgs)
-	if len(messageIDs) == 0 {
-		chunkSize := min(conversationPolicyRoomBatchSize, budget)
-		for start := 0; start < len(conversationIDs); start += chunkSize {
-			chunk := conversationIDs[start:min(start+chunkSize, len(conversationIDs))]
-			if err := s.conversationsLastActivityChunkWith(ctx, q, sourceID, chunk, nil, hasConfirmed, selfIDs, now, results); err != nil {
-				return nil, err
-			}
+	chunkSize := conversationPolicyRoomBatchSize
+	if !s.IsPostgreSQL() {
+		fixedArgs := 10
+		if len(selfIDs) > maxInlineSelfParticipantIDs {
+			fixedArgs += len(selfIDs)
+		} else {
+			fixedArgs += 2 * len(selfIDs)
 		}
-		return results, nil
+		// Keep bound parameters safely within SQLite limits.
+		chunkSize = min(conversationPolicyRoomBatchSize, max(1, 800-fixedArgs))
 	}
-	// Incremental mode binds both conversationIDs and messageIDs: rooms take
-	// at most half the budget and message IDs the rest.
-	roomChunkSize := min(len(conversationIDs), max(1, budget/2))
-	msgBudget := max(1, budget-roomChunkSize)
-	for rStart := 0; rStart < len(conversationIDs); rStart += roomChunkSize {
-		rChunk := conversationIDs[rStart:min(rStart+roomChunkSize, len(conversationIDs))]
-		for mStart := 0; mStart < len(messageIDs); mStart += msgBudget {
-			mChunk := messageIDs[mStart:min(mStart+msgBudget, len(messageIDs))]
-			if err := s.conversationsLastActivityChunkWith(ctx, q, sourceID, rChunk, mChunk, hasConfirmed, selfIDs, now, results); err != nil {
-				return nil, err
-			}
+	for start := 0; start < len(conversationIDs); start += chunkSize {
+		chunk := conversationIDs[start:min(start+chunkSize, len(conversationIDs))]
+		if err := s.conversationsLastActivityChunkWith(ctx, q, sourceID, chunk, hasConfirmed, selfIDs, now, sinceID, latest, earliestFuture); err != nil {
+			return nil, nil, err
 		}
 	}
-	return results, nil
+	return latest, earliestFuture, nil
 }
 
-func (s *Store) conversationsLastActivityChunkWith(
-	ctx context.Context,
-	q accountIdentityQuerier,
+func (s *Store) conversationsLastActivityQuery(
 	sourceID int64,
 	conversationIDs []int64,
-	messageIDs []int64,
 	hasConfirmed bool,
 	selfIDs []int64,
 	now time.Time,
-	results map[int64]conversationPolicyActivityResult,
-) error {
+	sinceID int64,
+) (string, []any) {
+	pg := s.IsPostgreSQL()
 	hasSelf := len(selfIDs) > 0
-	inlineSelf := hasSelf && len(selfIDs) <= maxInlineSelfParticipantIDs
-	roomPred := `m.source_id=? AND m.conversation_id IN (` + sqlPlaceholders(len(conversationIDs)) + `)`
-	if len(conversationIDs) == 1 {
-		roomPred = `m.conversation_id=? AND m.source_id=?`
-	}
-	appendRoomArgs := func(args []any) []any {
-		if len(conversationIDs) == 1 {
-			return append(args, conversationIDs[0], sourceID)
-		}
-		args = append(args, sourceID)
-		for _, id := range conversationIDs {
-			args = append(args, id)
-		}
-		return args
-	}
+	// On PostgreSQL, bind multi-element selfIDs natively as bigint[] so even
+	// large self-ID sets avoid per-probe VALUES CTE rescans and bind limits.
+	inlineSelf := hasSelf && (pg || len(selfIDs) <= maxInlineSelfParticipantIDs)
 	selfPred := func(col string) string {
 		if !inlineSelf {
 			return col + ` IN (SELECT id FROM self_participants)`
@@ -213,11 +199,20 @@ func (s *Store) conversationsLastActivityChunkWith(
 		if len(selfIDs) == 1 {
 			return col + `=?`
 		}
+		if pg {
+			return col + `=ANY(?::bigint[])`
+		}
 		return col + ` IN (` + sqlPlaceholders(len(selfIDs)) + `)`
 	}
 	appendSelfArgs := func(args []any) []any {
 		if !inlineSelf {
 			return args
+		}
+		if len(selfIDs) == 1 {
+			return append(args, selfIDs[0])
+		}
+		if pg {
+			return append(args, selfIDs)
 		}
 		for _, id := range selfIDs {
 			args = append(args, id)
@@ -225,49 +220,49 @@ func (s *Store) conversationsLastActivityChunkWith(
 		return args
 	}
 
-	// SQLite lacks row-count statistics on materialized CTEs and can otherwise
-	// choose message_recipients(participant_id) as the outer loop, scanning
-	// every owner row across unrelated rooms. CROSS JOIN fixes the loop order
-	// to drive from room_messages on SQLite while leaving PostgreSQL's planner
-	// free to pick hash vs nested-loop joins.
-	recipientJoin := "JOIN"
-	if !s.IsPostgreSQL() {
-		recipientJoin = "CROSS JOIN"
-	}
-
 	var args []any
 	var query strings.Builder
-	if len(messageIDs) > 0 {
-		// Incremental mode: fetch only the newly written message IDs by primary
-		// key plus their direct same-source parents so replies to old own
-		// messages resolve without scanning historical room rows.
-		msgPred := `m.id=?`
-		if len(messageIDs) > 1 {
-			msgPred = `m.id IN (` + sqlPlaceholders(len(messageIDs)) + `)`
+	// Materialize the target conversations' messages once so downstream joins
+	// stay scoped to those rooms and never probe messages_pkey for unrelated
+	// conversations. Every message_recipients read is pinned to target message
+	// IDs (LATERAL OFFSET 0 / LIMIT 1 on PostgreSQL, CROSS JOIN on SQLite) so
+	// neither PostgreSQL's generic plan cache nor SQLite's planner can flip to
+	// archive-wide participant, email, or sequential scans of message_recipients.
+	// On PostgreSQL, (m.source_id+0)=? prevents generic plans from intersecting
+	// a source-wide idx_messages_deleted Bitmap Index Scan on multi-room chunks.
+	if sinceID > 0 && len(conversationIDs) == 1 {
+		sourceFilter := `m.source_id=?`
+		parentSourceFilter := `p.source_id=?`
+		if pg {
+			sourceFilter = `(m.source_id+0)=?`
+			parentSourceFilter = `(p.source_id+0)=?`
 		}
-		query.WriteString("WITH target_messages AS MATERIALIZED (SELECT m.id,m.conversation_id,m.sender_id,m.reply_to_message_id,COALESCE(m.source_is_from_me,FALSE) AS is_from_me,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE ")
-		query.WriteString(msgPred)
-		query.WriteString(" AND ")
-		query.WriteString(roomPred)
+		query.WriteString("WITH delta_messages AS MATERIALIZED (SELECT m.id,m.conversation_id,m.sender_id,m.reply_to_message_id,COALESCE(m.source_is_from_me,FALSE) AS is_from_me,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE m.conversation_id=? AND m.id>=? AND ")
+		query.WriteString(sourceFilter)
+		query.WriteString("), room_messages AS MATERIALIZED (SELECT id,conversation_id,sender_id,reply_to_message_id,is_from_me,signal_time FROM delta_messages UNION SELECT p.id,p.conversation_id,p.sender_id,p.reply_to_message_id,COALESCE(p.source_is_from_me,FALSE) AS is_from_me,COALESCE(p.sent_at,p.received_at,p.internal_date) AS signal_time FROM messages p WHERE p.id IN (SELECT DISTINCT dm.reply_to_message_id FROM delta_messages dm WHERE dm.reply_to_message_id IS NOT NULL) AND p.conversation_id=? AND ")
+		query.WriteString(parentSourceFilter)
 		query.WriteString(")")
-		for _, id := range messageIDs {
-			args = append(args, id)
-		}
-		args = appendRoomArgs(args)
-		query.WriteString(", room_messages AS MATERIALIZED (SELECT id,conversation_id,sender_id,reply_to_message_id,is_from_me,signal_time,TRUE AS emit_signal FROM target_messages UNION ALL SELECT p.id,p.conversation_id,p.sender_id,p.reply_to_message_id,COALESCE(p.source_is_from_me,FALSE) AS is_from_me,COALESCE(p.sent_at,p.received_at,p.internal_date) AS signal_time,FALSE AS emit_signal FROM (SELECT DISTINCT tm.reply_to_message_id AS id FROM target_messages tm WHERE tm.reply_to_message_id IS NOT NULL) rp ")
-		query.WriteString(recipientJoin)
-		query.WriteString(" messages p ON p.id=rp.id WHERE p.source_id=? AND NOT EXISTS (SELECT 1 FROM target_messages tm2 WHERE tm2.id=p.id))")
-		args = append(args, sourceID)
+		args = append(args, conversationIDs[0], sinceID, sourceID, conversationIDs[0], sourceID)
 	} else {
-		// Materialize the target conversations' messages once so downstream
-		// message_recipients joins never probe messages_pkey for the archive
-		// owner's messages in unrelated conversations. Inline small selfID sets so
-		// PostgreSQL can use MCV statistics instead of estimating uniform
-		// participant selectivity through a VALUES CTE.
-		query.WriteString("WITH room_messages AS MATERIALIZED (SELECT m.id,m.conversation_id,m.sender_id,m.reply_to_message_id,COALESCE(m.source_is_from_me,FALSE) AS is_from_me,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time,TRUE AS emit_signal FROM messages m WHERE ")
-		query.WriteString(roomPred)
+		query.WriteString("WITH room_messages AS MATERIALIZED (SELECT m.id,m.conversation_id,m.sender_id,m.reply_to_message_id,COALESCE(m.source_is_from_me,FALSE) AS is_from_me,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE ")
+		if len(conversationIDs) == 1 {
+			if pg {
+				query.WriteString("m.conversation_id=? AND (m.source_id+0)=?")
+			} else {
+				query.WriteString("m.conversation_id=? AND m.source_id=?")
+			}
+			args = append(args, conversationIDs[0], sourceID)
+		} else if pg {
+			query.WriteString("m.conversation_id=ANY(?::bigint[]) AND (m.source_id+0)=?")
+			args = append(args, conversationIDs, sourceID)
+		} else {
+			query.WriteString("m.conversation_id IN (" + sqlPlaceholders(len(conversationIDs)) + ") AND m.source_id=?")
+			for _, id := range conversationIDs {
+				args = append(args, id)
+			}
+			args = append(args, sourceID)
+		}
 		query.WriteString(")")
-		args = appendRoomArgs(args)
 	}
 
 	if hasSelf && !inlineSelf {
@@ -290,263 +285,177 @@ func (s *Store) conversationsLastActivityChunkWith(
 		query.WriteString(" WHERE ai.source_id=?)")
 		args = append(args, sourceID, sourceID)
 	}
+
+	hasIdentity := hasConfirmed || hasSelf
+
 	if hasSelf {
-		// Join message_recipients once for both from-attribution and mentions
-		// against the materialized room rows; skip from rows already attributed
-		// by source_is_from_me.
-		query.WriteString(", self_mr AS MATERIALIZED (SELECT rm.id,rm.conversation_id,rm.signal_time,rm.emit_signal,mr.recipient_type FROM room_messages rm ")
-		query.WriteString(recipientJoin)
-		query.WriteString(" message_recipients mr ON mr.message_id=rm.id WHERE ")
-		query.WriteString(selfPred("mr.participant_id"))
-		query.WriteString(" AND mr.recipient_type IN ('from','mention') AND (mr.recipient_type='mention' OR NOT rm.is_from_me))")
+		// Pin recipient probes to target room message IDs so neither
+		// PostgreSQL's generic plan cache nor SQLite's planner flips to an
+		// archive-wide idx_message_recipients_participant scan.
+		if pg {
+			query.WriteString(", self_mr AS MATERIALIZED (SELECT rm.id,rm.conversation_id,rm.signal_time,mr.recipient_type FROM room_messages rm CROSS JOIN LATERAL (SELECT mr.recipient_type FROM message_recipients mr WHERE mr.message_id=rm.id AND ")
+			query.WriteString(selfPred("mr.participant_id"))
+			query.WriteString(" AND mr.recipient_type IN ('from','mention') OFFSET 0) mr WHERE NOT rm.is_from_me)")
+		} else {
+			query.WriteString(", self_mr AS MATERIALIZED (SELECT rm.id,rm.conversation_id,rm.signal_time,mr.recipient_type FROM room_messages rm CROSS JOIN message_recipients mr WHERE NOT rm.is_from_me AND mr.message_id=rm.id AND ")
+			query.WriteString(selfPred("mr.participant_id"))
+			query.WriteString(" AND mr.recipient_type IN ('from','mention'))")
+		}
 		args = appendSelfArgs(args)
 	}
 
-	if hasConfirmed || hasSelf {
+	if hasIdentity {
 		// Deduplicate fallback ownership candidates before checking for a
 		// usable from-envelope so each candidate probes message_recipients once.
 		query.WriteString(", own_fallback_candidates AS (")
 		needUnion := false
 		if hasConfirmed {
-			query.WriteString("SELECT rm.id,rm.conversation_id,rm.signal_time,rm.emit_signal FROM room_messages rm WHERE NOT rm.is_from_me AND rm.sender_id IN (SELECT id FROM owner_senders)")
+			query.WriteString("SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE NOT rm.is_from_me AND rm.sender_id IN (SELECT id FROM owner_senders)")
 			needUnion = true
 		}
 		if hasSelf {
 			if needUnion {
 				query.WriteString(" UNION ")
 			}
-			query.WriteString("SELECT rm.id,rm.conversation_id,rm.signal_time,rm.emit_signal FROM room_messages rm WHERE NOT rm.is_from_me AND ")
+			query.WriteString("SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE NOT rm.is_from_me AND ")
 			query.WriteString(selfPred("rm.sender_id"))
 			args = appendSelfArgs(args)
-			query.WriteString(" UNION SELECT sm.id,sm.conversation_id,sm.signal_time,sm.emit_signal FROM self_mr sm WHERE sm.recipient_type='from'")
+			query.WriteString(" UNION SELECT sm.id,sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='from'")
 		}
 		query.WriteString(")")
 	}
 
-	// Materialize own messages once so replies join against them in memory
-	// instead of re-evaluating ownership subqueries per parent.
-	query.WriteString(", own_messages AS (SELECT rm.id,rm.conversation_id,rm.signal_time,rm.emit_signal FROM room_messages rm WHERE rm.is_from_me")
+	// Materialize own messages once so replies join against them in memory.
+	query.WriteString(", own_messages AS (SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE rm.is_from_me")
 	if hasConfirmed {
-		query.WriteString(" UNION SELECT rm.id,rm.conversation_id,rm.signal_time,rm.emit_signal FROM room_messages rm ")
-		query.WriteString(recipientJoin)
-		query.WriteString(" message_recipients mr ON mr.message_id=rm.id AND mr.recipient_type='from' JOIN account_identities ai ON ai.source_id=? AND ")
-		query.WriteString(ownerEmailMatch("mr.email_address", "ai.address"))
-		query.WriteString(" WHERE NOT rm.is_from_me")
+		if pg {
+			query.WriteString(" UNION SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm CROSS JOIN LATERAL (SELECT 1 FROM message_recipients mr JOIN account_identities ai ON ai.source_id=? AND ")
+			query.WriteString(ownerEmailMatch("mr.email_address", "ai.address"))
+			query.WriteString(" WHERE mr.message_id=rm.id AND mr.recipient_type='from' LIMIT 1) matched_env WHERE NOT rm.is_from_me")
+		} else {
+			query.WriteString(" UNION SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE NOT rm.is_from_me AND EXISTS (SELECT 1 FROM message_recipients mr CROSS JOIN account_identities ai WHERE mr.message_id=rm.id AND mr.recipient_type='from' AND ai.source_id=? AND ")
+			query.WriteString(ownerEmailMatch("mr.email_address", "ai.address"))
+			query.WriteString(")")
+		}
 		args = append(args, sourceID)
 	}
-	if hasConfirmed || hasSelf {
-		query.WriteString(" UNION SELECT c.id,c.conversation_id,c.signal_time,c.emit_signal FROM own_fallback_candidates c WHERE NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=c.id AND ")
-		query.WriteString(usableFromEnvelope)
-		query.WriteString(")")
+	if hasIdentity {
+		if pg {
+			// LEFT JOIN LATERAL LIMIT 1 prevents PostgreSQL from flattening NOT
+			// EXISTS into a Hash Anti Join with a full Seq Scan on message_recipients.
+			query.WriteString(" UNION SELECT c.id,c.conversation_id,c.signal_time FROM own_fallback_candidates c LEFT JOIN LATERAL (SELECT 1 AS has_env FROM message_recipients mr WHERE mr.message_id=c.id AND ")
+			query.WriteString(usableFromEnvelope)
+			query.WriteString(" LIMIT 1) env ON TRUE WHERE env.has_env IS NULL")
+		} else {
+			query.WriteString(" UNION SELECT c.id,c.conversation_id,c.signal_time FROM own_fallback_candidates c WHERE NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=c.id AND ")
+			query.WriteString(usableFromEnvelope)
+			query.WriteString(")")
+		}
 	}
-	query.WriteString("), signals AS (SELECT conversation_id,signal_time FROM own_messages WHERE emit_signal UNION ALL SELECT rm.conversation_id,rm.signal_time FROM room_messages rm JOIN own_messages parent ON parent.id=rm.reply_to_message_id AND parent.conversation_id=rm.conversation_id WHERE rm.emit_signal")
+
+	query.WriteString("), signals AS (")
+	query.WriteString("SELECT conversation_id,signal_time FROM own_messages UNION ALL SELECT rm.conversation_id,rm.signal_time FROM room_messages rm JOIN own_messages parent ON parent.id=rm.reply_to_message_id AND parent.conversation_id=rm.conversation_id WHERE rm.reply_to_message_id IS NOT NULL")
 	if hasSelf {
-		query.WriteString(" UNION ALL SELECT sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='mention' AND sm.emit_signal")
+		query.WriteString(" UNION ALL SELECT sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='mention'")
 	}
 	query.WriteString(") ")
 
+	if pg {
+		query.WriteString("SELECT conversation_id,MAX(signal_time) FILTER (WHERE NOT is_future AND signal_time<=?),MIN(signal_time) FILTER (WHERE is_future) FROM (SELECT conversation_id,signal_time,FALSE AS is_future FROM signals WHERE signal_time<=? UNION ALL SELECT conversation_id,MIN(signal_time),TRUE AS is_future FROM room_messages WHERE signal_time>? GROUP BY conversation_id) combined GROUP BY conversation_id")
+		args = append(args, now, now, now)
+	} else {
+		// julianday has millisecond precision, so the SQL filter keeps a
+		// one-second margin and Go compares the exact instants.
+		query.WriteString("SELECT conversation_id,signal_time,0 FROM signals UNION ALL SELECT conversation_id,signal_time,1 FROM room_messages WHERE julianday(signal_time) >= julianday(?) - (1.0 / 86400.0)")
+		args = append(args, now)
+	}
+	return query.String(), args
+}
+
+func (s *Store) conversationsLastActivityChunkWith(
+	ctx context.Context,
+	q accountIdentityQuerier,
+	sourceID int64,
+	conversationIDs []int64,
+	hasConfirmed bool,
+	selfIDs []int64,
+	now time.Time,
+	sinceID int64,
+	latest map[int64]time.Time,
+	earliestFuture map[int64]time.Time,
+) error {
+	query, args := s.conversationsLastActivityQuery(sourceID, conversationIDs, hasConfirmed, selfIDs, now, sinceID)
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
 	if s.IsPostgreSQL() {
-		query.WriteString("SELECT conversation_id,MAX(signal_time) FILTER (WHERE signal_time<=?),MIN(signal_time) FILTER (WHERE signal_time>?) FROM signals WHERE signal_time IS NOT NULL GROUP BY conversation_id")
-		rows, err := q.QueryContext(ctx, query.String(), append(args, now, now)...)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var convID int64
-			var latest, nextEligible nullableTimestamp
-			if err = rows.Scan(&convID, &latest, &nextEligible); err != nil {
+			var activity, future nullableTimestamp
+			if err = rows.Scan(&convID, &activity, &future); err != nil {
 				return err
 			}
-			var delta conversationPolicyActivityResult
-			if latest.Valid {
-				delta.latest = latest.Time.UTC()
+			if activity.Valid {
+				latest[convID] = activity.Time.UTC()
 			}
-			if nextEligible.Valid {
-				delta.nextEligible = nextEligible.Time.UTC()
+			if future.Valid && (earliestFuture[convID].IsZero() || future.Time.Before(earliestFuture[convID])) {
+				earliestFuture[convID] = future.Time.UTC()
 			}
-			results[convID] = mergeActivityResult(results[convID], delta)
 		}
 		return rows.Err()
 	}
 
 	// SQLite stores offset-bearing text. Parse only qualifying metadata and
 	// compare exact instants, avoiding lexical order and date-function rounding.
-	query.WriteString("SELECT conversation_id,signal_time FROM signals WHERE signal_time IS NOT NULL")
-	rows, err := q.QueryContext(ctx, query.String(), args...)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var convID int64
 		var activity nullableTimestamp
-		if err = rows.Scan(&convID, &activity); err != nil {
+		var isRoomRow int
+		if err = rows.Scan(&convID, &activity, &isRoomRow); err != nil {
 			return err
 		}
 		if !activity.Valid {
 			continue
 		}
-		ts := activity.Time.UTC()
-		var delta conversationPolicyActivityResult
-		if !ts.After(now) {
-			delta.latest = ts
-		} else {
-			delta.nextEligible = ts
+		if isRoomRow == 0 {
+			if !activity.Time.After(now) && activity.Time.After(latest[convID]) {
+				latest[convID] = activity.Time.UTC()
+			}
+			continue
 		}
-		results[convID] = mergeActivityResult(results[convID], delta)
+		if activity.Time.After(now) && (earliestFuture[convID].IsZero() || activity.Time.Before(earliestFuture[convID])) {
+			earliestFuture[convID] = activity.Time.UTC()
+		}
 	}
 	return rows.Err()
 }
 
-// scanConversationPolicyKeysWith reads the per-room archive_metadata keys with
-// prefix, for every room when ids is nil or for the given rooms otherwise, and
-// passes each room ID and value to fn. With deleteKeys it also deletes the
-// keys it returns.
-func scanConversationPolicyKeysWith(
-	ctx context.Context, q accountIdentityQuerier, prefix string, ids []int64, deleteKeys bool,
-	fn func(id int64, value string) error,
-) error {
-	scanRow := func(rows *loggedRows) error {
-		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
-			return err
-		}
-		id, err := strconv.ParseInt(strings.TrimPrefix(key, prefix), 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid conversation policy key %q: %w", key, err)
-		}
-		return fn(id, value)
-	}
-	statement, returning := `SELECT key, value FROM archive_metadata WHERE `, ``
-	if deleteKeys {
-		statement, returning = `DELETE FROM archive_metadata WHERE `, ` RETURNING key, value`
-	}
-	if ids == nil {
-		rows, err := q.QueryContext(ctx, statement+`key LIKE ?`+returning, prefix+"%")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			if err := scanRow(rows); err != nil {
-				return err
-			}
-		}
-		return rows.Err()
-	}
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = prefix + strconv.FormatInt(id, 10)
-	}
-	return queryInChunksContext(ctx, q, keys, nil, statement+`key IN (%s)`+returning, scanRow)
+// conversationPolicyActivityResult is a room's computed activity: its latest
+// eligible signal and the earliest signal still ahead of the clock.
+type conversationPolicyActivityResult struct {
+	latest time.Time
+	future time.Time
 }
 
-func (s *Store) loadConversationPolicyDirtyHintsWith(
-	ctx context.Context, q accountIdentityQuerier, ids []int64,
-) (map[int64]conversationPolicyDirtyHint, error) {
-	hints := make(map[int64]conversationPolicyDirtyHint)
-	err := scanConversationPolicyKeysWith(ctx, q, conversationPolicyActivityDirtyPrefix, ids, false, func(id int64, value string) error {
-		hints[id] = parseConversationPolicyDirtyHint(value)
-		return nil
-	})
-	return hints, err
-}
-
-func (s *Store) loadConversationPolicyActivityNextWith(
-	ctx context.Context, q accountIdentityQuerier, ids []int64,
-) (map[int64]time.Time, error) {
-	nextMap := make(map[int64]time.Time)
-	err := scanConversationPolicyKeysWith(ctx, q, conversationPolicyActivityNextPrefix, ids, false, func(id int64, value string) error {
-		ts, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			return fmt.Errorf("parse activity next timestamp for room %d: %w", id, err)
-		}
-		nextMap[id] = ts.UTC()
-		return nil
-	})
-	return nextMap, err
-}
-
-// claimConversationPolicyDirtyTokensTx conditionally deletes only dirty keys
-// whose stored token still matches expected[id]. A concurrent writer that
-// rotated the token survives untouched and is excluded from the returned map.
-func (s *Store) claimConversationPolicyDirtyTokensTx(
-	ctx context.Context, tx *loggedTx, expected map[int64]string,
-) (map[int64]bool, error) {
-	claimed := make(map[int64]bool, len(expected))
-	if len(expected) == 0 {
-		return claimed, nil
+// mergeActivityResult adds an incremental scan's result to a room's saved
+// activity: the later latest signal and the earlier future signal win.
+func mergeActivityResult(base, delta conversationPolicyActivityResult) conversationPolicyActivityResult {
+	out := base
+	if delta.latest.After(out.latest) {
+		out.latest = delta.latest
 	}
-	ids := make([]int64, 0, len(expected))
-	for id := range expected {
-		ids = append(ids, id)
+	if !delta.future.IsZero() && (out.future.IsZero() || delta.future.Before(out.future)) {
+		out.future = delta.future
 	}
-	slices.Sort(ids)
-	// Batch conditional deletes in chunks of 200 pairs (400 bind params).
-	const chunkSize = 200
-	for start := 0; start < len(ids); start += chunkSize {
-		chunk := ids[start:min(start+chunkSize, len(ids))]
-		var query strings.Builder
-		query.WriteString(`DELETE FROM archive_metadata WHERE `)
-		args := make([]any, 0, len(chunk)*2)
-		for i, id := range chunk {
-			if i > 0 {
-				query.WriteString(` OR `)
-			}
-			query.WriteString(`(key=? AND value=?)`)
-			args = append(args, conversationPolicyActivityDirtyPrefix+strconv.FormatInt(id, 10), expected[id])
-		}
-		query.WriteString(` RETURNING key`)
-		rows, err := tx.QueryContext(ctx, query.String(), args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var key string
-			if err = rows.Scan(&key); err != nil {
-				break
-			}
-			id, parseErr := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
-			if parseErr != nil {
-				err = fmt.Errorf("invalid claimed dirty key: %w", parseErr)
-				break
-			}
-			claimed[id] = true
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		_ = rows.Close()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return claimed, nil
+	return out
 }
 
-// claimConversationPolicyActivityDirtyTx unconditionally drains pending dirty
-// keys inside an exclusive transaction (used by single-tx callers).
-func (s *Store) claimConversationPolicyActivityDirtyTx(
-	ctx context.Context, tx *loggedTx, ids []int64,
-) (map[int64]conversationPolicyDirtyHint, error) {
-	claimed := make(map[int64]conversationPolicyDirtyHint)
-	err := scanConversationPolicyKeysWith(ctx, tx, conversationPolicyActivityDirtyPrefix, ids, true, func(id int64, value string) error {
-		claimed[id] = parseConversationPolicyDirtyHint(value)
-		return nil
-	})
-	return claimed, err
-}
-
-func (s *Store) setConversationPolicyActivityNextTx(ctx context.Context, tx *loggedTx, roomID int64, next time.Time) error {
-	key := conversationPolicyActivityNextPrefix + strconv.FormatInt(roomID, 10)
-	if next.IsZero() {
-		_, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key=?`, key)
-		return err
-	}
-	return s.setConversationPolicyMetadataTx(ctx, tx, key, next.UTC().Format(time.RFC3339Nano))
-}
-
+// computeConversationActivitiesWith computes rooms' activity on q. A room with
+// a sinceID reads only messages from that ID on, so its result holds only
+// what those messages add. A full result's future time also covers a self
+// proof that is not yet eligible.
 func (s *Store) computeConversationActivitiesWith(
 	ctx context.Context,
 	q accountIdentityQuerier,
@@ -554,21 +463,15 @@ func (s *Store) computeConversationActivitiesWith(
 	now time.Time,
 ) (map[int64]conversationPolicyActivityResult, error) {
 	results := make(map[int64]conversationPolicyActivityResult, len(rooms))
-	if len(rooms) == 0 {
-		return results, nil
-	}
-
 	sourceSelfCache := make(map[int64]conversationPolicySourceSelf)
 	type activityGroup struct {
 		sourceID     int64
 		hasConfirmed bool
 		selfIDs      []int64
-		incremental  bool
 		rooms        []conversationPolicyActivityRoom
 	}
 	groupIndex := make(map[string]int)
 	var groups []activityGroup
-	proofEligible := make(map[int64]time.Time)
 	for _, room := range rooms {
 		sourceSelf, ok := sourceSelfCache[room.sourceID]
 		if !ok {
@@ -579,63 +482,53 @@ func (s *Store) computeConversationActivitiesWith(
 			}
 			sourceSelfCache[room.sourceID] = sourceSelf
 		}
-		selfIDs, proofEligibleAt := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
-		if !proofEligibleAt.IsZero() {
-			proofEligible[room.id] = proofEligibleAt
+		selfIDs := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
+		if room.sinceID > 0 {
+			latest, future, err := s.conversationsLastActivityWith(ctx, q, room.sourceID, []int64{room.id}, sourceSelf.hasConfirmed, selfIDs, now, room.sinceID)
+			if err != nil {
+				return nil, fmt.Errorf("attribute source %d conversation %d delta activity: %w", room.sourceID, room.id, err)
+			}
+			results[room.id] = conversationPolicyActivityResult{latest: latest[room.id], future: future[room.id]}
+			continue
 		}
-		incremental := len(room.messageIDs) > 0
-		key := activityGroupKey(room.sourceID, sourceSelf.hasConfirmed, incremental, selfIDs)
+		key := activityGroupKey(room.sourceID, sourceSelf.hasConfirmed, selfIDs)
 		idx, exists := groupIndex[key]
 		if !exists {
 			idx = len(groups)
 			groupIndex[key] = idx
-			groups = append(groups, activityGroup{
-				sourceID:     room.sourceID,
-				hasConfirmed: sourceSelf.hasConfirmed,
-				selfIDs:      selfIDs,
-				incremental:  incremental,
-			})
+			groups = append(groups, activityGroup{sourceID: room.sourceID, hasConfirmed: sourceSelf.hasConfirmed, selfIDs: selfIDs})
 		}
 		groups[idx].rooms = append(groups[idx].rooms, room)
 	}
-
 	for _, group := range groups {
 		roomIDs := make([]int64, len(group.rooms))
-		var messageIDs []int64
 		for i, room := range group.rooms {
 			roomIDs[i] = room.id
-			if group.incremental {
-				messageIDs = append(messageIDs, room.messageIDs...)
-			}
 		}
-		if len(messageIDs) > 0 {
-			slices.Sort(messageIDs)
-			messageIDs = slices.Compact(messageIDs)
-		}
-		groupResults, err := s.conversationsLastActivityWith(ctx, q, group.sourceID, roomIDs, messageIDs, group.hasConfirmed, group.selfIDs, now)
+		latest, future, err := s.conversationsLastActivityWith(ctx, q, group.sourceID, roomIDs, group.hasConfirmed, group.selfIDs, now, 0)
 		if err != nil {
 			return nil, fmt.Errorf("attribute source %d conversation activity: %w", group.sourceID, err)
 		}
-		maps.Copy(results, groupResults)
-	}
-	for id, eligibleAt := range proofEligible {
-		results[id] = mergeActivityResult(results[id], conversationPolicyActivityResult{nextEligible: eligibleAt})
+		for _, room := range group.rooms {
+			res := conversationPolicyActivityResult{latest: latest[room.id], future: future[room.id]}
+			// A full rescan replaces the room's revisit time, so keep a pending
+			// self proof's eligibility alongside future-dated messages.
+			if eligible := roomSelfProofEligibleAt(room, now); !eligible.IsZero() && (res.future.IsZero() || eligible.Before(res.future)) {
+				res.future = eligible
+			}
+			results[room.id] = res
+		}
 	}
 	return results, nil
 }
 
-func activityGroupKey(sourceID int64, hasConfirmed, incremental bool, selfIDs []int64) string {
+func activityGroupKey(sourceID int64, hasConfirmed bool, selfIDs []int64) string {
 	var b strings.Builder
 	b.WriteString(strconv.FormatInt(sourceID, 10))
 	if hasConfirmed {
 		b.WriteString(":1:")
 	} else {
 		b.WriteString(":0:")
-	}
-	if incremental {
-		b.WriteString("i:")
-	} else {
-		b.WriteString("f:")
 	}
 	for i, id := range selfIDs {
 		if i > 0 {
@@ -723,6 +616,15 @@ func resolveConversationPolicySourceSelfWith(
 	out.selfIDs = slices.Compact(out.selfIDs)
 	return out, nil
 }
+
+var emptyConversationPolicySelfFingerprint = func() string {
+	var empty []conversationPolicySelfIdentity
+	encoded, err := json.Marshal(empty)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded))
+}()
 
 // conversationPolicySelfFingerprintWith is derived from the existing confirmed
 // account identities and provider owner mappings, never a second self registry.

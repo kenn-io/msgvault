@@ -468,7 +468,7 @@ func (c cancelAfterRepairCommit) Done() <-chan struct{} {
 	var unrepaired int
 	// Done has no context parameter; this probe only decides when to cancel.
 	err := c.probe.QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FROM messages WHERE id <= 1000 AND subject = ?`, c.bad).Scan(&unrepaired)
+		`SELECT COUNT(*) FROM messages WHERE id <= 5 AND subject = ?`, c.bad).Scan(&unrepaired)
 	if err == nil && unrepaired == 0 {
 		c.cancel()
 	}
@@ -477,6 +477,9 @@ func (c cancelAfterRepairCommit) Done() <-chan struct{} {
 
 func TestRepairEncodingCancelledAfterCommittedBatchResetsEmbeddings(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
+	oldBatchSize := repairEncodingBatchSize
+	repairEncodingBatchSize = 5
+	t.Cleanup(func() { repairEncodingBatchSize = oldBatchSize })
 	tmpDir := t.TempDir()
 	cfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	dbPath := cfg.DatabaseDSN()
@@ -489,16 +492,16 @@ func TestRepairEncodingCancelledAfterCommittedBatchResetsEmbeddings(t *testing.T
 		(id, source_id, source_conversation_id, conversation_type, title, created_at, updated_at)
 		VALUES (1, 1, 'conv-1', 'email_thread', 'title', datetime('now'), datetime('now'))`)
 	require.NoError(err)
-	// Messages 1-1000 fill one repair batch, which commits before the
+	// Messages 1-5 fill one repair batch, which commits before the
 	// message pass ends.
-	_, err = db.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+	_, err = db.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5)
 		INSERT INTO messages (id, conversation_id, source_id, source_message_id,
 			message_type, subject, sent_at, size_estimate, embed_gen)
 		SELECT i, 1, 1, 'src-' || i, 'email', ?, datetime('now'), 1000, 1 FROM n`, "subj\x80bad")
 	require.NoError(err)
 	_, err = db.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id,
 			message_type, subject, sent_at, size_estimate, embed_gen)
-		VALUES (1001, 1, 1, 'src-1001', 'email', 'clean subject', datetime('now'), 1000, 1)`)
+		VALUES (6, 1, 1, 'src-6', 'email', 'clean subject', datetime('now'), 1000, 1)`)
 	require.NoError(err)
 	require.NoError(st.Close())
 
@@ -520,13 +523,13 @@ func TestRepairEncodingCancelledAfterCommittedBatchResetsEmbeddings(t *testing.T
 	defer func() { assert.NoError(st.Close()) }()
 	var unrepaired int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages
-		WHERE id <= 1000 AND subject = ?`, "subj\x80bad").Scan(&unrepaired))
+		WHERE id <= 5 AND subject = ?`, "subj\x80bad").Scan(&unrepaired))
 	require.Zero(unrepaired, "the cancel must land after the first repair batch commits")
 	var repairedStillEmbedded int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages
-		WHERE id <= 1000 AND embed_gen IS NOT NULL`).Scan(&repairedStillEmbedded))
+		WHERE id <= 5 AND embed_gen IS NOT NULL`).Scan(&repairedStillEmbedded))
 	assert.Zero(repairedStillEmbedded, "committed repairs must be marked for re-embedding")
 	var unrepairedGen sql.NullInt64
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT embed_gen FROM messages WHERE id = 1001`).Scan(&unrepairedGen))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT embed_gen FROM messages WHERE id = 6`).Scan(&unrepairedGen))
 	assert.Equal(sql.NullInt64{Int64: 1, Valid: true}, unrepairedGen, "an unrepaired message keeps its embedding")
 }

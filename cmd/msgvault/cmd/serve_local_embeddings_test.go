@@ -96,6 +96,7 @@ type localActivationFixture struct {
 	controller    *localEmbeddingsController
 	runner        *localBuildTestRunner
 	inputs        atomic.Int32
+	kitInputs     atomic.Int32
 	installs      int
 	ollamaTags    bool
 	ollamaCatalog string
@@ -136,19 +137,25 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": models}))
 			return
 		}
-		if r.URL.Path != "/v1/embeddings" {
+		kit := r.URL.Path == "/v1/embed"
+		if r.URL.Path != "/v1/embeddings" && !kit {
 			http.NotFound(w, r)
 			return
 		}
 		var body struct {
-			Input []string `json:"input"`
+			Input  []string         `json:"input"`
+			Inputs []map[string]any `json:"inputs"`
 		}
 		if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
 			http.Error(w, "invalid embedding request", http.StatusBadRequest)
 			return
 		}
-		f.inputs.Add(int32(len(body.Input)))
-		assert.NoError(t, writeFakeEmbeddingResponse(w, len(body.Input), 768))
+		count := len(body.Input) + len(body.Inputs)
+		if kit {
+			f.kitInputs.Add(int32(count))
+		}
+		f.inputs.Add(int32(count))
+		assert.NoError(t, writeFakeEmbeddingResponse(w, count, 768))
 	}))
 	t.Cleanup(endpoint.Close)
 	oldEndpoint, oldDir := localEmbeddingEndpoint, localEmbeddingsDir
@@ -199,6 +206,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			f.installs++
 			return embedlocal.Installation{DataDir: dir}, nil
 		},
+		serverFor: func(string) (embedlocal.Server, bool, error) { return embedlocal.Server{}, false, nil },
 	}
 	return f
 }
@@ -637,13 +645,15 @@ func TestLocalEmbeddingsFirstOllamaActivationRetriesAfterCredentialRepair(t *tes
 	assert.Len(t, results, 1)
 }
 
-func startupTestFingerprint(t *testing.T, f *localActivationFixture) string {
+// startupTestFingerprint returns the index fingerprint Start gives the built-in
+// model, or the named server when one is given.
+func startupTestFingerprint(t *testing.T, f *localActivationFixture, named *embedlocal.Server) string {
 	t.Helper()
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	keys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
 	require.NoError(t, err)
-	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: true, configKeys: keys})
+	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: named == nil, server: named, configKeys: keys})
 	candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
 	require.NoError(t, err)
 	next, err := f.cfg.ReloadConfigFile(candidate)
@@ -686,7 +696,7 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 			var backend *sqlitevec.Backend
 			var activeID, buildingID vector.GenerationID
 			if tc.active || tc.building {
-				fingerprint := startupTestFingerprint(t, f)
+				fingerprint := startupTestFingerprint(t, f, nil)
 				require.NoError(t, sqlitevec.RegisterExtension())
 				var err error
 				backend, err = sqlitevec.Open(f.ctx, sqlitevec.Options{Path: filepath.Join(f.cfg.Data.DataDir, "vectors.db"), MainPath: f.cfg.DatabaseDSN(), MainDB: f.store.DB(), Dimension: 768})
@@ -777,4 +787,142 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 			assert.Zero(t, f.installs)
 		})
 	}
+}
+
+func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
+	const older, newer = "old-model:768:p1-111111:c1000:e1", "old-model:768:p999999-111111:c1000:e1"
+	for _, tc := range []struct {
+		name                                 string
+		listed, choice, configured, matching bool
+		active, building                     string
+		wantErr                              string
+	}{
+		{name: "listed", listed: true, choice: true},
+		{name: "own provider", listed: true, configured: true},
+		{name: "matching active", listed: true, matching: true},
+		{name: "rebuilds for its model", listed: true, active: older},
+		{name: "retires an older unfinished build", listed: true, building: older},
+		{name: "keeps a newer index", listed: true, active: newer, wantErr: "newer embedding policy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			if tc.configured {
+				file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
+				require.NoError(t, err)
+				_, err = file.WriteString("\n[vector.embeddings]\nmodel = \"other\"\n")
+				require.NoError(t, err)
+				require.NoError(t, file.Close())
+			}
+			f.start(t)
+			endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
+			require.NoError(t, err)
+			recorded := endpoint
+			if tc.matching {
+				// Kit records a server by its root URL.
+				recorded = strings.TrimSuffix(endpoint, "/v1") + "/"
+			}
+			named := embedlocal.Server{URL: recorded, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
+			if tc.matching {
+				tc.active = startupTestFingerprint(t, f, &named)
+			}
+			f.controller.choice = func() (bool, error) { return tc.choice, nil }
+			f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
+				return named, tc.listed && app == sharedServerApp, nil
+			}
+			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			var oldID vector.GenerationID
+			if tc.active != "" || tc.building != "" {
+				require.NoError(t, sqlitevec.RegisterExtension())
+				backend, err := sqlitevec.Open(f.ctx, sqlitevec.Options{Path: filepath.Join(f.cfg.Data.DataDir, "vectors.db"), MainPath: f.cfg.DatabaseDSN(), MainDB: f.store.DB(), Dimension: 768})
+				require.NoError(t, err)
+				oldID, err = backend.CreateGeneration(f.ctx, "old-model", 768, tc.active+tc.building)
+				require.NoError(t, err)
+				if tc.active != "" {
+					require.NoError(t, backend.ActivateGeneration(f.ctx, oldID, true))
+				}
+				require.NoError(t, backend.Close())
+			}
+			before, err := os.ReadFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+
+			err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+				require.NoError(t, err)
+				assert.Equal(t, oldID, active.ID)
+				assert.Equal(t, tc.active, active.Fingerprint)
+				return
+			}
+			require.NoError(t, err)
+			if tc.configured {
+				assert.Nil(t, f.handle.vf)
+				assert.Zero(t, f.inputs.Load())
+				return
+			}
+			require.NotNil(t, f.handle.vf)
+			assert.Equal(t, vector.APIFormatKit, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
+			assert.Equal(t, endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
+			assert.Equal(t, "shared-model", f.handle.vf.Cfg.Embeddings.Model)
+			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, f.handle.vf.Cfg.GenerationFingerprint(), active.Fingerprint)
+			if tc.matching {
+				assert.Equal(t, oldID, active.ID)
+			} else {
+				assert.NotEqual(t, oldID, active.ID)
+			}
+			building, err := f.handle.vf.Backend.BuildingGeneration(f.ctx)
+			require.NoError(t, err)
+			assert.Nil(t, building)
+			assert.Positive(t, f.kitInputs.Load())
+			assert.Equal(t, f.inputs.Load(), f.kitInputs.Load())
+			host := strings.TrimSuffix(strings.TrimPrefix(recorded, "http://"), "/")
+			status, err := f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, "server", status.Provider)
+			assert.Equal(t, host, status.Server)
+			assert.Zero(t, f.installs)
+			if !tc.choice {
+				return
+			}
+			// A named server wins over the built-in choice and leaves config alone.
+			after, err := os.ReadFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+
+			// The running daemon keeps its server until restart.
+			named.URL = "http://127.0.0.1:9/v1"
+			status, err = f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, "server", status.Provider)
+			assert.Equal(t, host, status.Server)
+		})
+	}
+}
+
+func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	plan := func(url string) *vector.Config {
+		t.Helper()
+		lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: url, Model: "shared-model", Dimensions: 768}})
+		candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
+		require.NoError(t, err)
+		next, err := f.cfg.ReloadConfigFile(candidate)
+		require.NoError(t, err)
+		return &next.Vector
+	}
+	for recorded, want := range map[string]string{
+		"http://127.0.0.1:4600":                     "http://127.0.0.1:4600/v1",
+		"http://127.0.0.1:4600/":                    "http://127.0.0.1:4600/v1",
+		"http://127.0.0.1:4600/v1":                  "http://127.0.0.1:4600/v1",
+		"http://127.0.0.1:4600/api/v1/servers/acme": "http://127.0.0.1:4600/api/v1/servers/acme",
+		"http://127.0.0.1:4600/team-a/":             "http://127.0.0.1:4600/team-a",
+	} {
+		assert.Equal(t, want, plan(recorded).Embeddings.Endpoint, recorded)
+	}
+	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
 }

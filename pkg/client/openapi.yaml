@@ -7507,6 +7507,8 @@ components:
           type: string
         running:
           type: boolean
+        server:
+          type: string
         total_bytes:
           format: int64
           type: integer
@@ -15570,12 +15572,16 @@ components:
       type: object
     SearchResult:
       properties:
+        fallback_reason:
+          type: string
         index_state:
           type: string
         messages:
           items:
             $ref: "#/components/schemas/MessageSummary"
           type: array
+        mode:
+          type: string
         page:
           format: int64
           type: integer
@@ -17620,7 +17626,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.41.0
+  version: 5.43.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -33185,41 +33191,41 @@ paths:
     get:
       operationId: searchMessages
       parameters:
-        - description: Search query; fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text
+        - description: Search query; fts (and auto when falling back to fts) accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text
           in: query
           name: q
           required: true
           schema:
             type: string
-        - description: "Search mode: fts, vector, or hybrid. fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid"
+        - description: "Search mode: fts, vector, hybrid, or auto. auto runs hybrid when vector search is ready and falls back to fts otherwise. fts accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid execution"
           in: query
           name: mode
           schema:
             type: string
-        - description: One-based page number (default 1; values below 1 are clamped to 1). Non-numeric values are rejected with 400.
+        - description: One-based page number (default 1; values below 1 are clamped to 1). Rejected above 1 in vector or hybrid mode; converted to offset in auto mode when offset is omitted or 0. Non-numeric values are rejected with 400.
           in: query
           name: page
           schema:
             format: int64
             type: integer
-        - description: Page size (default 20, max 100; out-of-range values are clamped). Non-numeric values are rejected with 400.
+        - description: Page size (default 20, max 100 for fts; out-of-range values are clamped). Non-numeric values are rejected with 400.
           in: query
           name: page_size
           schema:
             format: int64
             type: integer
-        - description: Zero-based ranking offset for vector or hybrid search (default 0)
+        - description: Zero-based ranking offset for vector, hybrid, or auto search (default 0)
           in: query
           name: offset
           schema:
             format: int64
             type: integer
-        - description: Include score explanation when mode is vector or hybrid
+        - description: Include score explanation when hybrid or vector search runs
           in: query
           name: explain
           schema:
             type: boolean
-        - description: Include scored semantic chunk excerpts for vector or hybrid results
+        - description: Include scored semantic chunk excerpts when hybrid or vector search runs
           in: query
           name: include_matches
           schema:

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -71,6 +73,10 @@ const (
 	// fixture down the per-schema path. An escape hatch for diagnosing whether
 	// cloning is implicated in a failure.
 	templateDisableEnv = "MSGVAULT_TEST_PG_TEMPLATE"
+
+	// pgInsufficientPrivilege is the SQLSTATE a role without CREATEDB gets
+	// from CREATE DATABASE.
+	pgInsufficientPrivilege = "42501"
 )
 
 // templateNamePattern and cloneNamePattern are the sole gates on what the
@@ -151,15 +157,20 @@ func pgAdminDB(dbURL string) (*sql.DB, error) {
 	return db, nil
 }
 
+// errTemplateUnavailable marks a server where this role may not create
+// databases. Fixtures then use the per-schema path for the rest of the binary.
+var errTemplateUnavailable = errors.New("PostgreSQL test template unavailable")
+
 // pgTemplate is the per-binary template for one database URL.
 type pgTemplate struct {
 	dbURL string
+	build func(dbURL string) (scope, token string, owner *sql.Conn, err error)
 
-	mu    sync.Mutex
-	scope string    // lock scope of the configured database; set with token
-	token string    // set once the template is built
-	err   error     // set once building failed; the fixture falls back for good
-	owner *sql.Conn // pinned session holding the ownership lock; never closed
+	mu          sync.Mutex
+	scope       string    // lock scope of the configured database; set with token
+	token       string    // set once the template is built
+	unavailable error     // set once the server refused to create a database; fixtures fall back for good
+	owner       *sql.Conn // pinned session holding the ownership lock; never closed
 }
 
 // templateFor returns the template for a database URL, creating the record on
@@ -172,7 +183,7 @@ func templateFor(dbURL string) *pgTemplate {
 		return tmpl
 	}
 
-	tmpl := &pgTemplate{dbURL: dbURL}
+	tmpl := &pgTemplate{dbURL: dbURL, build: buildTemplate}
 	templates[dbURL] = tmpl
 
 	return tmpl
@@ -183,20 +194,36 @@ func (p *pgTemplate) name() string {
 	return templateDBPrefix + p.scope + "_" + p.token
 }
 
-// ensure builds the template on first use and reports whether it is usable. A
-// build failure — typically a role without CREATEDB — is remembered so later
-// fixtures fall straight back to the per-schema path.
+// ensure builds the template on first use and reports whether it is usable.
+// Only a role without the privilege to create databases is remembered, as
+// errTemplateUnavailable, so later fixtures fall straight back to the
+// per-schema path. Any other failure, such as a server that is still starting
+// up, is returned to this fixture alone and the next fixture builds again:
+// remembering it would silently run every later fixture on the per-schema
+// path, which replays the whole schema per test.
 func (p *pgTemplate) ensure() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.token != "" || p.err != nil {
-		return p.err
+	if p.token != "" {
+		return nil
+	}
+	if p.unavailable != nil {
+		return p.unavailable
 	}
 
-	p.scope, p.token, p.owner, p.err = buildTemplate(p.dbURL)
+	scope, token, owner, err := p.build(p.dbURL)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgInsufficientPrivilege {
+		p.unavailable = fmt.Errorf("%w: %w", errTemplateUnavailable, err)
 
-	return p.err
+		return p.unavailable
+	}
+	if err != nil {
+		return fmt.Errorf("build PostgreSQL test template: %w", err)
+	}
+	p.scope, p.token, p.owner = scope, token, owner
+
+	return nil
 }
 
 // buildTemplate creates and initializes a template database, returning its

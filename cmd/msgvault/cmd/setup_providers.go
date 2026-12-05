@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -47,7 +48,8 @@ const (
 	ollamaProbeTimeout = 2 * time.Second
 	ollamaProbeMaxBody = 1 << 20
 
-	tomlTableVector = "vector"
+	tomlTableVector     = "vector"
+	tomlTableEmbeddings = "embeddings"
 )
 
 // setupProvidersOptions are the command flags.
@@ -253,6 +255,7 @@ func (r ollamaProbeResult) hasModel(name string) bool {
 // and which vector backend the archive selects.
 type setupDetection struct {
 	localEmbeddings     bool
+	server              *embedlocal.Server
 	embeddingEndpoint   string
 	embeddingError      error
 	configKeys          toml.MetaData
@@ -582,7 +585,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		lane.Action, lane.Provider, lane.Model, lane.Gate = planActionEnable, "voyage", setupVoyageTextModel, gateVoyage
 		lane.Reason = "contextual embeddings: chats embed as conversation windows, meetings as turn-aware chunks, email on the same generation"
 		lane.edits = append([]config.TableEdit{vectorEdit, {
-			Path: []string{tomlTableVector, "embeddings"},
+			Path: []string{tomlTableVector, tomlTableEmbeddings},
 			Values: map[string]any{
 				"api_format": "voyage-contextual", "endpoint": setupVoyageEndpoint,
 				"api_key_env": setupVoyageKeyEnv, "model": setupVoyageTextModel, "dimension": setupVoyageTextDim,
@@ -592,10 +595,22 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		lane.Action, lane.Provider, lane.Model, lane.Gate = planActionEnable, "openai", setupOpenAITextModel, gateOpenAI
 		lane.Reason = "per-message vectors; no conversation-window context and no visual lane, both are Voyage-only"
 		lane.edits = append([]config.TableEdit{vectorEdit, {
-			Path: []string{tomlTableVector, "embeddings"},
+			Path: []string{tomlTableVector, tomlTableEmbeddings},
 			Values: map[string]any{
 				"api_format": "openai", "endpoint": setupOpenAIEndpoint,
 				"api_key_env": setupOpenAIKeyEnv, "model": setupOpenAITextModel, "dimension": setupOpenAITextDim,
+			},
+		}}, setupScheduleEdits(detection.configKeys, "embed")...)
+	case detection.server != nil:
+		lane.Action, lane.Provider, lane.Model = planActionEnable, "server", detection.server.Model
+		lane.Reason = "the embedding server named in the shared choice"
+		doc, query := serverTextPrefixes(detection.server.Model)
+		lane.edits = append([]config.TableEdit{vectorEdit, {
+			Path: []string{tomlTableVector, tomlTableEmbeddings},
+			Values: map[string]any{
+				"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
+				"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
+				"document_prefix": doc, "query_prefix": query,
 			},
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:
@@ -629,7 +644,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			values["document_prefix"], values["query_prefix"] = embeddings.DocumentPrefix, embeddings.QueryPrefix
 			values["max_input_chars"] = embeddings.MaxInputChars
 		}
-		lane.edits = append([]config.TableEdit{vectorEdit, {Path: []string{tomlTableVector, "embeddings"}, Values: values}}, setupScheduleEdits(detection.configKeys, "embed")...)
+		lane.edits = append([]config.TableEdit{vectorEdit, {Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: values}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	}
 	build := "msgvault embeddings build --full-rebuild --yes"
 	if loaded.Vector.Enabled && embeddings.LocalCompatible() && embeddings.Model == lane.Model {
@@ -1456,15 +1471,7 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 	if sameProviderOrigin(e.Endpoint, options.embeddingServer) {
 		key = e.APIKeyEnv
 	}
-	// The server's /embed route encodes text as given, so the client adds
-	// each role's prefix once.
-	doc, query := "", ""
-	switch {
-	case strings.HasPrefix(options.embeddingModel, setupGeminiModel):
-		doc, query = setupGeminiDocPrefix, setupGeminiQueryPrefix
-	case strings.HasPrefix(options.embeddingModel, setupOllamaTextModel):
-		doc, query = setupOllamaDocPrefix, setupOllamaQueryPrefix
-	}
+	doc, query := serverTextPrefixes(options.embeddingModel)
 	lane.Action, lane.Gate = planActionEnable, gateServer
 	lane.Reason = "sends message text to " + serverEmbedURL(options.embeddingServer)
 	if loaded.Vector.People.Enabled {
@@ -1475,7 +1482,7 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 		lane.Reason += "; api_key_env " + e.APIKeyEnv + " is cleared"
 	}
 	if e.EffectiveAPIFormat() != vector.APIFormatKit || e.Endpoint != options.embeddingServer || e.Model != options.embeddingModel || e.Dimension != options.embeddingDimensions || e.APIKeyEnv != key || e.LocalOnly || e.DocumentPrefix != doc || e.QueryPrefix != query {
-		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": options.embeddingServer, "api_key_env": key, "model": options.embeddingModel, "dimension": options.embeddingDimensions, "document_prefix": doc, "query_prefix": query}}}
+		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: map[string]any{"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": options.embeddingServer, "api_key_env": key, "model": options.embeddingModel, "dimension": options.embeddingDimensions, "document_prefix": doc, "query_prefix": query}}}
 	}
 	lane.next = []string{setupServerTextRetry}
 	return lane
@@ -1527,6 +1534,28 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 	}
 	lane.next = []string{setupServerVisualBuild}
 	return lane
+}
+
+// serverTextPrefixes returns each role's prefix for model. The server's /embed
+// route encodes text as given, so the client adds each prefix once.
+func serverTextPrefixes(model string) (doc, query string) {
+	switch {
+	case strings.HasPrefix(model, setupGeminiModel):
+		return setupGeminiDocPrefix, setupGeminiQueryPrefix
+	case strings.HasPrefix(model, setupOllamaTextModel):
+		return setupOllamaDocPrefix, setupOllamaQueryPrefix
+	}
+	return "", ""
+}
+
+// kitServerBase returns the base Kit's /embed route sits under. A server
+// recorded by its root URL serves /v1/embed; any other path is the base.
+func kitServerBase(server string) string {
+	server = strings.TrimRight(server, "/")
+	if u, err := url.Parse(server); err == nil && u.Path == "" {
+		return server + "/v1"
+	}
+	return server
 }
 
 func serverEmbedURL(server string) string { return strings.TrimRight(server, "/") + "/embed" }

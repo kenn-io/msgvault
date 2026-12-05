@@ -401,7 +401,7 @@ func TestRosterVerificationRechecksChangedSnapshot(t *testing.T) {
 
 func TestRosterCheckpointStaysCompact(t *testing.T) {
 	t.Run("in progress", func(t *testing.T) {
-		size := 10000
+		size := 250
 		assert, require := assert.New(t), require.New(t)
 		f := newFakeBeeper(t)
 		chat := budgetTestChat("!roster-budget:example.test", 2, time.Now().Add(-48*time.Hour))

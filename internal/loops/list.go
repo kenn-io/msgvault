@@ -36,8 +36,17 @@ type Result struct {
 // MaxListEvidenceComputations bounds uncached message classifications per request.
 const MaxListEvidenceComputations = 1000
 
-// listEvidenceBudget lets package tests exercise continuation across requests.
+// listEvidenceBudget lets tests exercise continuation across requests.
 var listEvidenceBudget = MaxListEvidenceComputations
+
+// OverrideListEvidenceBudgetForTest overrides the per-request uncached evidence
+// classification budget for cross-package tests and returns a cleanup function
+// that restores it.
+func OverrideListEvidenceBudgetForTest(budget int) func() {
+	prev := listEvidenceBudget
+	listEvidenceBudget = budget
+	return func() { listEvidenceBudget = prev }
+}
 
 // loopEvidenceRuleVersion changes when detection or body classification changes.
 const loopEvidenceRuleVersion = 2

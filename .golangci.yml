@@ -237,18 +237,20 @@ linters:
         type: module
         description: Kit suppression rule labels and reasons.
         original-url: go.kenn.io/kit/lint
-      # Kit's analyzers, built into custom-gcl by `make lint`. Only sleeptest
-      # and deadlinetest run here; the separate kennnolint rule is listed above.
-      # The stock sqlclosecheck and rowserrcheck above
-      # stay; Kit's copies and its other analyzers are off until they get
-      # their own pass.
+      # Kit's analyzers, built into custom-gcl by `make lint`. Only sleeptest,
+      # deadlinetest, and benchtest run here; the separate kennnolint rule is
+      # listed above. The stock sqlclosecheck and rowserrcheck above stay; Kit's
+      # copies and its other analyzers are off until they get their own pass.
       kennlint:
         type: module
-        description: Kit sleeptest and deadlinetest, time.Sleep and sub-second wall-clock budgets in tests outside synctest.
+        description: Kit sleeptest, deadlinetest, and benchtest checks in tests.
         original-url: go.kenn.io/kit/lint
         settings:
+          benchtest:
+            enabled: true
           disable:
             - errtext
+            - interfacecheck
             - nohttpmux
             - rowserrcheck
             - sqlcheck

@@ -107,16 +107,20 @@ func SkipIfPostgres(t *testing.T, reason string) {
 }
 
 // newPostgresTestStore creates an isolated PostgreSQL store for the given URL.
-// It clones the test binary's template database or, if cloning is unavailable
-// or disabled, initializes a private schema. Cleanup queues the clone for
+// It clones the test binary's template database or, if the role cannot create
+// databases or cloning is disabled, initializes a private schema. Any other
+// template build failure fails the fixture. Cleanup queues the clone for
 // removal if space is available or drops the schema.
 func newPostgresTestStore(t *testing.T, dbURL string) *store.Store {
 	t.Helper()
 
 	if os.Getenv(templateDisableEnv) != "0" {
-		if tmpl := templateFor(dbURL); tmpl.ensure() == nil {
+		tmpl := templateFor(dbURL)
+		err := tmpl.ensure()
+		if err == nil {
 			return cloneTestDatabase(t, tmpl)
 		}
+		require.ErrorIs(t, err, errTemplateUnavailable, "only a role without CREATEDB uses the per-schema path")
 	}
 
 	return newSchemaTestStore(t, dbURL)

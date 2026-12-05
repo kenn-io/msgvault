@@ -132,8 +132,8 @@ func TestConversationPolicyBackfillKeepsFullRecomputeForContendedRoom(t *testing
 	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
 	requirements.NoError(err)
 	requirements.Equal(conversationpolicy.Cold, f.tier(t))
-	// An earlier version left no next-eligible keys and no backfill marker.
-	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_next%'`)
+	// An earlier version left no future-activity keys and no backfill marker.
+	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_future_activity%'`)
 	requirements.NoError(err)
 
 	upgradedAt := futureAt.Add(time.Minute)

@@ -1011,12 +1011,14 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 			if mode == "" {
 				mode = "lexical"
 			}
+			const batchLimit = 4
+			server.docbankAttachments.maxSearchVersions = batchLimit
 			server.docbankAttachments.SearchProfile = "existing-profile"
 			f.documentReport.RequestedMode, f.documentReport.ActualMode = mode, mode
 			f.documentReport.Coverage = docbankmedia.SearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1}
-			lastVersion := 4099
+			lastVersion := 7
 			if tc.hiddenBetweenBatches {
-				lastVersion = 4098
+				lastVersion = 6
 			}
 			var documents []storetest.DocumentAttachment
 			for i := 2; i <= lastVersion; i++ {
@@ -1025,22 +1027,22 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 			f.f.SeedDocumentAttachments(first, documents)
 			if !tc.laterBatchFailure && !tc.hiddenBetweenBatches {
 				// A recent version sorts differently by date and ID, exposing API reordering.
-				_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE attachments SET message_id = ? WHERE LOWER(content_hash) = (SELECT content_hash FROM docbank_attachment_deliveries WHERE version_id = ?)`), second, "00000000-0000-4000-8000-000000001003")
+				_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE attachments SET message_id = ? WHERE LOWER(content_hash) = (SELECT content_hash FROM docbank_attachment_deliveries WHERE version_id = ?)`), second, "00000000-0000-4000-8000-000000000007")
 				require.NoError(err)
 				_, err = f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET sent_at=?,received_at=NULL,internal_date=NULL WHERE id=?`), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), second)
 				require.NoError(err)
 			}
 			if tc.hiddenBetweenBatches {
 				survivor := f.message(t, "visible-document")
-				_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE attachments SET message_id = ? WHERE LOWER(content_hash) = (SELECT content_hash FROM docbank_attachment_deliveries WHERE version_id = ?)`), survivor, "00000000-0000-4000-8000-000000001002")
+				_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE attachments SET message_id = ? WHERE LOWER(content_hash) = (SELECT content_hash FROM docbank_attachment_deliveries WHERE version_id = ?)`), survivor, "00000000-0000-4000-8000-000000000006")
 				require.NoError(err)
 				template := f.documentReport.Results[0]
 				f.documentReport.Results = nil
-				for _, version := range []int{1, 2, 4097, 4098} {
+				for _, version := range []int{1, 2, 5, 6} {
 					hit := template
 					hit.ContentVersionID = fmt.Sprintf("00000000-0000-4000-8000-%012x", version)
 					hit.Rank = 1
-					if version == 2 || version == 4098 {
+					if version == 2 || version == 6 {
 						hit.Rank = 2
 					}
 					hit.Excerpt = fmt.Sprintf("quartz %d", version)
@@ -1055,13 +1057,13 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 				status, response, raw := searchMediaFor(t, server, "q=quartz&limit=2")
 				require.Equal(http.StatusOK, status, raw)
 				require.Len(f.documentRequests, 2)
-				assert.Len(f.documentRequests[0].Fence.ContentVersionIDs, 4096)
-				assert.Equal([]string{"00000000-0000-4000-8000-000000001001", "00000000-0000-4000-8000-000000001002"}, f.documentRequests[1].Fence.ContentVersionIDs)
+				assert.Len(f.documentRequests[0].Fence.ContentVersionIDs, batchLimit)
+				assert.Equal([]string{"00000000-0000-4000-8000-000000000005", "00000000-0000-4000-8000-000000000006"}, f.documentRequests[1].Fence.ContentVersionIDs)
 				require.NotNil(response.Attachments)
 				require.Nil(response.Attachments.Error)
 				require.Len(response.Attachments.Results, 1)
 				assert.Equal(survivor, response.Attachments.Results[0].MessageID)
-				assert.Equal("quartz 4098", response.Attachments.Results[0].Excerpt)
+				assert.Equal("quartz 6", response.Attachments.Results[0].Excerpt)
 				assert.False(response.Attachments.Truncated)
 				return
 			}
@@ -1076,10 +1078,10 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 				f.documentReport.Results = []docbankmedia.SearchHit{
 					{ContentVersionID: "00000000-0000-4000-8000-000000000002", Rank: 1, Excerpt: "first batch, first hit"},
 					{ContentVersionID: "00000000-0000-4000-8000-000000000003", Rank: 2, Excerpt: "first batch, second hit"},
-					{ContentVersionID: "00000000-0000-4000-8000-000000001003", Rank: 3, Excerpt: "first batch, third hit"},
-					{ContentVersionID: "00000000-0000-4000-8000-000000001001", Rank: 1, Excerpt: "second batch, first hit"},
-					{ContentVersionID: "00000000-0000-4000-8000-000000001002", Rank: 2, Excerpt: "second batch, second hit"},
-					{ContentVersionID: "00000000-0000-4000-8000-000000001000", Rank: 3, Excerpt: "second batch, third hit"},
+					{ContentVersionID: "00000000-0000-4000-8000-000000000007", Rank: 3, Excerpt: "first batch, third hit"},
+					{ContentVersionID: "00000000-0000-4000-8000-000000000005", Rank: 1, Excerpt: "second batch, first hit"},
+					{ContentVersionID: "00000000-0000-4000-8000-000000000006", Rank: 2, Excerpt: "second batch, second hit"},
+					{ContentVersionID: "00000000-0000-4000-8000-000000000004", Rank: 3, Excerpt: "second batch, third hit"},
 				}
 				for i := range f.documentReport.Results {
 					f.documentReport.Results[i].VaultUID = template.VaultUID
@@ -1121,11 +1123,11 @@ func TestMediaSearchDocumentsSearchesPastFenceLimit(t *testing.T) {
 			require.Len(f.documentRequests, 2)
 			var versions []string
 			for _, request := range f.documentRequests {
-				assert.LessOrEqual(len(request.Fence.ContentVersionIDs), docbankmedia.MaxSearchVersions)
+				assert.LessOrEqual(len(request.Fence.ContentVersionIDs), batchLimit)
 				versions = append(versions, request.Fence.ContentVersionIDs...)
 			}
-			assert.Len(versions, 4099)
-			for i := 1; i <= 4099; i++ {
+			assert.Len(versions, lastVersion)
+			for i := 1; i <= lastVersion; i++ {
 				assert.Contains(versions, fmt.Sprintf("00000000-0000-4000-8000-%012x", i))
 			}
 		})

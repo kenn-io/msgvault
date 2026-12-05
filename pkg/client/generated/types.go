@@ -6417,9 +6417,6 @@ type HybridSearchItem struct {
 
 func (h HybridSearchItem) Validate() error {
 	var errors runtime.ValidationErrors
-	if err := typesValidator.Var(h.From, "required"); err != nil {
-		errors = errors.Append("From", err)
-	}
 	if err := typesValidator.Var(h.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
 	}
@@ -6439,12 +6436,6 @@ func (h HybridSearchItem) Validate() error {
 	}
 	if err := typesValidator.Var(h.SentAt, "required"); err != nil {
 		errors = errors.Append("SentAt", err)
-	}
-	if err := typesValidator.Var(h.Snippet, "required"); err != nil {
-		errors = errors.Append("Snippet", err)
-	}
-	if err := typesValidator.Var(h.Subject, "required"); err != nil {
-		errors = errors.Append("Subject", err)
 	}
 	if err := typesValidator.Var(h.To, "required"); err != nil {
 		errors = errors.Append("To", err)
@@ -7386,6 +7377,7 @@ type LocalEmbeddingsStatus struct {
 	Phase         LocalEmbeddingsStatusPhase `json:"phase" validate:"required"`
 	Provider      string                     `json:"provider" validate:"required"`
 	Running       *bool                      `json:"running,omitempty"`
+	Server        *string                    `json:"server,omitzero"`
 	TotalBytes    int64                      `json:"total_bytes"`
 }
 
@@ -8752,7 +8744,7 @@ type MessageSummary struct {
 	Cc                []string `json:"cc,omitempty"`
 	ConversationID    *int64   `json:"conversation_id,omitempty"`
 	DeletedAt         *string  `json:"deleted_at,omitzero"`
-	From              string   `json:"from" validate:"required"`
+	From              string   `json:"from"`
 	FromEmail         *string  `json:"from_email,omitzero"`
 	FromName          *string  `json:"from_name,omitzero"`
 	FromPhone         *string  `json:"from_phone,omitzero"`
@@ -8763,10 +8755,10 @@ type MessageSummary struct {
 	MessageType       *string  `json:"message_type,omitzero"`
 	SentAt            string   `json:"sent_at" validate:"required"`
 	SizeBytes         int64    `json:"size_bytes"`
-	Snippet           string   `json:"snippet" validate:"required"`
+	Snippet           string   `json:"snippet"`
 	SourceID          *int64   `json:"source_id,omitempty"`
 	SourceMessageID   *string  `json:"source_message_id,omitzero"`
-	Subject           string   `json:"subject" validate:"required"`
+	Subject           string   `json:"subject"`
 	To                []string `json:"to" validate:"required"`
 }
 
@@ -15844,13 +15836,15 @@ func (s SearchResponse) Validate() error {
 }
 
 type SearchResult struct {
-	IndexState *string          `json:"index_state,omitzero"`
-	Messages   []MessageSummary `json:"messages" validate:"required"`
-	Page       int64            `json:"page"`
-	PageSize   int64            `json:"page_size"`
-	Query      string           `json:"query" validate:"required"`
-	Total      int64            `json:"total"`
-	Warnings   []string         `json:"warnings,omitempty"`
+	FallbackReason *string          `json:"fallback_reason,omitzero"`
+	IndexState     *string          `json:"index_state,omitzero"`
+	Messages       []MessageSummary `json:"messages" validate:"required"`
+	Mode           *string          `json:"mode,omitzero"`
+	Page           int64            `json:"page"`
+	PageSize       int64            `json:"page_size"`
+	Query          string           `json:"query" validate:"required"`
+	Total          int64            `json:"total"`
+	Warnings       []string         `json:"warnings,omitempty"`
 }
 
 func (s SearchResult) Validate() error {

@@ -278,7 +278,7 @@ func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
 	for i := range 21 {
 		c.Members = append(c.Members, fmt.Sprintf("U%02d", i))
 	}
-	c.Msgs = []fakeMsg{{TS: ts(0), User: "UALICE", Text: "quiet initial message"}}
+	c.Msgs = []fakeMsg{{TS: fmt.Sprintf("%d.000100", time.Now().Add(-2*time.Minute).Unix()), User: "UALICE", Text: "quiet recent message inside overlap window"}}
 
 	imp, opts := testImporter(t, f)
 	_, err := imp.store.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
@@ -289,25 +289,35 @@ func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
 	assertions.Equal(1, sum.MessagesProcessed)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
 
-	// An idle incremental sync with no new messages must preserve the cold tier,
-	// leave zero dirty hints, and avoid taking the exclusive policy fence.
-	release := testutil.HoldConversationPolicyFence(t, imp.store, store.ConversationPolicyShared)
+	// An idle incremental sync whose recent message is re-fetched inside
+	// Slack's 10-minute overlap window must not dirty the room or acquire the
+	// exclusive policy fence.
+	var releaseFence func()
+	if imp.store.IsPostgreSQL() {
+		tx, txErr := imp.store.DB().BeginTx(t.Context(), nil)
+		requirements.NoError(txErr)
+		requirements.NoError(imp.store.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+		releaseFence = func() { _ = tx.Rollback() }
+	} else {
+		var fenceErr error
+		releaseFence, fenceErr = imp.store.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+		requirements.NoError(fenceErr)
+	}
 	idleCtx, cancelIdle := context.WithTimeout(t.Context(), 5*time.Second)
 	sum, err = imp.Import(idleCtx, opts)
 	cancelIdle()
-	release()
+	releaseFence()
 	requirements.NoError(err)
-	assertions.Zero(sum.MessagesProcessed)
+	assertions.Equal(1, sum.MessagesProcessed, "the overlap window re-fetches the recent message")
+	assertions.Zero(sum.MessagesAdded)
+	assertions.Zero(sum.Errors)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
-	var dirtyCount int
-	requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
-	assertions.Zero(dirtyCount)
 
 	// A later own message must still trigger the post-fetch refresh and promote the room.
 	c.Msgs = append(c.Msgs, fakeMsg{TS: tsFresh(0), User: "UME", Text: "owner replies"})
 	imp.now = func() time.Time { return time.Now().Add(time.Minute) }
 	sum, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
-	assertions.Equal(1, sum.MessagesProcessed)
+	assertions.Equal(1, sum.MessagesAdded)
 	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
 }

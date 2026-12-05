@@ -2294,12 +2294,19 @@ func TestBuildCache_UTF8Handling(t *testing.T) {
 }
 
 func TestBuildCacheCSVInvalidUTF8IsRepairedWithWarning(t *testing.T) {
+	// DuckDB's sniffer reads whole 2,048-row chunks, so 2,048 is the smallest
+	// sample that leaves a later row unsampled.
+	oldSampleSize := cacheCSVSampleSize
+	cacheCSVSampleSize = 2048
+	t.Cleanup(func() { cacheCSVSampleSize = oldSampleSize })
+	//nolint:kennlint // benchtest: DuckDB's CSV sniffer samples at least one 2,048-row chunk, so the bad row must sit past row 2,048
+	const pastSampleSetup = `INSERT INTO messages (source_id, source_message_id, sent_at)
+   WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 2100)
+   SELECT 1, 'bulk-' || i, datetime('2024-04-01', '+' || i || ' minutes') FROM seq;
+   UPDATE messages SET subject = CAST(X'80' AS TEXT) WHERE id = (SELECT MAX(id) FROM messages)`
 	for _, tc := range []struct{ name, setup, check string }{
 		{"attachment filename", `UPDATE attachments SET filename = CAST(X'80' AS TEXT) WHERE id = 1`, "SELECT filename FROM read_parquet('%s/attachments/*.parquet') WHERE attachment_id = 1"},
-		{"row past CSV sample", `INSERT INTO messages (source_id, source_message_id, sent_at)
-   WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 30000)
-   SELECT 1, 'bulk-' || i, datetime('2024-04-01', '+' || i || ' minutes') FROM seq;
-   UPDATE messages SET subject = CAST(X'80' AS TEXT) WHERE id = (SELECT MAX(id) FROM messages)`,
+		{"row past CSV sample", pastSampleSetup,
 			"SELECT subject FROM read_parquet('%s/messages/**/*.parquet', hive_partitioning=true) ORDER BY id DESC LIMIT 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

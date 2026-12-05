@@ -4,8 +4,10 @@
 import type { MessageSummary } from "./messageSummary";
 
 export interface SearchResult {
+  fallback_reason?: string;
   index_state?: string;
   messages: MessageSummary[];
+  mode?: string;
   page: number;
   page_size: number;
   query: string;

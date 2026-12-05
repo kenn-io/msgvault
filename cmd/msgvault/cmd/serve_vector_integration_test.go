@@ -43,19 +43,22 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	t.Cleanup(func() { cfg = oldCfg })
 
 	// An existing archive starts with sampled statistics. Startup maintenance
-	// must repair them even while vector initialization remains blocked.
+	// must repair them even while vector initialization remains blocked. The
+	// fixture holds more rows than the sample limit, so only a full ANALYZE
+	// can replace the sampled statistics.
+	t.Cleanup(store.OverrideSampledAnalysisLimitForTest(100))
 	s := testutil.NewSQLiteTestStoreAt(t, c.DatabaseDSN())
 	fixture := &dbtest.TestDB{DB: s.DB(), T: t}
 	source := fixture.AddSource(dbtest.SourceOpts{Identifier: "account@example.com"})
 	conversation := fixture.AddConversation(dbtest.ConversationOpts{SourceID: source})
-	for range 3003 {
+	for range 400 {
 		fixture.AddMessage(dbtest.MessageOpts{SourceID: source, ConversationID: conversation})
 	}
-	_, err := s.DB().ExecContext(t.Context(), "PRAGMA analysis_limit=1000; ANALYZE messages")
+	_, err := s.DB().ExecContext(t.Context(), "PRAGMA analysis_limit=100; ANALYZE messages")
 	require.NoError(err)
 	var stat string
 	require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'").Scan(&stat))
-	require.NotEqual("3003 3003", stat)
+	require.NotEqual("400 400", stat)
 	sampled := stat
 
 	// The seam blocks until the daemon shuts down (ctx cancelled), so

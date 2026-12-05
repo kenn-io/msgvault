@@ -234,7 +234,7 @@ func TestConversationPolicySubsetBootstrapsLegacySource(t *testing.T) {
 	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
 }
 
-// The subset copies tiers but not the source's next-eligible times, so the
+// The subset copies tiers but not the source's future-activity times, so the
 // copy must still notice when a future-dated own message becomes current.
 func TestConversationPolicySubsetPromotesFutureActivityWhenCurrent(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)

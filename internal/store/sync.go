@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/jobctx"
 )
 
@@ -2279,49 +2278,12 @@ func (s *Store) UpdateSourceIdentifier(ctx context.Context, sourceID int64, iden
 
 // refreshSourceConversationPolicies re-evaluates a source's managed rooms
 // after its identifier changes. Config overrides match by identifier, so a
-// room may gain or lose an override, and Slack owner attribution changes with
-// the source identifier. The refresh takes the policy fence in its own
-// transaction; the periodic check repairs a refresh that never ran.
+// room may gain or lose an override. The refresh takes the policy fence in its
+// own transaction; the periodic check repairs a refresh that never ran.
 func (s *Store) refreshSourceConversationPolicies(ctx context.Context, sourceID int64) error {
-	var sourceType, identifier string
-	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT source_type, COALESCE(identifier, '') FROM sources WHERE id = ?`), sourceID).Scan(&sourceType, &identifier)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read renamed source: %w", err)
-	}
-	var query string
-	args := []any{sourceID}
-	if conversationpolicy.Supported(sourceType) {
-		query = `SELECT id FROM conversations WHERE source_id = ? ORDER BY id`
-	} else {
-		settings, err := s.ConversationPolicySettingsContext(ctx)
-		if err != nil {
-			return fmt.Errorf("read policy settings for renamed source: %w", err)
-		}
-		var overrideConvIDs []string
-		for _, o := range settings.Overrides {
-			if o.SourceType == sourceType && o.SourceIdentifier == identifier {
-				overrideConvIDs = append(overrideConvIDs, o.ConversationID)
-			}
-		}
-		if len(overrideConvIDs) > 0 {
-			query = `SELECT c.id FROM conversations c
-				WHERE c.source_id = ?
-				  AND (EXISTS (SELECT 1 FROM conversation_policy p WHERE p.conversation_id = c.id)
-				    OR c.source_conversation_id IN (` + sqlPlaceholders(len(overrideConvIDs)) + `))
-				ORDER BY c.id`
-			for _, cid := range overrideConvIDs {
-				args = append(args, cid)
-			}
-		} else {
-			query = `SELECT c.id FROM conversations c
-				JOIN conversation_policy p ON p.conversation_id = c.id
-				WHERE c.source_id = ? ORDER BY c.id`
-		}
-	}
-	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT c.id FROM conversations c
+		JOIN conversation_policy p ON p.conversation_id = c.id
+		WHERE c.source_id = ? ORDER BY c.id`), sourceID)
 	if err != nil {
 		return fmt.Errorf("list managed conversations for renamed source: %w", err)
 	}
@@ -2375,28 +2337,12 @@ func (s *Store) updateSourceIdentifierTx(ctx context.Context, tx *loggedTx, sour
 	if err != nil {
 		return fmt.Errorf("read source %d identifier: %w", sourceID, err)
 	}
-	// A Slack rename may advance the stored self-attribution fingerprint only
-	// when that fingerprint was current before the rename.
-	var policyFingerprintCurrent bool
-	if oldIdentifier != identifier && (sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump) {
-		if policyFingerprintCurrent, err = s.conversationPolicySelfFingerprintCurrentTx(ctx, tx); err != nil {
-			return err
-		}
-	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE sources
 		SET identifier = ?, updated_at = %s
 		WHERE id = ?
 	`, s.dialect.Now()), identifier, sourceID); err != nil {
 		return err
-	}
-	if oldIdentifier != identifier {
-		if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
-			return err
-		}
-		if err := s.advanceConversationPolicySelfFingerprintTx(ctx, tx, policyFingerprintCurrent); err != nil {
-			return err
-		}
 	}
 	oldSink, newSink := accountSink(sourceType, oldIdentifier), accountSink(sourceType, identifier)
 	if oldSink == newSink {

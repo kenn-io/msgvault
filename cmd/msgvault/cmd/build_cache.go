@@ -2257,6 +2257,9 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 	}
 }
 
+// cacheCSVSampleSize overrides DuckDB's default read_csv_auto sample_size in tests when > 0.
+var cacheCSVSampleSize int
+
 func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheSnapshotTable) error {
 	if s.sqliteTx == nil {
 		return nil
@@ -2289,6 +2292,9 @@ func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheS
 		// need it, so the sniffer's 20,480-row sample may see none and settle
 		// on quote=(empty), splitting a later quoted field into extra columns.
 		csvOpts := "header=true, quote='\"', escape='\"', nullstr='\\N'"
+		if cacheCSVSampleSize > 0 {
+			csvOpts += fmt.Sprintf(", sample_size=%d", cacheCSVSampleSize)
+		}
 		// A row cannot exceed its snapshot file. Keep DuckDB's default 2 MB
 		// line limit and 16x buffer ratio, but shrink both for small tables:
 		// attribution queries scan these views repeatedly, and a default

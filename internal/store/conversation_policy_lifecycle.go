@@ -70,8 +70,7 @@ func (s *Store) captureSourceConversationPolicyTx(ctx context.Context, tx *logge
 func (s *Store) captureConversationPolicyRoomsTx(ctx context.Context, tx *loggedTx, rooms []int64) (conversationPolicyLifecycle, error) {
 	var state conversationPolicyLifecycle
 	state.activityRooms = slices.Clone(rooms)
-	var err error
-	state.revision, err = conversationPolicyRevisionWith(ctx, tx)
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&state.revision)
 	return state, err
 }
 
@@ -79,9 +78,6 @@ func (s *Store) captureConversationPolicyRoomsTx(ctx context.Context, tx *logged
 // Physical native cleanup belongs to the existing post-commit coordinator.
 func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *loggedTx, state conversationPolicyLifecycle) error {
 	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, state.activityRooms); err != nil {
-		return err
-	}
-	if err := s.dropDeletedConversationPolicyKeysTx(ctx, tx, state.activityRooms); err != nil {
 		return err
 	}
 	var err error
