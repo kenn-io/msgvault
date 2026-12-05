@@ -111,6 +111,8 @@ func TestGetGraphErrorClassification(t *testing.T) {
 	}{
 		{"expired_404", http.StatusNotFound, `{"error":{"code":"syncStateNotFound"}}`, ErrGone},
 		{"expired_400", http.StatusBadRequest, `{"error":{"code":"syncStateNotFound"}}`, ErrGone},
+		{"expired_nested", http.StatusBadRequest, `{"error":{"code":"badRequest","innerError":{"code":"syncStateNotFound"}}}`, ErrGone},
+		{"expired_deep", http.StatusBadRequest, `{"error":{"code":"badRequest","innererror":{"code":"generalException","innererror":{"code":"syncStateNotFound"}}}}`, ErrGone},
 		{"gone", http.StatusGone, "expired", ErrGone},
 		{"missing", http.StatusNotFound, `{"error":{"code":"ErrorItemNotFound","message":"syncStateNotFound is not the error code"}}`, ErrNotFound},
 		{"unauthorized", http.StatusUnauthorized, `{"error":{"code":"InvalidAuthenticationToken"}}`, ErrUnauthorized},
@@ -206,6 +208,11 @@ func TestGetStopsAfterLastAttempt(t *testing.T) {
 				start := time.Now()
 				_, err := c.GetRaw(t.Context(), "/message")
 				require.Error(t, err)
+				if !truncated {
+					status, ok := errors.AsType[*StatusError](err)
+					require.True(t, ok, "error: %v", err)
+					assert.Equal(t, http.StatusServiceUnavailable, status.StatusCode)
+				}
 				assert.Equal(t, 8, calls)
 				assert.Equal(t, 123*time.Second, time.Since(start))
 			})
