@@ -317,11 +317,12 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 			assert.ElementsMatch(t, []string{"Inbox/2026-Work", "Inbox/Old-Mail"}, group.Examples)
 		} else {
 			assert.Equal(t, int64(1), group.Count)
-			if group.Cause == "pst_attachment_budget" {
+			switch group.Cause {
+			case "pst_attachment_budget":
 				assert.Equal(t, []string{`Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget exhausted)`}, group.Examples)
-			} else if group.Cause == "pst_attachments" {
+			case "pst_attachments":
 				assert.Equal(t, []string{`Message "Hello" in Inbox: attachment "file.txt" could not be read`}, group.Examples)
-			} else {
+			default:
 				assert.Equal(t, []string{`Message "Large" in Inbox: size exceeds the limit`}, group.Examples)
 			}
 		}
