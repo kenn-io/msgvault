@@ -81,7 +81,7 @@
   }
   function causeLine(cause: string, n: number, attachmentPath?: string): string {
     switch (cause) {
-      case 'discord_skipped_rows': return `${count(n, 'row')} skipped in the Discord package.`;
+      case 'discord_skipped_rows': return `${count(n, 'message')} skipped in the Discord package.`;
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
       case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions.`;
