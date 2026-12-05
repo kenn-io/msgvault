@@ -2677,6 +2677,20 @@ components:
       required:
         - collection
       type: object
+    CliCollectionMembersResponse:
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        source_ids:
+          items:
+            format: int64
+            type: integer
+          type: array
+      required:
+        - name
+        - source_ids
+      type: object
     CliCollectionResponse:
       additionalProperties: true
       properties:
@@ -17935,7 +17949,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.43.0
+  version: 5.44.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -20629,6 +20643,34 @@ paths:
       security:
         - apiKey: []
       summary: Get one collection for CLI output
+      tags:
+        - API
+  /api/v1/cli/collection/members:
+    get:
+      operationId: getCLICollectionMembers
+      parameters:
+        - description: Collection name
+          in: query
+          name: name
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CliCollectionMembersResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Get collection source IDs
       tags:
         - API
   /api/v1/cli/collections:

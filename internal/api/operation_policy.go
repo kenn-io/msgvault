@@ -273,6 +273,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"getCLIAttachment":          {AgentReadPermission: agentgrant.PermissionAttachmentRead, RemoteRead: true},
 	"getCLICacheStats":          {RemoteRead: true},
 	"getCLICollection":          {RemoteRead: true},
+	"getCLICollectionMembers":   {RemoteRead: true},
 	"exportCLIMessages":         {RemoteRead: true},
 	"getCLIMessage":             {AgentReadPermission: agentgrant.PermissionMessageRead, RemoteRead: true},
 	"getCLIMessageOriginal":     {RemoteRead: true},

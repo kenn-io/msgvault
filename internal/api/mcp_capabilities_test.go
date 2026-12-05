@@ -60,6 +60,11 @@ func TestMCPCapabilitiesRequiresOwner(t *testing.T) {
 		assertions.Equal(tc.path, routes[tc.id].Path)
 	}
 	assertions.ElementsMatch([]string{"kind", "lane", "state", "started_from", "started_before", "limit", "cursor"}, routes["listOperationRuns"].QueryParameters)
+	requirements.Contains(routes, "getCLICollectionMembers")
+	assertions.Contains(routes["getCLICollectionMembers"].QueryParameters, "name")
+	requirements.Contains(routes, "listCLICollections")
+	assertions.Equal("/api/v1/cli/collections", routes["listCLICollections"].Path)
+	assertions.Equal(http.MethodGet, routes["listCLICollections"].Method)
 	assertions.NotContains(routes, "issueAgentToken")
 	assertions.NotContains(routes, "savePeopleProviderAPIKey")
 	delegated := read(false, true)
