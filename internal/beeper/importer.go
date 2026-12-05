@@ -876,7 +876,7 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 				policyCtx, cancelPolicy = opts.finalizeContext(ctx)
 				defer cancelPolicy()
 			}
-			if _, policyErr := imp.store.RefreshConversationPolicy(policyCtx, []int64{convID}, time.Now()); policyErr != nil {
+			if _, policyErr := imp.store.RefreshConversationPolicyIfNeeded(policyCtx, []int64{convID}, time.Now()); policyErr != nil {
 				statsErr = errors.Join(statsErr, policyErr)
 			}
 		}
@@ -1196,7 +1196,7 @@ func (imp *Importer) ensureConversation(
 			return convID, work.Verified, membership, err
 		}
 	}
-	if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, time.Now()); err != nil {
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 		return 0, false, chatMembership{}, err
 	}
 	return convID, work.Verified, membership, nil

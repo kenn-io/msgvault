@@ -69,9 +69,6 @@ Examples:
 				return err
 			}
 			defer cleanup()
-			if _, err := s.ConfigureConversationPolicy(cmd.Context(), cfg.ConversationPolicySettings(), time.Now()); err != nil {
-				return err
-			}
 			sources, err := resolveSlackSyncSources(cmd.Context(), s, flagTeam)
 			if err != nil {
 				return err

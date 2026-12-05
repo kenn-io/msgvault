@@ -311,7 +311,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if err != nil {
 		return summary, err
 	}
-	if _, err := imp.store.RefreshConversationPolicy(ctx, conversationIDs, time.Now()); err != nil {
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, conversationIDs, time.Now()); err != nil {
 		return summary, err
 	}
 	state.ThreadCatalog = catalog.ThreadCatalog
@@ -343,7 +343,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if err := imp.resolveDeferredReplies(ctx, source.ID); err != nil {
 		return summary, err
 	}
-	if _, err := imp.store.RefreshConversationPolicy(ctx, conversationIDs, time.Now()); err != nil {
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, conversationIDs, time.Now()); err != nil {
 		return summary, err
 	}
 	if err := imp.store.RecomputeConversationStatsContext(ctx, source.ID); err != nil {

@@ -33,12 +33,17 @@ func (s *Store) SetConversationMessagingRouteEvidence(ctx context.Context, conve
 	if err != nil {
 		return err
 	}
-	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
-		if existing, ok := metadata["messaging_route"]; ok && sameJSONValue(existing, value) {
-			return false, nil
-		}
-		metadata["messaging_route"] = value
-		return true, nil
+	// A self proof can record a revisit time. Take the shared policy fence so
+	// a concurrent refresh, which rewrites revisit times from the metadata it
+	// read, cannot erase this one.
+	return s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
+		return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, func(metadata map[string]jsontext.Value) (bool, error) {
+			if existing, ok := metadata["messaging_route"]; ok && sameJSONValue(existing, value) {
+				return false, nil
+			}
+			metadata["messaging_route"] = value
+			return true, nil
+		})
 	})
 }
 

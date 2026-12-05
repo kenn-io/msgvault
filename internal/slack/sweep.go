@@ -526,7 +526,7 @@ func (imp *Importer) recordSweepDebt(ctx context.Context, syncID int64, hits []S
 		if ctx.Err() != nil {
 			return
 		}
-		_, refreshErr := imp.store.RefreshConversationPolicy(ctx, conversationIDs, imp.now())
+		_, refreshErr := imp.store.RefreshConversationPolicyIfNeeded(ctx, conversationIDs, imp.now())
 		retErr = errors.Join(retErr, refreshErr)
 	}()
 	for _, cid := range ids {

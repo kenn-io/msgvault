@@ -75,9 +75,6 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		return err
 	}
 	defer cleanup()
-	if _, err := st.ConfigureConversationPolicy(cmd.Context(), cfg.ConversationPolicySettings(), time.Now()); err != nil {
-		return err
-	}
 
 	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Slackdump import...")
 	defer stop()
@@ -97,8 +94,9 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		postImportErr = runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, opts.NoDefaultIdentity, state)
 	}
 	// Default identity selection may have just confirmed a self participant.
-	// Drain its activity hints before publishing the refreshed archive cache.
-	_, policyErr := st.ConfigureConversationPolicy(context.WithoutCancel(ctx), cfg.ConversationPolicySettings(), time.Now())
+	// Settle the policy before publishing the refreshed archive cache when
+	// that, or anything else, left it due.
+	policyErr := initializeConversationPolicy(context.WithoutCancel(ctx), st, cfg, time.Now())
 	postImportErr = errors.Join(postImportErr, policyErr)
 	if importErr != nil {
 		if ctx.Err() != nil {
