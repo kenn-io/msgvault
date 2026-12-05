@@ -291,6 +291,7 @@ import type {
   LoopDecisionResponse,
   LoopListResponse,
   MCPCapabilities,
+  MailFilesResponse,
   MailSignInEvent,
   MailSignInRequest,
   MailSignInStatus,
@@ -2407,6 +2408,17 @@ export const snoozeLoop = (
       data: snoozeLoopRequest,
       params,
     },
+    options,
+  );
+};
+/**
+ * @summary List mail files in Downloads
+ */
+export const listMailFiles = (
+  options?: SecondParameter<typeof orvalFetch<MailFilesResponse>>,
+) => {
+  return orvalFetch<MailFilesResponse>(
+    { url: `/api/v1/mail-files`, method: "GET" },
     options,
   );
 };

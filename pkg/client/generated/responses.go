@@ -1987,6 +1987,14 @@ type SnoozeLoopErrorResponseJSON503 = ErrorResponse
 
 type SnoozeLoopErrorResponseJSONDefault = ErrorResponse
 
+type ListMailFilesResponse = MailFilesResponse
+
+type ListMailFilesErrorResponse = ErrorResponse
+
+type ListMailFilesErrorResponseJSON = ErrorResponse
+
+type ListMailFilesErrorResponseJSONDefault = ErrorResponse
+
 type GetMailSignInResponse = MailSignInStatus
 
 type GetMailSignInErrorResponse = ErrorResponse
@@ -6133,6 +6141,16 @@ type SnoozeLoopResp struct {
 	JSON503      *SnoozeLoopErrorResponseJSON503
 	Headers503   *SnoozeLoopResp503Headers
 	JSONDefault  *SnoozeLoopErrorResponseJSONDefault
+}
+
+type ListMailFilesResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ListMailFilesResponse
+	JSON401      *ListMailFilesErrorResponse
+	JSON500      *ListMailFilesErrorResponseJSON
+	JSONDefault  *ListMailFilesErrorResponseJSONDefault
 }
 
 type GetMailSignInResp struct {

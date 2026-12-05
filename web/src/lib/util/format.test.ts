@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatBytes, formatDateTime, formatRelativeTime, formatShortDate, formatShortDateTime } from './format';
 
 describe('format', () => {
-  it.each([[120, '120 B'], [3 * 1024, '3 KB'], [1.5 * 1024 * 1024, '1.5 MB']])('formats %d bytes', (value, want) => {
+  it.each([[120, '120 B'], [3 * 1024, '3 KB'], [1.5 * 1024 * 1024, '1.5 MB'], [3435973837, '3.2 GB']])('formats %d bytes', (value, want) => {
     expect(formatBytes(value)).toBe(want);
   });
   it('formats short dates and date times with the year only for earlier years', () => {
