@@ -1176,6 +1176,20 @@ Manual brief generation uses the configuration loaded at startup.
 
 ---
 
+### Person appreciation suggestions {#person-appreciation-suggestions}
+
+**Endpoints:** `GET /api/v1/people/{id}/appreciations` and
+`POST /api/v1/people/{id}/appreciations/{key}/dismiss`
+
+The list endpoint returns the current brief's supported, undismissed
+appreciation suggestions with their selected peer and optional owner evidence.
+The dismiss endpoint records a durable dismissal for the returned contribution
+key. Both endpoints require owner authentication and return `404` when the
+person or current brief is unavailable. They return `503` when the brief
+version or current appreciation policy cannot be projected.
+
+---
+
 ### Health check {#get-health}
 
 **Endpoint:** `GET /health`

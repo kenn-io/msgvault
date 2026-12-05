@@ -362,6 +362,22 @@ func (s *Store) applyPersonSweepWithAligner(
 		}
 
 		if request.Brief != nil {
+			beforeAppreciations := append([]peoplesweep.BriefAppreciationMemory(nil), request.Brief.Boundary.AppreciationMemory...)
+			currentAppreciations, err := s.revalidateAppreciationMemoryTx(ctx, tx, request.Lease.PersonID, request.Brief, false, true, true)
+			if err != nil {
+				return err
+			}
+			for _, memory := range beforeAppreciations {
+				if memory.Suggestion.State == "already_thanked" {
+					validated, ok := currentAppreciations[memory.Suggestion.Key]
+					if !ok || validated.Suggestion.State != "already_thanked" {
+						return errors.Join(peoplesweep.ErrInvalidStructuredOutput, peoplesweep.ErrBriefAppreciationMemoryInvalid)
+					}
+				}
+			}
+			if err := peoplesweep.FilterBriefAppreciations(request.Brief, currentAppreciations); err != nil {
+				return err
+			}
 			briefIDs, evidenceErr := s.insertPersonSweepBriefEvidenceTx(
 				ctx, tx, request.Lease.PersonID, briefEvidence)
 			if evidenceErr != nil {
@@ -377,6 +393,9 @@ func (s *Store) applyPersonSweepWithAligner(
 			}
 			result.Mutations.BriefVersion = brief.Version
 			result.Mutations.BriefEvidenceRowsInserted = len(briefIDs)
+			if err := recordAppreciationProofsTx(ctx, tx, brief.ID, request.Brief.Boundary.AppreciationMemory); err != nil {
+				return err
+			}
 			if err := personSweepApplyStage(ctx, "brief"); err != nil {
 				return err
 			}

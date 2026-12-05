@@ -67,6 +67,17 @@ func (s *Store) revalidateAppreciationMemoryTx(ctx context.Context, tx *loggedTx
 				return nil, err
 			}
 		}
+		if states[memory.Suggestion.Key].ThanksBriefID != nil && (!validateOwner || memory.OwnerRef == nil) {
+			proof, valid, proofErr := s.validAppreciationProofTx(ctx, tx, personID, memory.Suggestion.Key,
+				*states[memory.Suggestion.Key].ThanksBriefID, brief.ValidationProfile, lock)
+			if proofErr != nil {
+				return nil, proofErr
+			}
+			if valid && proof.Suggestion.Quote == memory.Suggestion.Quote {
+				memory.Suggestion.Thanked, memory.OwnerRef, memory.OwnerRawSHA256 = proof.Suggestion.Thanked, proof.OwnerRef, proof.OwnerRawSHA256
+				ownerValid = true
+			}
+		}
 		if ownerValid {
 			memory.Suggestion.State, memory.Suggestion.PriorThanks = "already_thanked", "evidenced"
 		} else {

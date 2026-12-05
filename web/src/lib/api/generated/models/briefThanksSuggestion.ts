@@ -10,6 +10,6 @@ export interface BriefThanksSuggestion {
   quote: string;
   state?: string;
   text: string;
-  thanked: BriefThanksEvidence | null;
+  thanked: BriefThanksEvidence;
   [key: string]: unknown;
 }
