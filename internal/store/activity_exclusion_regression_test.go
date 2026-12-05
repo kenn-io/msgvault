@@ -127,3 +127,37 @@ func TestActivityAddressAndDomainExclusions(t *testing.T) {
 		})
 	}
 }
+
+func TestActivityLeadingDomainWildcardMatchesOnlySubdomains(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	f := newTimelineActivityFixture(t)
+	at := timelineContactQuery(f).Now
+
+	base := f.EnsureParticipant("room@rooms.example.com", "Room", "rooms.example.com")
+	subdomain := f.EnsureParticipant("room@floor.rooms.example.com", "Floor", "floor.rooms.example.com")
+	f.peer = base
+	baseID := f.add(t, f.ConvID, f.Source.ID, at, false, "base")
+	f.peer = subdomain
+	subdomainID := f.add(t, f.ConvID, f.Source.ID, at.Add(time.Hour), false, "subdomain")
+	projectTierSignals(t, f.Fixture, "UTC", 0)
+
+	filters := persontiers.DefaultConfig()
+	filters.ExcludeDomainPatterns = []string{"*.rooms.example.com"}
+	query := timelineContactQuery(f)
+	query.Subject = store.ActivitySubject{ParticipantIDs: []int64{base, subdomain}}
+	query.Filters.Exclusions = filters
+	aggregate, err := f.Store.MessageContactAggregateContext(t.Context(), query)
+	requirements.NoError(err)
+	assertions.Equal(1, aggregate.Count)
+	assertions.Equal(at, aggregate.FirstAt.UTC())
+
+	bursts, err := f.Store.ListActivityBurstsContext(t.Context(), store.BurstQuery{
+		FromDate: "2026-10-01", ToDate: "2026-11-30", Limit: 10,
+		Filters: store.ActivityFilters{Exclusions: filters},
+	})
+	requirements.NoError(err)
+	requirements.Len(bursts.Bursts, 1)
+	assertions.Equal(baseID, bursts.Bursts[0].AnchorMessageID)
+	assertions.NotContains(bursts.Bursts[0].LatestMessageIDs, subdomainID)
+}

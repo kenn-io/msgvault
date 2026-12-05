@@ -108,11 +108,15 @@ func (c Config) validate() error {
 	for i, patterns := range [][]string{c.ExcludeAddressPatterns, c.ExcludeDomainPatterns} {
 		for _, p := range patterns {
 			plain := strings.TrimSuffix(p, "*")
-			if i == 1 && strings.HasPrefix(p, "*.") {
-				plain = strings.TrimPrefix(p, "*.")
+			wildcardInvalid := strings.Contains(plain, "*")
+			if i == 1 {
+				if domain, ok := strings.CutPrefix(p, "*."); ok {
+					plain = domain
+					wildcardInvalid = strings.Contains(plain, "*")
+				}
 			}
-			if p == "" || p == "*." || p != strings.ToLower(p) || strings.ContainsAny(p, "@ \t\r\n") || strings.Contains(plain, "*") {
-				return fmt.Errorf("people.tiers exclusion pattern %q must be nonempty lower-case with no @ and at most one trailing * (or leading *. for domains)", p)
+			if p == "" || p == "*." || p != strings.ToLower(p) || strings.ContainsAny(p, "@ \t\r\n") || wildcardInvalid {
+				return fmt.Errorf("people.tiers exclusion pattern %q must be nonempty lower-case with no @ and at most one trailing *", p)
 			}
 		}
 	}
@@ -122,6 +126,13 @@ func (c Config) validate() error {
 func matches(value string, patterns []string) bool {
 	value = strings.ToLower(value)
 	for _, p := range patterns {
+		if domain, ok := strings.CutPrefix(p, "*."); ok {
+			suffix := "." + domain
+			if len([]rune(value)) > len([]rune(suffix)) && strings.HasSuffix(value, suffix) {
+				return true
+			}
+			continue
+		}
 		if value == p || (strings.HasSuffix(p, "*") && strings.HasPrefix(value, strings.TrimSuffix(p, "*"))) {
 			return true
 		}

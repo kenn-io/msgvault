@@ -81,6 +81,13 @@ func exclusionPatternsSQL(expr string, patterns []string) (string, []any) {
 	terms := []string{}
 	args := []any{}
 	for _, pattern := range patterns {
+		if domain, ok := strings.CutPrefix(pattern, "*."); ok {
+			suffix := "." + domain
+			length := len([]rune(suffix))
+			terms = append(terms, `LENGTH(`+expr+`)>? AND SUBSTR(`+expr+`,LENGTH(`+expr+`)-?+1)=?`)
+			args = append(args, length, length, suffix)
+			continue
+		}
 		if prefix, wildcard := strings.CutSuffix(pattern, "*"); wildcard {
 			terms = append(terms, `SUBSTR(`+expr+`,1,?)=?`)
 			args = append(args, len([]rune(prefix)), prefix)

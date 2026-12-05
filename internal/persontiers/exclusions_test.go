@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExcludesAddressUsesLocalPartAndDomainPatterns(t *testing.T) {
@@ -40,6 +41,25 @@ func TestExcludesAddressUsesLocalPartAndDomainPatterns(t *testing.T) {
 					assert.Equal(t, row.want, tc.config.ExcludesAddress(row.address))
 				})
 			}
+		})
+	}
+}
+
+func TestLeadingDomainWildcardMatchesOnlyNonemptySubdomains(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ExcludeDomainPatterns = []string{"*.rooms.example.com"}
+	require.NoError(t, cfg.Validate())
+	for _, tc := range []struct {
+		address string
+		want    string
+	}{
+		{address: "room@rooms.example.com"},
+		{address: "room@otherrooms.example.com"},
+		{address: "room@floor.rooms.example.com", want: "calendar_room"},
+		{address: "room@deep.floor.rooms.example.com", want: "calendar_room"},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			assert.Equal(t, tc.want, cfg.ExcludesAddress(tc.address))
 		})
 	}
 }

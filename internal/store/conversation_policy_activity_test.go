@@ -373,6 +373,27 @@ func TestColdPolicyHidesProjectedActivityBeforeRetractionCompletes(t *testing.T)
 	assertions.True(state.Stale)
 	assertions.Nil(state.LastContactAt, "stale contact summaries must read only current Full activity")
 	assertions.Zero(state.InteractionCount)
+	bursts, err := f.s.ListActivityBurstsContext(t.Context(), store.BurstQuery{
+		FromDate: occurredAt.Format(time.DateOnly), ToDate: occurredAt.Format(time.DateOnly), Limit: 10,
+	})
+	requirements.NoError(err)
+	assertions.Empty(bursts.Bursts, "cold conversations must be absent from burst reads before retraction")
+	messages, err := f.s.ListActivityMessagesContext(t.Context(), store.MessageQuery{
+		ConversationID: f.room, Limit: 10, Filters: store.ActivityFilters{IncludeNoise: true},
+	})
+	requirements.NoError(err)
+	assertions.Empty(messages, "cold conversations must be absent from message reads before retraction")
+	aggregate, err := f.s.MessageContactAggregateContext(t.Context(), store.ContactQuery{
+		Subject: store.ActivitySubject{PersonID: person.ID}, Now: activityNow, Location: time.UTC,
+	})
+	requirements.NoError(err)
+	assertions.Zero(aggregate.Count, "cold conversations must be absent from contact aggregates before retraction")
+	latest, err := f.s.LatestEligibleMessageContext(t.Context(), f.room)
+	requirements.NoError(err)
+	assertions.Zero(latest, "cold conversations must be absent from anchors before retraction")
+	display, err := f.s.MessageDisplayContext(t.Context(), []int64{messageID})
+	requirements.NoError(err)
+	assertions.Empty(display, "cold conversations must be absent from display reads before retraction")
 	days, err := f.s.PersonDaysContext(t.Context(), store.PersonDaysRequest{
 		PersonID: person.ID, From: occurredAt.Format(time.DateOnly), To: occurredAt.Format(time.DateOnly),
 	})
