@@ -35,7 +35,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 			ctx, req.Generation, req.QueryVec, req.KPerSignal+1, req.Filter,
 		)
 		if err != nil {
-			return nil, vector.SearchMetadata{}, err
+			return nil, searchMeta, normalizeContextErr(ctx, err)
 		}
 		metadata = searchMeta
 		if metadata.Accelerator == acceleratorKind || metadata.Accelerator == "exact-filter" {
@@ -50,7 +50,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 			// the entire live-message population inside the fused SQL query.
 			vectorHits, err = b.searchExact(ctx, req.Generation, req.QueryVec, req.KPerSignal+1, req.Filter)
 			if err != nil {
-				return nil, vector.SearchMetadata{}, err
+				return nil, metadata, normalizeContextErr(ctx, err)
 			}
 			return b.fuseSignals(ctx, req, vectorHits, metadata)
 		}
@@ -59,7 +59,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 	hits, saturated, err := b.fusedSearchExact(ctx, req, &omission)
 	metadata.PoolSaturated = saturated
 	metadata.CandidatePoolOmitted = omission.omitted
-	return hits, metadata, err
+	return hits, metadata, normalizeContextErr(ctx, err)
 }
 
 func (b *Backend) fuseSignals(
@@ -340,7 +340,8 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	//     this further when the initial multiplier under-shoots.
 	//   - K+1 probe: the trailing +1 (kPlus1) lets ann_used report
 	//     saturation when the pool runs full, identical to the BM25 side.
-	chunkK := kPlus1 * chunkOverfetchFactor
+	knnLimit := b.vec0KNNLimit()
+	chunkK := min(kPlus1*chunkOverfetchFactor, knnLimit)
 
 	// filterWhere is the WHERE clause shared by both the chunk-ceiling
 	// pre-query and the `filtered` CTE inside the fused query: this
@@ -434,11 +435,39 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		filterWhere += " AND " + strings.Join(clauses, " AND ")
 	}
 
-	// buildQuery interpolates a fresh query string for a given chunkK,
-	// so the widening loop below can re-issue the fused CTE with a
-	// growing ANN over-fetch when the first pass collapses to fewer
-	// than KPerSignal distinct messages after GROUP BY.
-	buildQuery := func(currentChunkK int) string {
+	// buildQuery interpolates a fresh query string for a given chunkK (or
+	// exact direct L2 scoring when directDistance is true), so the widening
+	// loop below can re-issue the fused CTE with a growing ANN over-fetch
+	// and fall back to exact direct scoring when vec0's KNN chunk cap leaves
+	// the requested ANN message pool incomplete.
+	buildQuery := func(currentChunkK int, directDistance bool) string {
+		annChunksCTE := fmt.Sprintf(`
+    SELECT ve.message_id, MIN(v.distance) AS vec_dist
+      FROM %s v
+      JOIN vec.embeddings ve ON ve.embedding_id = v.embedding_id
+     WHERE :query_vec IS NOT NULL
+       AND v.generation_id = :gen
+       AND v.embedding_id IN (
+            SELECT embedding_id FROM vec.embeddings
+             WHERE generation_id = :gen
+               AND message_id IN (SELECT id FROM filtered)
+       )
+       AND v.embedding MATCH :query_vec
+       AND k = %d
+     GROUP BY ve.message_id`, vecTable, currentChunkK)
+		if directDistance {
+			annChunksCTE = fmt.Sprintf(`
+    SELECT ve.message_id, MIN(vec_distance_L2(v.embedding, :query_vec)) AS vec_dist
+      FROM vec.embeddings ve
+      JOIN %s v ON v.embedding_id = ve.embedding_id
+     WHERE :query_vec IS NOT NULL
+       AND ve.generation_id = :gen
+       AND v.generation_id = :gen
+       AND ve.message_id IN (SELECT id FROM filtered)
+     GROUP BY ve.message_id
+     ORDER BY vec_dist ASC, ve.message_id ASC
+     LIMIT %d`, vecTable, kPlus1)
+		}
 		return fmt.Sprintf(`
 WITH
   filtered AS (
@@ -459,24 +488,11 @@ WITH
   bm25_used AS (
     SELECT * FROM bm25 WHERE rnk <= %d
   ),
-  ann_chunks AS (
-    SELECT ve.message_id, MIN(v.distance) AS vec_dist
-      FROM %s v
-      JOIN vec.embeddings ve ON ve.embedding_id = v.embedding_id
-     WHERE :query_vec IS NOT NULL
-       AND v.generation_id = :gen
-       AND v.embedding_id IN (
-            SELECT embedding_id FROM vec.embeddings
-             WHERE generation_id = :gen
-               AND message_id IN (SELECT id FROM filtered)
-       )
-       AND v.embedding MATCH :query_vec
-       AND k = %d
-     GROUP BY ve.message_id
+  ann_chunks AS (%s
   ),
   ann AS (
     SELECT message_id, vec_dist,
-           ROW_NUMBER() OVER (ORDER BY vec_dist) AS rnk
+           ROW_NUMBER() OVER (ORDER BY vec_dist, message_id) AS rnk
       FROM ann_chunks
   ),
   ann_used AS (
@@ -512,7 +528,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
   FROM (SELECT 1) LEFT JOIN fused ON TRUE
  ORDER BY rrf_score DESC, message_id ASC
  LIMIT :limit
-`, filterWhere, kPlus1, req.KPerSignal, vecTable, currentChunkK, req.KPerSignal, req.KPerSignal, req.KPerSignal)
+`, filterWhere, kPlus1, req.KPerSignal, annChunksCTE, req.KPerSignal, req.KPerSignal, req.KPerSignal)
 	}
 
 	var queryVecArg any
@@ -661,8 +677,8 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 	// that `defer rows.Close()` runs at the end of each iteration rather
 	// than accumulating until FusedSearch returns (the loop reuses a
 	// fresh *sql.Rows on every pass).
-	runFusedQuery := func() error {
-		query := buildQuery(chunkK)
+	runFusedQuery := func(directDistance bool) error {
+		query := buildQuery(chunkK, directDistance)
 		rows, err := conn.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("fused query: %w", err)
@@ -711,9 +727,16 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 		return nil
 	}
 
+	useDirectDistance := req.QueryVec != nil && kPlus1 > knnLimit && filteredMessageCeiling > knnLimit
 	for {
-		if err := runFusedQuery(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, false, err
+		}
+		if err := runFusedQuery(useDirectDistance); err != nil {
+			return nil, false, err
+		}
+		if useDirectDistance {
+			break
 		}
 
 		// Decide whether to widen. Only the ANN side benefits — the
@@ -730,9 +753,18 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 			chunkK >= chunkCeiling {
 			break
 		}
-		next := min(chunkK*2, chunkCeiling)
+		if chunkK >= knnLimit {
+			// vec0 KNN cannot fetch more than knnLimit chunks, yet the ANN
+			// pool is still incomplete. Fall back to exact direct L2 scoring
+			// over the filtered embeddings so RRF ranking, pagination,
+			// saturation, and candidate-omission reporting stay exact.
+			useDirectDistance = true
+			continue
+		}
+		next := min(chunkK*2, chunkCeiling, knnLimit)
 		if next == chunkK {
-			break
+			useDirectDistance = true
+			continue
 		}
 		chunkK = next
 	}

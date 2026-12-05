@@ -31623,8 +31623,24 @@ func (c *Client) SearchMessagesWithResponse(ctx context.Context, options *Search
 			}
 		}
 		return out, nil
+	case 503:
+		out.JSON503 = new(SearchMessagesErrorResponse)
+		bodyBytes := resp.Content
+		if len(bodyBytes) > 0 {
+			if err := json.Unmarshal(bodyBytes, out.JSON503); err != nil {
+				return out, &runtime.ResponseDecodeError{
+					StatusCode:    resp.StatusCode,
+					ContentType:   resp.Headers.Get("Content-Type"),
+					ContentLength: len(bodyBytes),
+					TargetType:    "SearchMessagesErrorResponse",
+					Body:          bodyBytes,
+					Err:           err,
+				}
+			}
+		}
+		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	default:
-		out.JSONDefault = new(SearchMessagesErrorResponse)
+		out.JSONDefault = new(SearchMessagesErrorResponseJSON)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSONDefault); err != nil {
@@ -31632,7 +31648,7 @@ func (c *Client) SearchMessagesWithResponse(ctx context.Context, options *Search
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "SearchMessagesErrorResponse",
+					TargetType:    "SearchMessagesErrorResponseJSON",
 					Body:          bodyBytes,
 					Err:           err,
 				}
@@ -32087,8 +32103,24 @@ func (c *Client) FindSimilarMessagesWithResponse(ctx context.Context, options *F
 			}
 		}
 		return out, nil
+	case 503:
+		out.JSON503 = new(FindSimilarMessagesErrorResponse)
+		bodyBytes := resp.Content
+		if len(bodyBytes) > 0 {
+			if err := json.Unmarshal(bodyBytes, out.JSON503); err != nil {
+				return out, &runtime.ResponseDecodeError{
+					StatusCode:    resp.StatusCode,
+					ContentType:   resp.Headers.Get("Content-Type"),
+					ContentLength: len(bodyBytes),
+					TargetType:    "FindSimilarMessagesErrorResponse",
+					Body:          bodyBytes,
+					Err:           err,
+				}
+			}
+		}
+		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	default:
-		out.JSONDefault = new(FindSimilarMessagesErrorResponse)
+		out.JSONDefault = new(FindSimilarMessagesErrorResponseJSON)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSONDefault); err != nil {
@@ -32096,7 +32128,7 @@ func (c *Client) FindSimilarMessagesWithResponse(ctx context.Context, options *F
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "FindSimilarMessagesErrorResponse",
+					TargetType:    "FindSimilarMessagesErrorResponseJSON",
 					Body:          bodyBytes,
 					Err:           err,
 				}

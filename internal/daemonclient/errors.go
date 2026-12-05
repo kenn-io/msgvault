@@ -43,6 +43,33 @@ func (e *APIError) APIErrorCode() string {
 	return e.Code
 }
 
+// SearchPhaseDiagnostics carries bounded, privacy-safe phase timings and
+// cancellation provenance returned by daemon vector/similar search errors.
+type SearchPhaseDiagnostics struct {
+	Phase              string `json:"phase"`
+	Accelerator        string `json:"accelerator,omitempty"`
+	CancellationOrigin string `json:"cancellation_origin,omitempty"`
+	TookMS             int64  `json:"took_ms"`
+	QueryEmbeddingMS   int64  `json:"query_embedding_ms,omitzero"`
+	SeedLookupMS       int64  `json:"seed_lookup_ms,omitzero"`
+	RetrievalMS        int64  `json:"retrieval_ms,omitzero"`
+	HydrationMS        int64  `json:"hydration_ms,omitzero"`
+}
+
+// DecodeSearchPhaseDiagnostics extracts privacy-safe search timing details
+// from a daemon APIError, if present.
+func DecodeSearchPhaseDiagnostics(err error) (SearchPhaseDiagnostics, bool) {
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok || len(apiErr.Details) == 0 {
+		return SearchPhaseDiagnostics{}, false
+	}
+	var diag SearchPhaseDiagnostics
+	if json.Unmarshal(apiErr.Details, &diag) != nil || diag.Phase == "" {
+		return SearchPhaseDiagnostics{}, false
+	}
+	return diag, true
+}
+
 // Unwrap maps only the daemon's documented vector-state codes to their domain
 // sentinels. Unknown daemon codes remain ordinary private API failures.
 func (e *APIError) Unwrap() error {
