@@ -62,6 +62,7 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	backend.supported = append(backend.supported, recordAttributeMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, operationRunMCPCapabilities(hasRoute)...)
 	backend.supported = append(backend.supported, documentMCPCapabilities(hasRoute)...)
+	backend.supported = append(backend.supported, relationshipRecordCapabilities(hasRoute, capabilities)...)
 	return backend
 }
 
@@ -101,6 +102,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 		if result, handled, err := b.executeDocumentOperation(ctx, name, args); handled {
 			return result, err
 		}
+		if result, handled, err := b.executeRelationshipWrite(ctx, name, args); handled {
+			return result, err
+		}
 		if result, handled, err := b.executeLoopOperation(ctx, name, args); handled {
 			return result, err
 		}
@@ -120,6 +124,9 @@ func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name stri
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.recordAttributeDisclosure(ctx, name, args); handled {
+			return disclosure, err
+		}
+		if disclosure, handled, err := b.relationshipDisclosure(ctx, name, args); handled {
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.loopOperationDisclosure(name, args); handled {
@@ -184,11 +191,13 @@ func mcpSyncArguments(args map[string]any) (string, string, error) {
 	return account, sourceType, nil
 }
 
+type operationFailureOutput struct {
+	Error                     string `json:"error"`
+	OperationMayHaveCompleted bool   `json:"operation_may_have_completed"`
+}
+
 func operationFailure(code string, uncertain bool) *mcpserver.OperationResult {
-	return &mcpserver.OperationResult{IsError: true, Output: struct {
-		Error                     string `json:"error"`
-		OperationMayHaveCompleted bool   `json:"operation_may_have_completed"`
-	}{code, uncertain}}
+	return &mcpserver.OperationResult{IsError: true, Output: operationFailureOutput{code, uncertain}}
 }
 
 func invalidOperationResponse(writes bool) *mcpserver.OperationResult {
