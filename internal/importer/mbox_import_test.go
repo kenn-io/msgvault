@@ -980,6 +980,7 @@ func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
 	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
+	original := items[0]
 	other := filepath.Join(filepath.Dir(path), "other.mbox")
 	require.NoError(t, os.WriteFile(other, []byte(strings.Replace(string(raw), "one@example.com", "two@example.com", 1)), 0600))
 	opts.IngestFunc = ingestRawEmail
@@ -991,27 +992,20 @@ func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, before, 1, "another file cannot settle this failure")
 	ctx, cancel := context.WithCancel(t.Context())
-	calls := 0
 	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-		calls++
-		if calls == 1 {
-			return errors.New("new failure")
-		}
 		cancel()
-		return nil
+		return errors.New("new failure")
 	}
-	var partial strings.Builder
-	partial.Write(raw)
-	for i := range 201 {
-		fmt.Fprintf(&partial, "From user@example.com Mon Jan 1 12:00:00 2024\nSubject: %d\n\nBody\n", i)
-	}
-	require.NoError(t, os.WriteFile(path, []byte(partial.String()), 0600))
-	_, _ = ImportMbox(ctx, st, path, opts)
+	_, err = ImportMbox(ctx, st, path, opts)
+	require.NoError(t, err)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
 	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, original.SourceMessageID, items[0].SourceMessageID)
+	assert.Greater(t, items[0].ID, original.ID, "cancelled retry records a new failure")
+	assert.NotEqual(t, original.SyncRunID, items[0].SyncRunID)
 	assert.Contains(t, items[0].ErrorMessage, "mbox-message-id:")
-	require.NoError(t, os.WriteFile(path, raw, 0600))
 	opts.IngestFunc = ingestRawEmail
 	retry, err := ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
