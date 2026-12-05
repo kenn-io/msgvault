@@ -145,7 +145,7 @@ func (s *Store) DiagnoseFTSContext(ctx context.Context, opts FTSDiagnosticOption
 		}
 		return r, cause
 	}
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return finish("fts_unavailable", nil)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM messages WHERE id > ? AND id <= ? ORDER BY id LIMIT ?`, c.After, c.Through, opts.Limit+1)

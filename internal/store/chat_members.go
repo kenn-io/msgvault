@@ -28,6 +28,15 @@ var chatConversationTypesSQL = "('" + strings.Join(identityindex.ChatConversatio
 // by UpsertMessage and replaceMessageRecipientsTx instead, because per-row
 // INSERT triggers slow every import.
 func (s *Store) installChatMembers(ctx context.Context, tx *loggedTx) error {
+	if err := s.installChatMembersSchema(ctx, tx); err != nil {
+		return err
+	}
+	return s.installChatMembersOwnerIndex(ctx, tx)
+}
+
+// installChatMembersSchema creates the chat_members tables, their small
+// participant index, and triggers without scanning messages.
+func (s *Store) installChatMembersSchema(ctx context.Context, tx *loggedTx) error {
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS chat_members (
 			conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -49,10 +58,6 @@ func (s *Store) installChatMembers(ctx context.Context, tx *loggedTx) error {
 			conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
 			message_id BIGINT NOT NULL
 		)`,
-		// Discovery checks each member against the source's own sent
-		// messages; this keeps that an index probe instead of a scan.
-		`CREATE INDEX IF NOT EXISTS idx_messages_source_owner
-			ON messages(sender_id, source_id) WHERE source_is_from_me = TRUE`,
 	}
 	if s.IsPostgreSQL() {
 		statements = append(statements, postgresChatMemberTriggers()...)
@@ -63,6 +68,16 @@ func (s *Store) installChatMembers(ctx context.Context, tx *loggedTx) error {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("install chat members projection: %w", err)
 		}
+	}
+	return nil
+}
+
+// installChatMembersOwnerIndex builds the partial index on messages used by
+// chat discovery to check each member against the source's own sent messages.
+func (s *Store) installChatMembersOwnerIndex(ctx context.Context, tx *loggedTx) error {
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_owner
+		ON messages(sender_id, source_id) WHERE source_is_from_me = TRUE`); err != nil {
+		return fmt.Errorf("install chat members owner index: %w", err)
 	}
 	return nil
 }

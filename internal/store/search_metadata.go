@@ -52,7 +52,7 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 	if err != nil {
 		return nil, fmt.Errorf("search attachment metadata: %w", err)
 	}
-	if len(ids) == 0 || !includeSnippet || !q.HasTextTerms() || s.IsPostgreSQL() || !s.FTS5Available() {
+	if len(ids) == 0 || !includeSnippet || !q.HasTextTerms() || s.IsPostgreSQL() || !s.ftsSearchReadyContext(ctx) {
 		return result, nil
 	}
 	expression := s.dialect.BuildFTSArg(q.TextTerms)

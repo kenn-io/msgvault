@@ -387,7 +387,7 @@ func (s *Store) DeleteMatrixPlaceholder(ctx context.Context, sourceID, messageID
 		if !owned {
 			return nil
 		}
-		if s.fts5Available {
+		if s.FTS5Available() {
 			if err := s.dialect.InvalidateFTSForMessage(q, messageID); err != nil {
 				return err
 			}

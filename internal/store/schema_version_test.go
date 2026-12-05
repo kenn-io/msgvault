@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"math"
 	"os"
@@ -673,4 +674,611 @@ func normalizeSQL(sql string) string {
 func TestNormalizeSQL(t *testing.T) {
 	assert.Equal(t, "CREATE TABLE t ( a TEXT DEFAULT ' -- x  ' );", normalizeSQL("-- note\r\nCREATE  TABLE t (\r\n  a TEXT DEFAULT ' -- x  ' -- trailing\r\n);\r\n"))
 	assert.NotEqual(t, normalizeSQL("SELECT ' '"), normalizeSQL("SELECT '  '"))
+}
+
+func TestInitSchemaUnlessCurrentSQLiteFastPath(t *testing.T) {
+	for _, repair := range []string{"default collection", "account identity keys", "system seeds", "skips schema DDL"} {
+		t.Run(repair, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			s := testutil.NewTestStore(t)
+			if s.IsPostgreSQL() {
+				t.Skip("SQLite-specific fast path test")
+			}
+			ctx := t.Context()
+			src, err := s.GetOrCreateSource("gmail", "sqlite-fast@example.com")
+			require.NoError(err)
+			switch repair {
+			case "default collection":
+				_, err = s.DB().ExecContext(ctx, `DELETE FROM collection_sources WHERE source_id = ?`, src.ID)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				collection, err := s.GetCollectionByNameContext(ctx, store.DefaultCollectionName)
+				require.NoError(err)
+				assert.Equal([]int64{src.ID}, collection.SourceIDs)
+			case "account identity keys":
+				require.NoError(s.AddAccountIdentityContext(ctx, src.ID, "Alice@Example.com", "manual"))
+				_, err = s.DB().ExecContext(ctx,
+					`INSERT INTO account_identities (source_id, address, source_signal) VALUES (?, 'alice@example.com', 'header')`, src.ID)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				identities, err := s.ListAccountIdentitiesContext(ctx, src.ID)
+				require.NoError(err)
+				assert.Len(identities, 1)
+			case "system seeds":
+				definition, err := s.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				_, err = s.DB().ExecContext(ctx,
+					`UPDATE attribute_definitions SET options = '{"max_length":120}' WHERE universal_id = ?`, definition.UniversalID)
+				require.NoError(err)
+				_, err = s.DB().ExecContext(ctx, `UPDATE relationship_types SET is_symmetric = FALSE WHERE slug = 'neighbor'`)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				definition, err = s.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				require.NotNil(definition.Options)
+				assert.Equal(280, definition.Options.MaxLength)
+				repaired, err := s.GetRelationshipTypeBySlugContext(ctx, "neighbor")
+				require.NoError(err)
+				assert.True(repaired.IsSymmetric)
+			case "skips schema DDL":
+				_, err = s.DB().ExecContext(ctx, `DROP INDEX idx_messages_source_sent_at`)
+				require.NoError(err)
+
+				finish, err := s.PrepareSchemaForDaemonContext(ctx)
+				require.NoError(err)
+				assert.Nil(finish, "current SQLite archive returns no deferred work")
+				var count int
+				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+				assert.Zero(count, "steady-state SQLite fast path must skip full schema DDL")
+
+				// Lowering schema_version triggers the full upgrade path again.
+				_, err = s.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
+				require.NoError(err)
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+				assert.Equal(1, count)
+			}
+		})
+	}
+}
+
+func TestPrepareSchemaForDaemonDefersHeavyBackfillsAndIndexes(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade test")
+	}
+	ctx := t.Context()
+	src, err := s.GetOrCreateSource("gmail", "upgrade-defer@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-1", "Subject")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-1",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Deferred upgrade test", Valid: true},
+	})
+	require.NoError(err)
+
+	// Simulate an older archive missing heavy indexes (both schema.sql and Go
+	// indexes) and unapplied full-table backfills.
+	deferredIndexes := []string{
+		"idx_attachments_storage_path",
+		"idx_message_recipients_email_from",
+		"idx_message_recipients_normalized_email",
+		"idx_messages_rfc822_message_id_canonical",
+		"idx_messages_source_content_changed",
+		"idx_messages_source_owner",
+	}
+	for _, idx := range deferredIndexes {
+		_, err = s.DB().ExecContext(ctx, `DROP INDEX IF EXISTS `+idx)
+		require.NoError(err)
+	}
+	_, err = s.DB().ExecContext(ctx, `
+		DELETE FROM applied_migrations WHERE name IN (
+			'messages_content_changed_at_backfill',
+			'messages_last_modified_backfill',
+			'messages_last_modified_null_repair',
+			'source_message_counts_v1',
+			'directory_projection_v1',
+			'meeting_projection_v1',
+			'calendar_event_projection_v1',
+			'attachment_bytes_hash_v1',
+			'matrix_encrypted_events_v1'
+		);
+		DROP TABLE source_message_counts;
+		DROP TABLE chat_members;
+		UPDATE messages SET content_changed_at = NULL, last_modified = NULL WHERE id = ?;
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, msgID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+	assert.False(s.SchemaWriteReady(), "legacy archive must mark schema writes unready until deferred uniqueness migrations complete")
+
+	// Synchronous phase installs runtime tables without running heavy indexes or backfills.
+	counts, err := s.SourceMessageCountsContext(ctx)
+	require.NoError(err, "source_message_counts table must exist for runtime reads before finish runs")
+	assert.Empty(counts, "source_message_counts recount must be deferred")
+
+	var chatMembersTable int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='chat_members'`).Scan(&chatMembersTable))
+	assert.Equal(1, chatMembersTable, "chat_members table must exist before finish runs")
+
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&count))
+		assert.Zero(count, "index %s must not be built synchronously before HTTP starts", idx)
+	}
+
+	var contentChangedAt, lastModified *string
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT content_changed_at, last_modified FROM messages WHERE id = ?`, msgID).Scan(&contentChangedAt, &lastModified))
+	assert.Nil(contentChangedAt, "content_changed_at backfill must be deferred")
+	assert.Nil(lastModified, "last_modified backfill must be deferred")
+
+	version, err := s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion-1, version)
+	matrixAppliedBefore, err := s.IsMigrationAppliedContext(ctx, "matrix_encrypted_events_v1", 1)
+	require.NoError(err)
+	assert.False(matrixAppliedBefore, "Matrix placeholder migration must be deferred")
+
+	// Running finish completes all deferred indexes, backfills, and stamps SchemaVersion.
+	require.NoError(finish(ctx))
+	assert.True(s.SchemaWriteReady(), "schema writes must become ready once deferred uniqueness migrations complete")
+	matrixAppliedAfter, err := s.IsMigrationAppliedContext(ctx, "matrix_encrypted_events_v1", 1)
+	require.NoError(err)
+	assert.True(matrixAppliedAfter, "Matrix placeholder migration must run during finish")
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&count))
+		assert.Equal(1, count, "index %s must exist after finish completes", idx)
+	}
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT content_changed_at, last_modified FROM messages WHERE id = ?`, msgID).Scan(&contentChangedAt, &lastModified))
+	assert.NotNil(contentChangedAt, "content_changed_at must be backfilled after finish")
+	assert.NotNil(lastModified, "last_modified must be backfilled after finish")
+
+	counts, err = s.SourceMessageCountsContext(ctx)
+	require.NoError(err)
+	assert.Equal(int64(1), counts[src.ID].Live)
+
+	version, err = s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestPrepareSchemaForDaemonPostgreSQLDefersWork(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	if !f.Store.IsPostgreSQL() {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	deferredIndexes := []string{
+		"idx_messages_source_sent_at",
+		"idx_attachments_thumbnail_hash",
+		"idx_attachments_storage_path",
+		"messages_search_fts_idx",
+	}
+	for _, idx := range deferredIndexes {
+		var preCount int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&preCount))
+		require.Equal(1, preCount, "precondition: PostgreSQL index %s must exist before drop", idx)
+		_, err := f.Store.DB().ExecContext(ctx, `DROP INDEX IF EXISTS `+idx)
+		require.NoError(err)
+	}
+	_, err := f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = $1 WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := f.Store.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish, "PostgreSQL upgrade must return deferred background work")
+
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&count))
+		assert.Zero(count, "PostgreSQL index %s must be deferred", idx)
+	}
+	version, err := f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion-1, version)
+
+	require.NoError(finish(ctx))
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&count))
+		assert.Equal(1, count, "PostgreSQL index %s must exist after finish", idx)
+	}
+	version, err = f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestPrepareSchemaForDaemonWritesSucceedAfterPartialFailure(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade retry test")
+	}
+	ctx := t.Context()
+	src, err := s.GetOrCreateSource("gmail", "retry-writers@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-retry", "Retry")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-retry",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Retry writers", Valid: true},
+	})
+	require.NoError(err)
+
+	// Simulate an upgrade missing ON CONFLICT unique indexes plus a failing
+	// deferred schema-file index (a conflicting table blocks CREATE INDEX IF
+	// NOT EXISTS idx_attachments_storage_path). If deferred schema indexes ran
+	// before the unique-index migrations, finish would fail before installing
+	// the ON CONFLICT targets and writers below would fail.
+	_, err = s.DB().ExecContext(ctx, `
+		DROP INDEX IF EXISTS idx_attachments_msg_source_part;
+		DROP INDEX IF EXISTS idx_attachments_msg_content_hash;
+		DROP INDEX IF EXISTS idx_participants_phone;
+		DROP INDEX IF EXISTS idx_attachments_storage_path;
+		CREATE TABLE idx_attachments_storage_path (id INTEGER PRIMARY KEY);
+		DELETE FROM applied_migrations WHERE name IN (
+			'attachments_content_hash_unique_index',
+			'attachment_occurrence_unique_indexes_v1',
+			'participants_phone_unique_index'
+		);
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+	assert.False(s.SchemaWriteReady(), "legacy archive must mark schema writes unready until deferred uniqueness migrations complete")
+
+	// First pass fails inside the deferred schema-file index step, after
+	// structural ON CONFLICT unique indexes have already run.
+	require.ErrorContains(finish(ctx), "idx_attachments_storage_path")
+
+	// Writers running between retry attempts must succeed without ON CONFLICT errors.
+	require.NoError(s.UpsertAttachment(ctx, msgID, "doc.txt", "text/plain", "aa/hash1", "hash1", 5))
+	_, err = s.EnsureParticipantByPhone(ctx, "+15550100001", "Synthetic Phone", "phone")
+	require.NoError(err)
+
+	// Clearing the conflicting table lets the retry finish and certify SchemaVersion.
+	_, err = s.DB().ExecContext(ctx, `DROP TABLE idx_attachments_storage_path`)
+	require.NoError(err)
+	require.NoError(finish(ctx))
+	version, err := s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite-specific FTS5 capability switch test")
+
+	prepareNonFTSArchive := func(t *testing.T) string {
+		t.Helper()
+		require := require.New(t)
+		ctx := t.Context()
+		dbPath := filepath.Join(t.TempDir(), "capability-switch.db")
+		seed, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		require.NoError(seed.InitSchemaContext(ctx))
+		src, err := seed.GetOrCreateSource("gmail", "fts-capability@example.com")
+		require.NoError(err)
+		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-cap", "FTS Capability")
+		require.NoError(err)
+		msgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-cap",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Capability Restore Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "CapabilityBodyOnlyNeedle appears only in the body", Valid: true}, sql.NullString{}))
+
+		partialMsgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-cap-partial",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Partial Backfill Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(partialMsgID, sql.NullString{String: "StalePartialBackfillNeedle before live edit", Valid: true}, sql.NullString{}))
+
+		// Simulate a current-version archive created by a build without FTS5:
+		// messages_fts and metadata FTS objects are absent while schema_version
+		// is already at SchemaVersion.
+		_, err = seed.DB().ExecContext(ctx, `
+			DROP TABLE IF EXISTS messages_fts;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_update;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_delete;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_update;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_delete;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_update;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_delete;
+			DROP TABLE IF EXISTS messages_metadata_fts;
+			DROP TABLE IF EXISTS participants_metadata_fts;
+			DROP TABLE IF EXISTS recipients_metadata_fts;
+			DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
+		`)
+		require.NoError(err)
+		require.NoError(seed.Close())
+		return dbPath
+	}
+
+	t.Run("InitSchemaUnlessCurrentContext restores and backfills messages_fts and metadata FTS", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		dbPath := prepareNonFTSArchive(t)
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+		require.False(reopened.FTS5Available(), "precondition: messages_fts missing before reconciliation")
+
+		require.NoError(reopened.InitSchemaUnlessCurrentContext(ctx))
+		assert.True(reopened.FTS5Available(), "messages_fts must be restored and populated on an FTS5-capable build")
+
+		var ftsTable int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages_fts'`).Scan(&ftsTable))
+		assert.Equal(1, ftsTable)
+
+		// Body-only search must find the pre-existing message with no manual CLI backfill.
+		matches, _, err := reopened.SearchMessagesContext(ctx, "CapabilityBodyOnlyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(matches, 1, "body-only term must be searchable immediately after direct reconciliation")
+
+		var metaVersion string
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
+		assert.Equal("2", metaVersion)
+	})
+
+	t.Run("PrepareSchemaForDaemonContext keeps fallback until finish backfills messages_fts", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		dbPath := prepareNonFTSArchive(t)
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+		require.False(reopened.FTS5Available(), "precondition: messages_fts missing before reconciliation")
+
+		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		require.NotNil(finish, "FTS backfill and metadata FTS rebuild must be deferred into background upgrade work")
+		assert.True(reopened.FTS5Available(), "FTS5 write maintenance must turn on as soon as messages_fts exists")
+		assert.False(reopened.FTSSearchReady(), "FTS5 search reads must stay on subject/snippet fallback until finish backfills messages_fts")
+
+		// Subject search still finds existing messages via the fallback before finish runs.
+		fallbackMatches, _, err := reopened.SearchMessagesContext(ctx, "Capability Restore Subject", 0, 10)
+		require.NoError(err)
+		assert.Len(fallbackMatches, 1, "subject fallback search must find existing messages while FTS backfill is deferred")
+
+		// Simulate one row already backfilled by an interrupted earlier pass,
+		// then edit its body while backfill is still pending. FTS write
+		// maintenance must update messages_fts so the final backfill pass
+		// backfills missing rows without leaving stale text behind.
+		var partialMsgID int64
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'msg-fts-cap-partial'`).Scan(&partialMsgID))
+		_, err = reopened.DB().ExecContext(ctx, `INSERT INTO messages_fts (rowid, subject, body, from_addr, to_addr, cc_addr) VALUES (?, 'Partial Backfill Subject', 'StalePartialBackfillNeedle before live edit', '', '', '')`, partialMsgID)
+		require.NoError(err)
+		require.NoError(reopened.UpsertMessageBody(partialMsgID, sql.NullString{String: "UpdatedPartialBackfillNeedle after live edit", Valid: true}, sql.NullString{}))
+
+		var metaVersionCount int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersionCount))
+		assert.Zero(metaVersionCount, "3-table metadata FTS rebuild must stay deferred until finish runs")
+
+		require.NoError(finish(ctx))
+		assert.True(reopened.FTS5Available())
+		assert.True(reopened.FTSSearchReady(), "FTS5 search must become ready once finish backfills messages_fts")
+
+		// Body-only search must find both the deferred backfilled row and the live-edited row, never the stale text.
+		bodyMatches, _, err := reopened.SearchMessagesContext(ctx, "CapabilityBodyOnlyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(bodyMatches, 1, "body-only term must be searchable after deferred finish completes")
+
+		updatedMatches, _, err := reopened.SearchMessagesContext(ctx, "UpdatedPartialBackfillNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(updatedMatches, 1, "live-edited row must be updated in messages_fts while backfill is pending")
+
+		staleMatches, _, err := reopened.SearchMessagesContext(ctx, "StalePartialBackfillNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(staleMatches, "overwritten body text must not remain stale in messages_fts")
+
+		var metaVersion string
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
+		assert.Equal("2", metaVersion)
+
+		// Steady-state restart once reconciled returns no deferred work.
+		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		assert.Nil(finishAgain, "reconciled steady-state SQLite archive must return no deferred work")
+		assert.True(reopened.FTSSearchReady())
+	})
+
+	t.Run("PrepareSchemaForDaemonContext rebuilds stale messages_fts when fts_rebuild_required is set", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+
+		dbPath := filepath.Join(t.TempDir(), "capability-rebuild.db")
+		seed, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		require.NoError(seed.InitSchemaContext(ctx))
+		src, err := seed.GetOrCreateSource("gmail", "fts-rebuild@example.com")
+		require.NoError(err)
+		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-rebuild", "FTS Rebuild")
+		require.NoError(err)
+		msgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-rebuild",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Stale NonFTS Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "ObsoleteNonFTSBodyNeedle", Valid: true}, sql.NullString{}))
+		require.NoError(seed.IndexStoredMessageContext(ctx, msgID))
+
+		// Confirm messages_fts actually holds the original body term before the
+		// simulated non-FTS5 edit so missing-row backfill alone could not pass.
+		beforeMatches, _, err := seed.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		require.Len(beforeMatches, 1, "precondition: messages_fts must index the original body before the non-FTS5 edit")
+
+		// Simulate a non-FTS5 build editing message_bodies without updating
+		// messages_fts and recording fts_rebuild_required = '1'.
+		_, err = seed.DB().ExecContext(ctx, `
+			UPDATE message_bodies SET body_text = 'CurrentAfterNonFTSBodyNeedle' WHERE message_id = ?;
+			INSERT INTO archive_metadata (key, value) VALUES ('fts_rebuild_required', '1')
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+		`, msgID)
+		require.NoError(err)
+		require.NoError(seed.Close())
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+
+		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		require.NotNil(finish, "fts_rebuild_required must defer a full messages_fts rebuild")
+		assert.True(reopened.FTS5Available())
+		assert.False(reopened.FTSSearchReady(), "search must use fallback until stale messages_fts is rebuilt")
+
+		// While the deferred rebuild is pending, fallback search must match the
+		// current subject and must not return obsolete terms from stale messages_fts.
+		subjectFallback, _, err := reopened.SearchMessagesContext(ctx, "Stale NonFTS Subject", 0, 10)
+		require.NoError(err)
+		assert.Len(subjectFallback, 1, "subject fallback search must work before deferred FTS rebuild completes")
+		obsoleteBeforeRebuild, _, err := reopened.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(obsoleteBeforeRebuild, "fallback search must not match obsolete body text from stale messages_fts")
+
+		require.NoError(finish(ctx))
+		assert.True(reopened.FTSSearchReady())
+
+		currentMatches, _, err := reopened.SearchMessagesContext(ctx, "CurrentAfterNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(currentMatches, 1, "rebuilt messages_fts must match updated body text")
+
+		obsoleteMatches, _, err := reopened.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(obsoleteMatches, "rebuilt messages_fts must not retain obsolete body text")
+
+		var markerCount int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key = 'fts_rebuild_required'`).Scan(&markerCount))
+		assert.Zero(markerCount, "fts_rebuild_required marker must be cleared after rebuild")
+
+		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		assert.Nil(finishAgain, "healthy steady-state restart after rebuild must return no deferred work")
+	})
+}
+
+func TestPrepareSchemaForDaemonDefersActivityProjectionRequeue(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific activity trigger deferral test")
+	}
+	ctx := t.Context()
+
+	src, err := s.GetOrCreateSource("gmail", "activity-defer@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-activity-defer", "Activity Defer")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-activity-defer",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Draft message", Valid: true},
+	})
+	require.NoError(err)
+
+	// Mark message as unsent with an existing activity_events row so the
+	// activity_projection_triggers_v6 migration's requeue scan has a real row
+	// to enqueue, then clear the queue and install a stale blanket trigger.
+	_, err = s.DB().ExecContext(ctx, `
+		UPDATE messages SET is_sent = 0 WHERE id = ?;
+		INSERT INTO activity_events (
+			message_id, ref_kind, source_id, conversation_id, channel,
+			occurred_at, date_origin, date_precision, timezone, utc_offset_minutes,
+			local_date, direction, owner_source_id, owner_address,
+			projected_last_modified, projected_identity_revision, projected_account_identity_revision
+		) VALUES (
+			?, 'message', ?, ?, 'email',
+			'2026-01-01 00:00:00', 'sent_at', 'timestamp', 'UTC', 0,
+			'2026-01-01', 'outbound', ?, 'activity-defer@example.com',
+			'2026-01-01 00:00:00', 0, 0
+		);
+		DELETE FROM activity_projection_queue;
+		DROP TRIGGER IF EXISTS trg_activity_queue_messages_update;
+		CREATE TRIGGER trg_activity_queue_messages_update
+		AFTER UPDATE ON messages FOR EACH ROW
+		BEGIN
+			INSERT INTO activity_projection_queue (message_id, revision, queued_at)
+			VALUES (NEW.id, 1, CURRENT_TIMESTAMP)
+			ON CONFLICT(message_id) DO UPDATE SET revision = activity_projection_queue.revision + 1;
+		END;
+		DELETE FROM applied_migrations WHERE name = 'activity_projection_triggers_v6';
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, msgID, msgID, src.ID, convID, src.ID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+
+	// Trigger DDL must already be repaired synchronously (scoped UPDATE OF),
+	// while the activity_events JOIN messages requeue scan stays deferred.
+	var triggerSQL string
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_activity_queue_messages_update'`).Scan(&triggerSQL))
+	assert.Contains(triggerSQL, "UPDATE OF", "activity trigger DDL must be installed synchronously")
+
+	var queuedBefore int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM activity_projection_queue WHERE message_id = ?`, msgID).Scan(&queuedBefore))
+	assert.Zero(queuedBefore, "activity projection requeue scan must stay deferred until finish runs")
+
+	appliedBefore, err := s.IsMigrationAppliedContext(ctx, "activity_projection_triggers_v6", 1)
+	require.NoError(err)
+	assert.False(appliedBefore)
+
+	require.NoError(finish(ctx))
+
+	var queuedAfter int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM activity_projection_queue WHERE message_id = ?`, msgID).Scan(&queuedAfter))
+	assert.Equal(1, queuedAfter, "finish must execute the deferred activity projection requeue scan")
+
+	appliedAfter, err := s.IsMigrationAppliedContext(ctx, "activity_projection_triggers_v6", 1)
+	require.NoError(err)
+	assert.True(appliedAfter)
 }

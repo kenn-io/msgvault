@@ -31,6 +31,11 @@ const MIN_POLL_MS = 500;
 const MAX_POLL_MS = 8000;
 // While idle, a scheduled connection is re-read so a queued scheduled sync shows up.
 const IDLE_POLL_MS = 30_000;
+export const CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE =
+  'CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.';
+export function isCardDAVPausedForUpgrade(status: number, errorCode: string | undefined): boolean {
+  return status === 503 && errorCode === 'carddav_paused_for_upgrade';
+}
 export class CardDAVController {
   status = $state<CardDAVStatus>();
   books = $state<CardDAVBook[]>([]);
@@ -201,7 +206,7 @@ export class CardDAVController {
     let reconcile = false;
     let committed = false;
     try {
-      const { data, response } = await generatedUpdateCardDAVBookRoles({ id: id }, intended, {
+      const { data, error, response } = await generatedUpdateCardDAVBookRoles({ id: id }, intended, {
         ...this.client,
         signal: requestController.signal,
       });
@@ -211,6 +216,8 @@ export class CardDAVController {
         reconcile = true;
         this.drafts.delete(id);
         this.bookStatus = 'Address-book roles saved. All books were refreshed.';
+      } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
+        this.bookError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.bookError = 'Address-book roles may have changed. Current books were refreshed; review and apply again.';
@@ -256,7 +263,7 @@ export class CardDAVController {
     let refreshBooks = false;
     let reconcile = false;
     try {
-      const { data, response } = await generatedSyncCardDAV(
+      const { data, error, response } = await generatedSyncCardDAV(
         { full: false, connection },
         {
           ...this.client,
@@ -278,6 +285,8 @@ export class CardDAVController {
         if (succeeded) {
           this.syncStatus = 'CardDAV sync completed.';
         }
+      } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
+        this.syncError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.syncError = 'Unable to complete CardDAV sync. Current state was refreshed.';

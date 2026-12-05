@@ -179,7 +179,11 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.42.0**.
+it is separate from the binary release version. The current schema is **5.44.0**.
+
+Schema 5.44.0 rejects CardDAV mutations during an active archive upgrade with HTTP 503 and error code `carddav_paused_for_upgrade`.
+
+Schema 5.43.0 reports the shared embedding server in local search status.
 
 Schema 5.42.0 adds `mode=auto` to `GET /api/v1/search`, which runs hybrid search when vector search is ready and falls back to full-text search in the same HTTP 200 response with `mode: "fts"` and `fallback_reason` otherwise.
 

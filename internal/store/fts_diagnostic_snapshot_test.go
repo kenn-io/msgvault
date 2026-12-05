@@ -235,7 +235,7 @@ func TestFTSDiagnosticSQLFailureAndUnavailable(t *testing.T) {
 	a.Zero(got.Matched)
 	a.Zero(got.Checked)
 	r.NotEmpty(got.NextCursor)
-	st.fts5Available = false
+	st.setFTS5Available(false)
 	unavailable, err := st.DiagnoseFTSContext(t.Context(), FTSDiagnosticOptions{Cursor: got.NextCursor})
 	r.NoError(err)
 	a.False(unavailable.Complete)

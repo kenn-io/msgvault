@@ -1507,6 +1507,52 @@ func cardDAVPositivePathID(r *http.Request, name string) (int64, error) {
 	}
 	return id, nil
 }
+
+var (
+	cardDAVUpgradePausedMuxOnce sync.Once
+	cardDAVUpgradePausedMux     *http.ServeMux
+)
+
+func isCardDAVUpgradePausedRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	cardDAVUpgradePausedMuxOnce.Do(func() {
+		cardDAVUpgradePausedMux = http.NewServeMux()
+		noop := func(http.ResponseWriter, *http.Request) {}
+		cardDAVUpgradePausedMux.HandleFunc("PATCH /api/v1/carddav/books/{id}", noop)
+		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/publications/{person_id}", noop)
+		cardDAVUpgradePausedMux.HandleFunc("DELETE /api/v1/carddav/publications/{person_id}", noop)
+		cardDAVUpgradePausedMux.HandleFunc("GET /api/v1/carddav/publications/{person_id}/preview", noop)
+		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/publications/{person_id}/approve", noop)
+		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/conflicts/{id}/resolve", noop)
+		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/sync", noop)
+	})
+	_, pattern := cardDAVUpgradePausedMux.Handler(r)
+	return pattern != ""
+}
+
+// cardDAVUpgradePauseMiddleware rejects authorized CardDAV export and sync
+// requests with carddav_paused_for_upgrade before operationGateMiddleware waits
+// on the archive-upgrade gate hold, while keeping authentication, CSRF, and
+// post-upgrade serialization intact.
+func (s *Server) cardDAVUpgradePauseMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.requestGateEligible(r) && isCardDAVUpgradePausedRequest(r) && s.rejectCardDAVDuringArchiveUpgrade(w) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) rejectCardDAVDuringArchiveUpgrade(w http.ResponseWriter) bool {
+	if !s.archiveUpgradePending() {
+		return false
+	}
+	writeError(w, http.StatusServiceUnavailable, "carddav_paused_for_upgrade", "CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.")
+	return true
+}
+
 func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) {
 	svc := s.cardDAVService(w)
 	if svc == nil {

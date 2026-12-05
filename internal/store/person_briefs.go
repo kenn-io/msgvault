@@ -367,6 +367,7 @@ func (s *Store) ListPersonBriefVersionsContext(
 func (s *Store) ListPersonBriefEvidenceContext(
 	ctx context.Context, briefID int64,
 ) ([]PersonBriefEvidencePointer, error) {
+	erasurePending := s.evidenceErasurePendingContext(ctx)
 	rows, err := s.db.QueryContext(ctx, s.Rebind(`
 		SELECT pointer.ordinal, evidence.id, evidence.evidence_key, evidence.source_ref,
 		       evidence.source_url, evidence.directness, evidence.event_time,
@@ -407,6 +408,9 @@ func (s *Store) ListPersonBriefEvidenceContext(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate person brief evidence: %w", err)
+	}
+	if err := s.redactDeletedMessageBriefEvidence(ctx, ReadDBContext(ctx, s.db.DB), erasurePending, pointers); err != nil {
+		return nil, err
 	}
 	return pointers, nil
 }

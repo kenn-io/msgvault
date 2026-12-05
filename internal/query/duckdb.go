@@ -274,6 +274,9 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqlitePath string
 	var sqliteEngine *SQLiteEngine
 	if sqliteDB != nil {
 		sqliteEngine = NewSQLiteEngine(sqliteDB)
+		if opt.PolicyStore != nil {
+			sqliteEngine.SetFTSSearchReady(opt.PolicyStore.FTSSearchReady)
+		}
 	}
 
 	engine := &DuckDBEngine{

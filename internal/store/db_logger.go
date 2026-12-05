@@ -241,6 +241,9 @@ type loggedTx struct {
 	// attribution records the locks withAttributionTxContext took before the
 	// sync fence; nil for every other transaction.
 	attribution *attributionLockState
+	// evidenceErasePending records whether deleted-message evidence erasure was
+	// still pending before this transaction opened its snapshot.
+	evidenceErasePending bool
 	// isolateJoinedCalls runs each store call that joins this transaction in
 	// its own savepoint. PostgreSQL aborts the whole transaction on any failed
 	// statement, while SQLite needs to roll back earlier writes in a failed call.

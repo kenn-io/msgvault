@@ -4,6 +4,7 @@ import {
   resolveCardDAVConflict as generatedResolveCardDAVConflict,
 } from '../api/generated/api/api';
 import type { APIClient } from '../api/client';
+import { CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE, isCardDAVPausedForUpgrade } from './controller.svelte';
 import type {
   CardDAVAddressBookIdentityResponse as GeneratedCardDAVAddressBookIdentityResponse,
   CardDAVConflictDetailResponse as GeneratedCardDAVConflictDetailResponse,
@@ -185,7 +186,9 @@ export class CardDAVConflictsController {
         return await this.reconcileResolution(id, context, mutation);
       }
       this.resolutionError =
-        result.error?.error === 'carddav_remote_protected'
+        isCardDAVPausedForUpgrade(result.response.status, result.error?.error)
+          ? CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE
+          : result.error?.error === 'carddav_remote_protected'
           ? 'The address-book version would replace details added in msgvault or another address book. Use the msgvault version, or correct those details in the address book and sync again.'
           : result.error?.error === 'carddav_remote_invalid'
           ? 'This address-book contact has invalid details. Correct them in the address book and sync again, or use the msgvault version.'
@@ -475,5 +478,6 @@ function safeDetail(detail: GeneratedDetail): CardDAVConflictDetail {
   };
 }
 function isAmbiguousResolution(status: number, errorCode: string | undefined): boolean {
+  if (isCardDAVPausedForUpgrade(status, errorCode)) return false;
   return status >= 500 || (status === 409 && errorCode !== undefined && STALE_RESOLUTION_CODES.has(errorCode));
 }

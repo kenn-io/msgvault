@@ -1444,3 +1444,47 @@ func TestBeginActivityNestingAndIdempotentEnd(t *testing.T) {
 	_, _, active = srv.currentActivity()
 	assert.False(active, "last end must clear the activity")
 }
+
+func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	gate := NewSerialOperationGate()
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	require.True(ok)
+	defer release()
+
+	// Healthy upgrade hold reports running duration.
+	wHealthy := httptest.NewRecorder()
+	reqHealthy := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
+	writeOperationGateBusyWithUpgradeFailed(wHealthy, reqHealthy, gate, func() bool { return false })
+	require.Equal(http.StatusServiceUnavailable, wHealthy.Code)
+	var healthyErr ErrorResponse
+	require.NoError(json.Unmarshal(wHealthy.Body.Bytes(), &healthyErr))
+	assert.Equal("operation_in_progress", healthyErr.Error)
+	assert.Contains(healthyErr.Message, "archive upgrade has been running for")
+
+	// Failed upgrade hold surfaces retry and daemon-log guidance to owner callers.
+	wFailed := httptest.NewRecorder()
+	reqFailed := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
+	writeOperationGateBusyWithUpgradeFailed(wFailed, reqFailed, gate, func() bool { return true })
+	require.Equal(http.StatusServiceUnavailable, wFailed.Code)
+	var failedErr ErrorResponse
+	require.NoError(json.Unmarshal(wFailed.Body.Bytes(), &failedErr))
+	assert.Equal("operation_in_progress", failedErr.Error)
+	assert.Equal("archive upgrade failed and is retrying every minute; writes stay paused until it succeeds. Check the daemon log.", failedErr.Message)
+
+	// Delegated callers still receive the generic busy message without holder details.
+	wDelegated := httptest.NewRecorder()
+	reqDelegated := httptest.NewRequestWithContext(
+		context.WithValue(t.Context(), requestSecurityContextKey{}, requestSecurity{auth: requestAuthentication{Mode: AuthModeDelegated}}),
+		http.MethodPost, "/api/v1/accounts", nil,
+	)
+	writeOperationGateBusyWithUpgradeFailed(wDelegated, reqDelegated, gate, func() bool { return true })
+	require.Equal(http.StatusServiceUnavailable, wDelegated.Code)
+	var delegatedErr ErrorResponse
+	require.NoError(json.Unmarshal(wDelegated.Body.Bytes(), &delegatedErr))
+	assert.Equal("operation_in_progress", delegatedErr.Error)
+	assert.Equal("another operation is running", delegatedErr.Message)
+}

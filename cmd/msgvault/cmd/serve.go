@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
@@ -148,6 +149,9 @@ var runDerivedCacheSubprocess = func(ctx context.Context, analyticsDir string) e
 }
 
 var (
+	prepareServeSchema = func(ctx context.Context, s *store.Store) (func(context.Context) error, error) {
+		return s.PrepareSchemaForDaemonContext(ctx)
+	}
 	prepareServeAnalyticsEngine         = prepareDaemonAnalyticsEngine
 	registerServePersonEnrichmentJob    = registerPersonEnrichmentJob
 	startServeVectorInit                = startVectorInit
@@ -322,6 +326,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	var analyticsInit *daemonAnalyticsInitHandle
 	var vectorInit *vectorInitHandle
 	var mcpInitDone <-chan struct{}
+	var cardDAVReconcileDone <-chan struct{}
+	var policyDone <-chan struct{}
 	resourceCleanupSafe := true
 	defer func() {
 		if !resourceCleanupSafe {
@@ -344,7 +350,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// remaining move is SIGKILL on a writing process. Cancelling here stops it
 	// at the next batch boundary, keeps every batch already committed, and
 	// leaves the migration unmarked so the next start resumes.
-	finishUpgrade, err := s.PrepareSchemaForDaemonContext(cmd.Context())
+	finishUpgrade, err := prepareServeSchema(cmd.Context(), s)
 	if err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
@@ -360,8 +366,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err := recoverNativeOperationRunsAtStartup(cmd.Context(), s, logger); err != nil {
 		return err
 	}
-	if err := initializeConversationPolicy(cmd.Context(), s, cfg, time.Now()); err != nil {
-		return err
+	if cfg == nil {
+		return errors.New("conversation policy configuration is unavailable")
+	}
+	if err := cfg.ConversationPolicySettings().Validate(); err != nil {
+		return fmt.Errorf("configure conversation policy: %w", err)
 	}
 	// Legacy [identity] migration is deferred to the first scheduled sync's
 	// runPostSourceCreateMigrations call, which fires AFTER that sync's
@@ -379,6 +388,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	var upgradePending, upgradeFailed atomic.Bool
 	var upgradeRelease func()
 	upgradeReady := make(chan struct{})
+	policyReady := make(chan struct{})
 	if finishUpgrade != nil {
 		upgradePending.Store(true)
 	} else {
@@ -406,7 +416,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}()
 	// Due analytics cache rebuilds run here, off the scheduled job that asked
 	// for them, so a sync never holds the operation gate for a cache build.
-	cacheRefresher := newBackgroundCacheRefresher(ctx, nil, afterArchiveUpgrade{ready: upgradeReady, work: idleTracker})
+	cacheRefresher := newBackgroundCacheRefresher(ctx, nil, afterArchiveUpgrade{ready: policyReady, work: idleTracker})
 	daemonCacheRefresher = cacheRefresher
 	defer func() { daemonCacheRefresher = nil }()
 	cacheRefresherShutdown := false
@@ -420,32 +430,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		cacheRefresherShutdown = true
 	}()
-	lastPolicyRevision, err := s.ConversationPolicyRevision(ctx)
-	if err != nil {
-		return err
-	}
-	policyTicks := time.NewTicker(time.Minute)
-	policyDone := make(chan struct{})
-	go func() {
-		defer close(policyDone)
-		runConversationPolicyRuntime(ctx, s, currentConversationPolicySettingsSource(state), policyTicks.C, func(err error) {
-			if err != nil && ctx.Err() == nil {
-				logger.Warn("conversation policy refresh incomplete; the next tick retries", "error", err)
-			}
-			// Existing cache admission rejects stale revisions while this rebuild runs.
-			if ctx.Err() == nil {
-				revision, readErr := s.ConversationPolicyRevision(ctx)
-				if readErr == nil && revision != lastPolicyRevision {
-					lastPolicyRevision = revision
-					if cfg.Analytics.AutoBuildCache && !s.IsPostgreSQL() {
-						cacheRefresher.Request("conversation-policy")
-					}
-				}
-			}
-		})
-	}()
 	defer func() {
-		policyTicks.Stop()
+		if policyDone == nil {
+			return
+		}
 		cancel()
 		select {
 		case <-policyDone:
@@ -526,11 +514,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("configure CardDAV: %w", err)
 	}
 	cardDAVController.SetConnectionScheduleReconciler(func(name string, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations) error {
-		return reconcileCardDAVSchedulerJob(sched, cardDAVConfig, service, logger, name, state)
+		return reconcileCardDAVSchedulerJob(sched, cardDAVConfig, service, logger, name, state, upgradePending.Load)
 	})
-	if err := cardDAVController.ReconcileSchedule(ctx); err != nil {
-		return err
-	}
 
 	// Add all scheduled accounts
 	count, errs := sched.AddAccountsFromConfig(cfg)
@@ -1267,7 +1252,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
-		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
+		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, s.SchemaWriteReady, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
 		defer func() {
 			cancel()
 			select {
@@ -1279,7 +1264,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}()
 	}
 	analyticsReady := make(chan struct{})
-	storeAdapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(cfg, s, apiServer, analyticsReady, upgradeReady, &analyticsInit)
+	storeAdapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(cfg, s, apiServer, analyticsReady, policyReady, &analyticsInit)
 
 	apiServer.StartAccountAttributionRecovery()
 	if cfg.People.Sweep.Enabled {
@@ -1328,10 +1313,42 @@ func runServe(cmd *cobra.Command, args []string) error {
 			serverStartupErr = webhookErr
 			cancel()
 		}
+		policyCh := make(chan struct{})
+		policyDone = policyCh
+		go func() {
+			defer close(policyCh)
+			lastPolicyRevision, revErr := s.ConversationPolicyRevision(ctx)
+			havePolicyRevision := revErr == nil
+			if revErr != nil && ctx.Err() == nil {
+				logger.Warn("read initial conversation policy revision failed", "error", revErr)
+			}
+			runConversationPolicyBackground(ctx, s, cfg, idleTracker, upgradeReady, policyReady, currentConversationPolicySettingsSource(state), nil, func(err error) {
+				if err != nil && ctx.Err() == nil {
+					logger.Warn("conversation policy refresh failed; retrying in 1 minute", "error", err)
+				}
+				// Existing cache admission rejects stale revisions while this rebuild runs.
+				if ctx.Err() == nil {
+					revision, readErr := s.ConversationPolicyRevision(ctx)
+					if readErr == nil {
+						if havePolicyRevision && revision != lastPolicyRevision && cfg.Analytics.AutoBuildCache && !s.IsPostgreSQL() {
+							cacheRefresher.Request("conversation-policy")
+						}
+						lastPolicyRevision = revision
+						havePolicyRevision = true
+					}
+				}
+			})
+		}()
+		cardDAVCh := make(chan struct{})
+		cardDAVReconcileDone = cardDAVCh
+		go func() {
+			defer close(cardDAVCh)
+			runCardDAVScheduleReconcile(ctx, cardDAVController.ReconcileSchedule, logger)
+		}()
 		if analyticsAsync {
 			analyticsInit = startDaemonAnalyticsInitializer(
 				ctx, cfg, s, startupCacheIntent, apiServer, ownership,
-				afterArchiveUpgrade{ready: upgradeReady, work: daemonAnalyticsCacheWorkTracker(idleTracker)}, finishUpgrade != nil,
+				afterArchiveUpgrade{ready: policyReady, work: daemonAnalyticsCacheWorkTracker(idleTracker)}, finishUpgrade != nil,
 			)
 		} else {
 			analyticsInit = completedDaemonAnalyticsInitHandle()
@@ -1348,7 +1365,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 		vectorInit = startServeVectorInit(
 			ctx, s, dbPath,
-			combineWorkTrackers(idleTracker, labelWorkTracker(operationGate, "background embedding work")),
+			afterArchiveUpgrade{
+				ready: policyReady,
+				work:  combineWorkTrackers(idleTracker, labelWorkTracker(operationGate, "background embedding work")),
+			},
 			apiServer, sched, blobStore,
 		)
 		mcpInitDone = startServeMCP(ctx, cmd, apiServer, state)
@@ -1435,7 +1455,15 @@ func runServe(cmd *cobra.Command, args []string) error {
 			mcpInitErr = errors.New("native MCP initialization did not stop during shutdown")
 		}
 	}
-	shutdownErr := errors.Join(mcpInitErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate, state.restart.Load() != nil))
+	var cardDAVReconcileErr error
+	if cardDAVReconcileDone != nil {
+		select {
+		case <-cardDAVReconcileDone:
+		case <-shutdownCtx.Done():
+			cardDAVReconcileErr = errors.New("CardDAV schedule reconciliation did not stop during shutdown")
+		}
+	}
+	shutdownErr := errors.Join(mcpInitErr, cardDAVReconcileErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate, state.restart.Load() != nil))
 	if !cacheJobs.waitContext(shutdownCtx) {
 		logger.Warn("analytics cache build did not stop within the shutdown drain timeout")
 		shutdownErr = errors.Join(shutdownErr, errors.New("analytics cache build did not stop during shutdown"))
@@ -1516,7 +1544,23 @@ func snapshotBeeperDraftPolicy(cfg *config.Config) []config.GmailDraftSource {
 	return append([]config.GmailDraftSource(nil), cfg.Beeper.Drafts...)
 }
 
-func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations, logger *slog.Logger, name string, state *invocation) error {
+func runCardDAVScheduleReconcile(ctx context.Context, reconcile func(context.Context) error, logger *slog.Logger) {
+	retry := backoff.NewExponentialBackOff()
+	retry.InitialInterval = 5 * time.Second
+	retry.MaxInterval = time.Minute
+	_, _ = backoff.Retry(ctx, func() (struct{}, error) {
+		if ctx.Err() != nil {
+			return struct{}{}, backoff.Permanent(ctx.Err())
+		}
+		return struct{}{}, reconcile(ctx)
+	}, backoff.WithBackOff(retry), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0), backoff.WithNotify(func(err error, wait time.Duration) {
+		if ctx.Err() == nil && logger != nil {
+			logger.Warn("CardDAV schedule reconciliation failed; retrying", "retry_in", wait, "error", err)
+		}
+	}))
+}
+
+func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations, logger *slog.Logger, name string, state *invocation, upgradePending func() bool) error {
 	jobName := api.CardDAVJobNameForConnection(name)
 	if !cardDAVConfig.Enabled || cardDAVConfig.Schedule == "" {
 		sched.RemoveJob(jobName)
@@ -1542,6 +1586,10 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 	if err := sched.AddJob(scheduler.Job{
 		Name: jobName, Schedule: cardDAVConfig.Schedule,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			if upgradePending != nil && upgradePending() {
+				logger.Warn("skipping scheduled CardDAV sync while archive upgrade is pending", "connection", name)
+				return errors.New("scheduled CardDAV sync skipped while archive upgrade is running; it runs at the next scheduled time")
+			}
 			_, err := service.Sync(ctx, carddav.SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
 			// Completed books remain committed after cancellation.
 			if refreshErr := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), jobName); refreshErr != nil {
@@ -1928,7 +1976,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 		if intent != startupCacheBuildIntentNone {
 			outcome = startupCacheBuildOutcomeUnconsumed
 		}
-		return query.NewEngine(s.DB(), false), api.AnalyticsModeSQL, outcome, nil
+		return newDaemonSQLiteEngine(s), api.AnalyticsModeSQL, outcome, nil
 	}
 
 	dbPath := c.DatabaseDSN()
@@ -2006,7 +2054,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 					outcome = startupCacheBuildOutcomeFatal
 					return nil, "", outcome, fmt.Errorf("build analytics cache: %w", buildErr)
 				}
-				return query.NewEngine(s.DB(), false), api.AnalyticsModeSQLFallback, outcome, nil
+				return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
 			}
 			// A usable publication can still be served below, including a
 			// partial snapshot awaiting a full repair.
@@ -2051,7 +2099,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 			}
 			logger.Warn("DuckDB engine failed, falling back to live SQL",
 				"error", err)
-			return query.NewEngine(s.DB(), false), api.AnalyticsModeSQLFallback, outcome, nil
+			return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
 		}
 		if intent != startupCacheBuildIntentNone {
 			outcome = startupCacheBuildOutcomeFulfilled
@@ -2094,7 +2142,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 		logger.Info("analytics cache not built - using live SQL engine (run 'msgvault build-cache' for faster aggregates)",
 			"auto_build_cache", c.Analytics.AutoBuildCache)
 	}
-	return query.NewEngine(s.DB(), false), api.AnalyticsModeSQLFallback, outcome, nil
+	return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
 }
 
 var openDaemonDuckDBEngineForRun = openDaemonDuckDBEngine
@@ -2547,8 +2595,9 @@ func (a *storeAPIAdapter) GetStatsContext(ctx context.Context) (*api.StoreStats,
 func (a *storeAPIAdapter) BeginReadSnapshotContext(ctx context.Context) (context.Context, func(), error) {
 	return a.store.BeginReadSnapshotContext(ctx)
 }
-func (a *storeAPIAdapter) DB() *sql.DB        { return a.store.DB() }
-func (a *storeAPIAdapter) IsPostgreSQL() bool { return a.store.IsPostgreSQL() }
+func (a *storeAPIAdapter) DB() *sql.DB          { return a.store.DB() }
+func (a *storeAPIAdapter) IsPostgreSQL() bool   { return a.store.IsPostgreSQL() }
+func (a *storeAPIAdapter) FTSSearchReady() bool { return a.store.FTSSearchReady() }
 func (a *storeAPIAdapter) RepairAccountAttributionContext(ctx context.Context, sourceID int64, progress func(store.AccountAttributionRepairSummary)) (store.AccountAttributionRepairSummary, error) {
 	return a.store.RepairAccountAttributionContext(ctx, sourceID, progress)
 }
