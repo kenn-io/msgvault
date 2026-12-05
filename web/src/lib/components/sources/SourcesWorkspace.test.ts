@@ -126,14 +126,15 @@ describe('SourcesWorkspace', () => {
       expect(signal?.aborted).toBe(true);
     });
 
-    it('shows what the importer printed when it finishes, until dismissed', async () => {
+    it('shows what the importer printed when it finishes, warnings included, until dismissed', async () => {
       const fetchFn = api([], (url) => {
-        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\n  Skipped:        2 messages\\n"}\n{"type":"complete"}\n');
+        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await screen.findByText('Import finished');
       screen.getByText('Import complete.\n  Skipped:        2 messages', { normalizer: text => text });
+      screen.getByText('Skipped message 7: larger than 128 MiB');
       await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
       expect(screen.queryByText('Import finished')).toBeNull();
     });

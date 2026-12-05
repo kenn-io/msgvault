@@ -9,7 +9,7 @@ class MailFileImport {
   path = $state('');
   email = $state('');
   state = $state<State>('idle');
-  /** What the importer printed, also when it failed. */
+  /** What the importer printed, also when it failed; `details` holds its warnings and errors. */
   output = $state('');
   error = $state('');
   details = $state('');
@@ -24,7 +24,9 @@ class MailFileImport {
     this.state = 'running';
     this.output = ''; this.error = ''; this.details = '';
     try {
-      this.output = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
+      const { stdout, stderr } = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
+      this.output = stdout;
+      this.details = stderr.trim();
       this.state = 'done';
     } catch (err) {
       if (err instanceof CLIRunError) {
