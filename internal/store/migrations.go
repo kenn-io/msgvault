@@ -148,17 +148,23 @@ func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
 	var checked, flagged int64
 	for {
 		// The first batch has no lower bound, since zero and negative IDs are legal.
-		query := `SELECT b.message_id FROM message_bodies b
-			WHERE b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+		query := `SELECT b.message_id, b.body_html FROM message_bodies b
+			JOIN messages m ON m.id = b.message_id
+			WHERE b.body_html <> ''
 			ORDER BY b.message_id LIMIT ?`
 		args := []any{batchSize}
 		if haveCursor {
-			query = `SELECT b.message_id FROM message_bodies b
-				WHERE b.message_id > ? AND b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+			query = `SELECT b.message_id, b.body_html FROM message_bodies b
+				JOIN messages m ON m.id = b.message_id
+				WHERE b.message_id > ? AND b.body_html <> ''
 				ORDER BY b.message_id LIMIT ?`
 			args = []any{afterID, batchSize}
 		}
+		if s.IsPostgreSQL() {
+			query += ` FOR UPDATE OF m`
+		}
 		var ids []int64
+		var hiddenIDs []int64
 
 		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 			rows, err := tx.QueryContext(ctx, query, args...)
@@ -167,11 +173,19 @@ func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
 			}
 			for rows.Next() {
 				var id int64
-				if err := rows.Scan(&id); err != nil {
+				var bodyHTML sql.NullString
+				if err := rows.Scan(&id, &bodyHTML); err != nil {
 					_ = rows.Close()
 					return fmt.Errorf("scan hidden text backfill ID: %w", err)
 				}
 				ids = append(ids, id)
+				if bodyHTML.Valid {
+					checked++
+					if mime.HTMLHasHiddenText(bodyHTML.String) {
+						flagged++
+						hiddenIDs = append(hiddenIDs, id)
+					}
+				}
 			}
 			err = rows.Err()
 			closeErr := rows.Close()
@@ -181,26 +195,13 @@ func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
 			if closeErr != nil {
 				return fmt.Errorf("close hidden text backfill IDs: %w", closeErr)
 			}
-			for _, id := range ids {
-				var bodyHTML string
-				err := tx.QueryRowContext(ctx, `SELECT body_html FROM message_bodies
-					WHERE message_id = ? AND body_html <> ''`, id).Scan(&bodyHTML)
-				if errors.Is(err, sql.ErrNoRows) {
-					continue
-				}
-				if err != nil {
-					return fmt.Errorf("read hidden text backfill body %d: %w", id, err)
-				}
-				checked++
-				if !mime.HTMLHasHiddenText(bodyHTML) {
-					continue
-				}
-				flagged++
+			for _, id := range hiddenIDs {
 				if _, err := tx.ExecContext(ctx, `UPDATE messages SET hidden_text_present = TRUE
 					WHERE id = ? AND hidden_text_present = FALSE`, id); err != nil {
 					return fmt.Errorf("backfill hidden text flag %d: %w", id, err)
 				}
 			}
+
 			if len(ids) < batchSize {
 				// Record completion with the cursor's removal, so a crash between them
 				// can't lose both and restart the walk from the first message.
