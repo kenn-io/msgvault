@@ -239,10 +239,6 @@ func BuildBriefWindow(
 		if !sweepClassAllowed(lanes, item.SourceClass) {
 			return false, nil
 		}
-		if item.NativeOwner {
-			subject := request.PersonID
-			item.SubjectPersonID = &subject
-		}
 		allowed, allowErr := briefEvidenceAllowed(item, request.Profile, after, before)
 		if allowErr != nil || !allowed {
 			return false, allowErr
@@ -494,8 +490,9 @@ func briefLastContactItem(
 			continue
 		}
 		if briefNativeOwner(item) {
-			subject := request.PersonID
-			item.SubjectPersonID = &subject
+			// Contact state alone cannot expose outgoing owner text. Owner
+			// evidence enters the packet only after appreciation proof checks.
+			continue
 		}
 		allowed, allowErr := briefEvidenceAllowed(item, request.Profile, after, before)
 		if allowErr != nil {

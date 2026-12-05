@@ -390,7 +390,7 @@ func TestBuildBriefWindowReachesPersonMessagesBehindOwnerHeavyTraffic(t *testing
 		"brief search admits native owner context for retained evidence")
 }
 
-func TestBuildBriefWindowIncludesNativeOwnerLastContact(t *testing.T) {
+func TestBuildBriefWindowExcludesNativeOwnerLastContact(t *testing.T) {
 	last := briefWindowItem(12, SourceConversationText, 14, "the owner sent the latest message")
 	last.SubjectPersonID = nil
 	last.Directness = personfacts.DirectOther
@@ -402,8 +402,8 @@ func TestBuildBriefWindowIncludesNativeOwnerLastContact(t *testing.T) {
 	}
 	window, err := BuildBriefWindow(t.Context(), archive, briefWindowRequest(t))
 	require.NoError(t, err)
-	assert.True(t, window.LastContact.Included)
-	assert.Contains(t, briefMessageIDs(window.Items), int64(12))
+	assert.False(t, window.LastContact.Included)
+	assert.NotContains(t, briefMessageIDs(window.Items), int64(12))
 }
 
 // TestBuildBriefWindowStopsWhenNoCandidateIsPersonAuthored pins the guard in
