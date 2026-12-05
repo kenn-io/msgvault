@@ -2170,6 +2170,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	}
 	status.LatestSync = syncRunStatus(latest)
 	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir", "hey", "google-groups"}, source.SourceType)
+	supportsUnresolvedSummary := mailSource || source.SourceType == "discord_package"
 	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync, mailSource && (source.SourceType == "gmail" || source.SourceType == "msmail" || latest != nil && strings.HasPrefix(latest.SyncType, "import-"))); err != nil {
 		return SourceStatus{}, err
 	}
@@ -2185,7 +2186,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 
 	status.Unresolved.Groups = []UnresolvedGroup{}
 	status.UnresolvedRunIDs = []int64{}
-	if !mailSource {
+	if !supportsUnresolvedSummary {
 		for _, run := range []*SyncRunStatus{status.LatestSync, status.LastSuccessfulSync} {
 			if run != nil && run.ErrorsCount > 0 {
 				status.UnresolvedRunIDs = append(status.UnresolvedRunIDs, run.ID)
