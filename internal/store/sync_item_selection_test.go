@@ -247,11 +247,13 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
-		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
 	} {
 		item.SyncRunID = run
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
 	}
+	require.NoError(t, f.Store.FailSync(run, "failed"))
+	run = f.StartSync()
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"}))
 	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, false)
 	require.NoError(t, err)
 	byCause := map[string]store.UnresolvedItemGroup{}
