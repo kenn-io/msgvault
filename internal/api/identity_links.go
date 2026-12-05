@@ -6,7 +6,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/store"
@@ -45,9 +48,238 @@ var (
 )
 
 const (
-	identityCacheStateReady = "ready"
-	identityCacheStateStale = "stale"
+	identityCacheStateReady  = "ready"
+	identityCacheStateStale  = "stale"
+	identityCacheRefreshWait = 2 * time.Second
 )
+
+// identityCacheRefresher runs post-mutation identity-dataset refreshes in the
+// background off the daemon operation gate, one run at a time, collapsing
+// concurrent requests into a single follow-up pass. Each caller waits up to a
+// bounded budget for a run that started after its mutation committed; if that
+// run does not finish in time (or fails), the caller returns cache_state
+// "stale" while the background run continues on the server's lifetime context.
+//
+// Like backgroundCacheRefresher in cmd/msgvault/cmd, it supports pause and
+// resume so backup freezes can cancel an active reader before taking a SQLite
+// checkpoint and re-run interrupted work afterward.
+type identityCacheRefresher struct {
+	mu               sync.Mutex
+	refresher        IdentityCacheRefresher
+	requestedGen     uint64
+	finishedGen      uint64
+	completedGen     uint64
+	pendingRequestID string
+	running          bool
+	paused           bool
+	runCancel        context.CancelFunc
+	runDone          chan struct{}
+	doneCh           chan struct{}
+}
+
+func (r *identityCacheRefresher) broadcastLocked() {
+	if r.doneCh != nil {
+		close(r.doneCh)
+	}
+	r.doneCh = make(chan struct{})
+}
+
+func (r *identityCacheRefresher) refresh(
+	reqCtx context.Context,
+	s *Server,
+	refresher IdentityCacheRefresher,
+	wait time.Duration,
+) string {
+	lifetimeCtx := s.importContext
+	if lifetimeCtx == nil {
+		lifetimeCtx = context.Background()
+	}
+	if lifetimeCtx.Err() != nil {
+		return identityCacheStateStale
+	}
+	requestID := store.RequestIDFromContext(reqCtx)
+
+	r.mu.Lock()
+	if r.doneCh == nil {
+		r.doneCh = make(chan struct{})
+	}
+	r.refresher = refresher
+	r.requestedGen++
+	r.pendingRequestID = requestID
+	targetGen := r.requestedGen
+	if !r.running && !r.paused {
+		runGen := r.requestedGen
+		runReqID := r.pendingRequestID
+		if !s.startImportTask(func() {
+			r.loop(s, refresher, runGen, runReqID)
+		}) {
+			r.mu.Unlock()
+			return identityCacheStateStale
+		}
+		r.running = true
+	}
+	if r.paused {
+		r.mu.Unlock()
+		return identityCacheStateStale
+	}
+	waitCh := r.doneCh
+	r.mu.Unlock()
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case <-waitCh:
+			r.mu.Lock()
+			if r.finishedGen >= targetGen {
+				ready := r.completedGen >= targetGen
+				r.mu.Unlock()
+				if ready {
+					return identityCacheStateReady
+				}
+				return identityCacheStateStale
+			}
+			if r.paused {
+				r.mu.Unlock()
+				return identityCacheStateStale
+			}
+			waitCh = r.doneCh
+			r.mu.Unlock()
+		case <-timer.C:
+			return identityCacheStateStale
+		case <-reqCtx.Done():
+			return identityCacheStateStale
+		case <-lifetimeCtx.Done():
+			return identityCacheStateStale
+		}
+	}
+}
+
+func (r *identityCacheRefresher) loop(
+	s *Server,
+	refresher IdentityCacheRefresher,
+	runGen uint64,
+	requestID string,
+) {
+	lifetimeCtx := s.importContext
+	if lifetimeCtx == nil {
+		lifetimeCtx = context.Background()
+	}
+	for {
+		if !r.runOnce(lifetimeCtx, s, refresher, runGen, requestID) {
+			r.mu.Lock()
+			r.running = false
+			r.mu.Unlock()
+			return
+		}
+		r.mu.Lock()
+		if r.paused || r.requestedGen <= r.finishedGen || lifetimeCtx.Err() != nil {
+			r.running = false
+			r.mu.Unlock()
+			return
+		}
+		runGen = r.requestedGen
+		requestID = r.pendingRequestID
+		refresher = r.refresher
+		r.mu.Unlock()
+	}
+}
+
+func (r *identityCacheRefresher) runOnce(
+	lifetimeCtx context.Context,
+	s *Server,
+	refresher IdentityCacheRefresher,
+	runGen uint64,
+	requestID string,
+) bool {
+	if s.idleTracker != nil {
+		finishIdle, ok := s.idleTracker.BeginMaintenanceWorkContext(lifetimeCtx)
+		if !ok {
+			r.mu.Lock()
+			r.finishedGen = max(r.finishedGen, r.requestedGen)
+			r.broadcastLocked()
+			r.mu.Unlock()
+			return false
+		}
+		defer finishIdle()
+	}
+
+	runBase := lifetimeCtx
+	if requestID != "" {
+		runBase = store.WithRequestID(runBase, requestID)
+	}
+	runCtx, cancel := context.WithCancel(runBase)
+	defer cancel()
+	runDone := make(chan struct{})
+	defer close(runDone)
+
+	r.mu.Lock()
+	if r.paused {
+		r.mu.Unlock()
+		return false
+	}
+	r.runCancel, r.runDone = cancel, runDone
+	r.mu.Unlock()
+
+	_, err := refresher.RefreshIdentityDatasets(runCtx)
+
+	r.mu.Lock()
+	r.runCancel, r.runDone = nil, nil
+	interrupted := lifetimeCtx.Err() == nil && runCtx.Err() != nil
+	if !interrupted {
+		r.finishedGen = max(r.finishedGen, runGen)
+		if err == nil {
+			r.completedGen = max(r.completedGen, runGen)
+		}
+		r.broadcastLocked()
+	}
+	r.mu.Unlock()
+
+	if err != nil && lifetimeCtx.Err() == nil && !interrupted {
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Error("identity cache refresh failed", "error", err)
+	}
+	return true
+}
+
+func (r *identityCacheRefresher) pause(ctx context.Context, s *Server) (func(), error) {
+	r.mu.Lock()
+	r.paused = true
+	r.broadcastLocked()
+	cancel, runDone := r.runCancel, r.runDone
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		select {
+		case <-runDone:
+		case <-ctx.Done():
+			r.resume(s)
+			return nil, fmt.Errorf("the background identity cache refresh did not stop: %w", ctx.Err())
+		}
+	}
+	var once sync.Once
+	return func() { once.Do(func() { r.resume(s) }) }, nil
+}
+
+func (r *identityCacheRefresher) resume(s *Server) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.paused = false
+	if r.running || r.refresher == nil || r.requestedGen <= r.finishedGen {
+		return
+	}
+	runGen := r.requestedGen
+	requestID := r.pendingRequestID
+	refresher := r.refresher
+	if s.startImportTask(func() {
+		r.loop(s, refresher, runGen, requestID)
+	}) {
+		r.running = true
+	}
+}
 
 // IdentityLinkRequest is the POST /api/v1/identity/links and
 // /api/v1/identity/unlinks request body.
@@ -185,18 +417,32 @@ func decodeIdentityLinkRequest(w http.ResponseWriter, r *http.Request, req *Iden
 	return requireSingleJSONValue(w, dec, "invalid_request")
 }
 
-// refreshIdentityCacheState attempts the synchronous identity-dataset cache
-// refresh and reports "ready" or "stale". A missing refresher capability or
-// a refresh error both degrade to "stale" rather than failing the caller's
-// request: the mutation that triggered the refresh already committed.
+// refreshIdentityCacheState releases the request's operation gate after a
+// committed mutation, triggers the coalesced background identity-dataset
+// refresh, and waits up to a bounded budget for a run covering this mutation
+// to complete. A missing refresher capability, refresh error, or deferred
+// background refresh degrades to "stale" rather than blocking or failing the
+// caller's request: the mutation that triggered the refresh already committed.
 func (s *Server) refreshIdentityCacheState(ctx context.Context) string {
+	releaseOperationGate(ctx)
+
 	refresher, ok := s.store.(IdentityCacheRefresher)
 	if !ok {
 		return identityCacheStateStale
 	}
-	if _, err := refresher.RefreshIdentityDatasets(ctx); err != nil {
-		s.logger.Error("identity cache refresh failed", "error", err)
-		return identityCacheStateStale
+	wait := s.identityCacheRefreshWait
+	if wait <= 0 {
+		wait = identityCacheRefreshWait
 	}
-	return identityCacheStateReady
+	return s.identityRefresh.refresh(ctx, s, refresher, wait)
+}
+
+func (s *Server) startImportTask(fn func()) bool {
+	s.importMu.Lock()
+	defer s.importMu.Unlock()
+	if s.importsClosed {
+		return false
+	}
+	s.importWG.Go(fn)
+	return true
 }

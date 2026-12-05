@@ -1,0 +1,504 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+type blockingRefreshCall struct {
+	ctx     context.Context
+	release chan error
+	done    chan error
+}
+
+// controlledIdentityCacheStore wraps a real *store.Store while giving tests
+// deterministic per-call control over RefreshIdentityDatasets.
+type controlledIdentityCacheStore struct {
+	*store.Store
+
+	calls   chan *blockingRefreshCall
+	active  atomic.Int32
+	maxSeen atomic.Int32
+	total   atomic.Int32
+}
+
+func newControlledIdentityCacheStore(st *store.Store) *controlledIdentityCacheStore {
+	return &controlledIdentityCacheStore{
+		Store: st,
+		calls: make(chan *blockingRefreshCall, 16),
+	}
+}
+
+func (s *controlledIdentityCacheStore) RefreshIdentityDatasets(ctx context.Context) (int64, error) {
+	s.total.Add(1)
+	cur := s.active.Add(1)
+	for {
+		prev := s.maxSeen.Load()
+		if cur <= prev || s.maxSeen.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer s.active.Add(-1)
+
+	call := &blockingRefreshCall{
+		ctx:     ctx,
+		release: make(chan error, 1),
+		done:    make(chan error, 1),
+	}
+	s.calls <- call
+
+	var err error
+	select {
+	case err = <-call.release:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	call.done <- err
+	if err != nil {
+		return 0, err
+	}
+	return 1, nil
+}
+
+func (s *controlledIdentityCacheStore) ReconcileCardDAVParticipantBindingsContext(
+	_ context.Context, _ store.CardDAVParticipantBindingOptions,
+) (*store.CardDAVParticipantBindingResult, error) {
+	return &store.CardDAVParticipantBindingResult{}, nil
+}
+
+func TestPersonMergeSlowRefresherReturnsStaleAndReleasesGate(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	survivorParticipant, err := st.EnsureParticipant("merge-slow-survivor@example.test", "Survivor", "example.test")
+	require.NoError(t, err)
+	absorbedParticipant, err := st.EnsureParticipant("merge-slow-absorbed@example.test", "Absorbed", "example.test")
+	require.NoError(t, err)
+	unrelatedParticipant, err := st.EnsureParticipant("merge-slow-unrelated@example.test", "Unrelated", "example.test")
+	require.NoError(t, err)
+
+	survivor, _, err := st.CreatePersonFromParticipantContext(ctx, survivorParticipant)
+	require.NoError(t, err)
+	absorbed, _, err := st.CreatePersonFromParticipantContext(ctx, absorbedParticipant)
+	require.NoError(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+
+		wrapped := newControlledIdentityCacheStore(st)
+		gate := NewSerialOperationGate()
+		cardDAVService := &cardDAVMutationFixture{}
+		srv := NewServerWithOptions(ServerOptions{
+			Config:        &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+			Store:         wrapped,
+			Logger:        testLogger(),
+			OperationGate: gate,
+			CardDAV:       &CardDAVController{service: cardDAVService},
+		})
+		defer func() { require.NoError(srv.Shutdown(t.Context())) }()
+
+		mergePath := fmt.Sprintf("/api/v1/people/%d/merge", survivor.ID)
+		mergeBody := fmt.Appendf(nil, `{"absorbed_person_id":%d}`, absorbed.ID)
+		mergeHeaders := map[string]string{
+			"If-Match":                    fmt.Sprintf(`%s, %s`, personETag(*survivor), personETag(*absorbed)),
+			"Idempotency-Key":             "slow-refresh-merge-1",
+			apiprotocol.ClientClassHeader: apiprotocol.ClientClassCLI,
+		}
+
+		// Start the person merge request in a goroutine; its refresher will stay blocked.
+		mergeDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			mergeDone <- personMergeAPIRequest(t, srv, http.MethodPost, mergePath, mergeBody, mergeHeaders)
+		}()
+
+		// Wait until the background refresh starts. Because the operation gate
+		// is released right after the DB commit (before launching the refresh),
+		// unrelated writes and syncs must succeed even while the merge request
+		// is still within its bounded wait and the refresher is blocked.
+		firstCall := <-wrapped.calls
+
+		_, _, held := gate.Holder()
+		assert.False(held, "operation gate must be released before waiting on derived cache refresh")
+
+		createResp := personMergeAPIRequest(t, srv, http.MethodPost, peoplePath,
+			fmt.Appendf(nil, `{"participant_id":%d}`, unrelatedParticipant), nil)
+		require.Equal(http.StatusCreated, createResp.Code, createResp.Body.String())
+
+		syncResp := personMergeAPIRequest(t, srv, http.MethodPost, "/api/v1/carddav/sync", []byte(`{}`), nil)
+		require.Equal(http.StatusOK, syncResp.Code, syncResp.Body.String())
+
+		// Let the merge request's bounded wait expire while firstCall stays blocked.
+		mergeResp := <-mergeDone
+		require.Equal(http.StatusOK, mergeResp.Code, mergeResp.Body.String())
+		var firstMerged store.PersonMergeResult
+		require.NoError(json.Unmarshal(mergeResp.Body.Bytes(), &firstMerged))
+		assert.Equal(survivor.ID, firstMerged.Person.ID)
+		assert.Positive(firstMerged.IdentityRevision)
+		assert.Equal(identityCacheStateStale, firstMerged.CacheState)
+		assert.Equal(personETag(firstMerged.Person), mergeResp.Header().Get("ETag"))
+
+		// Confirm the merge committed durably while the refresher is still blocked.
+		persisted, getErr := st.GetPersonContext(t.Context(), survivor.ID)
+		require.NoError(getErr)
+		assert.Equal(firstMerged.Person.Revision, persisted.Revision)
+		merges, listErr := st.ListPersonMergesPageContext(t.Context(), survivor.ID, 10, 0)
+		require.NoError(listErr)
+		require.Len(merges, 1)
+		assert.Equal(firstMerged.Merge.ID, merges[0].Merge.ID)
+
+		// An idempotent retry while the refresher is still blocked returns the
+		// exact same committed merge result and cache_state: stale without
+		// starting a second concurrent refresh.
+		retryResp := personMergeAPIRequest(t, srv, http.MethodPost, mergePath, mergeBody, mergeHeaders)
+		require.Equal(http.StatusOK, retryResp.Code, retryResp.Body.String())
+		var retriedMerged store.PersonMergeResult
+		require.NoError(json.Unmarshal(retryResp.Body.Bytes(), &retriedMerged))
+		assert.Equal(firstMerged.Merge.ID, retriedMerged.Merge.ID)
+		assert.Equal(firstMerged.Person.Revision, retriedMerged.Person.Revision)
+		assert.Equal(firstMerged.IdentityRevision, retriedMerged.IdentityRevision)
+		assert.Equal(identityCacheStateStale, retriedMerged.CacheState)
+		assert.Equal(int32(1), wrapped.total.Load(), "retry must coalesce while run 1 is still active")
+		assert.Equal(int32(1), wrapped.maxSeen.Load(), "never run concurrent identity cache refreshes")
+
+		// Unblock run 1; the coalesced follow-up run (from the retry) starts next.
+		firstCall.release <- nil
+		require.NoError(<-firstCall.done)
+		secondCall := <-wrapped.calls
+		secondCall.release <- nil
+		require.NoError(<-secondCall.done)
+	})
+}
+
+func TestPersonSplitLinkMatchPatchAndBindingsSlowRefresherDoNotBlockGate(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	p1, err := st.EnsureParticipant("audit-p1@example.test", "P1", "example.test")
+	require.NoError(t, err)
+	p2, err := st.EnsureParticipant("audit-p2@example.test", "P2", "example.test")
+	require.NoError(t, err)
+	p3, err := st.EnsureParticipant("audit-p3@example.test", "P3", "example.test")
+	require.NoError(t, err)
+	p4, err := st.EnsureParticipant("audit-p4@example.test", "P4", "example.test")
+	require.NoError(t, err)
+	p5, err := st.EnsureParticipant("audit-p5@example.test", "P5", "example.test")
+	require.NoError(t, err)
+	p6, err := st.EnsureParticipant("audit-p6@example.test", "P6", "example.test")
+	require.NoError(t, err)
+
+	survivor, _, err := st.CreatePersonFromParticipantContext(ctx, p1)
+	require.NoError(t, err)
+	absorbed, _, err := st.CreatePersonFromParticipantContext(ctx, p2)
+	require.NoError(t, err)
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID:               survivor.ID,
+		AbsorbedID:               absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision,
+		ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey:           "seed-merge-for-split",
+		Actor:                    "test",
+	})
+	require.NoError(t, err)
+
+	handle := "beeper:@example:beeper.local"
+	candidate, _, err := st.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+		LeftKind:        store.IdentityMatchParticipant,
+		LeftID:          p5,
+		RightKind:       store.IdentityMatchParticipant,
+		RightID:         p6,
+		Basis:           store.IdentityMatchServiceScopeUsername,
+		NormalizedValue: &handle,
+		State:           store.IdentityMatchStateCandidate,
+		Source:          store.ProvenanceArchiveObservation,
+	})
+	require.NoError(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+
+		wrapped := newControlledIdentityCacheStore(st)
+		gate := NewSerialOperationGate()
+		srv := NewServerWithOptions(ServerOptions{
+			Config:        &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+			Store:         wrapped,
+			Logger:        testLogger(),
+			OperationGate: gate,
+		})
+		defer func() { require.NoError(srv.Shutdown(t.Context())) }()
+
+		assertGateFreeDuringBlockedRefresh := func(trigger func() *httptest.ResponseRecorder, verify func(*httptest.ResponseRecorder)) {
+			t.Helper()
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				done <- trigger()
+			}()
+			call := <-wrapped.calls
+			_, _, held := gate.Holder()
+			assert.False(held, "operation gate must be released while refresh is blocked")
+			resp := <-done
+			verify(resp)
+			call.release <- nil
+			require.NoError(<-call.done)
+		}
+
+		// 1. Person split (and idempotent retry while refresh is blocked).
+		splitPath := fmt.Sprintf("/api/v1/people/%d/split", merged.Person.ID)
+		splitBody := fmt.Appendf(nil, `{"merge_id":%d,"participant_ids":[%d]}`, merged.Merge.ID, p2)
+		splitHeaders := map[string]string{
+			"If-Match":        personETag(merged.Person),
+			"Idempotency-Key": "slow-refresh-split-1",
+		}
+		assertGateFreeDuringBlockedRefresh(
+			func() *httptest.ResponseRecorder {
+				return personMergeAPIRequest(t, srv, http.MethodPost, splitPath, splitBody, splitHeaders)
+			},
+			func(resp *httptest.ResponseRecorder) {
+				require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+				var out store.PersonSplitResult
+				require.NoError(json.Unmarshal(resp.Body.Bytes(), &out))
+				assert.Equal(identityCacheStateStale, out.CacheState)
+				assert.True(out.ExactReversal)
+
+				// Retry while refresh is still blocked remains idempotent and stale.
+				retry := personMergeAPIRequest(t, srv, http.MethodPost, splitPath, splitBody, splitHeaders)
+				require.Equal(http.StatusOK, retry.Code, retry.Body.String())
+				var retried store.PersonSplitResult
+				require.NoError(json.Unmarshal(retry.Body.Bytes(), &retried))
+				assert.Equal(out.Split.ID, retried.Split.ID)
+				assert.Equal(identityCacheStateStale, retried.CacheState)
+			},
+		)
+		// Drain the coalesced follow-up run triggered by the split retry.
+		drainCall := <-wrapped.calls
+		drainCall.release <- nil
+		require.NoError(<-drainCall.done)
+
+		// 2. Identity link and unlink.
+		linkBody := fmt.Appendf(nil, `{"participant_a":%d,"participant_b":%d}`, p3, p4)
+		assertGateFreeDuringBlockedRefresh(
+			func() *httptest.ResponseRecorder {
+				return personMergeAPIRequest(t, srv, http.MethodPost, "/api/v1/identity/links", linkBody, nil)
+			},
+			func(resp *httptest.ResponseRecorder) {
+				require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+				assert.Equal(identityCacheStateStale, decodeIdentityLinkResponse(t, resp).CacheState)
+			},
+		)
+		assertGateFreeDuringBlockedRefresh(
+			func() *httptest.ResponseRecorder {
+				return personMergeAPIRequest(t, srv, http.MethodPost, "/api/v1/identity/unlinks", linkBody, nil)
+			},
+			func(resp *httptest.ResponseRecorder) {
+				require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+				assert.Equal(identityCacheStateStale, decodeIdentityLinkResponse(t, resp).CacheState)
+			},
+		)
+
+		// 3. Identity match candidate review accept.
+		decisionBody := identityDecisionBody(t, srv, candidate.ID, "confirmed")
+		assertGateFreeDuringBlockedRefresh(
+			func() *httptest.ResponseRecorder {
+				return personMergeAPIRequest(t, srv, http.MethodPost, acceptPath(candidate.ID), decisionBody, nil)
+			},
+			func(resp *httptest.ResponseRecorder) {
+				require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+				var out IdentityMatchAcceptResponse
+				require.NoError(json.Unmarshal(resp.Body.Bytes(), &out))
+				assert.Equal(identityCacheStateStale, out.CacheState)
+				assert.Equal(store.IdentityMatchStateAccepted, out.Candidate.State)
+			},
+		)
+
+		// 4. PATCH /api/v1/people/{id} (person set-display-name).
+		current, getErr := st.GetPersonContext(t.Context(), survivor.ID)
+		require.NoError(getErr)
+		assertGateFreeDuringBlockedRefresh(
+			func() *httptest.ResponseRecorder {
+				return personMergeAPIRequest(t, srv, http.MethodPatch,
+					fmt.Sprintf("%s/%d", peoplePath, current.ID),
+					[]byte(`{"display_name":"Renamed Survivor"}`),
+					map[string]string{
+						"If-Match":                    personETag(*current),
+						apiprotocol.ClientClassHeader: apiprotocol.ClientClassCLI,
+					})
+			},
+			func(resp *httptest.ResponseRecorder) {
+				require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+				var out store.Person
+				require.NoError(json.Unmarshal(resp.Body.Bytes(), &out))
+				require.NotNil(out.DisplayName)
+				assert.Equal("Renamed Survivor", *out.DisplayName)
+			},
+		)
+
+		// 5. POST /api/v1/carddav/participant-bindings.
+		assertGateFreeDuringBlockedRefresh(
+			func() *httptest.ResponseRecorder {
+				return personMergeAPIRequest(t, srv, http.MethodPost, "/api/v1/carddav/participant-bindings", []byte(`{}`), nil)
+			},
+			func(resp *httptest.ResponseRecorder) {
+				require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+			},
+		)
+
+		assert.Equal(int32(1), wrapped.maxSeen.Load(), "never run concurrent identity cache refreshes")
+	})
+}
+
+func TestIdentityCacheRefreshCoalescesAndOutlivesClientCancel(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	p1, err := st.EnsureParticipant("coalesce-1@example.test", "One", "example.test")
+	require.NoError(t, err)
+	p2, err := st.EnsureParticipant("coalesce-2@example.test", "Two", "example.test")
+	require.NoError(t, err)
+	p3, err := st.EnsureParticipant("coalesce-3@example.test", "Three", "example.test")
+	require.NoError(t, err)
+	p4, err := st.EnsureParticipant("coalesce-4@example.test", "Four", "example.test")
+	require.NoError(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+
+		wrapped := newControlledIdentityCacheStore(st)
+		srv := NewServerWithOptions(ServerOptions{
+			Config:        &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+			Store:         wrapped,
+			Logger:        testLogger(),
+			OperationGate: NewSerialOperationGate(),
+		})
+		defer func() { require.NoError(srv.Shutdown(t.Context())) }()
+
+		// Cancel the client request right after the background refresh starts;
+		// the background refresh must stay alive on the server lifetime context.
+		reqCtx, cancelReq := context.WithCancel(t.Context())
+		firstDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			req := httptest.NewRequestWithContext(reqCtx, http.MethodPost, "/api/v1/identity/links",
+				bytes.NewReader(fmt.Appendf(nil, `{"participant_a":%d,"participant_b":%d}`, p1, p2)))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+			firstDone <- w
+		}()
+		firstCall := <-wrapped.calls
+		cancelReq()
+		firstResp := <-firstDone
+		require.Equal(http.StatusOK, firstResp.Code, firstResp.Body.String())
+		assert.Equal(identityCacheStateStale, decodeIdentityLinkResponse(t, firstResp).CacheState)
+		require.NoError(firstCall.ctx.Err(), "client cancel must not cancel the background refresh")
+
+		// While run 1 is still active, two more mutations commit. Completing run 1
+		// must NOT satisfy either newer mutation as ready because run 1 started
+		// before them; both coalesce into a single run 2 that makes both ready.
+		secondDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			secondDone <- personMergeAPIRequest(t, srv, http.MethodPost, "/api/v1/identity/links",
+				fmt.Appendf(nil, `{"participant_a":%d,"participant_b":%d}`, p2, p3), nil)
+		}()
+		thirdDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			thirdDone <- personMergeAPIRequest(t, srv, http.MethodPost, "/api/v1/identity/links",
+				fmt.Appendf(nil, `{"participant_a":%d,"participant_b":%d}`, p3, p4), nil)
+		}()
+		synctest.Wait()
+
+		// Finish run 1; run 2 should immediately start, and both newer mutations
+		// must still be waiting on run 2.
+		firstCall.release <- nil
+		require.NoError(<-firstCall.done)
+		secondCall := <-wrapped.calls
+		for name, ch := range map[string]chan *httptest.ResponseRecorder{"second": secondDone, "third": thirdDone} {
+			select {
+			case resp := <-ch:
+				t.Fatalf("%s mutation returned early (%d: %s) before run 2 finished", name, resp.Code, resp.Body.String())
+			default:
+			}
+		}
+
+		// Finish run 2 within the wait budget; both newer mutations now report ready
+		// without triggering a third run.
+		secondCall.release <- nil
+		require.NoError(<-secondCall.done)
+		for _, ch := range []chan *httptest.ResponseRecorder{secondDone, thirdDone} {
+			resp := <-ch
+			require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+			assert.Equal(identityCacheStateReady, decodeIdentityLinkResponse(t, resp).CacheState)
+		}
+		assert.Equal(int32(2), wrapped.total.Load(), "two concurrent mutations must coalesce into one follow-up run")
+		assert.Equal(int32(1), wrapped.maxSeen.Load())
+	})
+}
+
+func TestBackupFreezePausesAndResumesBackgroundIdentityRefresh(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	p1, err := st.EnsureParticipant("freeze-1@example.test", "Freeze One", "example.test")
+	require.NoError(t, err)
+	p2, err := st.EnsureParticipant("freeze-2@example.test", "Freeze Two", "example.test")
+	require.NoError(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+
+		wrapped := newControlledIdentityCacheStore(st)
+		var quiesceSawActive int32
+		srv := NewServerWithOptions(ServerOptions{
+			Config:        &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+			Store:         wrapped,
+			Logger:        testLogger(),
+			OperationGate: NewSerialOperationGate(),
+			BackupQuiesce: func(context.Context) (func(), error) {
+				quiesceSawActive = wrapped.active.Load()
+				return func() {}, nil
+			},
+		})
+		defer func() { require.NoError(srv.Shutdown(t.Context())) }()
+
+		linkDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			linkDone <- personMergeAPIRequest(t, srv, http.MethodPost, "/api/v1/identity/links",
+				fmt.Appendf(nil, `{"participant_a":%d,"participant_b":%d}`, p1, p2), nil)
+		}()
+		firstCall := <-wrapped.calls
+		resp := <-linkDone
+		require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+		assert.Equal(identityCacheStateStale, decodeIdentityLinkResponse(t, resp).CacheState)
+
+		// Begin backup freeze while firstCall is still active; freeze must cancel
+		// and wait for firstCall BEFORE calling BackupQuiesce.
+		token := beginBackupFreeze(t, srv)
+		require.ErrorIs(<-firstCall.done, context.Canceled)
+		assert.Zero(quiesceSawActive, "background identity refresh must stop before BackupQuiesce runs")
+
+		// End backup freeze; the interrupted refresh must automatically restart.
+		endResp := httptest.NewRecorder()
+		srv.Router().ServeHTTP(endResp, endBackupFreeze(t, token))
+		require.Equal(http.StatusOK, endResp.Code, endResp.Body.String())
+
+		resumedCall := <-wrapped.calls
+		resumedCall.release <- nil
+		require.NoError(<-resumedCall.done)
+		assert.Equal(int32(2), wrapped.total.Load())
+	})
+}

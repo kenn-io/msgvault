@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/store"
@@ -36,10 +35,9 @@ func (s *Server) handleCardDAVParticipantBindings(w http.ResponseWriter, r *http
 		return
 	}
 	if !options.DryRun {
-		// The binding is committed even if the client disconnects.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
-		defer cancel()
-		s.refreshIdentityCacheState(ctx)
+		// The binding is committed even if the client disconnects; the
+		// background refresh outlives the request context.
+		s.refreshIdentityCacheState(r.Context())
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
