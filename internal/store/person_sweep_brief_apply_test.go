@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -54,8 +55,12 @@ func briefApplyResult(personID int64, refs ...string) *peoplesweep.BriefResult {
 	for _, ref := range refs {
 		evidence = append(evidence, briefApplyEvidence(personID, ref))
 	}
-	structured := json.RawMessage(`{"last_meaningful_interaction":null,"highlights":[],` +
-		`"follow_ups":[],"appreciations":[],"thanks_suggestions":[],"uncertainties":[],"possible_attributes":[]}`)
+	evidenceID := ""
+	if len(refs) > 0 {
+		evidenceID = peoplesweep.PersonSweepEvidenceID(refs[0], "source-v1", strings.Repeat("f", 64))
+	}
+	structured := json.RawMessage(fmt.Sprintf(`{"last_meaningful_interaction":{"evidence_id":%q,"summary":"they start a new role"},"highlights":[],`+
+		`"follow_ups":[],"appreciations":[],"thanks_suggestions":[],"uncertainties":[],"possible_attributes":[]}`, evidenceID))
 	return &peoplesweep.BriefResult{
 		ProgramID: peoplesweep.BriefProgramID, ProgramVersion: peoplesweep.BriefProgramVersion,
 		ProgramFingerprint: peoplesweep.BriefProgramFingerprint(),
