@@ -25,7 +25,7 @@ func TestBeeperSyncAccountsListsPartialFailuresAndContinues(t *testing.T) {
 	require.NoError(err)
 	var out bytes.Buffer
 	var attempted []string
-	errs := runBeeperSyncAccounts(t.Context(), &out, st, []string{"signal", "fatal", "clean"},
+	errs := runBeeperSyncAccounts(t.Context(), &out, st, []string{"signal", "fatal", "clean"}, false,
 		func(_ context.Context, account string) (*beeper.ImportSummary, error) {
 			attempted = append(attempted, account)
 			switch account {
