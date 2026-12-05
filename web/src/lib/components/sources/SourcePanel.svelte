@@ -34,6 +34,7 @@
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
   const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(source.source_type));
+  const showsUnresolvedSummary = $derived(mailSummary || source.source_type === 'discord_package');
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -42,7 +43,7 @@
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
   const unresolved = $derived(source.unresolved);
-  const runs = $derived([latest, source.last_successful_sync, mailSummary ? source.unresolved_sync : undefined]
+  const runs = $derived([latest, source.last_successful_sync, showsUnresolvedSummary ? source.unresolved_sync : undefined]
     .filter((run, index, all): run is NonNullable<typeof run> => Boolean(run) && all.findIndex(other => other?.id === run?.id) === index));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
@@ -68,6 +69,7 @@
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
     const skipped = run.skipped_count ?? 0;
     if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
+    if (sourceType === 'discord_package' && skipped > 0) parts.push(`${skipped.toLocaleString()} skipped`);
     if (run.errors_count > 0) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
@@ -80,6 +82,7 @@
   }
   function causeLine(cause: string, n: number, attachmentPath?: string): string {
     switch (cause) {
+      case 'discord_skipped_rows': return 'Discord package import skipped these messages.';
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
       case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions.`;
@@ -105,7 +108,7 @@
 
 <SidePanel {title} {onclose}>
   <div class="panel">
-    {#if mailSummary && unresolved && unresolved.total > 0}
+    {#if showsUnresolvedSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
         <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
@@ -162,7 +165,7 @@
         <h3>Runs</h3>
         <ul class="runs" class:mail-runs={mailSummary}>
           {#each runs as run (run.id)}
-            {@const runChip = operationStateChip((mailSummary && run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
+            {@const runChip = operationStateChip((showsUnresolvedSummary && run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span></li>
           {/each}
         </ul>

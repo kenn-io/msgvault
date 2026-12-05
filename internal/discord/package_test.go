@@ -1,9 +1,11 @@
 package discord
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json/v2"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -411,4 +413,54 @@ func checkPackageRunCounts(t *testing.T, st *store.Store, summary *PackageSummar
 	checks.Equal(summary.MessagesProcessed, processed)
 	checks.Equal(summary.MessagesAdded, added)
 	checks.Equal(summary.MessagesUpdated, updated)
+}
+
+func TestPackageRecordsSkippedRowsAndResolvesImportedIDs(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := packageFixture(t, `[{"ID":"1","Contents":""},{"Contents":"missing"},{"ID":"2","Attachments":["bad"]}]`)
+	first, err := ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	var skippedRun int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT MAX(id) FROM sync_runs WHERE source_id = ? AND sync_type = 'import-discord-package'`), first.SourceID).Scan(&skippedRun))
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT i.source_message_id FROM sync_run_items i WHERE i.sync_run_id = ? AND i.status = 'skipped' ORDER BY i.id`), skippedRun)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var skippedIDs []string
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		skippedIDs = append(skippedIDs, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.ElementsMatch(t, []string{"1", "", "2"}, skippedIDs)
+
+	testutil.WriteFile(t, root, "Messages/c200000000000000001/messages.json", []byte(`[{"ID":"1","Contents":"recovered"},{"ID":"2","Contents":"recovered"}]`))
+	_, err = ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	var recoveredRun int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT MAX(id) FROM sync_runs WHERE source_id = ? AND sync_type = 'import-discord-package'`), first.SourceID).Scan(&recoveredRun))
+	rows, err = st.DB().QueryContext(t.Context(), st.Rebind(`SELECT i.source_message_id FROM sync_run_items i WHERE i.sync_run_id = ? AND i.status = 'resolved' ORDER BY i.id`), recoveredRun)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var resolvedIDs []string
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		resolvedIDs = append(resolvedIDs, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.ElementsMatch(t, []string{"1", "2"}, resolvedIDs)
+}
+
+func TestPackageLoadsUnresolvedIDsOnce(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := packageFixture(t, `[{"ID":"1","Contents":"one"},{"ID":"2","Contents":"two"}]`)
+	previous := slog.Default()
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}); slog.SetDefault(previous) })
+	_, err := ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(logs.String(), "SELECT i.source_message_id FROM sync_runs r JOIN sync_run_items"))
 }
