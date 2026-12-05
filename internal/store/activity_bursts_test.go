@@ -189,7 +189,7 @@ func TestBurstsAggregateLargeConversationDayExactly(t *testing.T) {
 	tx, err := f.Store.DB().BeginTx(t.Context(), nil)
 	requirements.NoError(err)
 	defer func() { _ = tx.Rollback() }()
-	for i := 0; i < 6000; i++ {
+	for i := range make([]struct{}, 6000) {
 		var id int64
 		direction := "inbound"
 		sender := f.peer
