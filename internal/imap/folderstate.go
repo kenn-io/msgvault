@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	imap "github.com/emersion/go-imap/v2"
 )
@@ -387,11 +388,45 @@ func (c *Client) scannedMailboxSnapshotLocked() bool {
 		return false
 	}
 	for _, mailbox := range filterMailboxes(c.mailboxCache, c.folderFilterExclude, nil) {
-		attrs := c.mailboxAttrs[mailbox]
-		if mailbox != c.trashMailbox && mailbox != c.junkMailbox &&
-			!hasAttr(attrs, imap.MailboxAttrTrash) && !hasAttr(attrs, imap.MailboxAttrJunk) {
+		if !c.isDiscardMailboxLocked(mailbox) {
 			return false
 		}
 	}
 	return true
+}
+
+func (c *Client) hasAdvertisedRoleLocked(role imap.MailboxAttr) bool {
+	for _, attrs := range c.mailboxAttrs {
+		if hasAttr(attrs, role) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) isDiscardMailboxLocked(mailbox string) bool {
+	attrs := c.mailboxAttrs[mailbox]
+	if hasAttr(attrs, imap.MailboxAttrTrash) || hasAttr(attrs, imap.MailboxAttrJunk) {
+		return true
+	}
+	if mailbox == c.trashMailbox || mailbox == c.junkMailbox {
+		return true
+	}
+	if hasAttr(attrs, imap.MailboxAttrAll) || hasAttr(attrs, imap.MailboxAttrArchive) ||
+		hasAttr(attrs, imap.MailboxAttrSent) || hasAttr(attrs, imap.MailboxAttrDrafts) {
+		return false
+	}
+	if !c.hasAdvertisedRoleLocked(imap.MailboxAttrTrash) &&
+		slices.ContainsFunc(commonTrashMailboxes, func(candidate string) bool {
+			return strings.EqualFold(mailbox, candidate)
+		}) {
+		return true
+	}
+	if !c.hasAdvertisedRoleLocked(imap.MailboxAttrJunk) &&
+		slices.ContainsFunc(commonJunkMailboxes, func(candidate string) bool {
+			return strings.EqualFold(mailbox, candidate)
+		}) {
+		return true
+	}
+	return false
 }

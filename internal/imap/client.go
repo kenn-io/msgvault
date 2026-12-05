@@ -663,6 +663,11 @@ func (c *Client) listOptionsLocked() *imap.ListOptions {
 	return &imap.ListOptions{ReturnSpecialUse: true}
 }
 
+var (
+	commonJunkMailboxes  = []string{"Spam", "[Gmail]/Spam", "Junk", "Junk Email", "Junk E-mail"}
+	commonTrashMailboxes = []string{Trash, "[Gmail]/Trash", "Deleted Items", "Deleted Messages"}
+)
+
 // listMailboxesLocked returns all selectable mailboxes, caching the result.
 // Also detects special-use attributes (\Trash, \All) for later use.
 // Caller must hold mu.
@@ -747,10 +752,7 @@ func (c *Client) listMailboxesLocked(ctx context.Context) ([]string, error) {
 
 	// Fallback: look for common junk/spam folder names
 	if c.junkMailbox == "" {
-		for _, candidate := range []string{
-			"Spam", "[Gmail]/Spam",
-			"Junk", "Junk Email", "Junk E-mail",
-		} {
+		for _, candidate := range commonJunkMailboxes {
 			for _, mb := range names {
 				if strings.EqualFold(mb, candidate) {
 					c.junkMailbox = mb
@@ -765,7 +767,7 @@ func (c *Client) listMailboxesLocked(ctx context.Context) ([]string, error) {
 
 	// Fallback: look for common trash folder names
 	if c.trashMailbox == "" {
-		for _, candidate := range []string{Trash, "[Gmail]/Trash", "Deleted Items", "Deleted Messages"} {
+		for _, candidate := range commonTrashMailboxes {
 			for _, mb := range names {
 				if strings.EqualFold(mb, candidate) {
 					c.trashMailbox = mb

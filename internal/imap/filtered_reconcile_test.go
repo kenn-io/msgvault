@@ -98,3 +98,88 @@ func TestFilteredReconciliation_IncompleteMailboxSuppressesSnapshot(t *testing.T
 		})
 	}
 }
+
+func TestFilteredReconciliation_FallbackDiscardMailboxes(t *testing.T) {
+	tests := []struct {
+		name           string
+		counts         map[string]int
+		roles          map[string][]imapv2.MailboxAttr
+		skip           []string
+		wantReconciles bool
+		wantTrash      string
+		wantJunk       string
+	}{
+		{
+			name:           "unadvertised junk alongside spam",
+			counts:         map[string]int{"INBOX": 1, "Spam": 0, "Junk": 0},
+			skip:           []string{"Junk"},
+			wantReconciles: true,
+			wantJunk:       "Spam",
+		},
+		{
+			name:           "unadvertised spam and junk together",
+			counts:         map[string]int{"INBOX": 1, "Spam": 0, "Junk": 0},
+			skip:           []string{"Spam", "Junk"},
+			wantReconciles: true,
+			wantJunk:       "Spam",
+		},
+		{
+			name:           "unadvertised deleted items alongside trash",
+			counts:         map[string]int{"INBOX": 1, "Trash": 0, "Deleted Items": 0},
+			skip:           []string{"Deleted Items"},
+			wantReconciles: true,
+			wantTrash:      "Trash",
+		},
+		{
+			name:           "unadvertised trash and deleted items together",
+			counts:         map[string]int{"INBOX": 1, "Trash": 0, "Deleted Items": 0},
+			skip:           []string{"Trash", "Deleted Items"},
+			wantReconciles: true,
+			wantTrash:      "Trash",
+		},
+		{
+			name:           "advertised trash allows independent fallback junk",
+			counts:         map[string]int{"INBOX": 1, "Bin": 0, "Spam": 0, "Junk": 0},
+			roles:          map[string][]imapv2.MailboxAttr{"Bin": {imapv2.MailboxAttrTrash}},
+			skip:           []string{"Bin", "Junk"},
+			wantReconciles: true,
+			wantTrash:      "Bin",
+			wantJunk:       "Spam",
+		},
+		{
+			name:           "advertised trash rejects fallback trash name",
+			counts:         map[string]int{"INBOX": 1, "Bin": 0, "Deleted Items": 0},
+			roles:          map[string][]imapv2.MailboxAttr{"Bin": {imapv2.MailboxAttrTrash}},
+			skip:           []string{"Deleted Items"},
+			wantReconciles: false,
+			wantTrash:      "Bin",
+		},
+		{
+			name:           "advertised junk rejects fallback junk name",
+			counts:         map[string]int{"INBOX": 1, "Bulk": 0, "Junk": 0},
+			roles:          map[string][]imapv2.MailboxAttr{"Bulk": {imapv2.MailboxAttrJunk}},
+			skip:           []string{"Junk"},
+			wantReconciles: false,
+			wantJunk:       "Bulk",
+		},
+		{
+			name:           "ordinary folder still rejected alongside fallback names",
+			counts:         map[string]int{"INBOX": 1, "Trash": 0, "Deleted Items": 0, "Archive": 0},
+			skip:           []string{"Deleted Items", "Archive"},
+			wantReconciles: false,
+			wantTrash:      "Trash",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t, tc.counts, tc.roles)
+			client := newTestClient(t, addr, WithSavedFolderExclusions(tc.skip))
+			require.NotEmpty(listAllMessages(t, client))
+			assert.Equal(tc.wantReconciles, client.ReconcilesFilteredDeletions())
+			assert.Equal(tc.wantTrash, client.trashMailbox)
+			assert.Equal(tc.wantJunk, client.junkMailbox)
+		})
+	}
+}
