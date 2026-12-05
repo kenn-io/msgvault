@@ -291,14 +291,14 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 
 		since := state.ChatCursor(ch.ID)
-		msgs, pageTruncated, err := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
-		if err != nil {
+		msgs, pageTruncated, fetchErr := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
+		if fetchErr != nil {
 			chatComplete = false
-			prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(len(msgs)))
-			if err := recordFailure(ch, "fetch", err, prefix, len(msgs) > 0); err != nil {
-				return err
-			}
 			if len(msgs) == 0 {
+				prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(0))
+				if err := recordFailure(ch, "fetch", fetchErr, prefix, false); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -341,6 +341,12 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		// before the cursor moves past the message that missed it.
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if fetchErr != nil {
+			prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(convCount))
+			if err := recordFailure(ch, "fetch", fetchErr, prefix, convCount > 0); err != nil {
+				return err
+			}
 		}
 		// Resolve direct replies after every fetched parent has been persisted;
 		// Graph may return the child first.
