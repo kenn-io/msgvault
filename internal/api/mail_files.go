@@ -53,7 +53,7 @@ func listMailFiles(downloads string) ([]mailFile, error) {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("Downloads is not a directory: %s", downloads)
+		return nil, fmt.Errorf("downloads path is not a directory: %s", downloads)
 	}
 	var readDir func(string, bool) error
 	readDir = func(rel string, takeouts bool) error {
