@@ -2314,7 +2314,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
 	status.LatestSync = syncRunStatus(latest)
-	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir", "pst", "hey", "google-groups"}, source.SourceType)
+	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir", "pst", "hey", "google-groups"}, source.SourceType) || latest != nil && latest.SyncType == "import-pst"
 	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync, mailSource && (source.SourceType == "gmail" || source.SourceType == "msmail" || latest != nil && strings.HasPrefix(latest.SyncType, "import-"))); err != nil {
 		return SourceStatus{}, err
 	}
@@ -2334,14 +2334,6 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 
 	status.Unresolved.Groups = []UnresolvedGroup{}
 	status.UnresolvedRunIDs = []int64{}
-	var groups []store.UnresolvedItemGroup
-	if !mailSource {
-		groups, err = statusStore.SummarizeUnresolvedItems(ctx, source.ID, true)
-		if err != nil {
-			return SourceStatus{}, fmt.Errorf("summarize unresolved imports: %w", err)
-		}
-		mailSource = slices.ContainsFunc(groups, func(group store.UnresolvedItemGroup) bool { return group.Retry == "import-pst" })
-	}
 	if !mailSource {
 		for _, run := range []*SyncRunStatus{status.LatestSync, status.LastSuccessfulSync} {
 			if run != nil && run.ErrorsCount > 0 {
@@ -2351,11 +2343,9 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return status, nil
 	}
 	importOnly := source.SourceType != "gmail" && source.SourceType != "msmail" && source.SourceType != "imap"
-	if groups == nil {
-		groups, err = statusStore.SummarizeUnresolvedItems(ctx, source.ID, importOnly)
-		if err != nil {
-			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
-		}
+	groups, err := statusStore.SummarizeUnresolvedItems(ctx, source.ID, importOnly)
+	if err != nil {
+		return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
 	}
 	if len(groups) > 0 {
 		run, err := statusStore.GetSyncRunContext(ctx, source.ID, groups[0].LatestRunID)

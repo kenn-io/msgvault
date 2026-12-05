@@ -9947,3 +9947,21 @@ func TestSourceStatusPSTWarnings(t *testing.T) {
 		})
 	}
 }
+
+type noImportSummaryStore struct{ *store.Store }
+
+func (s noImportSummaryStore) SummarizeUnresolvedItems(context.Context, int64, bool) ([]store.UnresolvedItemGroup, error) {
+	return nil, errors.New("unexpected import summary")
+}
+
+func TestSourceStatusChatDoesNotSummarizeImports(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+	source, err := st.GetOrCreateSource("slack", "workspace")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "full")
+	require.NoError(t, err)
+	require.NoError(t, st.FailSync(run, "sync failed"))
+	_, err = srv.sourceStatus(t.Context(), noImportSummaryStore{st}, source, []*store.Source{source}, nil)
+	require.NoError(t, err)
+}

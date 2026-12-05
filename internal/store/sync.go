@@ -1373,6 +1373,18 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			}
 		}
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
+		case "pst_subfolders_unreadable", "pst_messages_unreadable":
+			example = ""
+			prefix := "pst-folder-"
+			if baseKind == "pst_messages_unreadable" {
+				prefix = "pst-folder-messages-"
+			}
+			if rest, ok := strings.CutPrefix(id, prefix); ok {
+				_, rest, ok = strings.Cut(rest, "-")
+				if ok {
+					_, example, _ = strings.Cut(rest, "-")
+				}
+			}
 		case "directory_read_error", "directory_ingest_error", "directory_too_large":
 			example = id
 		case "mbox_read", "mbox_too_large", "mbox_ingest":

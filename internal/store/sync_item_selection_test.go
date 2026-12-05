@@ -297,7 +297,8 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 	require.NoError(t, f.Store.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: `{"file":"/exports/mail.pst"}`}))
 	for _, item := range []store.SyncRunItem{
 		{SourceMessageID: "message#attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_omitted"},
-		{SourceMessageID: "folder", Phase: "ingest", Status: "error", ErrorKind: "pst_subfolders_unreadable"},
+		{SourceMessageID: "pst-folder-archive-fingerprint-Inbox/2026-Work", Phase: "ingest", Status: "error", ErrorKind: "pst_subfolders_unreadable"},
+		{SourceMessageID: "pst-folder-messages-archive-fingerprint-Inbox/Old-Mail", Phase: "ingest", Status: "error", ErrorKind: "pst_messages_unreadable"},
 		{SourceMessageID: "large", Phase: "ingest", Status: "error", ErrorKind: "pst_message_oversized"},
 	} {
 		item.SyncRunID = run
@@ -310,6 +311,11 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 		assert.Contains(t, []string{"pst_attachments", "pst_folder", "too_large"}, group.Cause)
 		assert.Equal(t, "import-pst", group.Retry)
 		assert.Equal(t, "/exports/mail.pst", group.RetryPath)
-		assert.Equal(t, int64(1), group.Count)
+		if group.Cause == "pst_folder" {
+			assert.Equal(t, int64(2), group.Count)
+			assert.ElementsMatch(t, []string{"Inbox/2026-Work", "Inbox/Old-Mail"}, group.Examples)
+		} else {
+			assert.Equal(t, int64(1), group.Count)
+		}
 	}
 }
