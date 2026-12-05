@@ -1,9 +1,11 @@
 package importer
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -11,11 +13,13 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.kenn.io/msgvault/internal/mbox"
 	"go.kenn.io/msgvault/internal/mime"
@@ -27,7 +31,6 @@ import (
 type MboxImportOptions struct {
 	// Export identifies the original export when mboxPath is an extracted member.
 	Export string
-	// Member is the original ZIP entry name when importing an extracted member.
 	Member string
 	// SourceType is the sources.source_type value (e.g. "mbox" or "hey").
 	SourceType string
@@ -236,7 +239,13 @@ func ImportMbox(
 	previousRuns := make(map[int64]mboxCheckpoint)
 	previousFileErrors := make(map[string]bool)
 	fileNeedsRepair := false
+	eligibleIDs := make(map[string]bool)
 	for _, item := range openItems {
+		if _, encoded, ok := strings.Cut(item.ErrorMessage, " · mbox-message-id:"); ok {
+			if id, err := base64.RawStdEncoding.DecodeString(encoded); err == nil {
+				eligibleIDs[string(id)] = true
+			}
+		}
 		kind, _, _ := strings.Cut(item.ErrorKind, ":")
 		if kind != "mbox_read" && kind != "mbox_too_large" && kind != "mbox_ingest" {
 			continue
@@ -273,9 +282,25 @@ func ImportMbox(
 		}
 		return nil
 	}
+	var runErr error
 	var fileFailures []store.SyncRunItem
+	messageIDs := make(map[string]int)
+	failureMessageIDs := make(map[string]string)
+	recordFailure := func(failure store.SyncRunItem) {
+		message := failure.ErrorMessage
+		for _, item := range openItems {
+			if _, marker, ok := strings.Cut(item.ErrorMessage, " · mbox-message-id:"); ok && item.SourceMessageID == failure.SourceMessageID {
+				message = failure.ErrorMessage + " · mbox-message-id:" + marker
+				break
+			}
+		}
+		if err := recordOutcome(failure.SourceMessageID, store.SyncRunItemStatusError, failure.ErrorKind, message); err != nil {
+			runErr = err
+		}
+		fileFailures = append(fileFailures, failure)
+	}
 	recordProcessingFailure := func(rawHash string, seq int64, location string, cause error) {
-		fileFailures = append(fileFailures, store.SyncRunItem{SourceMessageID: fmt.Sprintf("%s%d-%s", readFilePrefix, seq, rawHash), ErrorKind: store.SyncItemErrorKind("mbox_ingest", cause), ErrorMessage: location})
+		recordFailure(store.SyncRunItem{SourceMessageID: fmt.Sprintf("%s%d-%s", readFilePrefix, seq, rawHash), ErrorKind: store.SyncItemErrorKind("mbox_ingest", cause), ErrorMessage: location})
 	}
 	if active != nil {
 		if err := startRun(); err != nil {
@@ -343,8 +368,6 @@ func ImportMbox(
 
 	var msgSeq int64
 
-	var runErr error
-
 	stopCancelled := func() {
 		summary.FinalOffset = lastCheckpointOffset
 		summary.Duration = time.Since(start)
@@ -408,6 +431,7 @@ func ImportMbox(
 			}
 
 			cp.MessagesProcessed++
+			needsRepair := fileNeedsRepair || eligibleIDs[mboxMessageID(p.Msg.Raw)]
 			summary.MessagesProcessed++
 			summary.BytesProcessed += int64(len(p.Msg.Raw))
 
@@ -458,7 +482,7 @@ func ImportMbox(
 				}
 			}
 
-			if exists && !fileNeedsRepair {
+			if exists && !needsRepair {
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -505,7 +529,7 @@ func ImportMbox(
 			} else {
 				one, err := st.MessageExistsBatchContext(ctx, src.ID, []string{p.SourceMsg})
 				if err != nil {
-					if fileNeedsRepair {
+					if needsRepair {
 						if ctx.Err() != nil {
 							stopCancelled()
 							return true
@@ -522,7 +546,7 @@ func ImportMbox(
 				}
 			}
 
-			if alreadyExists && fileNeedsRepair {
+			if alreadyExists && needsRepair {
 				archivedLabels, err := st.MessageLabelIDsContext(ctx, existingID)
 				if err != nil {
 					cp.ErrorsCount++
@@ -573,6 +597,7 @@ func ImportMbox(
 	}
 
 	var readSeq int64
+	readFailed := false
 	for {
 		if err := ctx.Err(); err != nil {
 			stopCancelled()
@@ -591,13 +616,17 @@ func ImportMbox(
 			}
 			cp.ErrorsCount++
 			summary.Errors++
+			readFailed = true
 			log.Warn("mbox read error", "error", err, "next_offset", nextOffset)
 			id := fmt.Sprintf("%s%d", readFilePrefix, readSeq)
 			kind := "mbox_read"
 			if errors.Is(err, mbox.ErrMessageTooLarge) {
 				kind = "mbox_too_large"
 			}
-			fileFailures = append(fileFailures, store.SyncRunItem{SourceMessageID: id, ErrorKind: kind, ErrorMessage: mboxLocation(ident, cpFile, member, readSeq)})
+			recordFailure(store.SyncRunItem{SourceMessageID: id, ErrorKind: kind, ErrorMessage: mboxLocation(ident, cpFile, member, readSeq)})
+			if runErr != nil {
+				return summary, runErr
+			}
 			continue
 		}
 
@@ -608,6 +637,11 @@ func ImportMbox(
 		msgSeq++
 		sum := sha256.Sum256(msg.Raw)
 		rawHash := hex.EncodeToString(sum[:])
+		messageID := mboxMessageID(msg.Raw)
+		if messageID != "" {
+			messageIDs[messageID]++
+			failureMessageIDs[fmt.Sprintf("%s%d-%s", readFilePrefix, readSeq, rawHash)] = messageID
+		}
 		nextOffset := r.NextFromOffset()
 		sourceMsgID := store.MboxMessageKey(rawHash, msgSeq)
 		for _, p := range pending {
@@ -654,16 +688,52 @@ func ImportMbox(
 		stopCancelled()
 		return summary, runErr
 	}
+	if runErr != nil {
+		return summary, runErr
+	}
 	currentFailures := make(map[string]bool, len(fileFailures))
 	for _, failure := range fileFailures {
-		if err := recordOutcome(failure.SourceMessageID, store.SyncRunItemStatusError, failure.ErrorKind, failure.ErrorMessage); err != nil {
+		message := "mbox-location:" + failure.ErrorMessage
+		if id := failureMessageIDs[failure.SourceMessageID]; !readFailed && id != "" && messageIDs[id] == 1 {
+			message += " · mbox-message-id:" + base64.RawStdEncoding.EncodeToString([]byte(id))
+		}
+		if err := st.UpdateSyncRunItemMessage(ownershipCtx, syncID, failure.SourceMessageID, message); err != nil {
 			return summary, err
 		}
 		currentFailures[failure.SourceMessageID] = true
 	}
 	for id := range previousFileErrors {
-		if !currentFailures[id] {
+		if !readFailed && !currentFailures[id] {
 			if err := recordOutcome(id, store.SyncRunItemStatusResolved, "mbox_read", ""); err != nil {
+				return summary, err
+			}
+		}
+	}
+	for _, item := range openItems {
+		_, encoded, ok := strings.Cut(item.ErrorMessage, " · mbox-message-id:")
+		if !ok || currentFailures[item.SourceMessageID] || previousFileErrors[item.SourceMessageID] {
+			continue
+		}
+		id, err := base64.RawStdEncoding.DecodeString(encoded)
+		if err != nil {
+			continue
+		}
+		if messageIDs[string(id)] == 0 {
+			continue
+		}
+		failed := false
+		for _, failure := range fileFailures {
+			failed = failed || failureMessageIDs[failure.SourceMessageID] == string(id)
+		}
+		if failed {
+			continue
+		}
+		found, err := st.GetMessageIDByRFC822ID(ctx, src.ID, string(id))
+		if err != nil {
+			return summary, err
+		}
+		if found != 0 {
+			if err := recordOutcome(item.SourceMessageID, store.SyncRunItemStatusResolved, "mbox_ingest", ""); err != nil {
 				return summary, err
 			}
 		}
@@ -721,6 +791,18 @@ func mboxLocation(export, file, member string, seq int64) string {
 		return fmt.Sprintf("%s, member %s, message %d", export, member, seq)
 	}
 	return fmt.Sprintf("%s, message %d", export, seq)
+}
+
+func mboxMessageID(raw []byte) string {
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil || len(message.Header["Message-Id"]) != 1 {
+		return ""
+	}
+	id := mime.NormalizeMessageID(message.Header.Get("Message-Id"))
+	if strings.IndexFunc(id, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+		return ""
+	}
+	return id
 }
 
 // member differs from ident only when it was extracted from a ZIP.

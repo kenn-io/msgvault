@@ -121,13 +121,11 @@ type SourceStatusResponse struct {
 	Sources []SourceStatus `json:"sources"`
 }
 
-// UnresolvedSummary describes items that have not been imported.
 type UnresolvedSummary struct {
 	Total  int64             `json:"total"`
 	Groups []UnresolvedGroup `json:"groups"`
 }
 
-// UnresolvedGroup counts items with the same cause.
 type UnresolvedGroup struct {
 	Cause     string   `json:"cause"`
 	Retry     string   `json:"retry"`
@@ -2331,7 +2329,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
-	importOnly := source.SourceType != "gmail" && source.SourceType != "msmail" && source.SourceType != "imap"
+	importOnly := source.SourceType != "gmail" && source.SourceType != "msmail" && source.SourceType != "imap" && source.SourceType != "slack" && source.SourceType != "beeper"
 	groups, err := statusStore.SummarizeUnresolvedItems(ctx, source.ID, importOnly)
 	if err != nil {
 		return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)

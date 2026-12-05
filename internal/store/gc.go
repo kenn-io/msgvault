@@ -270,12 +270,12 @@ func (s *Store) ExecuteGCContext(
 			  AND EXISTS (
 				SELECT 1 FROM messages
 				WHERE (messages.source_message_id = sync_run_items.source_message_id
-					OR (length(sync_run_items.source_message_id) = 69
-					    AND sync_run_items.source_message_id LIKE 'mbox-%'
-					    AND messages.source_message_id LIKE sync_run_items.source_message_id || '-%'
+					OR (sync_run_items.error_kind LIKE 'mbox_ingest%'
+					    AND sync_run_items.source_message_id LIKE 'mbox-read-file-%'
+					    AND messages.source_message_id LIKE 'mbox-' || substr(sync_run_items.source_message_id, length(sync_run_items.source_message_id) - 63) || '-%'
 					    AND NOT EXISTS (SELECT 1 FROM messages retained
 					      WHERE retained.source_id = messages.source_id
-					        AND retained.source_message_id LIKE sync_run_items.source_message_id || '-%'
+					        AND retained.source_message_id LIKE 'mbox-' || substr(sync_run_items.source_message_id, length(sync_run_items.source_message_id) - 63) || '-%'
 					        AND retained.id NOT IN (SELECT id FROM messages WHERE `+targetSQL+`))))
 				  AND messages.source_id = (
 					SELECT source_id FROM sync_runs WHERE id = sync_run_items.sync_run_id
