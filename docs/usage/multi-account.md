@@ -203,7 +203,7 @@ used in relationship exploration. See [People, Profiles, and Source
 Identities](/docs/usage/people/) for evidence discovery, bulk import, optional
 Fastmail alias inventory, person promotion, and typed attributes.
 
-New Gmail, IMAP, Microsoft 365, MBOX, EML, EMLX, WhatsApp, and Google Voice
+New Gmail, IMAP, Microsoft 365, MBOX, EML, EMLX, WhatsApp, Signal, and Google Voice
 sources confirm the source identifier automatically by default. When that is
 not correct, pass `--no-default-identity` on supported add or import commands.
 iMessage imports are exempt because iMessage contacts are not self-identifying.

@@ -31,6 +31,7 @@ var (
 		"google_voice_text", "teams", "discord", "beeper", "slack", "inline", "fbmessenger", "matrix", "chatwoot", "telegram", "x_dm", "facebook_comments", "instagram_comments", "instagram_mentions", "facebook_messages", "instagram_messages",
 		"tiktok_export",
 		"linkedin",
+		"signal",
 	}
 	ChatFallbackMessageTypes = []string{"", "chat", "text"}
 	ChatConversationTypes    = []string{"direct_chat", "group_chat", "channel", "chat"}
