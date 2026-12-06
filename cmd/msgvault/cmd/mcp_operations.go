@@ -63,6 +63,7 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	if hasRoute("runCLI", http.MethodPost, "/api/v1/cli/run") {
 		backend.supported = append(backend.supported, "export_person_messages")
 	}
+	backend.supported = append(backend.supported, personBriefMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, loopMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, sourceMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, personRecordCapabilities(hasRoute, capabilities)...)
@@ -108,6 +109,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 		if result, handled, err := b.executeDocumentOperation(ctx, name, args); handled {
 			return result, err
 		}
+		if result, handled, err := b.executePersonBriefOperation(ctx, name, args); handled {
+			return result, err
+		}
 		if result, handled, err := b.executeLoopOperation(ctx, name, args); handled {
 			return result, err
 		}
@@ -127,6 +131,9 @@ func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name stri
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.recordAttributeDisclosure(ctx, name, args); handled {
+			return disclosure, err
+		}
+		if disclosure, handled, err := b.personBriefDisclosure(name, args); handled {
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.loopOperationDisclosure(name, args); handled {

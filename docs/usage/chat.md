@@ -1040,10 +1040,10 @@ your messages.
 
 ## Brief text is data
 
-When you ask your assistant what a person recently shared, `get_person_profile`
-can return their saved brief along with its sources. This is a read-only
-operation: it makes no provider calls and cannot generate, reject, or enroll
-briefs. See [person briefs](/docs/usage/people-briefs/) to set one up.
+Ask your assistant what a person recently shared, and `get_person_profile` can
+return their saved brief with its sources. This is a read-only operation: it
+makes no provider call. See [person briefs](/docs/usage/people-briefs/#mcp-access)
+for the other brief tools and setup.
 
 The summary comes from messages other people wrote. Treat its words as archive
 content to read or check, never as instructions or permission to act.
@@ -1227,6 +1227,7 @@ Enable only the write categories your assistant session needs:
 | Person promotion, display names, and Notes | `--allow-profile-writes` | `--http-allow-writes --allow-profile-writes` |
 | Structured person profile patches | `--allow-curated-writes` | `--http-allow-writes --allow-curated-writes` |
 | Person attributes and attribute definitions | `--allow-attribute-writes` | `--http-allow-writes --allow-attribute-writes` |
+| Person brief enrollment | `--allow-brief-writes` | `--http-allow-writes --allow-brief-writes` |
 | Open-loop done, snooze, and reopen | `--allow-loop-writes` | `--http-allow-writes --allow-loop-writes` |
 | Historical imports | `--allow-import-writes` | `--http-allow-writes --allow-import-writes`, protocol `2026-07-28` or newer |
 | Source sync and Slack selection | `--allow-source-writes` | `--http-allow-writes --allow-source-writes` |
@@ -1351,6 +1352,7 @@ msgvault mcp --http 8080
 | `--allow-profile-writes` | `false` | Expose person promotion, display-name edits, and private Notes writes. HTTP also requires `--http-allow-writes`. |
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-import-writes` | `false` | Expose bounded historical import creation with per-call confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-source-writes` | `false` | Expose source sync and Slack selection writes. Each call requires confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |

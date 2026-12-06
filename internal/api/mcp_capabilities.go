@@ -74,7 +74,8 @@ func mcpOperationDescribed(operationID string) bool {
 		"patchAttributeDefinition", "deleteAttributeDefinition",
 		"getPersonStructuredProfile", "patchPersonStructuredProfile", "getPersonProfileHistory", "getPersonProfileMediaContent",
 		"getOperationStatus", "listOperationRuns", "getOperationRun",
-		"getDocbankAttachmentStatus":
+		"getDocbankAttachmentStatus",
+		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment":
 		return true
 	default:
 		return false
