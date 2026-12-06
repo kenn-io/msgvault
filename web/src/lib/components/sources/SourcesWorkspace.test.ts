@@ -168,8 +168,7 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
     expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
     expect(within(summary).getByText('Enable remote image archiving to finish downloading images for 1 message.')).toBeDefined();
-    for (const text of ['1 message has more than 64 remote images. The remaining images cannot be archived.', "1 message links to unsupported image content. SVG images can't be archived."]) expect(within(summary).getByText(text).closest('li')!.textContent).not.toContain('retry');
-    expect(within(summary).getByText("1 message links to images over the 10 MiB limit. Those images can't be archived.").closest('li')!.textContent).not.toContain('retry');
+    for (const text of ['1 message has more than 64 remote images. The remaining images cannot be archived.', "1 message links to unsupported image content. SVG images can't be archived.", "1 message links to images over the 10 MiB limit. Those images can't be archived."]) expect(within(summary).getByText(text).closest('li')!.textContent).toContain('Other linked images may still be retried. Sync again to retry.');
     expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
     expect(screen.getByText('msgvault sync-full --source-id 1').closest('section')?.getAttribute('aria-label')).toBe('Sync');
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));

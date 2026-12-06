@@ -123,8 +123,8 @@
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
               {causeLine(group.cause, group.count, group.attachment_path)}
-              {#if !['too_large', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported'].includes(group.cause)}
-                <div class="retry">{group.retry === 'sync-full' && source.can_sync ? "Sync now can't retry this. Run the full sync command below." : `${group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.`}</div>
+              {#if group.cause !== 'too_large'}
+                <div class="retry">{['remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported'].includes(group.cause) ? 'Other linked images may still be retried. ' : ''}{group.retry === 'sync-full' && source.can_sync ? "Sync now can't retry this. Run the full sync command below." : `${group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.`}</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
