@@ -353,6 +353,14 @@ describe('SourcesWorkspace', () => {
     expect(within(mailPanel).getByText('4 processed · 4 added')).toBeDefined();
   });
 
+  it('explains when a message exceeds the remote image limit', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail',
+      unresolved: { total: 1, groups: [{ cause: 'remote_image_limit', retry: 'sync', count: 1, examples: [] }] }
+    })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('1 message has more than 64 remote images. The remaining images cannot be archived.')).toBeDefined();
+  });
+
   it('shows authoritative schedule, fresh result, and bounded item error details', async () => {
     const latest = run('completed', 10, {
       completed_at: '2026-07-19T11:30:00Z', errors_count: 1,

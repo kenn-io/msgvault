@@ -248,6 +248,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
 		{SourceMessageID: "image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error:image_archiving_disabled"},
+		{SourceMessageID: "many-images", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: remote image count exceeds limit"},
 		{SourceMessageID: "readonly", Phase: "ingest", Status: "error", ErrorKind: store.SyncItemErrorKind("attachment_error", fmt.Errorf("save attachment: %w", syscall.EROFS))},
 	} {
 		item.SyncRunID = run
@@ -267,6 +268,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	assert.Equal(t, int64(2), byCause["download_failed"].Count)
 	assert.Equal(t, int64(1), byCause["delete_failed"].Count)
 	assert.Equal(t, int64(1), byCause["image_archiving_disabled"].Count)
+	assert.Equal(t, int64(1), byCause["remote_image_limit"].Count)
 	assert.Equal(t, int64(1), byCause["attachment_permission"].Count)
 	has, err := f.Store.HasUnresolvedSyncItems(t.Context(), f.Source.ID, run, false)
 	require.NoError(t, err)

@@ -106,6 +106,7 @@
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
       case 'image_archiving_disabled': return `Enable remote image archiving to finish downloading images for ${count(n, 'message')}.`;
+      case 'remote_image_limit': return `${count(n, 'message')} ${n === 1 ? 'has' : 'have'} more than 64 remote images. The remaining images cannot be archived.`;
       default: return `Couldn't finish processing ${count(n, 'message')}.`;
     }
   }
@@ -115,12 +116,12 @@
   <div class="panel">
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-labelledby="unresolved-heading">
-        <h3 id="unresolved-heading">{count(unresolved.total, 'message')} {unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <h3 id="unresolved-heading">{count(unresolved.total, 'message')} {unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
               {causeLine(group.cause, group.count, group.attachment_path)}
-              {#if group.cause !== 'too_large'}
+              {#if !['too_large', 'remote_image_limit'].includes(group.cause)}
                 <div class="retry">{group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
