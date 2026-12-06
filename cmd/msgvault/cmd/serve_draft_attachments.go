@@ -82,25 +82,35 @@ func prepareIMAPDraftAttachmentWrites(ctx context.Context, parsed *msgmime.Messa
 		if ref.State != "" && ref.State != attachmentpolicy.StateStored {
 			return nil, fmt.Errorf("attachment %q is %s", ref.Filename, ref.State)
 		}
-		role, roleSource := store.AttachmentRoleFromMIME(part.Disposition, part.IsInline, part.ContentID)
-		writes = append(writes, store.AttachmentWrite{
-			Filename:      part.Filename,
-			MIMEType:      part.ContentType,
-			StoragePath:   ref.StoragePath,
-			ContentHash:   strings.ToLower(ref.ContentHash),
-			Size:          int64(part.Size),
-			MediaType:     ref.MediaType,
-			Width:         ref.Width,
-			Height:        ref.Height,
-			DurationMS:    ref.DurationMS,
-			Metadata:      ref.Metadata,
-			Role:          role,
-			RoleSource:    roleSource,
-			SourcePartKey: part.PartKey,
-			ContentID:     part.ContentID,
-			State:         ref.State,
-			SkipReason:    ref.SkipReason,
-		})
+		writes = append(writes, attachmentWriteFromRef(part, ref))
 	}
 	return writes, nil
+}
+
+func isStoredAttachmentRef(ref store.AttachmentRef) bool {
+	return ref.StoragePath != "" &&
+		(ref.State == "" || ref.State == attachmentpolicy.StateStored) &&
+		ref.SkipReason == ""
+}
+
+func attachmentWriteFromRef(part msgmime.Attachment, ref store.AttachmentRef) store.AttachmentWrite {
+	role, roleSource := store.AttachmentRoleFromMIME(part.Disposition, part.IsInline, part.ContentID)
+	return store.AttachmentWrite{
+		Filename:      part.Filename,
+		MIMEType:      part.ContentType,
+		StoragePath:   ref.StoragePath,
+		ContentHash:   strings.ToLower(ref.ContentHash),
+		Size:          int64(part.Size),
+		MediaType:     ref.MediaType,
+		Width:         ref.Width,
+		Height:        ref.Height,
+		DurationMS:    ref.DurationMS,
+		Metadata:      ref.Metadata,
+		Role:          role,
+		RoleSource:    roleSource,
+		SourcePartKey: part.PartKey,
+		ContentID:     part.ContentID,
+		State:         ref.State,
+		SkipReason:    ref.SkipReason,
+	}
 }

@@ -449,3 +449,254 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 		})
 	}
 }
+
+func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
+	t.Run("synced_incomplete_added_attachment", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := newGmailDraftTestFixture(t)
+		parentRaw := testemail.NewMessage().From("sender@example.test").To(f.source.Identifier).Subject("Source topic").
+			Body("Original text").WithAttachment("photo.png", "image/png", []byte("png-bytes")).CRLF().Bytes()
+		parsedParent, err := msgmime.Parse(parentRaw)
+		require.NoError(err)
+		require.NoError(f.store.UpsertMessageRaw(f.parentID, parentRaw))
+		parentWrites, err := gmailDraftAttachmentWrites(f.adapter.config, parsedParent.Attachments)
+		require.NoError(err)
+		require.Len(parentWrites, 1)
+		parentWrites[0].MediaType = "image"
+		parentWrites[0].Width = 640
+		parentWrites[0].Height = 480
+		parentWrites[0].Metadata = `{"camera":"test"}`
+		parentWrites[0].State = attachmentpolicy.StateStored
+		require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, parentWrites[0]))
+		maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+		require.NoError(err)
+		t.Cleanup(func() { _ = maintenance.close() })
+		f.adapter.attachmentMaintenance = maintenance
+
+		var events []api.CLIRunEvent
+		require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+			"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
+			"--to", "to@example.test", "--body", "note", "--json",
+		}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+		require.Len(events, 1)
+		var out gmailDraftReplyOutput
+		require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
+		draft, err := f.store.GetGmailDraft(out.DraftID)
+		require.NoError(err)
+
+		// Another client kept the forward layout and photo.png, and added extra.txt.
+		modifiedForward, err := imaplib.BuildForward(imaplib.ForwardOptions{
+			From: f.source.Identifier, To: []string{"to@example.test"},
+			Subject: "Source topic", Body: "external note",
+			QuotedHeader: "From: sender@example.test", QuotedText: "Original text",
+			Attachments: []imaplib.ForwardAttachment{
+				{Filename: "photo.png", ContentType: "image/png", Disposition: "attachment", Content: []byte("png-bytes")},
+				{Filename: "extra.txt", ContentType: "text/plain", Disposition: "attachment", Content: []byte("added bytes")},
+			},
+		}, time.Now(), "")
+		require.NoError(err)
+
+		// Sync archived the message row before attachment storage failed.
+		senderID, err := f.store.EnsureParticipant(f.source.Identifier, "", "example.test")
+		require.NoError(err)
+		convID, err := f.store.EnsureConversation(t.Context(), f.source.ID, draft.CurrentReceipt.ThreadID, modifiedForward.Parsed.Subject)
+		require.NoError(err)
+		starredID, err := f.store.EnsureLabel(t.Context(), f.source.ID, "STARRED", "STARRED", "system")
+		require.NoError(err)
+		syncedMessageID, err := f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: f.source.ID, SourceMessageID: "external-added-att",
+				MessageType: store.MessageTypeEmail, ConversationID: convID,
+				SenderID: sql.NullInt64{Int64: senderID, Valid: true},
+				Subject:  sql.NullString{String: modifiedForward.Parsed.Subject, Valid: true},
+			},
+			BodyText: sql.NullString{String: "synced-body-marker", Valid: true},
+			RawMIME:  modifiedForward.Raw,
+			LabelIDs: []int64{starredID},
+		})
+		require.NoError(err)
+
+		// Fresh AttachmentsDir catches only newly written files (extra.txt, not photo.png).
+		freshDir := t.TempDir()
+		f.adapter.config.Data.DataDir = freshDir
+		f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
+			ID: "external-added-att", ThreadID: draft.CurrentReceipt.ThreadID, Raw: modifiedForward.Raw,
+		}}
+		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "my edit")
+		require.EqualError(err, "changed_externally")
+
+		adopted, err := f.store.GetGmailDraft(out.DraftID)
+		require.NoError(err)
+		assert.Equal(int64(2), adopted.Revision)
+		assert.Equal(syncedMessageID, adopted.CurrentMessageID)
+		msg, err := f.store.GetMessageContext(t.Context(), syncedMessageID)
+		require.NoError(err)
+		assert.Equal("synced-body-marker", msg.BodyText)
+		assert.Contains(msg.Labels, "STARRED")
+		assert.True(msg.HasAttachments)
+
+		refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), syncedMessageID)
+		require.NoError(err)
+		require.Len(refs, 2)
+		byName := map[string]store.AttachmentRef{}
+		for _, ref := range refs {
+			byName[ref.Filename] = ref
+		}
+		require.Contains(byName, "photo.png")
+		require.Contains(byName, "extra.txt")
+		assert.Equal(parentWrites[0].StoragePath, byName["photo.png"].StoragePath)
+		assert.Equal("image", byName["photo.png"].MediaType)
+		assert.Equal(int64(640), byName["photo.png"].Width)
+		assert.Equal(int64(480), byName["photo.png"].Height)
+		assert.JSONEq(`{"camera":"test"}`, byName["photo.png"].Metadata)
+		assert.NotEmpty(byName["extra.txt"].StoragePath)
+
+		// Subsequent edit must succeed and keep both attachments.
+		f.client.updateDraft = &gmail.Draft{ID: adopted.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
+			ID: "post-adopt-edit", ThreadID: adopted.CurrentReceipt.ThreadID,
+		}}
+		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "revised after adopt")
+		require.NoError(err)
+		edited, err := f.store.GetGmailDraft(out.DraftID)
+		require.NoError(err)
+		assert.Equal(int64(3), edited.Revision)
+		editedRaw, err := f.store.GetMessageRaw(edited.CurrentMessageID)
+		require.NoError(err)
+		editedParsed, err := msgmime.Parse(editedRaw)
+		require.NoError(err)
+		require.Len(editedParsed.Attachments, 2)
+		assert.Contains(editedParsed.BodyText, "revised after adopt")
+	})
+
+	t.Run("synced_complete_added_attachment", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := newGmailDraftTestFixture(t)
+		parentRaw := testemail.NewMessage().From("sender@example.test").To(f.source.Identifier).Subject("Source topic").
+			Body("Original text").WithAttachment("photo.png", "image/png", []byte("png-bytes")).CRLF().Bytes()
+		parsedParent, err := msgmime.Parse(parentRaw)
+		require.NoError(err)
+		require.NoError(f.store.UpsertMessageRaw(f.parentID, parentRaw))
+		parentWrites, err := gmailDraftAttachmentWrites(f.adapter.config, parsedParent.Attachments)
+		require.NoError(err)
+		require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, parentWrites[0]))
+		maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+		require.NoError(err)
+		t.Cleanup(func() { _ = maintenance.close() })
+		f.adapter.attachmentMaintenance = maintenance
+
+		var events []api.CLIRunEvent
+		require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+			"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
+			"--to", "to@example.test", "--body", "note", "--json",
+		}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+		var out gmailDraftReplyOutput
+		require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
+		draft, err := f.store.GetGmailDraft(out.DraftID)
+		require.NoError(err)
+
+		modifiedForward, err := imaplib.BuildForward(imaplib.ForwardOptions{
+			From: f.source.Identifier, To: []string{"to@example.test"},
+			Subject: "Source topic", Body: "external note",
+			QuotedHeader: "From: sender@example.test", QuotedText: "Original text",
+			Attachments: []imaplib.ForwardAttachment{
+				{Filename: "photo.png", ContentType: "image/png", Disposition: "attachment", Content: []byte("png-bytes")},
+				{Filename: "extra.txt", ContentType: "text/plain", Disposition: "attachment", Content: []byte("added bytes")},
+			},
+		}, time.Now(), "")
+		require.NoError(err)
+		syncedWrites, err := gmailDraftAttachmentWrites(f.adapter.config, modifiedForward.Parsed.Attachments)
+		require.NoError(err)
+		require.Len(syncedWrites, 2)
+		syncedWrites[1].Metadata = `{"synced":"keep"}`
+
+		senderID, err := f.store.EnsureParticipant(f.source.Identifier, "", "example.test")
+		require.NoError(err)
+		convID, err := f.store.EnsureConversation(t.Context(), f.source.ID, draft.CurrentReceipt.ThreadID, modifiedForward.Parsed.Subject)
+		require.NoError(err)
+		syncedMessageID, err := f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: f.source.ID, SourceMessageID: "external-complete-att",
+				MessageType: store.MessageTypeEmail, ConversationID: convID,
+				SenderID: sql.NullInt64{Int64: senderID, Valid: true},
+			},
+			BodyText: sql.NullString{String: modifiedForward.Parsed.BodyText, Valid: true},
+			RawMIME:  modifiedForward.Raw,
+		})
+		require.NoError(err)
+		for _, w := range syncedWrites {
+			require.NoError(f.store.UpsertAttachmentRecord(t.Context(), syncedMessageID, w))
+		}
+
+		freshDir := t.TempDir()
+		f.adapter.config.Data.DataDir = freshDir
+		f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
+			ID: "external-complete-att", ThreadID: draft.CurrentReceipt.ThreadID, Raw: modifiedForward.Raw,
+		}}
+		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "my edit")
+		require.EqualError(err, "changed_externally")
+
+		refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), syncedMessageID)
+		require.NoError(err)
+		require.Len(refs, 2)
+		byName := map[string]store.AttachmentRef{}
+		for _, ref := range refs {
+			byName[ref.Filename] = ref
+		}
+		assert.JSONEq(`{"synced":"keep"}`, byName["extra.txt"].Metadata)
+		entries, err := os.ReadDir(f.adapter.config.AttachmentsDir())
+		if err == nil {
+			assert.Empty(entries)
+		} else {
+			require.ErrorIs(err, os.ErrNotExist)
+		}
+	})
+
+	t.Run("synced_non_forward_skipped", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := newGmailDraftTestFixture(t)
+		draft := f.seedDraft(t)
+		externalRaw := gmailDraftTestRawWithAttachment("external-non-forward@example.test")
+		parsedExternal, err := msgmime.Parse(externalRaw)
+		require.NoError(err)
+		syncedWrites, err := gmailDraftAttachmentWrites(f.adapter.config, parsedExternal.Attachments)
+		require.NoError(err)
+		require.Len(syncedWrites, 1)
+		syncedWrites[0].Metadata = `{"synced":"keep"}`
+
+		senderID, err := f.store.EnsureParticipant(f.source.Identifier, "", "example.test")
+		require.NoError(err)
+		syncedMessageID, err := f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: f.source.ID, SourceMessageID: "external-non-forward",
+				MessageType: store.MessageTypeEmail, ConversationID: f.conversationID,
+				SenderID: sql.NullInt64{Int64: senderID, Valid: true},
+			},
+			BodyText: sql.NullString{String: parsedExternal.BodyText, Valid: true},
+			RawMIME:  externalRaw,
+		})
+		require.NoError(err)
+		require.NoError(f.store.UpsertAttachmentRecord(t.Context(), syncedMessageID, syncedWrites[0]))
+
+		freshDir := t.TempDir()
+		f.adapter.config.Data.DataDir = freshDir
+		f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
+			ID: "external-non-forward", ThreadID: draft.CurrentReceipt.ThreadID, Raw: externalRaw,
+		}}
+		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "my edit")
+		require.EqualError(err, "changed_externally")
+
+		refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), syncedMessageID)
+		require.NoError(err)
+		require.Len(refs, 1)
+		assert.JSONEq(`{"synced":"keep"}`, refs[0].Metadata)
+		entries, err := os.ReadDir(f.adapter.config.AttachmentsDir())
+		if err == nil {
+			assert.Empty(entries)
+		} else {
+			require.ErrorIs(err, os.ErrNotExist)
+		}
+	})
+}
