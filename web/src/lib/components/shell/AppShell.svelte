@@ -269,14 +269,15 @@
   let sourcesPage = $state<{ refresh: () => void }>();
   let filesPage = $state<{ reloadListing: () => void }>();
 
-  // Sources report the new account before its first sync ends; the panel stays until Done.
-  let firstSourceSyncing = $state(false);
-  function firstSourceAdded(): void {
-    firstSourceSyncing = true;
+  // A registered account ends the no-sources state before setup shows its
+  // first sync or its registration error, so setup stays until Done.
+  let holdFirstRun = $state(false);
+  function firstSourceRegistered(): void {
+    holdFirstRun = true;
     void shellData.jobs.refresh(true);
   }
   function firstSourceDone(): void {
-    firstSourceSyncing = false;
+    holdFirstRun = false;
     void shellData.jobs.refresh(true);
     loader.retry();
   }
@@ -572,9 +573,19 @@
     },
   );
   // A search, filter, or grouping keeps its own results even before the first source.
-  const emptyDefaultView = $derived(!loader.loading && !loader.error && loader.rows.length === 0 && loader.groupRows.length === 0
-    && (Boolean(loader.result) || Boolean(loader.unavailable)) && !exploreState.current.query.trim()
+  const defaultMessagesView = $derived(exploreState.current.workspace === 'everything' && !exploreState.current.query.trim()
     && exploreState.current.filters.length === 0 && exploreState.current.groupingChain.length === 0);
+  // Setup's progress lives in its component, so once setup leaves the screen
+  // it comes back as a blank form; let the new source's results show instead.
+  $effect(() => { if (holdFirstRun && !defaultMessagesView) holdFirstRun = false; });
+  // Set only when a default-view load settles: the reload every second while
+  // the cache builds would otherwise remount setup and clear its form.
+  let emptyArchive = $state(false);
+  $effect(() => {
+    if (!defaultMessagesView || loader.loading) return;
+    emptyArchive = !loader.error && loader.rows.length === 0 && loader.groupRows.length === 0 && (Boolean(loader.result) || Boolean(loader.unavailable));
+  });
+  const showFirstRun = $derived(defaultMessagesView && (holdFirstRun || (shellData.jobs.noSources && emptyArchive)));
   // Owned here (not by EverythingWorkspace) so coverage-poll backoff, the
   // exact lexical match-count cache, and loaded reading-pane group detail
   // survive a workspace round-trip: AppShell renders EverythingWorkspace
@@ -1571,11 +1582,11 @@
         </main>
       {:else}
         {#snippet firstRun()}
-          <FirstRun {client} onadded={firstSourceAdded} onpartial={() => void shellData.jobs.refresh(true)} ondone={firstSourceDone} onimport={() => commitWorkspace('sources')} onOpenContacts={openCardDAVSettings} />
+          <FirstRun {client} onadded={firstSourceRegistered} onpartial={firstSourceRegistered} ondone={firstSourceDone} onimport={() => commitWorkspace('sources')} onOpenContacts={openCardDAVSettings} onAnnounce={announceOperation} />
         {/snippet}
         <EverythingWorkspace
           sources={shellData.jobs.sources}
-          firstRun={firstSourceSyncing || (shellData.jobs.noSources && emptyDefaultView) ? firstRun : undefined}
+          firstRun={showFirstRun ? firstRun : undefined}
           bind:resultsWidth
           bind:readingTitle
           {client}
