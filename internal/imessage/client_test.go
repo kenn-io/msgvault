@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"log/slog"
 	"math"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -142,6 +144,70 @@ func TestImportAdvancesPastAFullPageOfFailures(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(t, 3, retried.MessagesAdded)
 	assert.Zero(t, retried.Skipped)
+}
+
+func TestImportRecordsUnreadableMessages(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite trigger injection")
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO chat VALUES ('any;-;peer', NULL, 'peer@example.test'), (NULL, 'Example group', 'group@example.test')`)
+	require.NoError(t, err)
+	for i := 1; i <= 12; i++ {
+		_, err = db.ExecContext(t.Context(), `INSERT INTO message (date, attributedBody) VALUES (725760000, ?); INSERT INTO chat_message_join VALUES (1, ?)`, []byte("invalid"), i)
+		require.NoError(t, err)
+	}
+	_, err = db.ExecContext(t.Context(), `UPDATE chat_message_join SET chat_id = 2 WHERE message_id = 2`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_message BEFORE INSERT ON messages WHEN NEW.source_message_id = '1' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 12, summary.BodiesUndecoded)
+	assert.Equal(t, 1, summary.Skipped)
+	assert.Equal(t, 12, summary.Errors())
+	require.Len(t, summary.Unreadable, 10)
+	assert.Equal(t, int64(1), summary.Unreadable[0].RowID)
+	assert.Equal(t, int64(10), summary.Unreadable[9].RowID)
+	assert.Equal(t, "peer@example.test", summary.Unreadable[0].ChatName)
+	assert.Equal(t, "Example group", summary.Unreadable[1].ChatName)
+	assert.Equal(t, appleTimestampToTime(725760000), summary.Unreadable[0].Date)
+}
+
+func TestImportCountsUnreadableAttachmentFailuresOnce(t *testing.T) {
+	for _, fatal := range []bool{false, true} {
+		name := "attachment capture failure"
+		if fatal {
+			name = "attachment archive failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			client, chat, st, source, _, dest := attachmentFixture(t, attachmentpolicy.Policy{})
+			_, err := chat.ExecContext(t.Context(), `UPDATE message SET text = NULL, attributedBody = ? WHERE ROWID = 1`, []byte("invalid"))
+			require.NoError(t, err)
+			require.NoError(t, os.RemoveAll(dest))
+			require.NoError(t, os.WriteFile(dest, []byte("synthetic blocker"), 0600))
+			if fatal {
+				trigger := `CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END`
+				if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+					trigger = `CREATE FUNCTION fail_attachment() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic archive failure'; END $$; CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments FOR EACH ROW EXECUTE FUNCTION fail_attachment()`
+				}
+				_, err = st.DB().ExecContext(t.Context(), trigger)
+				require.NoError(t, err)
+			}
+			summary, err := client.Import(t.Context(), st, source)
+			require.ErrorIs(t, err, ErrAttachmentImport)
+			if fatal {
+				require.ErrorContains(t, err, "synthetic archive failure")
+				assert.Equal(t, 1, summary.Errors())
+			} else {
+				assert.Equal(t, 2, summary.Errors())
+			}
+		})
+	}
 }
 
 func TestImportIndexesMessageBodies(t *testing.T) {

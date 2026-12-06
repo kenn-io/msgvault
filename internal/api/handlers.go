@@ -45,8 +45,6 @@ const textViewConversationsValue = "conversations"
 // maxPageSize is the hard upper bound for any paginated endpoint.
 const maxPageSize = 500
 
-const sourceStatusItemErrorLimit = 10
-
 // StatsResponse represents the archive statistics.
 //
 // TotalMessages counts active messages only (present in the source account);
@@ -2383,7 +2381,7 @@ func (s *Server) hydrateSyncRunStatus(ctx context.Context, statusStore SourceSta
 	}
 	status.SkippedCount = skippedCount
 
-	items, err := statusStore.ListSyncRunItemsContext(ctx, status.ID, store.SyncRunItemStatusError, sourceStatusItemErrorLimit)
+	items, err := statusStore.ListSyncRunItemsContext(ctx, status.ID, store.SyncRunItemStatusError, store.SyncRunItemErrorDisplayLimit)
 	if err != nil {
 		return fmt.Errorf("list sync item errors: %w", err)
 	}

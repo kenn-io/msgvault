@@ -210,6 +210,8 @@ the archive.
 
 If msgvault cannot decode a message's text in `chat.db`, it keeps the archived
 text and counts the message under `Unreadable text` in the import summary.
+Each unreadable message counts as one run error. Sources lists up to 10 unreadable messages, and each run reports them until
+their text can be read.
 
 ### Flags
 
