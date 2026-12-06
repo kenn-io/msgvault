@@ -159,7 +159,7 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.Split(p, "/")[3]
 		if f.badValue[id] {
-			http.Error(w, "bad", http.StatusBadRequest)
+			http.Error(w, "bad", f.stopStatus)
 			return
 		}
 		if f.goneOnValue[id] {
@@ -934,6 +934,7 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
 			f := newFakeGraph(t)
+			f.stopStatus = map[bool]int{false: http.StatusUnauthorized, true: http.StatusForbidden}[archived]
 			f.put("bad", "inbox")
 			if archived {
 				_, err := f.sync(t, st)
@@ -947,7 +948,8 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err := f.sync(t, st)
 			require.NoError(err)
 			assert.Equal(1, sum.Errors)
-			assertUnresolvedCount(t, st, sum.SourceID, 1)
+			groups := assertUnresolvedCount(t, st, sum.SourceID, 1)
+			require.Equal("msmail_refused", groups[0].Cause)
 			assert.Equal("Archive", state(t, st)["good2"])
 			assert.Equal("Inbox", state(t, st)["good1"])
 
@@ -1045,13 +1047,13 @@ func TestImportRetryDeletionErrorKeepsMarker(t *testing.T) {
 	assert.Equal(t, "inbox", cursors["retry:m1"])
 }
 
-func assertUnresolvedCount(t *testing.T, st *store.Store, sourceID, want int64) {
+func assertUnresolvedCount(t *testing.T, st *store.Store, sourceID, want int64) []store.UnresolvedItemGroup {
 	t.Helper()
 	groups, err := st.SummarizeUnresolvedItems(t.Context(), sourceID, false)
 	require.NoError(t, err)
-	var total int64
+	require.Len(t, groups, int(want))
 	for _, group := range groups {
-		total += group.Count
+		require.Equal(t, want, group.Count)
 	}
-	require.Equal(t, want, total)
+	return groups
 }

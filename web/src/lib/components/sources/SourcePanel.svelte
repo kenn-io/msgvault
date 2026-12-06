@@ -93,7 +93,7 @@
     switch (cause) {
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
-      case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions or reauthorize Gmail.`;
+      case 'gmail_refused': case 'msmail_refused': return `${cause === 'gmail_refused' ? 'Gmail' : 'Microsoft'} refused access to ${count(n, 'message')}. Check your account permissions or reauthorize ${cause === 'gmail_refused' ? 'Gmail' : 'Microsoft'}.`;
       case 'imap_access_denied': return `IMAP denied access to ${count(n, 'message')}. Check your mailbox permissions.`;
       case 'gmail_rate_limited': return `Gmail temporarily limited requests for ${count(n, 'message')}.`;
       case 'disk_full': return `Couldn't save ${count(n, 'message')} because the disk is full. Free up space.`;

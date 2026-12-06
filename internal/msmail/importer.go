@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
+	"golang.org/x/oauth2"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -92,7 +93,6 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		mergeCursors(cursors, cp.CursorBefore.String)
 	}
 
-	// This selector filters by sync type, keeping file-import IDs out of Graph retries.
 	openItems, err := st.ListUnresolvedDirectoryItemErrors(ctx, src.ID, SourceType)
 	if err != nil {
 		return sum, fmt.Errorf("list unresolved mail items: %w", err)
@@ -659,7 +659,11 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
 			s.openErrors[r.msg.ID] = true
-			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download", ErrorMessage: r.err.Error()}); err != nil {
+			kind := "msmail_download"
+			if oauthErr, ok := errors.AsType[*oauth2.RetrieveError](r.err); errors.Is(r.err, msgraph.ErrUnauthorized) || errors.Is(r.err, msgraph.ErrForbidden) || ok && oauthErr.ErrorCode == "invalid_grant" {
+				kind += ":msmail_refused"
+			}
+			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: r.err.Error()}); err != nil {
 				storeErr = fmt.Errorf("record download failure: %w", err)
 				cancel()
 			}

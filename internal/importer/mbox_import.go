@@ -290,11 +290,7 @@ func ImportMbox(
 		failedHashes[mboxFailureHash(failure.SourceMessageID)] = true
 	}
 	recordProcessingFailure := func(rawHash string, seq int64, location string, cause error) {
-		id := previousHashes[rawHash]
-		if id == "" {
-			id = fmt.Sprintf("%s%d-%s", readFilePrefix, seq, rawHash)
-		}
-		recordFailure(store.SyncRunItem{SourceMessageID: id, ErrorKind: store.SyncItemErrorKind("mbox_ingest", cause), ErrorMessage: location})
+		recordFailure(store.SyncRunItem{SourceMessageID: cmp.Or(previousHashes[rawHash], fmt.Sprintf("%s%d-%s", readFilePrefix, seq, rawHash)), ErrorKind: store.SyncItemErrorKind("mbox_ingest", cause), ErrorMessage: location})
 	}
 	if active != nil {
 		if err := startRun(); err != nil {
