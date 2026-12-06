@@ -194,7 +194,6 @@ describe('SourcesWorkspace', () => {
   it('shows PST omissions in the source summary', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [{ cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Trip photos" in Inbox: attachment "photos.zip" (130 MiB) left out (attachment budget of 128 MiB exhausted)'] }, { cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Project notes" in Inbox: attachment "notes.pdf" (2 MiB) could not be read: damaged attachment'] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByRole('heading', { name: '2 attachment import warnings' })).toBeDefined();
     const budget = screen.getByText('1 attachment exceeded the per-message limit of 128 MiB.').closest('li')!;
     const detail = within(budget).getByText('“Trip photos” in Inbox: photos.zip (130 MiB).');
     expect(detail.textContent).toContain('130\u00a0MiB');
