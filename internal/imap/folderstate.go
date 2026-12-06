@@ -9,6 +9,14 @@ import (
 	imap "github.com/emersion/go-imap/v2"
 )
 
+// EnumeratedMessageMailbox reports whether a full listing covered this ID's mailbox.
+func (c *Client) EnumeratedMessageMailbox(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	mailbox, _, err := parseCompositeID(id)
+	return err == nil && c.since.IsZero() && c.before.IsZero() && slices.Contains(c.enumeratedMailboxes, mailbox)
+}
+
 // MembershipObservation records one fetched mailbox UID and its provider
 // identity without coupling the IMAP protocol package to the durable store.
 type MembershipObservation struct {

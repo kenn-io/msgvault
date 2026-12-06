@@ -529,8 +529,10 @@ func (s *Syncer) replayAcquisitionFailures(
 					summary.MessagesSkipped++
 					continue
 				}
-				errMsg := syncItemErrorMessage(result.Err, errRawBatchMissing.Error())
-				err := errors.New(errMsg)
+				err := result.Err
+				if err == nil {
+					err = errRawBatchMissing
+				}
 				if recErr := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseFetch, syncItemKindFetchError, err); recErr != nil {
 					return nil, recErr
 				}

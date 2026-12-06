@@ -1250,7 +1250,7 @@ func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID 
 }
 
 const unresolvedSkippedKinds = `
- 'gmail_not_found', 'message_gone', 'excluded_gmail_label', 'fetch_error', 'batch_fetch_error',
+ 'gmail_not_found', 'message_gone', 'excluded_gmail_label', 'fetch_error', 'batch_fetch_error', 'label_fetch_error',
  'ingest_error', 'attachment_error', 'remote_image_error', 'attachment_remote_image_error',
  'msmail_download', 'msmail_attachment', 'mbox_ingest'`
 const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:imap_access_denied' OR COALESCE(error_kind, '') LIKE '%:parse_failed' OR COALESCE(error_kind, '') LIKE '%:image_archiving_disabled'`
@@ -1283,7 +1283,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 		runFilter = " AND r.sync_type LIKE 'import-%'"
 	}
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
- SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
+ SELECT i.*, r.cursor_before, (SELECT source_type FROM sources WHERE id = r.source_id) AS source_type, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
   WHEN i.error_kind LIKE '%:imap_access_denied' THEN 'imap_access_denied'
   WHEN i.error_kind = 'label_fetch_error' OR i.error_kind LIKE 'label_fetch_error:%' THEN 'label_refresh_failed'
@@ -1314,7 +1314,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
  SELECT selected.*, MAX(sync_run_id) OVER () AS latest_run_id, COUNT(*) OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END) AS cause_count,
  ROW_NUMBER() OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END ORDER BY id DESC) AS rank FROM selected
 )
- SELECT COALESCE(i.error_kind, ''), i.cause, i.retry, i.cause_count, i.latest_run_id, i.source_message_id, COALESCE(i.error_message, ''), i.cursor_before,
+ SELECT COALESCE(i.error_kind, ''), i.cause, i.retry, i.cause_count, i.latest_run_id, i.source_message_id, COALESCE(i.error_message, ''), i.cursor_before, i.source_type,
   COALESCE(m.subject, ''), COALESCE(NULLIF(p.display_name, ''), p.email_address, ''), m.sent_at
  FROM unresolved i
  LEFT JOIN messages m ON m.id = (SELECT candidate.id FROM messages candidate
@@ -1331,11 +1331,11 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	indexes := make(map[[3]string]int)
 	partitions := make(map[[4]string]bool)
 	for rows.Next() {
-		var kind, cause, retry, id, location, subject, sender string
+		var kind, cause, retry, id, location, sourceType, subject, sender string
 		var count, latestRunID int64
 		var sent sql.NullTime
 		var cursor sql.NullString
-		if err := rows.Scan(&kind, &cause, &retry, &count, &latestRunID, &id, &location, &cursor, &subject, &sender, &sent); err != nil {
+		if err := rows.Scan(&kind, &cause, &retry, &count, &latestRunID, &id, &location, &cursor, &sourceType, &subject, &sender, &sent); err != nil {
 			return nil, fmt.Errorf("scan unresolved item: %w", err)
 		}
 		var retryPath string
@@ -1379,6 +1379,11 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			parts = append(parts, sent.Time.UTC().Format("2006-01-02"))
 		}
 		example := strings.Join(parts, " · ")
+		if sourceType == "imap" && cause == "imap_access_denied" {
+			if mailbox, _, ok := strings.CutLast(id, "|"); ok && mailbox != "" {
+				example = strings.TrimSuffix(mailbox+" · "+example, " · ")
+			}
+		}
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
 		case "directory_read_error", "directory_ingest_error", "directory_too_large":
 			example = id

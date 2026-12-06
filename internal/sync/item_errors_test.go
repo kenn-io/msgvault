@@ -8,11 +8,39 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 type legacyRawBatchClient struct {
 	rawMessages []*gmail.RawMessage
 	rawErr      error
+}
+
+func TestReplayAcquisitionPreservesGmailFailureKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		kind string
+	}{
+		{"throttled", &gmail.ThrottledError{Summary: "rate limited"}, "fetch_error:gmail_rate_limited"},
+		{"forbidden", &gmail.StatusError{StatusCode: 403}, "fetch_error:gmail_refused"},
+		{"missing", nil, "fetch_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			source := env.CreateSourceWithHistory(t, "1000")
+			runID, err := env.Store.StartSync(source.ID, "incremental")
+			require.NoError(t, err)
+			client := &diagnosticRawBatchClient{results: []gmail.RawMessageBatchResult{{ID: "message", Err: tc.err}}}
+			service := New(client, env.Store, &Options{SourceType: sourceTypeGmail})
+			_, err = service.replayAcquisitionFailures(t.Context(), runID, source.ID, []string{"message"}, nil, &store.Checkpoint{}, &gmail.SyncSummary{})
+			require.NoError(t, err)
+			items, err := env.Store.ListSyncRunItems(runID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, tc.kind, items[0].ErrorKind)
+		})
+	}
 }
 
 func (c *legacyRawBatchClient) GetProfile(context.Context) (*gmail.Profile, error) {

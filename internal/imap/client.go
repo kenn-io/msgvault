@@ -173,6 +173,7 @@ type Client struct {
 	savedFolderExclusions bool
 
 	forceFullEnumeration  bool
+	enumeratedMailboxes   []string
 	priorFolderStates     map[string]FolderState // saved states from the last completed sync
 	observedFolderStates  map[string]FolderState // states captured during this session's listing
 	folderStateSave       func(string, FolderState)
@@ -1284,6 +1285,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	// enumeration finish. Any recoverable mailbox failure makes labels from
 	// this listing additive rather than authoritative.
 	c.labelMapComplete = false
+	c.enumeratedMailboxes = nil
 	c.seenRFC822IDs = nil
 	c.seenTrustedRFC822IDs = nil
 	c.relocationTargets = nil
@@ -1656,6 +1658,9 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	}
 
 	c.activeSourceAliases = activeSourceAliases
+	if enumerationComplete && c.forceFullEnumeration {
+		c.enumeratedMailboxes = slices.Clone(listMailboxes)
+	}
 	c.labelMapComplete = labelMapComplete && enumerationComplete
 	return c.finalizeMessageListLocked(ctx, allMailboxes, messages)
 }
