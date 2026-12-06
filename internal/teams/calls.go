@@ -42,12 +42,17 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts Impor
 		return err
 	}
 	var attendees []meetingarchive.Person
+	seen := make(map[int64]bool, len(call.CallParticipants)+1)
+	if organizer.ParticipantID != 0 {
+		seen[organizer.ParticipantID] = true
+	}
 	for _, p := range call.CallParticipants {
 		attendee, err := person(p.Participant)
 		if err != nil {
 			return err
 		}
-		if attendee.ParticipantID != 0 && attendee.ParticipantID != organizer.ParticipantID {
+		if attendee.ParticipantID != 0 && !seen[attendee.ParticipantID] {
+			seen[attendee.ParticipantID] = true
 			attendees = append(attendees, attendee)
 		}
 	}
@@ -81,7 +86,7 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts Impor
 	if err != nil {
 		return err
 	}
-	_, err = meetingarchive.New(imp.store).Upsert(ctx, meetingarchive.Snapshot{
+	result, err := meetingarchive.New(imp.store).Upsert(ctx, meetingarchive.Snapshot{
 		SourceID: sourceID, AccountEmail: opts.Email, SourceMessageID: sourceMessageID, SourceConversationID: sourceMessageID,
 		Title: title, StartedAt: started, Raw: canonical, RawFormat: "meeting_json", Metadata: metadata,
 		Organizer: owner, Attendees: attendees,
@@ -90,5 +95,19 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts Impor
 		return err
 	}
 	// A call event that comes back after a deletion restores its note.
-	return imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID)
+	if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID); err != nil {
+		return err
+	}
+	// Teams is a conversation-policy-managed source: classify the note's
+	// conversation with its known call participant count so the note is visible
+	// immediately to policy-gated search, API, and attendance queries.
+	ref, err := imp.store.MessageConversation(ctx, result.MessageID)
+	if err != nil {
+		return err
+	}
+	if err := imp.store.SetConversationMemberCountContext(ctx, ref.ConversationID, len(seen)); err != nil {
+		return err
+	}
+	_, err = imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{ref.ConversationID}, time.Now())
+	return err
 }

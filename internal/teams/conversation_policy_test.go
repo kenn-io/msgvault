@@ -276,3 +276,149 @@ func TestImporterIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
 	assertions.Zero(dirtyCount)
 }
+
+func TestImportMeetingCallNoteIsPolicyEligibleImmediately(t *testing.T) {
+	const callMsg = `{"id":"m1","messageType":"systemEventMessage",
+		"createdDateTime":"2026-11-20T15:30:00Z","lastModifiedDateTime":"2026-11-20T15:30:00Z",
+		"body":{"contentType":"html","content":"<systemEventMessage/>"},
+		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M",
+			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},
+			"callParticipants":[
+				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
+				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
+
+	for _, tc := range []struct {
+		name      string
+		configure bool
+		settings  conversationpolicy.Settings
+	}{
+		{name: "unconfigured"},
+		{name: "default", configure: true, settings: conversationpolicy.DefaultSettings()},
+		{name: "recommended", configure: true, settings: conversationpolicy.RecommendedSettings()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if selfChatAbsent(w, r) {
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/me/chats":
+					_, _ = w.Write([]byte(`{"value":[{"id":"19:meeting@thread.v2","chatType":"meeting","topic":"Review"}]}`))
+				case r.URL.Path == "/users/u1":
+					_, _ = w.Write([]byte(`{"id":"u1","mail":"alice@example.com"}`))
+				case r.URL.Path == "/users/u2":
+					_, _ = w.Write([]byte(`{"id":"u2","mail":"bob@example.com"}`))
+				case strings.HasSuffix(r.URL.Path, "/messages"):
+					_, _ = w.Write([]byte(`{"value":[` + callMsg + `]}`))
+				case strings.HasSuffix(r.URL.Path, "/members"):
+					_, _ = w.Write([]byte(`{"value":[]}`))
+				default:
+					http.Error(w, "404", http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			st := testutil.NewTestStore(t)
+			if tc.configure {
+				_, err := st.ConfigureConversationPolicy(t.Context(), tc.settings, time.Now())
+				requirements.NoError(err)
+			}
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+			requirements.NoError(err)
+
+			noteProviderID := "call:" + escapeSourceIDPart("19:meeting@thread.v2") + ":" + escapeSourceIDPart("m1")
+			policies, err := st.ListConversationPolicies(t.Context())
+			requirements.NoError(err)
+			var notePolicy *store.ConversationPolicy
+			for i := range policies {
+				if policies[i].ProviderID == noteProviderID {
+					notePolicy = &policies[i]
+					break
+				}
+			}
+			requirements.NotNil(notePolicy, "meeting note conversation must have a policy row")
+			assertions.Equal(conversationpolicy.Full, notePolicy.EffectiveTier)
+			assertions.True(notePolicy.KnownSize)
+			assertions.Equal(2, notePolicy.Participants)
+
+			msgs, _, err := st.ListMessagesContext(t.Context(), 0, 50, []int64{sum.SourceID})
+			requirements.NoError(err)
+			var foundNote bool
+			for _, m := range msgs {
+				if m.MessageType == "meeting_transcript" && m.Subject == "Review" {
+					foundNote = true
+					break
+				}
+			}
+			assertions.True(foundNote, "meeting note must be visible through policy-gated ListMessagesContext")
+
+			if tc.configure {
+				due, err := st.ConversationPolicyRefreshDue(t.Context(), tc.settings, time.Now())
+				requirements.NoError(err)
+				assertions.False(due, "import must leave no pending archive-wide policy refresh")
+			}
+		})
+	}
+}
+
+func TestImportMeetingCallRepeatSyncSkipsExclusivePolicyFence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	const callMsg = `{"id":"m1","messageType":"systemEventMessage",
+		"createdDateTime":"2026-11-20T15:30:00Z","lastModifiedDateTime":"2026-11-20T15:30:00Z",
+		"body":{"contentType":"html","content":"<systemEventMessage/>"},
+		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M",
+			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},
+			"callParticipants":[
+				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
+				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"19:meeting@thread.v2","chatType":"meeting","topic":"Review"}]}`))
+		case r.URL.Path == "/users/u1":
+			_, _ = w.Write([]byte(`{"id":"u1","mail":"alice@example.com"}`))
+		case r.URL.Path == "/users/u2":
+			_, _ = w.Write([]byte(`{"id":"u2","mail":"bob@example.com"}`))
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[` + callMsg + `]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	requirements.NoError(err)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	requirements.NoError(err)
+
+	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+	requirements.NoError(err)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = imp.Import(ctx, ImportOptions{Email: "me@example.com", Full: true})
+	requirements.NoError(err)
+
+	var dirtyCount int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount)
+}
