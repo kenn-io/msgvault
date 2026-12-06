@@ -273,7 +273,8 @@ func markConversationPolicyMetadataDirtyWith(q querier, conversationID int64, ol
 	switch {
 	case proofChanged:
 		err = markConversationPolicyActivityDirtyWith(q, conversationID)
-	case decodeMembershipRecord(oldRaw) != decodeMembershipRecord(newRaw):
+	case decodeMembershipRecord(oldRaw) != decodeMembershipRecord(newRaw) ||
+		decodeParentConversationID(oldRaw) != decodeParentConversationID(newRaw):
 		err = markConversationPolicyTierDirtyWith(q, conversationID)
 	}
 	if err != nil || eligible.IsZero() {

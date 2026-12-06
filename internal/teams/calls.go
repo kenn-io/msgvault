@@ -34,8 +34,13 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts Impor
 		if id == nil {
 			return meetingarchive.Person{}, nil
 		}
-		pid, err := imp.res.resolve(ctx, id)
-		return meetingarchive.Person{ParticipantID: pid, Name: id.DisplayName}, err
+		resolved, err := imp.res.resolveContact(ctx, id)
+		return meetingarchive.Person{
+			ParticipantID: resolved.id,
+			Name:          id.DisplayName,
+			Email:         resolved.email,
+			Phone:         resolved.phone,
+		}, err
 	}
 	organizer, err := person(call.Initiator)
 	if err != nil {
@@ -106,6 +111,9 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts Impor
 		return err
 	}
 	if err := imp.store.SetConversationMemberCountContext(ctx, ref.ConversationID, len(seen)); err != nil {
+		return err
+	}
+	if err := imp.store.SetConversationParentConversationIDContext(ctx, ref.ConversationID, ch.ID); err != nil {
 		return err
 	}
 	_, err = imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{ref.ConversationID}, time.Now())

@@ -281,7 +281,7 @@ func TestImportChatsArchivesAMeetingCallAsANote(t *testing.T) {
 	assert.False(got[0].deleted)
 
 	var people []string
-	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT mr.recipient_type || ':' || p.email_address
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT mr.recipient_type || ':' || p.email_address || ':' || COALESCE(mr.email_address, '')
 		FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = ? ORDER BY 1`), got[0].id)
 	require.NoError(err)
 	defer func() { _ = rows.Close() }()
@@ -291,7 +291,19 @@ func TestImportChatsArchivesAMeetingCallAsANote(t *testing.T) {
 		people = append(people, p)
 	}
 	require.NoError(rows.Err())
-	assert.Equal([]string{"from:alice@example.com", "to:bob@example.com"}, people)
+	assert.Equal([]string{"from:alice@example.com:alice@example.com", "to:bob@example.com:bob@example.com"}, people)
+
+	for _, addr := range []string{"alice@example.com", "bob@example.com"} {
+		matches, _, err := st.SearchMessagesContext(t.Context(), addr, 0, 50)
+		require.NoError(err)
+		var matchedNotes []string
+		for _, m := range matches {
+			if m.MessageType == "meeting_transcript" {
+				matchedNotes = append(matchedNotes, m.Subject)
+			}
+		}
+		assert.ElementsMatch([]string{"Review", "Sync"}, matchedNotes, "searching %s must find imported Teams call notes", addr)
+	}
 
 	deleted.Store(true)
 	got = notes()

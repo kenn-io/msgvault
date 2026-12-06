@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
@@ -112,13 +113,18 @@ func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int6
 		if err != nil {
 			return err
 		}
+		childIDs, err := s.conversationPolicyChildIDsTx(ctx, tx, sourceID, providerID)
+		if err != nil {
+			return err
+		}
+		ids := append([]int64{id}, childIDs...)
 		// An override decides the tier without activity, so setting one never
 		// reads history; pending hints stay for the next refresh.
-		plan := conversationPolicyRefreshPlan{ids: []int64{id}, settingsChanged: true, tierOnly: tier != ""}
+		plan := conversationPolicyRefreshPlan{ids: ids, settingsChanged: true, tierOnly: tier != ""}
 		if tier == "" && conversationpolicy.Supported(sourceType) {
 			// A caller-owned transaction cannot read a snapshot outside this
 			// lock, so it applies pending activity here.
-			if plan.dirtyHints, err = claimConversationPolicyActivityDirtyTx(ctx, tx, []int64{id}); err != nil {
+			if plan.dirtyHints, err = claimConversationPolicyActivityDirtyTx(ctx, tx, ids); err != nil {
 				return err
 			}
 		}
@@ -188,6 +194,7 @@ func (s *Store) conversationPolicyOverrideRoomTx(
 // from a read snapshot, then clears the override under the exclusive lock.
 func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sourceID int64, providerID string, now time.Time) error {
 	var targetID int64
+	var targetChildIDs []int64
 	var snap policyRefreshSnapshot
 	var noop bool
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
@@ -201,6 +208,11 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 			noop = true
 			return nil
 		}
+		targetChildIDs, err = s.conversationPolicyChildIDsTx(ctx, tx, sourceID, providerID)
+		if err != nil {
+			return err
+		}
+		targetIDs := append([]int64{targetID}, targetChildIDs...)
 		snap.settings, snap.settingsRaw, err = s.conversationPolicySettingsTx(ctx, tx)
 		if err != nil {
 			return err
@@ -209,11 +221,11 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 		if err != nil {
 			return err
 		}
-		snap.dirtyHints, err = loadConversationPolicyDirtyHintsWith(ctx, tx, []int64{targetID})
+		snap.dirtyHints, err = loadConversationPolicyDirtyHintsWith(ctx, tx, targetIDs)
 		if err != nil {
 			return err
 		}
-		return s.preparePolicySnapshotWith(ctx, tx, []int64{targetID}, snap.settings, now, true, false, &snap)
+		return s.preparePolicySnapshotWith(ctx, tx, targetIDs, snap.settings, now, true, false, &snap)
 	})
 	if err != nil || noop {
 		return err
@@ -225,6 +237,11 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 		if err != nil || !changed {
 			return err
 		}
+		childIDs, err := s.conversationPolicyChildIDsTx(ctx, tx, sourceID, providerID)
+		if err != nil {
+			return err
+		}
+		commitIDs := append([]int64{id}, childIDs...)
 		settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
 		if err != nil {
 			return err
@@ -233,7 +250,7 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 		if err != nil {
 			return err
 		}
-		_, skipped, err = s.commitPolicySnapshotTx(ctx, tx, []int64{id}, settings, now, true, false, &snap, id != targetID || attribution != snap.attribution, false)
+		_, skipped, err = s.commitPolicySnapshotTx(ctx, tx, commitIDs, settings, now, true, false, &snap, id != targetID || !slices.Equal(childIDs, targetChildIDs) || attribution != snap.attribution, false)
 		return err
 	})
 	if err != nil || len(skipped) == 0 {
@@ -241,4 +258,29 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 	}
 	_, err = s.refreshConversationPolicy(ctx, skipped, now)
 	return err
+}
+
+func (s *Store) conversationPolicyChildIDsTx(
+	ctx context.Context, tx *loggedTx, sourceID int64, parentProviderID string,
+) ([]int64, error) {
+	parentExpr := `c.metadata ->> 'parent_conversation_id'`
+	if !s.IsPostgreSQL() {
+		parentExpr = `CASE WHEN json_valid(c.metadata) THEN c.metadata ->> 'parent_conversation_id' END`
+	}
+	rows, err := tx.QueryContext(ctx, s.Rebind(
+		`SELECT c.id FROM conversations c WHERE c.source_id = ? AND c.metadata IS NOT NULL AND `+parentExpr+` = ? ORDER BY c.id`,
+	), sourceID, parentProviderID)
+	if err != nil {
+		return nil, fmt.Errorf("find child policy conversations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan child policy conversation: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
