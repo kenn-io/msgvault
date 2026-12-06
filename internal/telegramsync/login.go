@@ -29,7 +29,7 @@ func Login(ctx context.Context, opts LoginOptions) (Credentials, *tg.User, error
 	loggedIn := qrlogin.OnLoginToken(dispatcher)
 	client := NewClient(ClientOptions{
 		APIID: opts.APIID, APIHash: opts.APIHash, AppVersion: opts.AppVersion,
-		Storage: storage, UpdateHandler: dispatcher,
+		AllowLogin: true, Storage: storage, UpdateHandler: dispatcher,
 	})
 	var user *tg.User
 	err := client.Run(ctx, func(ctx context.Context) error {

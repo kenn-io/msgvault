@@ -104,10 +104,12 @@ Later syncs continue from the last stored message of each chat.
 - Text, sender, time, replies, forwards, and the edited flag.
 - Link targets next to their text, as in exports.
 
-Service messages (joins, calls, pins) are skipped. Media files are not synced
-yet: captions are stored as text, while media messages without a caption appear
-as empty messages and count toward `--limit` so a later media sync can fetch
-their files by ID without re-reading every chat. Reactions, later edits, and
+Service messages (joins, calls, pins) are skipped. Media files are not
+downloaded yet, but sync records each message's raw Telegram payload and a
+pending attachment slot for photos, documents, stickers, voice/video notes, and
+contacts so a later media sync can fetch their files by ID without re-reading
+every chat. Captions are stored as text; media messages without a caption
+appear with empty text and count toward `--limit`. Reactions, later edits, and
 deletions are not synced. Forum topics are stored as one conversation, as in
 exports. Secret chats are not available to any API client.
 

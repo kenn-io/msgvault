@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -12,23 +13,34 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/telegramsync"
 )
 
 const envTelegramAPIHash = "MSGVAULT_TELEGRAM_API_HASH" // #nosec G101 -- environment variable name, not a credential value
 
-var (
-	addTelegramAPIID             int
-	noDefaultIdentityAddTelegram bool
-)
+const telegramLoginTimeout = 10 * time.Minute
 
-var (
-	telegramLogin  = telegramsync.Login
-	telegramLogOut = telegramsync.LogOut
-)
+type addTelegramDeps struct {
+	login                  func(context.Context, telegramsync.LoginOptions) (telegramsync.Credentials, *tg.User, error)
+	logOut                 func(context.Context, telegramsync.Credentials, string) error
+	checkDaemon            func(context.Context) error
+	saveCredentials        func(string, telegramsync.Credentials) error
+	savePendingCredentials func(string, telegramsync.Credentials) error
+}
 
-var checkTelegramDaemon = func(ctx context.Context) error {
+func defaultAddTelegramDeps() addTelegramDeps {
+	return addTelegramDeps{
+		login:                  telegramsync.Login,
+		logOut:                 telegramsync.LogOut,
+		checkDaemon:            checkTelegramDaemonReachable,
+		saveCredentials:        telegramsync.SaveCredentials,
+		savePendingCredentials: telegramsync.SavePendingCredentials,
+	}
+}
+
+func checkTelegramDaemonReachable(ctx context.Context) error {
 	st, _, err := OpenHTTPStore(ctx)
 	if err != nil {
 		return err
@@ -40,14 +52,18 @@ var checkTelegramDaemon = func(ctx context.Context) error {
 	return nil
 }
 
-const telegramLoginTimeout = 10 * time.Minute
-
 type telegramLoginHandoff struct {
 	Credentials telegramsync.Credentials `json:"credentials"`
 	DisplayName string                   `json:"display_name"`
 }
 
 func newAddTelegramCmd() *cobra.Command {
+	return newAddTelegramCmdWithDeps(defaultAddTelegramDeps())
+}
+
+func newAddTelegramCmdWithDeps(deps addTelegramDeps) *cobra.Command {
+	var apiID int
+	var noDefaultIdentity bool
 	cmd := &cobra.Command{
 		Use:   "add-telegram",
 		Short: "Add a Telegram account for read-only sync",
@@ -71,16 +87,16 @@ Example:
   msgvault add-telegram --api-id 123456`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if addTelegramAPIID <= 0 {
+			if apiID <= 0 {
 				return errors.New("--api-id is required")
 			}
 			if isDaemonCLISubprocess() {
-				return addTelegramAccount(cmd, os.Getenv(clirun.EnvTelegramLogin))
+				return addTelegramAccount(cmd, os.Getenv(clirun.EnvTelegramLogin), noDefaultIdentity, deps)
 			}
-			if err := checkTelegramDaemon(cmd.Context()); err != nil {
+			if err := deps.checkDaemon(cmd.Context()); err != nil {
 				return err
 			}
-			payload, err := loginTelegram(cmd)
+			payload, err := loginTelegram(cmd, apiID, deps.login)
 			if err != nil {
 				return err
 			}
@@ -88,20 +104,20 @@ Example:
 		},
 	}
 	flags := cmd.Flags()
-	flags.IntVar(&addTelegramAPIID, "api-id", 0, "API ID from my.telegram.org")
-	flags.BoolVar(&noDefaultIdentityAddTelegram, "no-default-identity", false, noDefaultIdentityHelp)
+	flags.IntVar(&apiID, "api-id", 0, "API ID from my.telegram.org")
+	flags.BoolVar(&noDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	return cmd
 }
 
-func loginTelegram(cmd *cobra.Command) (string, error) {
+func loginTelegram(cmd *cobra.Command, apiID int, loginFn func(context.Context, telegramsync.LoginOptions) (telegramsync.Credentials, *tg.User, error)) (string, error) {
 	apiHash, err := readTelegramAPIHash(cmd)
 	if err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), telegramLoginTimeout)
 	defer cancel()
-	creds, user, err := telegramLogin(ctx, telegramsync.LoginOptions{
-		APIID: addTelegramAPIID, APIHash: apiHash, AppVersion: Version,
+	creds, user, err := loginFn(ctx, telegramsync.LoginOptions{
+		APIID: apiID, APIHash: apiHash, AppVersion: Version,
 		Out: cmd.OutOrStdout(), Password: readTelegramCloudPassword,
 	})
 	if err != nil {
@@ -114,7 +130,7 @@ func loginTelegram(cmd *cobra.Command) (string, error) {
 	return string(payload), nil
 }
 
-func addTelegramAccount(cmd *cobra.Command, payload string) error {
+func addTelegramAccount(cmd *cobra.Command, payload string, noDefaultIdentity bool, deps addTelegramDeps) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -129,14 +145,21 @@ func addTelegramAccount(cmd *cobra.Command, payload string) error {
 	creds := login.Credentials
 	ctx := cmd.Context()
 	tokensDir := state.cfg.TokensDir()
-	return telegramsync.WithSessionLock(ctx, tokensDir, func() error {
+	return telegramsync.WithSessionLock(ctx, tokensDir, creds.UserID, func() error {
 		previous, previousErr := telegramsync.LoadCredentials(tokensDir, creds.UserID)
-		if err := telegramsync.SaveCredentials(tokensDir, creds); err != nil {
+		sameSession := previousErr == nil && sameTelegramCredentials(previous, creds)
+		keepSession := sameSession
+		staged := false
+		defer func() {
+			if keepSession {
+				return
+			}
 			// An unsaved session must still be ended after cancellation.
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
-			return errors.Join(err, telegramLogOut(cleanupCtx, creds, Version))
-		}
+			_ = deps.logOut(cleanupCtx, creds, Version)
+		}()
+
 		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
 		if err != nil {
 			return err
@@ -150,27 +173,73 @@ func addTelegramAccount(cmd *cobra.Command, payload string) error {
 		if err := updateSourceDisplayNameForRegistration(s, source.ID, "Telegram "+login.DisplayName, state.logger); err != nil {
 			return fmt.Errorf("set Telegram source name: %w", err)
 		}
-		if !noDefaultIdentityAddTelegram {
+		if !noDefaultIdentity {
 			confirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, identifier, identifier, "account-identifier", state.logger)
 		}
 		if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 			return fmt.Errorf("post-source-create migrations: %w", err)
 		}
-		switch {
-		case previousErr == nil:
+
+		if sameSession {
+			if err := telegramsync.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Telegram login file: %v\n", err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added Telegram account %s (%s)\n", identifier, login.DisplayName)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run: msgvault sync-telegram")
+			return nil
+		}
+
+		stalePending, hasPending, pendingErr := telegramsync.LoadPendingCredentials(tokensDir, creds.UserID)
+		if pendingErr != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not read a previous pending Telegram session; check Telegram under Settings > Devices: %v\n", pendingErr)
+		} else if hasPending && !sameTelegramCredentials(stalePending, creds) && (previousErr != nil || !sameTelegramCredentials(stalePending, previous)) {
+			logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			err := deps.logOut(logoutCtx, stalePending, Version)
+			cancel()
+			if err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not log out a prior unfinished msgvault session; end it in Telegram under Settings > Devices: %v\n", err)
+			}
+		}
+
+		if previousErr == nil {
+			if err := deps.savePendingCredentials(tokensDir, creds); err != nil {
+				// A published pending file can still be recovered on retry, so keep its session.
+				keepSession = keepSession || errors.Is(err, atomicfile.ErrPublished)
+				return fmt.Errorf("save the new Telegram login (existing login unchanged, retry add-telegram): %w", err)
+			}
+			keepSession, staged = true, true
 			// The old session must still be ended after cancellation.
 			logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			if err := telegramLogOut(logoutCtx, previous, Version); err != nil {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not log out the previous msgvault session; end it in Telegram under Settings > Devices: %v\n", err)
+			err := deps.logOut(logoutCtx, previous, Version)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("log out previous Telegram session (existing login unchanged, retry add-telegram to finish): %w", err)
 			}
-		case !errors.Is(previousErr, telegramsync.ErrNoCredentials):
+		}
+
+		if err := deps.saveCredentials(tokensDir, creds); err != nil {
+			// A published file already replaced the active login, so never log out the session now on disk.
+			keepSession = keepSession || errors.Is(err, atomicfile.ErrPublished)
+			if staged {
+				return fmt.Errorf("%w (the new login is saved; retry add-telegram to finish)", err)
+			}
+			return err
+		}
+		keepSession = true
+		if err := telegramsync.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Telegram login file: %v\n", err)
+		}
+		if previousErr != nil && !errors.Is(previousErr, telegramsync.ErrNoCredentials) {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not read the previous msgvault session to log it out; check Telegram under Settings > Devices: %v\n", previousErr)
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added Telegram account %s (%s)\n", identifier, login.DisplayName)
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run: msgvault sync-telegram")
 		return nil
 	})
+}
+
+func sameTelegramCredentials(a, b telegramsync.Credentials) bool {
+	return a.UserID == b.UserID && a.APIID == b.APIID && a.APIHash == b.APIHash && bytes.Equal(a.Session, b.Session)
 }
 
 func telegramDisplayName(user *tg.User) string {

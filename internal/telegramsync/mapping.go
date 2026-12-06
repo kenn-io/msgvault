@@ -1,15 +1,19 @@
 package telegramsync
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/telegram"
 )
+
+var rawPayloadFormat = fmt.Sprintf("telegram_tl_layer_%d", tg.Layer)
 
 type names struct {
 	users    map[int64]*tg.User
@@ -66,12 +70,20 @@ func (n names) of(p tg.PeerClass) string {
 	return ""
 }
 
-func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n names) telegram.Message {
+func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n names) (telegram.Message, error) {
+	clone := *msg
+	var buf bin.Buffer
+	if err := clone.Encode(&buf); err != nil {
+		return telegram.Message{}, fmt.Errorf("encode raw Telegram message %d: %w", msg.ID, err)
+	}
 	m := telegram.Message{
-		ID:     int64(msg.ID),
-		Type:   "message",
-		SentAt: time.Unix(int64(msg.Date), 0).UTC(),
-		Text:   messageText(msg.Message, msg.Entities),
+		ID:           int64(msg.ID),
+		Type:         "message",
+		SentAt:       time.Unix(int64(msg.Date), 0).UTC(),
+		Text:         messageText(msg.Message, msg.Entities),
+		PendingMedia: pendingMedia(msg.Media),
+		RawPayload:   append([]byte(nil), buf.Raw()...),
+		RawFormat:    rawPayloadFormat,
 	}
 	switch {
 	case msg.FromID != nil:
@@ -96,7 +108,74 @@ func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n na
 	if msg.EditDate != 0 && !msg.EditHide {
 		m.EditedUnixtime = strconv.Itoa(msg.EditDate)
 	}
-	return m
+	return m, nil
+}
+
+func pendingMedia(media tg.MessageMediaClass) *telegram.PendingMedia {
+	switch m := media.(type) {
+	case *tg.MessageMediaPhoto:
+		return &telegram.PendingMedia{
+			Slot:      "photo",
+			MediaType: "photo",
+			Filename:  "photo",
+			MIMEType:  "image/jpeg",
+		}
+	case *tg.MessageMediaDocument:
+		pm := &telegram.PendingMedia{
+			Slot:      "file",
+			MediaType: "document",
+		}
+		if m.Voice {
+			pm.MediaType = "voice_message"
+		} else if m.Round {
+			pm.MediaType = "video_message"
+		} else if m.Video {
+			pm.MediaType = "video_file"
+		}
+		if doc, ok := m.Document.(*tg.Document); ok {
+			pm.MIMEType = doc.MimeType
+			for _, attr := range doc.Attributes {
+				switch a := attr.(type) {
+				case *tg.DocumentAttributeFilename:
+					if pm.Filename == "" {
+						pm.Filename = a.FileName
+					}
+				case *tg.DocumentAttributeSticker:
+					pm.MediaType = "sticker"
+				case *tg.DocumentAttributeAnimated:
+					if pm.MediaType != "sticker" {
+						pm.MediaType = "animation"
+					}
+				case *tg.DocumentAttributeVideo:
+					if pm.MediaType == "document" {
+						if a.RoundMessage {
+							pm.MediaType = "video_message"
+						} else {
+							pm.MediaType = "video_file"
+						}
+					}
+				case *tg.DocumentAttributeAudio:
+					if pm.MediaType == "document" {
+						if a.Voice {
+							pm.MediaType = "voice_message"
+						} else {
+							pm.MediaType = "audio_file"
+						}
+					}
+				}
+			}
+		}
+		return pm
+	case *tg.MessageMediaContact:
+		return &telegram.PendingMedia{
+			Slot:      "contact_vcard",
+			MediaType: "contact_vcard",
+			Filename:  "contact_vcard",
+			MIMEType:  "text/vcard",
+		}
+	default:
+		return nil
+	}
 }
 
 func messageText(text string, entities []tg.MessageEntityClass) string {

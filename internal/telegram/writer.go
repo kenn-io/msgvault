@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/beeper"
@@ -51,8 +52,28 @@ func NewWriter(ctx context.Context, st *store.Store, sourceID int64, ownerKey, o
 	return &Writer{st: st, sourceID: sourceID, ownerPID: ownerPID, ownerName: ownerName, resolve: resolve}, nil
 }
 
-func (w *Writer) WriteChat(ctx context.Context, chat *Chat) error {
-	return importChat(ctx, w.st, w.resolve, w.sourceID, w.ownerPID, w.ownerName, chat, ImportOptions{}, &w.Summary)
+type WriteResult struct {
+	Added         int64
+	LastMessageID int64
+	LimitReached  bool
+}
+
+func (w *Writer) WriteChat(ctx context.Context, chat *Chat, limit int) (WriteResult, error) {
+	before := w.Summary.MessagesAdded
+	var opts ImportOptions
+	if limit > 0 {
+		opts.Limit = int(before) + limit
+	}
+	lastID, err := importChatProgress(ctx, w.st, w.resolve, w.sourceID, w.ownerPID, w.ownerName, chat, opts, &w.Summary)
+	res := WriteResult{
+		Added:         w.Summary.MessagesAdded - before,
+		LastMessageID: lastID,
+		LimitReached:  errors.Is(err, errLimitReached),
+	}
+	if res.LimitReached {
+		return res, nil
+	}
+	return res, err
 }
 
 func (w *Writer) Finish(ctx context.Context) error {

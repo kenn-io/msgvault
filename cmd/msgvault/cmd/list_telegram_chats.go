@@ -14,9 +14,11 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-var telegramListDialogs = func(ctx context.Context, tokensDir string, userID int64) ([]telegramsync.Dialog, error) {
+type telegramDialogsLister func(ctx context.Context, tokensDir string, userID int64) ([]telegramsync.Dialog, error)
+
+func defaultTelegramDialogsLister(ctx context.Context, tokensDir string, userID int64) ([]telegramsync.Dialog, error) {
 	var out []telegramsync.Dialog
-	err := telegramsync.Run(ctx, tokensDir, userID, Version, func(ctx context.Context, api *tg.Client) error {
+	err := telegramsync.WithSession(ctx, tokensDir, userID, Version, func(ctx context.Context, api *tg.Client) error {
 		var err error
 		out, err = telegramsync.ListDialogs(ctx, api)
 		return err
@@ -25,6 +27,10 @@ var telegramListDialogs = func(ctx context.Context, tokensDir string, userID int
 }
 
 func newListTelegramChatsCmd() *cobra.Command {
+	return newListTelegramChatsCmdWithDeps(defaultTelegramDialogsLister)
+}
+
+func newListTelegramChatsCmdWithDeps(listDialogs telegramDialogsLister) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list-telegram-chats [account]",
 		Short: "List the chats of Telegram accounts added with add-telegram",
@@ -48,12 +54,12 @@ Examples:
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			return runListTelegramChats(cmd, args)
+			return runListTelegramChats(cmd, args, listDialogs)
 		},
 	}
 }
 
-func runListTelegramChats(cmd *cobra.Command, args []string) error {
+func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegramDialogsLister) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -72,7 +78,7 @@ func runListTelegramChats(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		chats, err := telegramListDialogs(cmd.Context(), state.cfg.TokensDir(), userID)
+		chats, err := listDialogs(cmd.Context(), state.cfg.TokensDir(), userID)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", src.Identifier, err))
 			continue

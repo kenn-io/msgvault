@@ -77,18 +77,22 @@ order `remove-account` uses for a Matrix device.
 
 - **Token file.** `tokens/telegram_<sha256(user_id)[:12]>.json`, mode 0600, as
   the Matrix token file. It holds `version`, `user_id`, `api_id`, `api_hash`,
-  and the gotd `session`.
-- **Lock.** One `gofrs/flock` file, `tokens/.telegram.lock`, for all accounts
-  and all of login, sync, and removal, as `tokens/.matrix-lifecycle.lock`. It
-  is never deleted: a second process could lock a new file while the first
-  holds the old one. Accounts wait for each other, which costs little because
-  sync handles them one at a time.
-- **Cursor.** Versioned JSON in the `sync_runs` checkpoint, as Matrix and
-  Discord: `{"version": 1, "peers": {"<peer key>": <id>}}`.
+  and the gotd `session`. Replacing an existing session stages the new login in
+  `tokens/pending_telegram_<sha256(user_id)[:12]>.json` before logging out the
+  old session.
+- **Lock.** One `gofrs/flock` file per account,
+  `tokens/.telegram_<sha256(user_id)[:12]>.lock`, for login, chat listing,
+  sync, and removal. It is never deleted: a second process could lock a new
+  file while the first holds the old one.
+- **Cursor.** Versioned JSON in the `sync_runs` checkpoint (`sync_type =
+  "telegram_sync"`): `{"version": 1, "peers": {"<peer key>": <id>}}`.
   `access_hash` is not stored; the dialog list returns a fresh `InputPeer`.
 - **Rows.** `source_message_id` is `<peer key>:<message id>`. Rows come from
-  the same mapping and persistence code as `import-telegram`. The archive
-  schema does not change.
+  the same mapping and persistence code as `import-telegram`, storing each
+  message's raw TL payload in `message_raw` (`raw_format =
+  "telegram_tl_layer_<N>"`) and pending attachment slots for downloadable media
+  so later media sync does not need to re-read chat history. The archive schema
+  does not change.
 
 ## Failure handling
 
@@ -104,8 +108,9 @@ order `remove-account` uses for a Matrix device.
 - **One chat fails** for another reason. Later chats still run and keep their
   cursors. The run is marked failed and the command exits non-zero with an
   aggregate error.
-- **Cancellation.** The current page either commits or does not. The checkpoint
-  write uses `context.WithoutCancel`.
+- **Cancellation.** Messages commit in 50-message batches and the cursor
+  checkpoints after each page; already-committed rows deduplicate on resume.
+  The checkpoint write uses `context.WithoutCancel`.
 
 ## Security and privacy
 

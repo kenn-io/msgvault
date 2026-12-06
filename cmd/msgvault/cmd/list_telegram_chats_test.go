@@ -21,10 +21,8 @@ func TestListTelegramChatsPrintsOneTable(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.GetOrCreateSource("telegram", "user42")
 	require.NoError(t, err)
-	prev := telegramListDialogs
-	t.Cleanup(func() { telegramListDialogs = prev })
 	var asked []int64
-	telegramListDialogs = func(_ context.Context, _ string, userID int64) ([]telegramsync.Dialog, error) {
+	lister := func(_ context.Context, _ string, userID int64) ([]telegramsync.Dialog, error) {
 		asked = append(asked, userID)
 		return []telegramsync.Dialog{
 			{Key: "user11", Type: telegramsync.DialogPrivate, Title: "Ada Example"},
@@ -35,7 +33,7 @@ func TestListTelegramChatsPrintsOneTable(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	var out bytes.Buffer
 	root := newTestRootCmd()
-	root.AddCommand(newListTelegramChatsCmd())
+	root.AddCommand(newListTelegramChatsCmdWithDeps(lister))
 	root.SetArgs([]string{"list-telegram-chats"})
 	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	root.SetOut(&out)
@@ -56,9 +54,7 @@ func TestListTelegramChatsKeepsHealthyAccountsWhenOneFails(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.GetOrCreateSource(telegramsync.SourceType, "user43")
 	require.NoError(t, err)
-	prev := telegramListDialogs
-	t.Cleanup(func() { telegramListDialogs = prev })
-	telegramListDialogs = func(_ context.Context, _ string, userID int64) ([]telegramsync.Dialog, error) {
+	lister := func(_ context.Context, _ string, userID int64) ([]telegramsync.Dialog, error) {
 		if userID == 42 {
 			return nil, errors.New("session revoked")
 		}
@@ -68,7 +64,7 @@ func TestListTelegramChatsKeepsHealthyAccountsWhenOneFails(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	var out bytes.Buffer
 	root := newTestRootCmd()
-	root.AddCommand(newListTelegramChatsCmd())
+	root.AddCommand(newListTelegramChatsCmdWithDeps(lister))
 	root.SetArgs([]string{"list-telegram-chats"})
 	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	root.SilenceUsage = true

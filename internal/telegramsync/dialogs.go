@@ -29,8 +29,8 @@ type Dialog struct {
 	input      tg.InputPeerClass
 }
 
-func Run(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
-	return WithSessionLock(ctx, tokensDir, func() error {
+func WithSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
+	return WithSessionLock(ctx, tokensDir, userID, func() error {
 		creds, err := LoadCredentials(tokensDir, userID)
 		if err != nil {
 			return err

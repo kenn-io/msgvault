@@ -16,11 +16,10 @@ import (
 )
 
 const (
-	SyncType     = "sync-telegram"
-	stateVersion = 1
+	SyncType        = SourceType
+	stateVersion    = 1
+	defaultPageSize = 100
 )
-
-var pageSize = 100
 
 type syncState struct {
 	Version int            `json:"version"`
@@ -50,6 +49,7 @@ type SyncOptions struct {
 	Channels     bool
 	After        time.Time
 	Limit        int
+	PageSize     int
 	Progress     func(string)
 }
 
@@ -64,6 +64,10 @@ type SyncSummary struct {
 
 func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, opts SyncOptions) (summary *SyncSummary, retErr error) {
 	summary = &SyncSummary{}
+	source, err := st.GetSourceByIDContext(ctx, sourceID)
+	if err != nil {
+		return summary, fmt.Errorf("load Telegram source %d: %w", sourceID, err)
+	}
 	state, err := previousState(ctx, st, sourceID)
 	if err != nil {
 		return summary, err
@@ -74,6 +78,10 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	}
 	if err != nil {
 		return summary, err
+	}
+	ownerKey := Identifier(self.ID)
+	if source.Identifier != ownerKey {
+		return summary, fmt.Errorf("telegram session belongs to %s, expected %s", ownerKey, source.Identifier)
 	}
 	all, err := ListDialogs(ctx, api)
 	if paused(summary, err) {
@@ -89,7 +97,6 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		return summary, err
 	}
 	scoped := st.ScopedToSync(sourceID, syncID)
-	ownerKey := Identifier(self.ID)
 	writer, err := telegram.NewWriter(ctx, scoped, sourceID, ownerKey, personName(self))
 	if err != nil {
 		return summary, errors.Join(err, scoped.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error()))
@@ -116,7 +123,9 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			}
 			retErr = errors.Join(retErr, scoped.FailSyncContext(cleanup, syncID, retErr.Error()))
 		case len(summary.Failures) > 0:
+			chatErr := fmt.Errorf("sync Telegram chats: %s", strings.Join(summary.Failures, "; "))
 			retErr = errors.Join(
+				chatErr,
 				scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp),
 				scoped.FailSyncContext(cleanup, syncID, strings.Join(summary.Failures, "; ")),
 			)
@@ -224,6 +233,10 @@ func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dial
 	if high := state.Peers[dialog.Key]; high > 0 && dialog.top > 0 && dialog.top <= high {
 		return nil
 	}
+	pageSize := opts.PageSize
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	}
 	for {
 		if opts.Limit > 0 && int(summary.MessagesAdded) >= opts.Limit {
 			summary.LimitReached = true
@@ -260,7 +273,11 @@ func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dial
 			if high == 0 && !opts.After.IsZero() && int64(msg.Date) <= opts.After.Unix() {
 				continue
 			}
-			messages = append(messages, mapMessage(msg, dialog, ownerKey, ownerName, n))
+			mapped, err := mapMessage(msg, dialog, ownerKey, ownerName, n)
+			if err != nil {
+				return err
+			}
+			messages = append(messages, mapped)
 		}
 		if next == high {
 			if high == 0 && !opts.After.IsZero() && dialog.top > 0 {
@@ -270,26 +287,20 @@ func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dial
 			return nil
 		}
 		slices.SortFunc(messages, func(a, b telegram.Message) int { return int(a.ID - b.ID) })
-		limitHit := false
+		remaining := 0
 		if opts.Limit > 0 {
-			left := opts.Limit - int(summary.MessagesAdded)
-			if len(messages) >= left {
-				messages = messages[:left]
-				limitHit = true
-				next = high
-				if len(messages) > 0 {
-					next = int(messages[len(messages)-1].ID)
-				}
-			}
+			remaining = opts.Limit - int(summary.MessagesAdded)
 		}
 		chat := &telegram.Chat{ID: dialog.id, Type: dialog.exportType, Name: dialog.Title, Messages: messages}
-		before := writer.Summary.MessagesAdded
-		err = writer.WriteChat(ctx, chat)
-		summary.MessagesAdded += writer.Summary.MessagesAdded - before
+		writeRes, err := writer.WriteChat(ctx, chat, remaining)
+		summary.MessagesAdded += writeRes.Added
 		if err != nil {
 			return err
 		}
-		if limitHit {
+		if writeRes.LimitReached {
+			next = max(high, int(writeRes.LastMessageID))
+			summary.LimitReached = true
+		} else if opts.Limit > 0 && int(summary.MessagesAdded) >= opts.Limit {
 			summary.LimitReached = true
 		}
 		state.Peers[dialog.Key] = next

@@ -3,7 +3,6 @@ package telegramsync
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -33,6 +32,26 @@ func TestCredentialsRoundTripWithPrivateMode(t *testing.T) {
 	}
 }
 
+func TestPendingCredentialsRoundTripAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	_, ok, err := LoadPendingCredentials(dir, 42)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	want := testCredentials()
+	require.NoError(t, SavePendingCredentials(dir, want))
+	got, ok, err := LoadPendingCredentials(dir, 42)
+	require.NoError(t, err)
+	require.True(t, ok)
+	want.Version = credentialsVersion
+	assert.Equal(t, want, got)
+
+	require.NoError(t, DeletePendingCredentials(dir, 42))
+	_, ok, err = LoadPendingCredentials(dir, 42)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
 func TestCredentialsRejectUnknownVersion(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(tokenPath(dir, 42), []byte(`{"version":2,"user_id":42,"api_id":1,"api_hash":"h","session":"e30="}`), 0o600))
@@ -46,16 +65,24 @@ func TestLoadCredentialsWithoutLoginAsksForAddTelegram(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNoCredentials)
 }
 
-func TestSessionLockSerializesWriters(t *testing.T) {
+func TestSessionLockSerializesSameAccountWithoutBlockingOthers(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, ".telegram.lock")
-	require.NoError(t, WithSessionLock(t.Context(), dir, func() error {
-		locked, err := flock.New(path).TryLock()
+	path42 := lockPath(dir, 42)
+	require.NoError(t, WithSessionLock(t.Context(), dir, 42, func() error {
+		locked, err := flock.New(path42).TryLock()
 		require.NoError(t, err)
 		assert.False(t, locked)
+
+		// Another account uses its own lock file and is not blocked.
+		otherRan := false
+		require.NoError(t, WithSessionLock(t.Context(), dir, 43, func() error {
+			otherRan = true
+			return nil
+		}))
+		assert.True(t, otherRan)
 		return nil
 	}))
-	other := flock.New(path)
+	other := flock.New(path42)
 	locked, err := other.TryLock()
 	require.NoError(t, err)
 	assert.True(t, locked)
@@ -88,7 +115,7 @@ func TestParseIdentifier(t *testing.T) {
 
 func TestSessionLockStopsWaitingWhenCancelled(t *testing.T) {
 	dir := t.TempDir()
-	holder := flock.New(filepath.Join(dir, ".telegram.lock"))
+	holder := flock.New(lockPath(dir, 42))
 	locked, err := holder.TryLock()
 	require.NoError(t, err)
 	require.True(t, locked)
@@ -97,7 +124,7 @@ func TestSessionLockStopsWaitingWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	called := false
-	err = WithSessionLock(ctx, dir, func() error {
+	err = WithSessionLock(ctx, dir, 42, func() error {
 		called = true
 		return nil
 	})

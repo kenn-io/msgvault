@@ -3,6 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -23,10 +26,8 @@ func TestSyncTelegramUsesConfigForEveryAccount(t *testing.T) {
 	src, err := s.GetOrCreateSource(telegramsync.SourceType, "user43")
 	require.NoError(t, err)
 	require.NoError(t, s.UpdateSourceDisplayName(src.ID, "Telegram Ada Example"))
-	prev := telegramSyncAccount
-	t.Cleanup(func() { telegramSyncAccount = prev })
 	var synced []int64
-	telegramSyncAccount = func(_ context.Context, _ string, userID int64, _ *store.Store, _ int64, opts telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
+	syncer := func(_ context.Context, _ string, userID int64, _ *store.Store, _ int64, opts telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
 		synced = append(synced, userID)
 		assert.Equal(t, []string{"channel1"}, opts.Chats)
 		assert.True(t, opts.Channels)
@@ -35,21 +36,25 @@ func TestSyncTelegramUsesConfigForEveryAccount(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	require.NoError(t, runTelegramSync(t.Context(), s, cfg, "", time.Time{}, 5, &out))
+	paused, err := runTelegramSync(t.Context(), s, cfg, "", time.Time{}, 5, &out, syncer)
+	require.NoError(t, err)
+	assert.False(t, paused)
 	assert.ElementsMatch(t, []int64{42, 43}, synced)
 	assert.Contains(t, out.String(), "Telegram user42: 1 chat, 2 new messages\n")
 	assert.Contains(t, out.String(), "Telegram Ada Example (user43): 1 chat, 2 new messages\n")
 
 	synced = nil
-	require.NoError(t, runTelegramSync(t.Context(), s, cfg, "user43", time.Time{}, 5, &out))
+	paused, err = runTelegramSync(t.Context(), s, cfg, "user43", time.Time{}, 5, &out, syncer)
+	require.NoError(t, err)
+	assert.False(t, paused)
 	assert.Equal(t, []int64{43}, synced)
 
-	err = runTelegramSync(t.Context(), s, cfg, "user99", time.Time{}, 5, &out)
+	_, err = runTelegramSync(t.Context(), s, cfg, "user99", time.Time{}, 5, &out, syncer)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not registered")
 }
 
-func TestSyncTelegramPauseRepeatsFlags(t *testing.T) {
+func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 	tests := []struct {
 		name    string
 		account string
@@ -68,18 +73,37 @@ func TestSyncTelegramPauseRepeatsFlags(t *testing.T) {
 			cfg, s := newAddTelegramTestConfig(t)
 			_, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
 			require.NoError(t, err)
-			prev := telegramSyncAccount
-			t.Cleanup(func() { telegramSyncAccount = prev })
-			telegramSyncAccount = func(context.Context, string, int64, *store.Store, int64, telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
+			syncer := func(context.Context, string, int64, *store.Store, int64, telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
 				summary := tt.summary
 				return &summary, nil
 			}
 
 			var out bytes.Buffer
-			require.NoError(t, runTelegramSync(t.Context(), s, cfg, tt.account, tt.after, tt.limit, &out))
+			paused, err := runTelegramSync(t.Context(), s, cfg, tt.account, tt.after, tt.limit, &out, syncer)
+			require.NoError(t, err)
+			assert.True(t, paused)
 			assert.Contains(t, out.String(), tt.want)
 		})
 	}
+
+	// Subprocess invocation returns ErrSyncPaused when paused without failures.
+	cfg, s := newAddTelegramTestConfig(t)
+	_, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
+	require.NoError(t, err)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	syncer := func(context.Context, string, int64, *store.Store, int64, telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
+		return &telegramsync.SyncSummary{LimitReached: true}, nil
+	}
+	var out bytes.Buffer
+	root := newTestRootCmd()
+	root.AddCommand(newSyncTelegramCmdWithDeps(syncer))
+	root.SetArgs([]string{"sync-telegram", "--limit", "5", "--no-build-cache"})
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetOut(&out)
+	root.SetErr(io.Discard)
+	err = root.Execute()
+	require.ErrorIs(t, err, ErrSyncPaused)
+	assert.Contains(t, out.String(), "Paused at --limit.")
 }
 
 func TestParseTelegramAfter(t *testing.T) {

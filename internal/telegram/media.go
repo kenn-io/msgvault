@@ -27,6 +27,9 @@ func isMediaWarning(value string) bool {
 // slots with bytes are left intact, even when a later export renames files.
 func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Message, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
 	if m.Photo == "" && m.File == "" && m.Thumbnail == "" && m.ContactVCard == "" {
+		if m.PendingMedia != nil && messageID == 0 {
+			return pendingMediaWrites(m.PendingMedia, summary), nil
+		}
 		return nil, nil
 	}
 	existing := map[string]store.AttachmentRef{}
@@ -113,4 +116,36 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		writes = append(writes, write)
 	}
 	return writes, nil
+}
+
+func pendingMediaWrites(pm *PendingMedia, summary *ImportSummary) []store.AttachmentWrite {
+	slot := pm.Slot
+	if slot == "" {
+		slot = "file"
+	}
+	mediaType := pm.MediaType
+	if mediaType == "" {
+		mediaType = slot
+	}
+	filename := pm.Filename
+	if filename == "" {
+		filename = slot
+	}
+	mimeType := pm.MIMEType
+	if mimeType == "" {
+		mimeType = mime.TypeByExtension(strings.ToLower(filepath.Ext(filename)))
+	}
+	write := store.AttachmentWrite{
+		SourcePartKey: slot,
+		Filename:      filename,
+		MIMEType:      mimeType,
+		MediaType:     mediaType,
+		Role:          store.AttachmentRoleStandalone,
+		RoleSource:    store.AttachmentRoleSourceImporterSemantics,
+	}
+	if mediaType == "sticker" {
+		write.Role, write.RoleSource = store.AttachmentRoleSticker, store.AttachmentRoleSourceProviderExplicit
+	}
+	summary.AttachmentsMissing++
+	return []store.AttachmentWrite{write}
 }

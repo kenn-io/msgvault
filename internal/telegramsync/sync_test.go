@@ -54,8 +54,8 @@ func expectHistory(t *testing.T, mock *tgmock.Mock, minID int, res tg.MessagesMe
 		require.True(t, ok)
 		assert.Equal(t, minID, req.MinID)
 		assert.Equal(t, max(minID+1, 1), req.OffsetID)
-		assert.Equal(t, -pageSize, req.AddOffset)
-		assert.Equal(t, pageSize, req.Limit)
+		assert.Equal(t, -defaultPageSize, req.AddOffset)
+		assert.Equal(t, defaultPageSize, req.Limit)
 		assert.Zero(t, req.OffsetDate)
 	}).ThenResult(res)
 }
@@ -175,7 +175,11 @@ func TestSyncContinuesAfterOneChatFails(t *testing.T) {
 			expectHistory(t, mock, 0, &tg.MessagesMessages{})
 
 			summary, err := Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{Channels: true})
-			require.NoError(t, err)
+			if tt.wantFailures > 0 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 			assert.Equal(t, tt.wantNoAccess, summary.NoAccess)
 			require.Len(t, summary.Failures, tt.wantFailures)
 			if tt.wantFailures > 0 {
@@ -322,22 +326,14 @@ func makeFakeMessages(total int, serviceIDs map[int]bool) []tg.MessageClass {
 	return desc
 }
 
-func withPageSize(t *testing.T, n int) {
-	t.Helper()
-	prev := pageSize
-	pageSize = n
-	t.Cleanup(func() { pageSize = prev })
-}
-
 func TestSyncPaginatesMultiplePagesAscending(t *testing.T) {
-	withPageSize(t, 3)
 	st, sourceID := newSyncStore(t)
 	srv := &fakeHistoryServer{
 		messages: makeFakeMessages(9, map[int]bool{3: true, 7: true}),
 		topID:    9,
 	}
 
-	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{PageSize: 3})
 	require.NoError(t, err)
 	assert.Equal(t, int64(7), summary.MessagesAdded)
 	assert.Equal(t, 1, summary.Chats)
@@ -352,7 +348,7 @@ func TestSyncPaginatesMultiplePagesAscending(t *testing.T) {
 		&tg.Message{ID: 10, PeerID: &tg.PeerUser{UserID: 11}, Date: int(syncStart.Add(10 * time.Minute).Unix()), Message: "new1"},
 	}, srv.messages...)
 	srv.topID = 11
-	summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+	summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{PageSize: 3})
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), summary.MessagesAdded)
 	count, err := st.CountMessagesForSourceContext(t.Context(), sourceID)
@@ -361,7 +357,6 @@ func TestSyncPaginatesMultiplePagesAscending(t *testing.T) {
 }
 
 func TestSyncLimitTruncatesMidPageAndResumesWithoutDuplicates(t *testing.T) {
-	withPageSize(t, 3)
 	st, sourceID := newSyncStore(t)
 	// IDs 1..9 with service messages at 2 and 5 -> 7 real messages: 1, 3, 4, 6, 7, 8, 9.
 	srv := &fakeHistoryServer{
@@ -369,7 +364,7 @@ func TestSyncLimitTruncatesMidPageAndResumesWithoutDuplicates(t *testing.T) {
 		topID:    9,
 	}
 
-	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{Limit: 4})
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{Limit: 4, PageSize: 3})
 	require.NoError(t, err)
 	assert.True(t, summary.LimitReached)
 	assert.Equal(t, int64(4), summary.MessagesAdded)
@@ -377,7 +372,7 @@ func TestSyncLimitTruncatesMidPageAndResumesWithoutDuplicates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 6, state.Peers["user11"])
 
-	summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+	summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{PageSize: 3})
 	require.NoError(t, err)
 	assert.False(t, summary.LimitReached)
 	assert.Equal(t, int64(3), summary.MessagesAdded)
@@ -386,8 +381,40 @@ func TestSyncLimitTruncatesMidPageAndResumesWithoutDuplicates(t *testing.T) {
 	assert.Equal(t, int64(7), count)
 }
 
+func TestSyncLimitCountsOnlyNewlyInsertedMessages(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	srv := &fakeHistoryServer{
+		messages: makeFakeMessages(5, nil),
+		topID:    5,
+	}
+
+	// Pre-populate IDs 1 and 2, simulating a crash after a batch commit before cursor checkpoint.
+	seed := &fakeHistoryServer{messages: makeFakeMessages(2, nil), topID: 2}
+	_, err := Sync(t.Context(), tg.NewClient(seed.invoker(t)), st, sourceID, SyncOptions{})
+	require.NoError(t, err)
+	// Reset cursor to empty so the next run re-reads from ID 1 with duplicates already in the DB.
+	syncID, err := st.StartSyncContext(t.Context(), sourceID, SyncType)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSyncAndUpdateSourceCursorContext(t.Context(), syncID, sourceID, `{"version":1,"peers":{}}`))
+
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{Limit: 2, PageSize: 5})
+	require.NoError(t, err)
+	assert.True(t, summary.LimitReached)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+	state, err := previousState(t.Context(), st, sourceID)
+	require.NoError(t, err)
+	assert.Equal(t, 4, state.Peers["user11"])
+
+	summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{PageSize: 5})
+	require.NoError(t, err)
+	assert.False(t, summary.LimitReached)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
+	count, err := st.CountMessagesForSourceContext(t.Context(), sourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), count)
+}
+
 func TestSyncAfterTransitionsToIDCursorAcrossPages(t *testing.T) {
-	withPageSize(t, 2)
 	st, sourceID := newSyncStore(t)
 	srv := &fakeHistoryServer{
 		messages: makeFakeMessages(6, nil),
@@ -396,7 +423,7 @@ func TestSyncAfterTransitionsToIDCursorAcrossPages(t *testing.T) {
 
 	// After t+2m should skip IDs 1 and 2, then fetch [3, 4] on page 1 (offset_date)
 	// and [5, 6] on page 2 (offset_id=5, min_id=4).
-	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{After: syncStart.Add(2 * time.Minute)})
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{After: syncStart.Add(2 * time.Minute), PageSize: 2})
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), summary.MessagesAdded)
 	state, err := previousState(t.Context(), st, sourceID)
@@ -425,7 +452,6 @@ func TestSyncRevokedAndCanceledPreserveEarlierPageCheckpoint(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			withPageSize(t, 3)
 			st, sourceID := newSyncStore(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -440,7 +466,7 @@ func TestSyncRevokedAndCanceledPreserveEarlierPageCheckpoint(t *testing.T) {
 				},
 			}
 
-			summary, err := Sync(ctx, tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+			summary, err := Sync(ctx, tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{PageSize: 3})
 			require.Error(t, err)
 			assert.Equal(t, int64(3), summary.MessagesAdded)
 
@@ -450,7 +476,7 @@ func TestSyncRevokedAndCanceledPreserveEarlierPageCheckpoint(t *testing.T) {
 
 			// Resuming after recovery fetches only the remaining 3 messages.
 			srv.onCall = nil
-			summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+			summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{PageSize: 3})
 			require.NoError(t, err)
 			assert.Equal(t, int64(3), summary.MessagesAdded)
 			count, err := st.CountMessagesForSourceContext(t.Context(), sourceID)
@@ -458,4 +484,116 @@ func TestSyncRevokedAndCanceledPreserveEarlierPageCheckpoint(t *testing.T) {
 			assert.Equal(t, int64(6), count)
 		})
 	}
+}
+
+func TestSyncRejectsMismatchedSessionUser(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	mock := tgmock.New(t)
+	mock.Expect().ThenResult(&tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 99, Self: true, FirstName: "Other"}}})
+
+	_, err := Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "user99")
+	assert.Contains(t, err.Error(), "user42")
+	assert.True(t, mock.AllWereMet())
+}
+
+func TestSyncPreservesRawPayloadAndPendingMediaSlots(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	ts := func(id int) int { return int(syncStart.Add(time.Duration(id) * time.Minute).Unix()) }
+	msgs := []tg.MessageClass{
+		&tg.Message{
+			ID: 5, PeerID: &tg.PeerUser{UserID: 11}, Date: ts(5), Message: "plain text",
+			Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPageEmpty{ID: 1}},
+		},
+		&tg.Message{
+			ID: 4, PeerID: &tg.PeerUser{UserID: 11}, Date: ts(4), Message: "",
+			Media: &tg.MessageMediaContact{FirstName: "Bob", PhoneNumber: "+15550100"},
+		},
+		&tg.Message{
+			ID: 3, PeerID: &tg.PeerUser{UserID: 11}, Date: ts(3), Message: "",
+			Media: &tg.MessageMediaDocument{
+				Document: &tg.Document{
+					ID: 300, MimeType: "image/webp",
+					Attributes: []tg.DocumentAttributeClass{
+						&tg.DocumentAttributeSticker{Alt: "wave", Stickerset: &tg.InputStickerSetEmpty{}},
+						&tg.DocumentAttributeFilename{FileName: "sticker.webp"},
+					},
+				},
+			},
+		},
+		&tg.Message{
+			ID: 2, PeerID: &tg.PeerUser{UserID: 11}, Date: ts(2), Message: "quarterly report",
+			Media: &tg.MessageMediaDocument{
+				Document: &tg.Document{
+					ID: 200, MimeType: "application/pdf",
+					Attributes: []tg.DocumentAttributeClass{
+						&tg.DocumentAttributeFilename{FileName: "report.pdf"},
+					},
+				},
+			},
+		},
+		&tg.Message{
+			ID: 1, PeerID: &tg.PeerUser{UserID: 11}, Date: ts(1), Message: "sunset caption",
+			Media: &tg.MessageMediaPhoto{Photo: &tg.PhotoEmpty{ID: 100}},
+		},
+	}
+	srv := &fakeHistoryServer{messages: msgs, topID: 5}
+
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), summary.MessagesAdded)
+
+	ids, err := st.MessageExistsBatchContext(t.Context(), sourceID, []string{"user11:1", "user11:2", "user11:3", "user11:4", "user11:5"})
+	require.NoError(t, err)
+	require.Len(t, ids, 5)
+
+	// Verify captioned photo kept both its raw TL payload (tagged with TL layer) and its pending photo slot.
+	archivedRaws, err := st.ScanArchivedRawMessagesContext(t.Context(), sourceID, rawPayloadFormat, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, archivedRaws, 5)
+	rawBytes, err := st.GetMessageRawContext(t.Context(), ids["user11:1"])
+	require.NoError(t, err)
+	var decoded tg.Message
+	require.NoError(t, decoded.Decode(&bin.Buffer{Buf: rawBytes}))
+	assert.Equal(t, 1, decoded.ID)
+	assert.Equal(t, "sunset caption", decoded.Message)
+	_, hasPhoto := decoded.Media.(*tg.MessageMediaPhoto)
+	assert.True(t, hasPhoto)
+
+	photoRefs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["user11:1"])
+	require.NoError(t, err)
+	require.Len(t, photoRefs, 1)
+	assert.Equal(t, "photo", photoRefs[0].SourcePartKey)
+	assert.Equal(t, "photo", photoRefs[0].MediaType)
+	assert.Empty(t, photoRefs[0].ContentHash)
+
+	docRefs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["user11:2"])
+	require.NoError(t, err)
+	require.Len(t, docRefs, 1)
+	assert.Equal(t, "file", docRefs[0].SourcePartKey)
+	assert.Equal(t, "document", docRefs[0].MediaType)
+	assert.Equal(t, "report.pdf", docRefs[0].Filename)
+	assert.Equal(t, "application/pdf", docRefs[0].MimeType)
+	assert.Empty(t, docRefs[0].ContentHash)
+
+	stickerRefs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["user11:3"])
+	require.NoError(t, err)
+	require.Len(t, stickerRefs, 1)
+	assert.Equal(t, "file", stickerRefs[0].SourcePartKey)
+	assert.Equal(t, "sticker", stickerRefs[0].MediaType)
+	assert.Equal(t, store.AttachmentRoleSticker, stickerRefs[0].Role)
+
+	contactRefs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["user11:4"])
+	require.NoError(t, err)
+	require.Len(t, contactRefs, 1)
+	assert.Equal(t, "contact_vcard", contactRefs[0].SourcePartKey)
+
+	// Web page preview is not a downloadable file attachment, though raw TL still records it.
+	webRefs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["user11:5"])
+	require.NoError(t, err)
+	assert.Empty(t, webRefs)
+	webRaw, err := st.GetMessageRawContext(t.Context(), ids["user11:5"])
+	require.NoError(t, err)
+	assert.NotEmpty(t, webRaw)
 }

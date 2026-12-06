@@ -16,15 +16,11 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-var (
-	syncTelegramAccount string
-	syncTelegramAfter   string
-	syncTelegramLimit   int
-)
+type telegramAccountSyncer func(ctx context.Context, tokensDir string, userID int64, s *store.Store, sourceID int64, opts telegramsync.SyncOptions) (*telegramsync.SyncSummary, error)
 
-var telegramSyncAccount = func(ctx context.Context, tokensDir string, userID int64, s *store.Store, sourceID int64, opts telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
+func defaultTelegramAccountSyncer(ctx context.Context, tokensDir string, userID int64, s *store.Store, sourceID int64, opts telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
 	var summary *telegramsync.SyncSummary
-	err := telegramsync.Run(ctx, tokensDir, userID, Version, func(ctx context.Context, api *tg.Client) error {
+	err := telegramsync.WithSession(ctx, tokensDir, userID, Version, func(ctx context.Context, api *tg.Client) error {
 		var err error
 		summary, err = telegramsync.Sync(ctx, api, s, sourceID, opts)
 		return err
@@ -33,6 +29,12 @@ var telegramSyncAccount = func(ctx context.Context, tokensDir string, userID int
 }
 
 func newSyncTelegramCmd() *cobra.Command {
+	return newSyncTelegramCmdWithDeps(defaultTelegramAccountSyncer)
+}
+
+func newSyncTelegramCmdWithDeps(syncAccount telegramAccountSyncer) *cobra.Command {
+	var account, afterFlag string
+	var limit int
 	cmd := &cobra.Command{
 		Use:   "sync-telegram",
 		Short: "Sync text messages from Telegram accounts added with add-telegram",
@@ -49,11 +51,11 @@ Examples:
   msgvault sync-telegram --account user123456 --limit 1000`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			after, err := parseTelegramAfter(syncTelegramAfter)
+			after, err := parseTelegramAfter(afterFlag)
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			if syncTelegramLimit < 0 {
+			if limit < 0 {
 				return usageErr(cmd, errors.New("--limit must be non-negative"))
 			}
 			if !isDaemonCLISubprocess() {
@@ -70,23 +72,31 @@ Examples:
 			defer cleanup()
 			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Telegram checkpoint...")
 			defer stop()
-			err = runTelegramSync(ctx, s, state.cfg, syncTelegramAccount, after, syncTelegramLimit, cmd.OutOrStdout())
-			return errors.Join(err, rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
+			paused, err := runTelegramSync(ctx, s, state.cfg, account, after, limit, cmd.OutOrStdout(), syncAccount)
+			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
+			if joined := errors.Join(err, cacheErr); joined != nil {
+				return joined
+			}
+			if paused && isDaemonCLISubprocess() {
+				cmd.SilenceErrors = true
+				return ErrSyncPaused
+			}
+			return nil
 		},
 	}
-	cmd.Flags().StringVar(&syncTelegramAccount, "account", "", "sync only this Telegram account (user<id>)")
-	cmd.Flags().StringVar(&syncTelegramAfter, "after", "", "for chats with no stored messages, start after this time (YYYY-MM-DD or RFC3339)")
-	cmd.Flags().IntVar(&syncTelegramLimit, "limit", 0, "store at most this many new messages per account, then pause (0 = no limit)")
+	cmd.Flags().StringVar(&account, "account", "", "sync only this Telegram account (user<id>)")
+	cmd.Flags().StringVar(&afterFlag, "after", "", "for chats with no stored messages, start after this time (YYYY-MM-DD or RFC3339)")
+	cmd.Flags().IntVar(&limit, "limit", 0, "store at most this many new messages per account, then pause (0 = no limit)")
 	return addManualSyncCacheFlags(cmd)
 }
 
-func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, account string, after time.Time, limit int, out io.Writer) error {
+func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, account string, after time.Time, limit int, out io.Writer, syncAccount telegramAccountSyncer) (bool, error) {
 	sources, err := s.ListSourcesContext(ctx, telegramsync.SourceType)
 	if err != nil {
-		return fmt.Errorf("list Telegram sources: %w", err)
+		return false, fmt.Errorf("list Telegram sources: %w", err)
 	}
 	if len(sources) == 0 {
-		return errors.New("no Telegram accounts (run 'add-telegram' first)")
+		return false, errors.New("no Telegram accounts (run 'add-telegram' first)")
 	}
 	if account == "" {
 		sources = activeSyncSources(sources)
@@ -97,6 +107,7 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 		Progress: func(line string) { _, _ = fmt.Fprintln(out, "  "+textutil.SanitizeTerminal(line)) },
 	}
 	found := false
+	anyPaused := false
 	var failures []string
 	for _, source := range sources {
 		if account != "" && source.Identifier != account {
@@ -105,42 +116,38 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 		found = true
 		userID, err := telegramsync.ParseIdentifier(source.Identifier)
 		if err != nil {
-			return err
+			return false, err
 		}
-		summary, err := telegramSyncAccount(ctx, cfg.TokensDir(), userID, s, source.ID, opts)
-		attemptErr := err
-		if attemptErr == nil && summary != nil && len(summary.Failures) > 0 {
-			attemptErr = errors.New(strings.Join(summary.Failures, "; "))
+		summary, err := syncAccount(ctx, cfg.TokensDir(), userID, s, source.ID, opts)
+		_ = recordSyncAttempt(ctx, telegramsync.SourceType, source.Identifier, err)
+		if summary != nil && (err == nil || summary.Chats > 0 || summary.MessagesAdded > 0 || summary.Paused != nil || summary.LimitReached || len(summary.NoAccess) > 0) {
+			_, _ = fmt.Fprintf(out, "%s: %d %s, %d new %s\n", textutil.SanitizeTerminal(telegramAccountLabel(source)),
+				summary.Chats, plural(int64(summary.Chats), "chat", "chats"),
+				summary.MessagesAdded, plural(summary.MessagesAdded, "message", "messages"))
+			resume := fmt.Sprintf("Run %s to continue.", telegramResumeCommand(account, after, limit))
+			switch {
+			case summary.Paused != nil:
+				anyPaused = true
+				_, _ = fmt.Fprintf(out, "Paused: %v. %s\n", summary.Paused, resume)
+			case summary.LimitReached:
+				anyPaused = true
+				_, _ = fmt.Fprintf(out, "Paused at --limit. %s\n", resume)
+			}
+			for _, key := range summary.NoAccess {
+				_, _ = fmt.Fprintf(out, "Skipped %s: no access to the chat.\n", key)
+			}
 		}
-		_ = recordSyncAttempt(ctx, telegramsync.SourceType, source.Identifier, attemptErr)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", source.Identifier, err))
-			continue
-		}
-		_, _ = fmt.Fprintf(out, "%s: %d %s, %d new %s\n", textutil.SanitizeTerminal(telegramAccountLabel(source)),
-			summary.Chats, plural(int64(summary.Chats), "chat", "chats"),
-			summary.MessagesAdded, plural(summary.MessagesAdded, "message", "messages"))
-		resume := fmt.Sprintf("Run %s to continue.", telegramResumeCommand(account, after, limit))
-		switch {
-		case summary.Paused != nil:
-			_, _ = fmt.Fprintf(out, "Paused: %v. %s\n", summary.Paused, resume)
-		case summary.LimitReached:
-			_, _ = fmt.Fprintf(out, "Paused at --limit. %s\n", resume)
-		}
-		for _, key := range summary.NoAccess {
-			_, _ = fmt.Fprintf(out, "Skipped %s: no access to the chat.\n", key)
-		}
-		for _, failure := range summary.Failures {
-			failures = append(failures, source.Identifier+" "+failure)
 		}
 	}
 	if account != "" && !found {
-		return fmt.Errorf("telegram account %q is not registered", account)
+		return false, fmt.Errorf("telegram account %q is not registered", account)
 	}
 	if len(failures) > 0 {
-		return fmt.Errorf("telegram sync failed: %s", strings.Join(failures, "; "))
+		return false, fmt.Errorf("telegram sync failed: %s", strings.Join(failures, "; "))
 	}
-	return nil
+	return anyPaused, nil
 }
 
 func telegramAccountLabel(source *store.Source) string {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
-
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
@@ -30,28 +29,49 @@ func TestGuardAllowsReadMethod(t *testing.T) {
 		_, ok := b.(*tg.MessagesGetHistoryRequest)
 		assert.True(t, ok)
 	}).ThenResult(&tg.MessagesMessages{})
-	api := tg.NewClient(chain(mock, readOnly()))
+	api := tg.NewClient(chain(mock, readOnly(syncReadOnlyMethods)))
 
 	_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
 	require.NoError(t, err)
 	assert.True(t, mock.AllWereMet())
 }
 
-func TestGuardBlocksWriteMethodBeforeSend(t *testing.T) {
+func TestGuardBlocksWriteAndLoginMethodsOnSyncClient(t *testing.T) {
 	sent := false
 	next := tgmock.Invoker(func(bin.Encoder) (bin.Encoder, error) {
 		sent = true
 		return &tg.BoolTrue{}, nil
 	})
-	api := tg.NewClient(chain(next, readOnly()))
+	api := tg.NewClient(chain(next, readOnly(syncReadOnlyMethods)))
 
 	_, err := api.MessagesSendMessage(t.Context(), &tg.MessagesSendMessageRequest{Peer: &tg.InputPeerSelf{}, Message: "x"})
-	require.ErrorIs(t, err, ErrBlockedMethod)
+	require.ErrorIs(t, err, errBlockedMethod)
 	_, err = api.MessagesReadHistory(t.Context(), &tg.MessagesReadHistoryRequest{Peer: &tg.InputPeerSelf{}})
-	require.ErrorIs(t, err, ErrBlockedMethod)
+	require.ErrorIs(t, err, errBlockedMethod)
 	_, err = api.AccountUpdateProfile(t.Context(), &tg.AccountUpdateProfileRequest{})
-	require.ErrorIs(t, err, ErrBlockedMethod)
+	require.ErrorIs(t, err, errBlockedMethod)
+	_, err = api.AuthExportLoginToken(t.Context(), &tg.AuthExportLoginTokenRequest{})
+	require.ErrorIs(t, err, errBlockedMethod)
+	_, err = api.AuthImportLoginToken(t.Context(), []byte("tok"))
+	require.ErrorIs(t, err, errBlockedMethod)
+	_, err = api.AccountGetPassword(t.Context())
+	require.ErrorIs(t, err, errBlockedMethod)
+	_, err = api.AuthCheckPassword(t.Context(), &tg.InputCheckPasswordEmpty{})
+	require.ErrorIs(t, err, errBlockedMethod)
 	assert.False(t, sent)
+}
+
+func TestGuardAllowsLoginMethodsOnLoginClient(t *testing.T) {
+	mock := tgmock.New(t)
+	mock.ExpectFunc(func(b bin.Encoder) {
+		_, ok := b.(*tg.AuthExportLoginTokenRequest)
+		assert.True(t, ok)
+	}).ThenResult(&tg.AuthLoginToken{Token: []byte("tok"), Expires: 1})
+	api := tg.NewClient(chain(mock, readOnly(loginReadOnlyMethods)))
+
+	_, err := api.AuthExportLoginToken(t.Context(), &tg.AuthExportLoginTokenRequest{})
+	require.NoError(t, err)
+	assert.True(t, mock.AllWereMet())
 }
 
 func TestClientWaitsOutShortFloodWait(t *testing.T) {
@@ -59,7 +79,7 @@ func TestClientWaitsOutShortFloodWait(t *testing.T) {
 		mock := tgmock.New(t)
 		mock.Expect().ThenFlood(1)
 		mock.Expect().ThenResult(&tg.MessagesMessages{})
-		api := tg.NewClient(chain(mock, middlewares()...))
+		api := tg.NewClient(chain(mock, middlewares(false)...))
 
 		start := time.Now()
 		_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
@@ -85,7 +105,7 @@ func TestReconnectBackoffCapsConsecutiveRetriesAndResets(t *testing.T) {
 func TestClientReturnsPauseForLongFloodWait(t *testing.T) {
 	mock := tgmock.New(t)
 	mock.Expect().ThenFlood(int((maxFloodWait + time.Minute) / time.Second))
-	api := tg.NewClient(chain(mock, middlewares()...))
+	api := tg.NewClient(chain(mock, middlewares(false)...))
 
 	_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
 	require.Error(t, err)

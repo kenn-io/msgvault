@@ -18,9 +18,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const DeviceModel = "msgvault"
-
 const (
+	deviceModel         = "msgvault"
 	maxFloodWait        = 5 * time.Minute
 	maxReconnectRetries = 10
 )
@@ -32,7 +31,18 @@ func reconnectBackoff() backoff.BackOff {
 	return backoff.WithMaxRetries(b, maxReconnectRetries)
 }
 
-var readOnlyMethods = map[uint32]string{
+var syncReadOnlyMethods = map[uint32]string{
+	tg.HelpGetConfigRequestTypeID:           "help.getConfig",
+	tg.HelpGetNearestDCRequestTypeID:        "help.getNearestDc",
+	tg.AuthExportAuthorizationRequestTypeID: "auth.exportAuthorization",
+	tg.AuthImportAuthorizationRequestTypeID: "auth.importAuthorization",
+	tg.AuthLogOutRequestTypeID:              "auth.logOut",
+	tg.UsersGetUsersRequestTypeID:           "users.getUsers",
+	tg.MessagesGetDialogsRequestTypeID:      "messages.getDialogs",
+	tg.MessagesGetHistoryRequestTypeID:      "messages.getHistory",
+}
+
+var loginReadOnlyMethods = map[uint32]string{
 	tg.HelpGetConfigRequestTypeID:           "help.getConfig",
 	tg.HelpGetNearestDCRequestTypeID:        "help.getNearestDc",
 	tg.AuthExportLoginTokenRequestTypeID:    "auth.exportLoginToken",
@@ -47,28 +57,32 @@ var readOnlyMethods = map[uint32]string{
 	tg.MessagesGetHistoryRequestTypeID:      "messages.getHistory",
 }
 
-var ErrBlockedMethod = errors.New("telegram: request blocked by the read-only guard")
+var errBlockedMethod = errors.New("telegram: request blocked by the read-only guard")
 
 type typed interface{ TypeID() uint32 }
 
-func readOnly() telegram.Middleware {
+func readOnly(allowed map[uint32]string) telegram.Middleware {
 	return telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
 		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
 			req, ok := input.(typed)
 			if !ok {
-				return fmt.Errorf("%w: %T", ErrBlockedMethod, input)
+				return fmt.Errorf("%w: %T", errBlockedMethod, input)
 			}
-			if _, ok := readOnlyMethods[req.TypeID()]; !ok {
-				return fmt.Errorf("%w: %T", ErrBlockedMethod, input)
+			if _, ok := allowed[req.TypeID()]; !ok {
+				return fmt.Errorf("%w: %T", errBlockedMethod, input)
 			}
 			return next.Invoke(ctx, input, output)
 		}
 	})
 }
 
-func middlewares() []telegram.Middleware {
+func middlewares(allowLogin bool) []telegram.Middleware {
+	allowed := syncReadOnlyMethods
+	if allowLogin {
+		allowed = loginReadOnlyMethods
+	}
 	return []telegram.Middleware{
-		readOnly(),
+		readOnly(allowed),
 		floodwait.NewSimpleWaiter().WithMaxWait(maxFloodWait).WithMaxRetries(5),
 		ratelimit.New(rate.Every(time.Second), 1),
 	}
@@ -78,6 +92,7 @@ type ClientOptions struct {
 	APIID         int
 	APIHash       string
 	AppVersion    string
+	AllowLogin    bool
 	Storage       session.Storage
 	UpdateHandler telegram.UpdateHandler
 }
@@ -91,10 +106,10 @@ func NewClient(opts ClientOptions) *telegram.Client {
 		SessionStorage:      opts.Storage,
 		UpdateHandler:       opts.UpdateHandler,
 		NoUpdates:           opts.UpdateHandler == nil,
-		Middlewares:         middlewares(),
+		Middlewares:         middlewares(opts.AllowLogin),
 		ReconnectionBackoff: reconnectBackoff,
 		Device: telegram.DeviceConfig{
-			DeviceModel:   DeviceModel,
+			DeviceModel:   deviceModel,
 			SystemVersion: runtime.GOOS,
 			AppVersion:    appVersion,
 		},

@@ -2243,3 +2243,45 @@ func TestRemoveTelegramAccountKeepsSourceWhenLogoutFails(t *testing.T) {
 	_, err = s.GetSourceByID(sourceID)
 	require.NoError(t, err)
 }
+
+func TestRemoveTelegramAccountLogsOutPendingSessionToo(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "msgvault.db")
+	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	testCfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
+	require.NoError(t, telegramsync.SaveCredentials(testCfg.TokensDir(), telegramsync.Credentials{
+		UserID: 42, APIID: 1001, APIHash: "hash", Session: []byte(`{"session":"active"}`),
+	}))
+	require.NoError(t, telegramsync.SavePendingCredentials(testCfg.TokensDir(), telegramsync.Credentials{
+		UserID: 42, APIID: 1001, APIHash: "hash", Session: []byte(`{"session":"pending"}`),
+	}))
+	var calls []string
+	prev := telegramLogOut
+	t.Cleanup(func() { telegramLogOut = prev })
+	telegramLogOut = func(_ context.Context, creds telegramsync.Credentials, _ string) error {
+		calls = append(calls, string(creds.Session))
+		return nil
+	}
+
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), testCfg, invocationOptions{}))
+	root.AddCommand(newRemoveAccountLocalTestCmd())
+	root.SetArgs([]string{"remove-account", "user42", "--type", telegramsync.SourceType, "--yes"})
+	require.NoError(t, root.Execute())
+
+	assert.Equal(t, []string{`{"session":"pending"}`, `{"session":"active"}`}, calls)
+	_, hasPending, err := telegramsync.LoadPendingCredentials(testCfg.TokensDir(), 42)
+	require.NoError(t, err)
+	assert.False(t, hasPending)
+	_, err = telegramsync.LoadCredentials(testCfg.TokensDir(), 42)
+	require.ErrorIs(t, err, telegramsync.ErrNoCredentials)
+	s, err = store.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	_, err = s.GetSourceByID(source.ID)
+	require.Error(t, err)
+}

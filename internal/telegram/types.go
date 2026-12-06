@@ -41,6 +41,13 @@ func (c *Chat) PeerKey() string {
 
 func (c *Chat) ConvType() string { return chatTypes[c.Type].conversation }
 
+type PendingMedia struct {
+	Slot      string
+	MediaType string
+	Filename  string
+	MIMEType  string
+}
+
 type Message struct {
 	ID                  int64          `json:"id"`
 	Type                string         `json:"type"`
@@ -67,6 +74,9 @@ type Message struct {
 	FileName            string         `json:"file_name"`
 	Text                string         `json:"-"`
 	SentAt              time.Time      `json:"-"`
+	PendingMedia        *PendingMedia  `json:"-"`
+	RawPayload          []byte         `json:"-"`
+	RawFormat           string         `json:"-"`
 }
 
 type textEntity struct {
@@ -90,5 +100,5 @@ func (m *Message) supported() bool {
 		return false
 	}
 	structured := len(m.Poll) != 0 || len(m.LocationInformation) != 0 || len(m.ContactInformation) != 0
-	return !structured || strings.TrimSpace(m.Text) != "" || m.Photo != "" || m.File != "" || m.Thumbnail != "" || m.ContactVCard != ""
+	return !structured || strings.TrimSpace(m.Text) != "" || m.Photo != "" || m.File != "" || m.Thumbnail != "" || m.ContactVCard != "" || m.PendingMedia != nil
 }
