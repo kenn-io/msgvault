@@ -2894,6 +2894,7 @@ msgvault import-signal <directory | database.sqlite> --phone <your-number>
 | Flag | Required | Description |
 |---|---|---|
 | `--phone` | Yes | Your Signal phone number in E.164 format (must start with `+`) |
+| `--trust-phone` | No | Accept `--phone` when the backup does not record its own account's number |
 | `--attachments-dir` | No | Directory holding the `Attachment_*.bin` files (default: the database's directory) |
 | `--display-name` | No | Display name for the phone owner |
 | `--limit` | No | Limit number of new messages (for testing) |

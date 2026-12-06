@@ -5647,9 +5647,14 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		// from the absorbed row, carrying the email's analytics domain with it.
 		// Email and phone are UNIQUE, so the absorbed row must release each
 		// value before the survivor can take it.
-		var oldEmail, oldDomain, oldPhone sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, ''), NULLIF(domain, ''), NULLIF(phone_number, '') FROM participants WHERE id = ?`, oldID).
-			Scan(&oldEmail, &oldDomain, &oldPhone); err != nil {
+		var oldEmail, oldDomain, oldPhone, oldName sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, ''), NULLIF(domain, ''), NULLIF(phone_number, ''), CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, oldID).
+			Scan(&oldEmail, &oldDomain, &oldPhone, &oldName); err != nil {
+			return err
+		}
+		var survivorName sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, newID).
+			Scan(&survivorName); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE participants SET email_address = NULL, phone_number = NULL WHERE id = ?`, oldID); err != nil {
@@ -5659,9 +5664,15 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 			UPDATE participants SET
 				email_address = COALESCE(NULLIF(email_address, ''), ?),
 				domain        = COALESCE(NULLIF(domain, ''), ?),
-				phone_number  = COALESCE(NULLIF(phone_number, ''), ?)
-			WHERE id = ?`, oldEmail, oldDomain, oldPhone, newID); err != nil {
+				phone_number  = COALESCE(NULLIF(phone_number, ''), ?),
+				display_name  = CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NULL THEN ? ELSE display_name END
+			WHERE id = ?`, oldEmail, oldDomain, oldPhone, oldName, newID); err != nil {
 			return err
+		}
+		if oldName.Valid && !survivorName.Valid {
+			if err := s.bumpParticipantDisplayNameRevisionContext(ctx, tx); err != nil {
+				return err
+			}
 		}
 		// Repointing senders and recipients can change which messages count
 		// as the account owner's, so rooms holding them need a full rescan.

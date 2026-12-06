@@ -17,6 +17,7 @@ import (
 // importSignalFlags holds the import-signal flag values.
 type importSignalFlags struct {
 	phone             string
+	trustPhone        bool
 	displayName       string
 	attachmentsDir    string
 	limit             int
@@ -51,6 +52,8 @@ Examples:
 		},
 	}
 	command.Flags().StringVar(&flags.phone, "phone", "", "your phone number in E.164 format (required)")
+	command.Flags().BoolVar(&flags.trustPhone, "trust-phone", false,
+		"accept --phone when the backup does not record its own account's number")
 	command.Flags().StringVar(&flags.displayName, "display-name", "", "display name for the phone owner")
 	command.Flags().StringVar(&flags.attachmentsDir, "attachments-dir", "",
 		"directory holding the Attachment_*.bin files (default: the database's directory)")
@@ -120,6 +123,7 @@ func runSignalImport(cmd *cobra.Command, input string, flags importSignalFlags) 
 
 	opts := signalandroid.DefaultOptions()
 	opts.Phone = flags.phone
+	opts.TrustPhone = flags.trustPhone
 	opts.DisplayName = flags.displayName
 	opts.AttachmentFilesDir = filesDir
 	opts.AttachmentsDir = cfg.AttachmentsDir()

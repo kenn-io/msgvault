@@ -138,6 +138,12 @@ func TestImportMapsSignalDatabase(t *testing.T) {
 			assert.Equal("Example Group", groupTitle)
 			assert.Equal("group_chat", groupType)
 
+			var directTitle string
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+				`SELECT COALESCE(title, '') FROM conversations WHERE source_conversation_id = ?`),
+				"signal:aci:"+signalfixture.AliceACI).Scan(&directTitle))
+			assert.Equal("Alice Example", directTitle, "a direct chat is titled after the other person")
+
 			type reaction struct{ message, emoji, phone string }
 			reactions := func() []reaction {
 				rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`

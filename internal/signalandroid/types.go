@@ -26,6 +26,9 @@ const (
 	// ACIIdentifierType is the participant identifier type that records a
 	// Signal account's ACI (account identity UUID).
 	ACIIdentifierType = "signal_aci"
+	// PNIIdentifierType is the participant identifier type that records a
+	// Signal phone-number identifier UUID.
+	PNIIdentifierType = "signal_pni"
 	// rawFormat names the JSON stored in message_raw.
 	rawFormat = "signal_android_json"
 
@@ -33,6 +36,7 @@ const (
 	directPNIPrefix   = "signal:pni:"
 	directPhonePrefix = "signal:tel:"
 	groupPrefix       = "signal:group:"
+	groupV1Prefix     = "signal:group-v1:"
 )
 
 // ImportOptions configures a Signal import.
@@ -40,6 +44,10 @@ type ImportOptions struct {
 	// Phone is the account owner's phone number in E.164 format. It
 	// identifies the source and the owner's participant.
 	Phone string
+
+	// TrustPhone accepts Phone for a backup whose own account, identified
+	// from its messages, has no recorded number to check Phone against.
+	TrustPhone bool
 
 	// DisplayName is an optional display name for the owner.
 	DisplayName string

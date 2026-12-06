@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,7 +210,20 @@ func (r *run) resolveSelf(ctx context.Context) error {
 	}
 	self := r.recipients[r.selfRecipientID]
 	if self.E164 == "" {
-		return errors.New("cannot verify --phone: the backup does not record its own account's number")
+		// The owner is known from message evidence but has no number to
+		// check, as in a Backup V2 conversion by signalbackup-tools.
+		if !r.opts.TrustPhone {
+			return errors.New("cannot verify --phone: the backup does not record its own account's number; " +
+				"pass --trust-phone to import it under --phone")
+		}
+		for id, other := range r.recipients {
+			if id != r.selfRecipientID && other.E164 == r.opts.Phone {
+				return errors.New("--phone matches another contact in this Signal backup, not the account that made it")
+			}
+		}
+		slog.WarnContext(ctx, "signal backup does not record its own number; using --phone", "recipient_id", r.selfRecipientID)
+		self.E164 = r.opts.Phone
+		r.recipients[r.selfRecipientID] = self
 	}
 	if self.E164 != r.opts.Phone {
 		return errors.New("--phone does not match the number of the account that made this Signal backup")
@@ -227,29 +241,72 @@ func (r *run) ensureSelf(ctx context.Context) error {
 	return nil
 }
 
+// mergeParticipant merges existing into target and updates the run's cache.
+func (r *run) mergeParticipant(ctx context.Context, existing, target int64) error {
+	if existing == 0 || existing == target {
+		return nil
+	}
+	if err := r.imp.store.MergeParticipantsContext(ctx, existing, target); err != nil {
+		return fmt.Errorf("merge Signal contacts: %w", err)
+	}
+	for recipient, pid := range r.participants {
+		if pid == existing {
+			r.participants[recipient] = target
+		}
+	}
+	return nil
+}
+
 // bindACI merges earlier ACI-only history into the phone participant.
 func (r *run) bindACI(ctx context.Context, phoneParticipant int64, aci string) error {
 	existing, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, aci)
 	if err != nil {
 		return fmt.Errorf("look up Signal identity: %w", err)
 	}
-	if existing != 0 && existing != phoneParticipant {
-		if err := r.imp.store.MergeParticipantsContext(ctx, existing, phoneParticipant); err != nil {
-			return fmt.Errorf("merge Signal contacts: %w", err)
-		}
-		for recipient, pid := range r.participants {
-			if pid == existing {
-				r.participants[recipient] = phoneParticipant
-			}
-		}
+	if err := r.mergeParticipant(ctx, existing, phoneParticipant); err != nil {
+		return err
 	}
 	return r.imp.store.SetParticipantIdentifierContext(ctx, phoneParticipant, ACIIdentifierType, aci)
 }
 
+// bindPNI merges earlier PNI-only history into target and records pni on it,
+// unless pni already belongs to a different Signal account or phone number.
+func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string) error {
+	existing, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, pni)
+	if err != nil {
+		return fmt.Errorf("look up Signal PNI: %w", err)
+	}
+	if existing == target {
+		return nil
+	}
+	if existing != 0 {
+		identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{existing})
+		if err != nil {
+			return fmt.Errorf("read Signal PNI identity: %w", err)
+		}
+		for _, identifier := range identity.Identifiers {
+			if identifier.Type == ACIIdentifierType && (aci == "" || identifier.Value != aci) {
+				// Leave a PNI bound to another Signal account untouched.
+				return nil
+			}
+		}
+		for _, member := range identity.Members {
+			if member.Phone != "" && (phone == "" || member.Phone != phone) {
+				// Leave a PNI bound to another phone number untouched.
+				return nil
+			}
+		}
+		if err := r.mergeParticipant(ctx, existing, target); err != nil {
+			return err
+		}
+	}
+	return r.imp.store.SetParticipantIdentifierContext(ctx, target, PNIIdentifierType, pni)
+}
+
 // participant returns the participant of a Signal recipient, creating it on
 // first use. Contacts with a known number are matched by number across all
-// sources; contacts Signal knows only by ACI get an ACI identifier. ok is
-// false for recipients with neither. err reports a store failure: the caller
+// sources; contacts Signal knows only by ACI or PNI get a Signal identifier.
+// ok is false for recipients with none. err reports a store failure: the caller
 // must then leave archived attribution unchanged rather than write a message
 // or reaction set without this participant.
 func (r *run) participant(ctx context.Context, recipientID int64) (pid int64, ok bool, err error) {
@@ -262,7 +319,9 @@ func (r *run) participant(ctx context.Context, recipientID int64) (pid int64, ok
 	case recipient.E164 != "":
 		pid, err = r.phoneParticipant(ctx, recipient)
 	case recipient.ACI != "":
-		pid, err = r.imp.store.EnsureParticipantByIdentifierContext(ctx, ACIIdentifierType, recipient.ACI, recipient.Name)
+		pid, err = r.aciParticipant(ctx, recipient)
+	case recipient.PNI != "":
+		pid, err = r.imp.store.EnsureParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI, recipient.Name)
 	}
 	if err != nil {
 		r.summary.Errors++
@@ -275,6 +334,17 @@ func (r *run) participant(ctx context.Context, recipientID int64) (pid int64, ok
 	}
 	r.participants[recipientID] = pid
 	return pid, pid != 0, err
+}
+
+func (r *run) aciParticipant(ctx context.Context, recipient sigRecipient) (int64, error) {
+	pid, err := r.imp.store.EnsureParticipantByIdentifierContext(ctx, ACIIdentifierType, recipient.ACI, recipient.Name)
+	if err != nil {
+		return 0, err
+	}
+	if recipient.PNI != "" {
+		return pid, r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, "")
+	}
+	return pid, nil
 }
 
 func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int64, error) {
@@ -290,7 +360,7 @@ func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int
 		for _, identifier := range identity.Identifiers {
 			if identifier.Type == ACIIdentifierType && identifier.Value != recipient.ACI {
 				// A recycled number must keep the former owner's name and history.
-				return r.imp.store.EnsureParticipantByIdentifierContext(ctx, ACIIdentifierType, recipient.ACI, recipient.Name)
+				return r.aciParticipant(ctx, recipient)
 			}
 		}
 	}
@@ -301,7 +371,14 @@ func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int
 		}
 	}
 	if recipient.ACI != "" {
-		return pid, r.bindACI(ctx, pid, recipient.ACI)
+		if err := r.bindACI(ctx, pid, recipient.ACI); err != nil {
+			return 0, err
+		}
+	}
+	if recipient.PNI != "" {
+		if err := r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, recipient.E164); err != nil {
+			return 0, err
+		}
 	}
 	return pid, nil
 }
@@ -319,7 +396,7 @@ func (r *run) tokens(recipientID int64, direct bool) []string {
 	return recipientIDs(r.recipients[recipientID], "", "pni:", "tel:")
 }
 
-func (r *run) displayName(recipientID int64) string {
+func (r *run) directChatTitle(recipientID int64) string {
 	recipient := r.recipients[recipientID]
 	switch {
 	case recipient.Name != "":
@@ -328,6 +405,13 @@ func (r *run) displayName(recipientID int64) string {
 		return recipient.E164
 	case recipientID == r.selfRecipientID && r.opts.DisplayName != "":
 		return r.opts.DisplayName
+	}
+	return ""
+}
+
+func (r *run) displayName(recipientID int64) string {
+	if name := r.directChatTitle(recipientID); name != "" {
+		return name
 	}
 	return "Signal user"
 }
@@ -355,9 +439,11 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	if !ok {
 		return r.skipThread(ctx, thread)
 	}
-	title := ""
+	var title string
 	if convType == "group_chat" {
 		title = r.groups[chat.GroupID]
+	} else {
+		title = r.directChatTitle(thread.RecipientID)
 	}
 	r.summary.ChatsProcessed++
 	conversationID, err := r.imp.store.EnsureConversationWithTypeContext(ctx, r.sourceID, sourceConvID, convType, title)
@@ -887,6 +973,15 @@ func (r *run) resolveReplies(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if len(after) > 0 {
+		if err := r.resolveAliasedReplies(ctx, after); err != nil {
+			return err
+		}
+		after, err = r.imp.store.ListUnresolvedMessageReplies(r.sourceID, MessageType)
+		if err != nil {
+			return err
+		}
+	}
 	r.summary.RepliesLinked += int64(len(before) - len(after))
 	for _, reply := range after {
 		if r.pendingReplies[reply.SourceMessageID] {
@@ -894,6 +989,145 @@ func (r *run) resolveReplies(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// resolveAliasedReplies links still-unresolved group replies whose stored
+// referenced_message_id used an older author token (such as tel: or pni:) while
+// the parent arrived under another known identity (such as the author's ACI).
+func (r *run) resolveAliasedReplies(ctx context.Context, unresolved []store.UnresolvedMessageReply) error {
+	type candidateReply struct {
+		sourceMessageID string
+		parents         []string
+	}
+	aliasCache := make(map[string][]string)
+	var pending []candidateReply
+	var lookupIDs []string
+	seenLookup := make(map[string]bool)
+	for _, reply := range unresolved {
+		var metadata struct {
+			ReferencedMessageID string `json:"referenced_message_id"`
+		}
+		if err := json.Unmarshal([]byte(reply.Metadata), &metadata); err != nil {
+			return fmt.Errorf("decode reply metadata for %s: %w", reply.SourceMessageID, err)
+		}
+		chatID, authorToken, dateSent, ok := parseGroupMessageID(metadata.ReferencedMessageID)
+		if !ok || authorToken == "self" {
+			continue
+		}
+		aliases, cached := aliasCache[authorToken]
+		if !cached {
+			var err error
+			aliases, err = r.authorTokenAliases(ctx, authorToken)
+			if err != nil {
+				return err
+			}
+			aliasCache[authorToken] = aliases
+		}
+		if len(aliases) == 0 {
+			continue
+		}
+		parents := make([]string, 0, len(aliases))
+		for _, alt := range aliases {
+			candidate := chatID + ":" + alt + ":" + dateSent
+			parents = append(parents, candidate)
+			if !seenLookup[candidate] {
+				seenLookup[candidate] = true
+				lookupIDs = append(lookupIDs, candidate)
+			}
+		}
+		pending = append(pending, candidateReply{sourceMessageID: reply.SourceMessageID, parents: parents})
+	}
+	if len(lookupIDs) == 0 {
+		return nil
+	}
+	existing, err := r.imp.store.MessageExistsBatchContext(ctx, r.sourceID, lookupIDs)
+	if err != nil {
+		return fmt.Errorf("look up aliased Signal reply parents: %w", err)
+	}
+	for _, item := range pending {
+		for _, parent := range item.parents {
+			if _, ok := existing[parent]; ok {
+				if err := r.imp.store.SetReplyToContext(ctx, r.sourceID, item.sourceMessageID, parent); err != nil {
+					return fmt.Errorf("resolve aliased reply %s: %w", item.sourceMessageID, err)
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// authorTokenAliases returns other group author tokens (ACI, pni:<UUID>,
+// tel:<E.164>) known to belong to the same Signal contact as token.
+func (r *run) authorTokenAliases(ctx context.Context, token string) ([]string, error) {
+	var pid int64
+	var err error
+	var phone, pni, aci string
+	switch {
+	case strings.HasPrefix(token, "tel:"):
+		phone = strings.TrimPrefix(token, "tel:")
+		pid, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, SourceType, phone)
+	case strings.HasPrefix(token, "pni:"):
+		pni = strings.TrimPrefix(token, "pni:")
+		pid, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, pni)
+	default:
+		aci = normalizeACI(token)
+		if aci == "" {
+			return nil, nil
+		}
+		pid, _, err = r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, aci)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up Signal reply author: %w", err)
+	}
+	var acis, pnis, phones []string
+	addUnique := func(dst *[]string, value string) {
+		if value != "" && value != token && !slices.Contains(*dst, value) {
+			*dst = append(*dst, value)
+		}
+	}
+	storeHasACI := false
+	if pid != 0 {
+		identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{pid})
+		if err != nil {
+			return nil, fmt.Errorf("read Signal reply author identity: %w", err)
+		}
+		for _, identifier := range identity.Identifiers {
+			switch identifier.Type {
+			case ACIIdentifierType:
+				storeHasACI = true
+				addUnique(&acis, identifier.Value)
+			case PNIIdentifierType:
+				addUnique(&pnis, "pni:"+identifier.Value)
+			case SourceType:
+				addUnique(&phones, "tel:"+identifier.Value)
+			}
+		}
+		for _, member := range identity.Members {
+			if member.Phone != "" {
+				addUnique(&phones, "tel:"+member.Phone)
+			}
+		}
+	}
+	for _, rec := range r.recipients {
+		if rec.GroupID != "" {
+			continue
+		}
+		matched := (phone != "" && rec.E164 == phone) || (pni != "" && rec.PNI == pni) || (aci != "" && rec.ACI == aci)
+		if !matched {
+			continue
+		}
+		if aci != "" || !storeHasACI {
+			addUnique(&acis, rec.ACI)
+			if rec.PNI != "" {
+				addUnique(&pnis, "pni:"+rec.PNI)
+			}
+			if rec.E164 != "" {
+				addUnique(&phones, "tel:"+rec.E164)
+			}
+		}
+	}
+	return slices.Concat(acis, pnis, phones), nil
 }
 
 // attachmentChanges selects new source parts and changed metadata for persistence.

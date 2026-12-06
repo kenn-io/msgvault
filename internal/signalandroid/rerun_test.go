@@ -92,6 +92,7 @@ func TestImportVerifiesOwnerFromBackupEvidence(t *testing.T) {
 		changes                []string
 		added                  int64
 		checkNoSource          bool
+		trustPhone             bool
 		layout                 signalfixture.Layout
 	}{
 		{name: "full backup of another number", phone: "+15555550199", wantError: "--phone does not match"},
@@ -102,6 +103,10 @@ func TestImportVerifiesOwnerFromBackupEvidence(t *testing.T) {
 		{name: "group-only backup", phone: signalfixture.OwnPhone, changes: []string{dropOutgoing, `DELETE FROM message WHERE thread_id <> 11`}, wantError: "cannot verify --phone", checkNoSource: true},
 		{name: "group-only backup with contact phone", phone: signalfixture.AlicePhone, changes: []string{dropOutgoing, `DELETE FROM message WHERE thread_id <> 11`}, wantError: "cannot verify --phone", checkNoSource: true},
 		{name: "owner number not recorded", phone: signalfixture.OwnPhone, changes: []string{`UPDATE recipient SET e164 = NULL WHERE _id = 1`}, wantError: "cannot verify --phone"},
+		{name: "owner number not recorded and phone trusted", phone: signalfixture.OwnPhone, trustPhone: true, changes: []string{`UPDATE recipient SET e164 = NULL WHERE _id = 1`}, added: 7},
+		{name: "trusted phone still checked against a recorded number", phone: "+15555550199", trustPhone: true, wantError: "--phone does not match"},
+		{name: "trusted phone rejects another contact's recorded number", phone: signalfixture.AlicePhone, trustPhone: true, changes: []string{`UPDATE recipient SET e164 = NULL WHERE _id = 1`}, wantError: "--phone matches another contact", checkNoSource: true},
+		{name: "undeleted messages marked 0 by a converted backup", phone: signalfixture.OwnPhone, changes: []string{`UPDATE message SET deleted_by = 0`}, added: 7},
 		{name: "owner account ID not recorded", phone: signalfixture.OwnPhone, changes: []string{`UPDATE recipient SET aci = NULL WHERE _id = 1`}, added: 7},
 		{name: "owner absent from empty backup", phone: "+15555550199", changes: []string{`DELETE FROM message`}, wantError: "cannot verify --phone", checkNoSource: true},
 	} {
@@ -116,6 +121,7 @@ func TestImportVerifiesOwnerFromBackupEvidence(t *testing.T) {
 			changeFixture(t, dir, tc.changes...)
 			opts := DefaultOptions()
 			opts.Phone = tc.phone
+			opts.TrustPhone = tc.trustPhone
 			st := testutil.NewTestStore(t)
 			summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
 			if tc.wantError != "" {

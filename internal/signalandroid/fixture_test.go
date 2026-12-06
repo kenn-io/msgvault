@@ -33,7 +33,7 @@ func groupRecipientPhones(t *testing.T, st *store.Store) []string {
 		SELECT p.phone_number FROM message_recipients mr
 		JOIN messages m ON m.id = mr.message_id
 		JOIN participants p ON p.id = mr.participant_id
-		WHERE mr.recipient_type = 'to' AND m.source_message_id = ?`),
+		WHERE mr.recipient_type = 'to' AND p.phone_number IS NOT NULL AND m.source_message_id = ?`),
 		"signal:group:"+signalfixture.GroupB64+":"+signalfixture.BobACI+":"+ms(signalfixture.TGroup))
 	require.NoError(err)
 	defer func() { require.NoError(rows.Close()) }()

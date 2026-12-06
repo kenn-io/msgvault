@@ -372,7 +372,8 @@ func placeholders(count int) string {
 // deletedMessageExpr follows V302's deletion marker while retaining old layouts.
 func (s *schema) deletedMessageExpr() string {
 	if s.messageColumns["deleted_by"] {
-		return "(m.deleted_by IS NOT NULL)"
+		// Backup V2 conversions write 0 instead of NULL for messages nobody deleted.
+		return "(m.deleted_by IS NOT NULL AND m.deleted_by <> 0)"
 	}
 	return s.messageColumn("remote_deleted", "0")
 }

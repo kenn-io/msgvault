@@ -174,7 +174,33 @@ func groupIdentity(stored string) (string, string, bool) {
 	if !ok {
 		return "", "", false
 	}
-	return "signal:group-v1:" + id, "group_chat", true
+	return groupV1Prefix + id, "group_chat", true
+}
+
+// parseGroupMessageID splits a group source_message_id into its chat ID,
+// author token (ACI, pni:<UUID>, or tel:<E.164>), and original sent timestamp.
+func parseGroupMessageID(id string) (chatID, authorToken, dateSent string, ok bool) {
+	var prefix string
+	switch {
+	case strings.HasPrefix(id, groupPrefix):
+		prefix = groupPrefix
+	case strings.HasPrefix(id, groupV1Prefix):
+		prefix = groupV1Prefix
+	default:
+		return "", "", "", false
+	}
+	rest := id[len(prefix):]
+	sep := strings.IndexByte(rest, ':')
+	if sep <= 0 {
+		return "", "", "", false
+	}
+	chatID = id[:len(prefix)+sep]
+	tail := rest[sep+1:]
+	last := strings.LastIndexByte(tail, ':')
+	if last <= 0 || last+1 >= len(tail) {
+		return "", "", "", false
+	}
+	return chatID, tail[:last], tail[last+1:], true
 }
 
 // groupIdentifier converts Signal's stored group ID with the given prefix

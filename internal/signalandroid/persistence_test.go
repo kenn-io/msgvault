@@ -169,7 +169,9 @@ func TestRerunPreservesGroupRecipients(t *testing.T) {
 			case "changed membership":
 				changeFixture(t, dir,
 					`INSERT INTO recipient (_id, pni) VALUES (7, '0f0f0f0f-0000-4000-8000-000000000007')`,
-					`INSERT INTO group_membership (group_id, recipient_id) SELECT group_id, 7 FROM group_membership WHERE recipient_id = 2`)
+					`INSERT INTO recipient (_id) VALUES (8)`,
+					`INSERT INTO group_membership (group_id, recipient_id) SELECT group_id, 7 FROM group_membership WHERE recipient_id = 2`,
+					`INSERT INTO group_membership (group_id, recipient_id) SELECT group_id, 8 FROM group_membership WHERE recipient_id = 2`)
 				runImport(t, st, dir, storage)
 				changeFixture(t, dir, `UPDATE group_membership SET recipient_id = 4 WHERE recipient_id = 2`)
 			}
@@ -179,6 +181,16 @@ func TestRerunPreservesGroupRecipients(t *testing.T) {
 				assert.Equal(int64(1), summary.MessagesAdded)
 			}
 			assert.ElementsMatch([]string{signalfixture.OwnPhone, signalfixture.AlicePhone}, groupRecipientPhones(t, st))
+			if stage == "changed membership" {
+				pniPID, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, "0f0f0f0f-0000-4000-8000-000000000007")
+				require.NoError(err)
+				require.NotZero(pniPID)
+				assert.Equal(1, countRows(t, st, `
+					SELECT COUNT(*) FROM message_recipients mr
+					JOIN messages m ON m.id = mr.message_id
+					WHERE mr.recipient_type = 'to' AND mr.participant_id = ? AND m.source_message_id = ?`,
+					pniPID, "signal:group:"+signalfixture.GroupB64+":"+signalfixture.BobACI+":"+ms(signalfixture.TGroup)))
+			}
 		})
 	}
 }

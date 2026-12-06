@@ -262,3 +262,152 @@ func TestRecycledPhoneStartsNewChat(t *testing.T) {
 	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM conversations`))
 	require.Len(messages, 2)
 }
+
+func TestImportPNIOnlyContactAttributionReactionsAndMerge(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	dir := t.TempDir()
+	signalfixture.WritePNIOnly(t, dir, signalfixture.Current)
+	changeFixture(t, dir,
+		`UPDATE recipient SET e164 = NULL WHERE _id = 7`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (599, 1700000390000, 1700000390001, 14, 7, 1, `+ms(signalfixture.TypeIncoming)+`, 'hello from PNI')`,
+		`INSERT INTO reaction (message_id, author_id, emoji, date_sent, date_received)
+		 VALUES (600, 7, '🔥', 1700000405000, 1700000405001)`)
+	st, attachments := testutil.NewTestStore(t), t.TempDir()
+	summary := runImport(t, st, dir, attachments)
+	assert.Equal(int64(2), summary.MessagesAdded)
+	assert.Equal(int64(1), summary.ReactionsAdded)
+
+	chatID := "signal:pni:" + signalfixture.DanaPNI
+	incomingID := chatID + ":peer:1700000390000"
+	outgoingID := chatID + ":self:1700000400000"
+
+	pniPID, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, signalfixture.DanaPNI)
+	require.NoError(err)
+	require.NotZero(pniPID)
+
+	var name, title string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), pniPID).Scan(&name))
+	assert.Equal("Dana Example", name)
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(title, '') FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&title))
+	assert.Equal("Dana Example", title)
+
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE source_message_id = ? AND sender_id = ?`, incomingID, pniPID))
+	assert.Equal(1, countRows(t, st, `
+		SELECT COUNT(*) FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id
+		WHERE c.source_conversation_id = ? AND cp.participant_id = ?`, chatID, pniPID))
+	assert.Equal(1, countRows(t, st, `
+		SELECT COUNT(*) FROM reactions r
+		JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id = ? AND r.participant_id = ? AND r.reaction_value = '🔥'`, outgoingID, pniPID))
+
+	// Learning an ACI without a name merges the PNI contact while preserving
+	// the archived name, conversation title, attribution, membership, and reactions.
+	const danaACI = "0f0f0f0f-0000-4000-8000-000000000006"
+	changeFixture(t, dir, `UPDATE recipient SET aci = '`+danaACI+`', system_joined_name = NULL, profile_joined_name = NULL WHERE _id = 7`)
+	runImport(t, st, dir, attachments)
+
+	aciPID, _, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, danaACI)
+	require.NoError(err)
+	require.NotZero(aciPID)
+	pniAfterACI, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, signalfixture.DanaPNI)
+	require.NoError(err)
+	assert.Equal(aciPID, pniAfterACI)
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), aciPID).Scan(&name))
+	assert.Equal("Dana Example", name)
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(title, '') FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&title))
+	assert.Equal("Dana Example", title, "unnamed peer does not overwrite archived direct chat title")
+
+	// Learning a phone number without a name merges the ACI+PNI contact and
+	// still preserves the archived name, attribution, membership, and reactions.
+	changeFixture(t, dir, `UPDATE recipient SET e164 = '`+signalfixture.DanaPhone+`' WHERE _id = 7`)
+	runImport(t, st, dir, attachments)
+
+	phonePID, hasPhone, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, danaACI)
+	require.NoError(err)
+	require.NotZero(phonePID)
+	assert.True(hasPhone)
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), phonePID).Scan(&name))
+	assert.Equal("Dana Example", name)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE source_message_id = ? AND sender_id = ?`, incomingID, phonePID))
+	assert.Equal(1, countRows(t, st, `
+		SELECT COUNT(*) FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id
+		WHERE c.source_conversation_id = ? AND cp.participant_id = ?`, chatID, phonePID))
+	assert.Equal(1, countRows(t, st, `
+		SELECT COUNT(*) FROM reactions r
+		JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id = ? AND r.participant_id = ? AND r.reaction_value = '🔥'`, outgoingID, phonePID))
+}
+
+func TestReimportACIContactGainsPhonePreservesArchivedName(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	dir := t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`, `DELETE FROM message WHERE thread_id = 11 AND _id <> 200`)
+	st, attachments := testutil.NewTestStore(t), t.TempDir()
+	runImport(t, st, dir, attachments)
+
+	// Bob gains a phone number in a later backup that omits his name.
+	const bobPhone = "+15555550109"
+	changeFixture(t, dir, `UPDATE recipient SET e164 = '`+bobPhone+`', system_joined_name = NULL, profile_joined_name = NULL WHERE _id = 3`)
+	runImport(t, st, dir, attachments)
+
+	bobPID, hasPhone, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, signalfixture.BobACI)
+	require.NoError(err)
+	require.NotZero(bobPID)
+	assert.True(hasPhone)
+	var name string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), bobPID).Scan(&name))
+	assert.Equal("Bob Example", name)
+}
+
+func TestResolveAliasedGroupReplyAfterReplyDisappears(t *testing.T) {
+	for _, tc := range []struct {
+		name, initialRecipient string
+	}{
+		{"phone to ACI", `UPDATE recipient SET aci = NULL, pni = NULL, e164 = '+15555550102' WHERE _id = 3`},
+		{"PNI to ACI", `UPDATE recipient SET aci = NULL, e164 = NULL, pni = '0f0f0f0f-0000-4000-8000-000000000005' WHERE _id = 3`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			first, second := t.TempDir(), t.TempDir()
+
+			// Import 1: reply arrives before its quoted parent (e.g. limited or
+			// interrupted import) while Bob is known only by phone or PNI.
+			signalfixture.Write(t, first, signalfixture.Current, 0)
+			changeFixture(t, first,
+				tc.initialRecipient,
+				`DELETE FROM thread WHERE _id <> 11`,
+				`DELETE FROM message WHERE thread_id = 11`,
+				`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body, quote_id, quote_author)
+				 VALUES (202, 1700000241000, 1700000241001, 11, 1, 5, `+ms(signalfixture.TypeOutgoing)+`, 'Group reply', 1700000240000, 3)`)
+			st, attachments := testutil.NewTestStore(t), t.TempDir()
+			summary := runImport(t, st, first, attachments)
+			assert.Equal(int64(1), summary.MessagesAdded)
+			assert.Equal(int64(1), summary.RepliesUnresolved)
+
+			// Import 2: reply is absent from the newer backup, Bob now has an
+			// ACI alongside his previous token, and the quoted parent arrives.
+			signalfixture.Write(t, second, signalfixture.Current, 0)
+			changeFixture(t, second,
+				tc.initialRecipient,
+				`UPDATE recipient SET aci = '`+signalfixture.BobACI+`' WHERE _id = 3`,
+				`DELETE FROM thread WHERE _id <> 11`,
+				`DELETE FROM message WHERE thread_id = 11 AND _id <> 200`)
+			summary = runImport(t, st, second, attachments)
+			assert.Equal(int64(1), summary.MessagesAdded)
+			assert.Equal(int64(1), summary.RepliesLinked)
+			assert.Zero(summary.RepliesUnresolved)
+
+			groupConv := "signal:group:" + signalfixture.GroupB64
+			parentID := groupConv + ":" + signalfixture.BobACI + ":1700000240000"
+			replyID := groupConv + ":self:1700000241000"
+			msgs := importedMessages(t, st)
+			require.Contains(msgs, parentID)
+			require.Contains(msgs, replyID)
+			assert.Equal(parentID, msgs[replyID].replyTo)
+		})
+	}
+}

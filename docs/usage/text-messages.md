@@ -165,6 +165,7 @@ available on a first import.
 | Flag | Required | Description |
 |---|---|---|
 | `--phone` | Yes | Your Signal phone number in E.164 format (must start with `+`) |
+| `--trust-phone` | No | Accept `--phone` when the backup does not record its own account's number |
 | `--attachments-dir` | No | Directory holding the `Attachment_*.bin` files (default: the database's directory) |
 | `--display-name` | No | Display name for the phone owner |
 | `--limit` | No | Maximum new messages to import (0 imports all; must be non-negative) |
@@ -172,7 +173,10 @@ available on a first import.
 
 msgvault identifies the backup's own account from its messages. It refuses the
 backup when no messages identify that account, when it has a different number
-than `--phone`, or when the backup does not record that account's number.
+than `--phone`, or when the backup does not record that account's number. A
+folder backup (Signal's newer local backup format) converted by
+signalbackup-tools leaves that number out: pass `--trust-phone` to import it
+under `--phone`.
 
 ### What is imported
 
