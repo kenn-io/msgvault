@@ -363,7 +363,8 @@ func TestColdAdapterAggregatesCompleteLargeBurst(t *testing.T) {
 	requirements.NoError(err)
 	defer func() { _ = tx.Rollback() }()
 	var latest int64
-	for i := range 1100 {
+	messageCount := 1100
+	for i := 0; i < messageCount; i++ {
 		sender, recipient := f.peer, f.owner
 		if i%2 == 1 {
 			sender, recipient = f.owner, f.peer
