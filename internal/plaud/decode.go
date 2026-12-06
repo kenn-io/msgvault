@@ -118,6 +118,9 @@ func decodeNotes(raw jsontext.Value) ([]Note, error) {
 	return out, nil
 }
 
+// Plaud reports transcript offsets in milliseconds, like the file duration.
+const millisPerSecond = 1000
+
 func decodeSegment(raw jsontext.Value) (Segment, error) {
 	var v struct {
 		Speaker jsontext.Value `json:"speaker"`
@@ -133,13 +136,13 @@ func decodeSegment(raw jsontext.Value) (Segment, error) {
 		if *v.Start < 0 || math.IsNaN(*v.Start) || math.IsInf(*v.Start, 0) {
 			return Segment{}, fmt.Errorf("%w: invalid transcript segment", ErrContract)
 		}
-		s.StartSeconds = *v.Start
+		s.StartSeconds = *v.Start / millisPerSecond
 	}
 	if v.End != nil {
-		if *v.End < s.StartSeconds || math.IsNaN(*v.End) || math.IsInf(*v.End, 0) {
+		if math.IsNaN(*v.End) || math.IsInf(*v.End, 0) || *v.End/millisPerSecond < s.StartSeconds {
 			return Segment{}, fmt.Errorf("%w: invalid transcript end time", ErrContract)
 		}
-		s.EndSeconds = *v.End
+		s.EndSeconds = *v.End / millisPerSecond
 	}
 	if len(v.Speaker) > 0 && string(v.Speaker) != "null" {
 		var name string
