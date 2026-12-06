@@ -2344,7 +2344,7 @@ func TestConversationPolicyMigratedLegacyCopyDropsItsActivity(t *testing.T) {
 	requirements.Len(rows, 1)
 	requirements.True(mentionAt.Equal(rows[0].LastActivity), "saved activity %s", rows[0].LastActivity)
 
-	existed, err := s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1")
+	existed, err := s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1", false)
 	requirements.NoError(err)
 	requirements.True(existed)
 	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
@@ -2358,7 +2358,7 @@ func TestConversationPolicyMigratedLegacyCopyDropsItsActivity(t *testing.T) {
 	assertions.True(rows[0].LastActivity.IsZero(), "saved activity %s", rows[0].LastActivity)
 
 	// A reread whose legacy copy is already gone deletes nothing and stays clean.
-	_, err = s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1")
+	_, err = s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1", false)
 	requirements.NoError(err)
 	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
 	requirements.NoError(err)

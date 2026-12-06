@@ -563,7 +563,7 @@ func TestConversationPolicyMigratedLegacyCopyRescansRoom(t *testing.T) {
 	f := activityFixture{s: s, source: src.ID, room: room}
 	requirements.Equal(at, f.stored(t))
 
-	_, err = s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1")
+	_, err = s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1", false)
 	requirements.NoError(err)
 	assert.Equal(t, "full", activityHint(t, s, room))
 	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
