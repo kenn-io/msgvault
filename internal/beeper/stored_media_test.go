@@ -1243,14 +1243,14 @@ func TestBeeperMediaDiscoverRetriesWhenReanchorChangesCandidateBeforeWriteGate(t
 	), src.ID, "orig-voice-1").Scan(&msgDBID))
 
 	// Intercept the write gate right when reconcileCandidate tries to write
-	// the mapping built from the pre-reanchor candidate (the 3rd gate call in
-	// Discover: 1=EnsureAttachmentChangeConsumer, 2=LoadBeeperMediaScan,
-	// 3=reconcileCandidate), and run ApplyBeeperReanchor first.
+	// the mapping built from the pre-reanchor candidate (the 2nd gate call in
+	// discover when the consumer is already registered: 1=LoadBeeperMediaScan,
+	// 2=reconcileCandidate), and run ApplyBeeperReanchor first.
 	gateCalls := 0
 	reanchored := false
 	submitter.WithOperationGate(func(gctx context.Context) (func(), bool) {
 		gateCalls++
-		if gateCalls == 3 && !reanchored {
+		if gateCalls == 2 && !reanchored {
 			reanchored = true
 			_, rerr := world.st.ApplyBeeperReanchor(gctx, src.ID, store.BeeperReanchorApply{
 				Rekeys:        []store.BeeperMessageRekey{{MessageID: msgDBID, NewSourceMessageID: "reanchored-voice-1"}},
@@ -1264,6 +1264,7 @@ func TestBeeperMediaDiscoverRetriesWhenReanchorChangesCandidateBeforeWriteGate(t
 	_, err = submitter.RunBatch(ctx)
 	require.NoError(err)
 	require.True(reanchored, "gate hook must have interleaved ApplyBeeperReanchor before reconcileCandidate write")
+	assert.GreaterOrEqual(gateCalls, 4, "reconcileCandidate must retry under the write gate after detecting stale message ID")
 
 	afterRows := occurrenceRows(t, world.st, "race-dest")
 	require.Len(afterRows, 1)

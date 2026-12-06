@@ -109,6 +109,9 @@ type fakeBeeper struct {
 	failMessageLists map[string]bool
 	// failMessageListsTimes fails the next N message-list fetches of a chat.
 	failMessageListsTimes map[string]int
+	// failMessageListCursor fails message-list fetches for chatID when the
+	// requested cursor equals the stored value.
+	failMessageListCursor map[string]string
 	// cancelAfterPages invokes cancelFn once after that many message-list
 	// pages have been fully served (0 = disabled), emulating a mid-walk
 	// interrupt between pages.
@@ -128,7 +131,7 @@ type fakeBeeper struct {
 func newFakeBeeper(t *testing.T) *fakeBeeper {
 	t.Helper()
 	return &fakeBeeper{t: t, pageSize: 20, assets: map[string][]byte{}, failMessageGets: map[string]bool{},
-		failMessageLists: map[string]bool{}, failMessageListsTimes: map[string]int{}, failChatGets: map[string]bool{}}
+		failMessageLists: map[string]bool{}, failMessageListsTimes: map[string]int{}, failMessageListCursor: map[string]string{}, failChatGets: map[string]bool{}}
 }
 
 // setMessageListFailure toggles a 400 response for message-list fetches of a chat.
@@ -523,6 +526,10 @@ func (f *fakeBeeper) writeMessages(w http.ResponseWriter, r *http.Request, chatI
 	}
 	q := r.URL.Query()
 	cursor := q.Get("cursor")
+	if failCursor, ok := f.failMessageListCursor[chatID]; ok && cursor == failCursor {
+		http.Error(w, `{"error":"cursor fetch failed"}`, http.StatusBadRequest)
+		return
+	}
 	direction := q.Get("direction")
 	if cursor != "" && direction == "" {
 		direction = "before"

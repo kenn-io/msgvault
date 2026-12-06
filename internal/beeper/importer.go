@@ -2295,10 +2295,11 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 	var uncertainIDs []int64
 	hasUncertainRaw := false
 	hasUncertainSameInstant := false
+	liveSenderID := strings.TrimSpace(m.SenderID)
 	for i := range retiredRows {
 		ev := buildArchivedEvidence(cc.opts.AccountID, cc.chatID, &retiredRows[i])
 		retiredEv[i] = ev
-		if ev.isSender != m.IsSender || !ev.matchesSenderID(cc.opts.AccountID, m.SenderID) {
+		if ev.isSender != m.IsSender {
 			continue
 		}
 		diff := ts.Sub(ev.timestamp)
@@ -2306,6 +2307,15 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 			diff = -diff
 		}
 		if diff > archivedSampleTolerance {
+			continue
+		}
+		archHasSender := strings.TrimSpace(ev.senderID) != "" || len(ev.senderBeeperIdentifiers) > 0
+		if liveSenderID == "" || !archHasSender {
+			hasUncertainRaw = true
+			uncertainIDs = append(uncertainIDs, ev.dbID)
+			continue
+		}
+		if !ev.matchesSenderID(cc.opts.AccountID, liveSenderID) {
 			continue
 		}
 		if !ev.hasRaw {

@@ -3084,36 +3084,22 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 	require.NoError(err)
 	assert.True(applied.Applied)
 
-	// Add a new message to !b-later, and inject a fetch failure on the neighbor
-	// page fetch (29th page of !a-retry: 27 reactions + live-orig-1 + neighbor).
+	// Add a new message to !b-later, and fail the neighbor-page fetch
+	// (cursor=100, direction=before) triggered while reconnecting live-orig-1.
 	f.chat("!b-later:beeper.local").Msgs = []fakeMsg{
 		{ID: "later-msg", SortKey: 10, Timestamp: base.Add(30 * time.Minute), Text: "later chat message", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 	}
 	f.chat("!b-later:beeper.local").LastActivity = base.Add(30 * time.Minute)
 	f.mu.Lock()
-	f.failMessageLists["!a-retry:beeper.local"] = false
+	f.failMessageListCursor["!a-retry:beeper.local"] = "100"
 	f.mu.Unlock()
-	// Fail the neighbor lookup for !a-retry by expiring budget right when
-	// live-orig-1 triggers a neighbor fetch (after 28 pages of !a-retry).
-	f.mu.Lock()
-	f.pagesServed = 0
-	f.mu.Unlock()
-	sum, err := imp.Import(ctx, ImportOptions{
-		AccountID: "signal",
-		NoMedia:   true,
-		ShouldStop: func() bool {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			return f.pagesServed >= 28
-		},
-	})
-	require.NoError(err, "errRetryPage during keep-history reconnection must stop cleanly instead of failing Import")
-	assert.True(sum.Stopped)
 
-	// Re-running without the stop must succeed and import !b-later's message.
-	sum2, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.NoError(err)
-	assert.Equal(int64(1), sum2.MessagesAdded)
+	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorContains(err, "partial Beeper sync: 1 fetch error(s)")
+	assert.False(sum.Stopped)
+	assert.Equal(int64(1), sum.FetchErrors, "neighbor-page fetch failure must be recorded")
+	assert.Equal(int64(1), sum.MessagesAdded, "later chat message must still be imported in the same sync run")
+
 	var laterCount int
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'later-msg'`).Scan(&laterCount))
 	assert.Equal(1, laterCount)
@@ -3191,4 +3177,75 @@ func TestReanchorFullSyncSkipsTimestamplessLiveWhenRetiredTimestamplessExists(t 
 	var liveNoTSCount int
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'live-nots'`).Scan(&liveNoTSCount))
 	assert.Equal(1, liveNoTSCount)
+}
+
+func TestReanchorFullSyncSkipsSenderlessMessageOutsideOverlapWindow(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	base := time.Now().Add(-8 * time.Hour).UTC().Truncate(time.Second)
+	f := newFakeBeeper(t)
+	f.addChat(&fakeChat{
+		ID: "!senderless:beeper.local", AccountID: "signal", Network: "Signal", Title: "Senderless", Type: "single",
+		Participants: []map[string]any{
+			{"id": "@me:beeper.local", "isSelf": true},
+			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
+		},
+		Msgs: []fakeMsg{
+			{ID: "old-system", SortKey: 1, Timestamp: base, Text: "system notice", SenderID: "", SenderName: ""},
+			{ID: "old-anchor", SortKey: 2, Timestamp: base.Add(10 * time.Minute), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+		},
+		LastActivity: base.Add(10 * time.Minute),
+	})
+
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+
+	// Reassign IDs; re-anchor with ArchivedWindowLimit=1 matches old-anchor
+	// while retiring old-system (which has no senderID) outside the overlap.
+	ch := f.chat("!senderless:beeper.local")
+	ch.Msgs = []fakeMsg{
+		{ID: "live-system", SortKey: 101, Timestamp: base, Text: "system notice", SenderID: "", SenderName: ""},
+		{ID: "live-anchor", SortKey: 102, Timestamp: base.Add(10 * time.Minute), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+	}
+
+	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	require.NoError(err)
+	assert.True(applied.Applied)
+	assert.Equal(1, applied.MatchedChats)
+
+	// --full must treat the senderless message as uncertain and skip it rather
+	// than silently duplicating the retired senderless row.
+	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	require.NoError(err)
+	assert.Equal(int64(0), sum.MessagesAdded, "senderless live message must not duplicate retired senderless row")
+	require.Len(sum.SkippedRetiredMatches, 1)
+	assert.Equal("live-system", sum.SkippedRetiredMatches[0].LiveMessageID)
+
+	var totalCount int
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE message_type = 'beeper'`).Scan(&totalCount))
+	assert.Equal(2, totalCount)
+
+	// Explicit --anchor <chat>=backfill allows importing live-system separately.
+	chatID, bfRes, err := ParseAnchorResolution("!senderless:beeper.local=backfill")
+	require.NoError(err)
+	appliedBF, err := imp.Reanchor(ctx, ReanchorOptions{
+		AccountID:   "signal",
+		Apply:       true,
+		Resolutions: map[string]AnchorResolution{chatID: bfRes},
+	})
+	require.NoError(err)
+	assert.True(appliedBF.Applied)
+
+	sumBF, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	assert.GreaterOrEqual(sumBF.MessagesAdded, int64(1), "explicit backfill must allow importing senderless message")
+	var liveSystemCount int
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'live-system'`).Scan(&liveSystemCount))
+	assert.Equal(1, liveSystemCount)
 }
