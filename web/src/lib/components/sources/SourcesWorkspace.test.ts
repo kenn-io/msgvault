@@ -200,10 +200,12 @@ describe('SourcesWorkspace', () => {
     const detail = within(budget).getByText('“Trip photos” in Inbox: photos.zip (130 MiB).');
     expect(detail.textContent).toContain('130\u00a0MiB');
     expect(within(budget).getByText('/exports/mail.pst')).toBeDefined();
+    expect(detail.closest('li')?.textContent).toContain('(130\u00a0MiB). · /exports/mail.pst');
     expect(within(budget).queryByText(/to retry/)).toBeNull();
     expect(screen.getByText("1 attachment couldn't be read because it was damaged.")).toBeDefined();
     expect(screen.getByText('“Project notes” in Inbox: notes.pdf (2 MiB).')).toBeDefined();
-    expect(screen.getAllByText('/exports/mail.pst').find(path => path.closest('.retry'))?.closest('.retry')?.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
+    const damaged = screen.getByText("1 attachment couldn't be read because it was damaged.").closest('li')!;
+    expect(within(damaged).getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
     expect(screen.queryByText('Warning')).toBeNull();
     expect(screen.queryByRole('note')).toBeNull();
     expect(screen.queryByText('To resume an interrupted import, omit --no-resume.')).toBeNull();
