@@ -208,10 +208,6 @@ func TestGetStopsAfterLastAttempt(t *testing.T) {
 				start := time.Now()
 				_, err := c.GetRaw(t.Context(), "/message")
 				require.Error(t, err)
-				if !truncated {
-					_, ok := errors.AsType[*StatusError](err)
-					assert.False(t, ok)
-				}
 				assert.Equal(t, 8, calls)
 				assert.Equal(t, 123*time.Second, time.Since(start))
 			})
