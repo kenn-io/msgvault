@@ -29,7 +29,14 @@ func textLocation(order, zone string) (*time.Location, error) {
 	if order != "dmy" && order != "mdy" && order != "ymd" {
 		return nil, errors.New("--date-order must be dmy, mdy or ymd")
 	}
-	return imazingcsv.ValidateTimezone(zone)
+	if err := imazingcsv.ValidateTimezone(zone); err != nil {
+		return nil, err
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return nil, err
+	}
+	return loc, nil
 }
 
 func parseText(ctx context.Context, reader io.Reader, order string, loc *time.Location, limits textLimits) ([]textRecord, string, error) {
