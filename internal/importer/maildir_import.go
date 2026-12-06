@@ -77,7 +77,7 @@ func ImportMaildir(ctx context.Context, st *store.Store, root string, opts Maild
 				return nil, err
 			}
 			if int64(len(raw)) > maxBytes {
-				return nil, fmt.Errorf("message exceeds %d-byte limit", maxBytes)
+				return nil, fmt.Errorf("%w: %d-byte limit", errMessageTooLarge, maxBytes)
 			}
 			return raw, nil
 		},

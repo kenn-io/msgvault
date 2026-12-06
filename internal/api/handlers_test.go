@@ -3901,6 +3901,67 @@ func TestHandleSourceStatus(t *testing.T) {
 	assert.NotEmpty(got.LastSuccessfulSync.ItemErrors[0].CreatedAt, "LastSuccessfulSync.ItemErrors[0].CreatedAt")
 }
 
+func TestHandleSourceStatusSummarizesUnresolvedMail(t *testing.T) {
+	for _, tc := range []struct {
+		sourceType, syncType, checkpoint, wantCommand string
+		want                                          bool
+	}{
+		{"mbox", "import-mbox", `{"file":"/exports/my mail.mbox"}`, `msgvault import-mbox me@example.com '/exports/my mail.mbox'`, true},
+		{"hey", "import-mbox", `{"file":"/tmp/x.mbox","export":"/exports/hey.zip"}`, "msgvault import-mbox me@example.com /exports/hey.zip --source-type hey", true},
+		{"maildir", "import-maildir", `{"root_dir":"/mail"}`, "msgvault import-maildir /mail --identifier me@example.com", true},
+		{"gmail", "full", "page-1", "", true},
+		{"discord", "full", "", "", false},
+	} {
+		t.Run(tc.sourceType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+			source, err := st.GetOrCreateSource(tc.sourceType, "me@example.com")
+			require.NoError(t, err)
+			run, err := st.StartSync(source.ID, tc.syncType)
+			require.NoError(t, err)
+			require.NoError(t, st.UpdateSyncCheckpointContext(t.Context(), run, &store.Checkpoint{PageToken: tc.checkpoint, ErrorsCount: 1}))
+			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error"}))
+			require.NoError(t, st.CompleteSync(run, ""))
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var resp SourceStatusResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			require.Len(t, resp.Sources, 1)
+			if !tc.want {
+				assert.Nil(t, resp.Sources[0].Unresolved)
+				return
+			}
+			assert.Equal(t, &UnresolvedSummary{Total: 1, Groups: []UnresolvedGroup{{Cause: "download", Count: 1, Examples: []string{}}}, RetryCommand: tc.wantCommand}, resp.Sources[0].Unresolved)
+		})
+	}
+}
+
+// A newer import of another file can't retry an older file's failures.
+func TestHandleSourceStatusOmitsRetryForOlderImport(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	source, err := st.GetOrCreateSource("mbox", "me@example.com")
+	require.NoError(t, err)
+	for i, file := range []string{"/exports/a.mbox", "/exports/b.mbox"} {
+		run, err := st.StartSync(source.ID, "import-mbox")
+		require.NoError(t, err)
+		require.NoError(t, st.UpdateSyncCheckpointContext(t.Context(), run, &store.Checkpoint{PageToken: `{"file":"` + file + `"}`}))
+		if i == 0 {
+			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "mbox:" + file + "#1", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_too_large", ErrorMessage: "a.mbox, message 1"}))
+		}
+		require.NoError(t, st.CompleteSync(run, ""))
+	}
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp SourceStatusResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+	require.Len(t, resp.Sources, 1)
+	require.NotNil(t, resp.Sources[0].Unresolved)
+	assert.Empty(t, resp.Sources[0].Unresolved.RetryCommand)
+}
+
 func TestHandleSourceStatusUsesLastErrorFreeRun(t *testing.T) {
 	for _, sourceType := range []string{"discord", "slack"} {
 		t.Run(sourceType, func(t *testing.T) {

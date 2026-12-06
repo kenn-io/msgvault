@@ -153,6 +153,27 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
   });
+  it('summarizes mail an import left out', async () => {
+    const fetchFn = api([source({ source_type: 'mbox', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 3, { item_errors: [{ source_message_id: 'm', phase: 'ingest', error_kind: 'mbox_read', error_message: 'bad header', created_at: '2026-07-19T10:01:00Z' }] }),
+      unresolved: { total: 3, retry_command: 'msgvault import-mbox me@example.com /exports/mail.mbox', groups: [
+        { cause: 'unreadable', count: 2, examples: ['mail.mbox, message 4'] }, { cause: 'other', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '3 messages not imported' });
+    expect(within(summary).getByText("Couldn't read 2 messages from the file.")).toBeDefined();
+    expect(within(summary).getByText('mail.mbox, message 4')).toBeDefined();
+    expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
+    expect(within(summary).getByText('msgvault import-mbox me@example.com /exports/mail.mbox')).toBeDefined();
+    expect(screen.queryByText('bad header')).toBeNull();
+  });
+  it('says missing attachments leave messages not fully imported', async () => {
+    const fetchFn = api([source({ latest_sync: run('completed', 3), unresolved: { total: 2, groups: [{ cause: 'attachments', count: 2, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '2 messages not fully imported' });
+    expect(within(summary).getByText("Couldn't archive attachments or images from 2 messages. Sync again to retry.")).toBeDefined();
+  });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,

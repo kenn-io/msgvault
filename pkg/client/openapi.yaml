@@ -16639,6 +16639,8 @@ components:
           type: string
         sync_unavailable_reason:
           type: string
+        unresolved:
+          $ref: "#/components/schemas/UnresolvedSummary"
         updated_at:
           type: string
       required:
@@ -17718,6 +17720,37 @@ components:
       required:
         - status
         - message
+      type: object
+    UnresolvedGroup:
+      properties:
+        cause:
+          type: string
+        count:
+          format: int64
+          type: integer
+        examples:
+          items:
+            type: string
+          type: array
+      required:
+        - cause
+        - count
+        - examples
+      type: object
+    UnresolvedSummary:
+      properties:
+        groups:
+          items:
+            $ref: "#/components/schemas/UnresolvedGroup"
+          type: array
+        retry_command:
+          type: string
+        total:
+          format: int64
+          type: integer
+      required:
+        - total
+        - groups
       type: object
     UpdateRequest:
       additionalProperties: false

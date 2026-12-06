@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -227,6 +228,28 @@ func ImportMbox(
 			return nil, err
 		}
 	}
+	// Failures are named by their place in the file, so Sources can show them.
+	fileLabel := filepath.Base(ident)
+	if ident != cpFile {
+		fileLabel += ", " + filepath.Base(cpFile)
+	}
+	// Outcomes are keyed by the file resume matches: an extracted ZIP member keeps its path when the ZIP moves.
+	itemPrefix := "mbox:" + cpFile + "#"
+	failed := make(map[string]bool)
+	recordItem := func(id, status, kind string, seq int64) {
+		failed[id] = status == store.SyncRunItemStatusError
+		if err := startRun(); err != nil {
+			log.Warn("failed to start sync", "error", err)
+			return
+		}
+		item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status, ErrorKind: kind}
+		if seq > 0 {
+			item.ErrorMessage = fmt.Sprintf("%s, message %d", fileLabel, seq)
+		}
+		if err := st.RecordSyncRunItemContext(ownershipCtx, item); err != nil {
+			log.Warn("failed to record mbox item", "error", err)
+		}
+	}
 
 	// Ensure labels (once). Deduplicate to avoid PK violations.
 	var labelIDs []int64
@@ -273,6 +296,7 @@ func ImportMbox(
 		RawHash    string
 		SourceMsg  string
 		NextOffset int64
+		Seq        int64
 	}
 
 	const (
@@ -284,7 +308,7 @@ func ImportMbox(
 	var pendingBytes int64
 	groupLabelIDs := make(map[string]int64)
 
-	var msgSeq int64
+	var msgSeq, readSeq int64
 
 	var runErr error
 
@@ -461,6 +485,7 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
+				recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, "mbox_ingest", p.Seq)
 				checkpointBlocked = true
 				hardErrors = true
 				continue
@@ -498,6 +523,7 @@ func ImportMbox(
 			return summary, runErr
 		}
 
+		readSeq++
 		msg, err := r.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -510,6 +536,11 @@ func ImportMbox(
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("mbox read error", "error", err, "next_offset", nextOffset)
+			kind := "mbox_read"
+			if errors.Is(err, mbox.ErrMessageTooLarge) {
+				kind = "mbox_too_large"
+			}
+			recordItem(itemPrefix+strconv.FormatInt(readSeq, 10), store.SyncRunItemStatusError, kind, readSeq)
 			continue
 		}
 
@@ -546,6 +577,7 @@ func ImportMbox(
 			RawHash:    rawHash,
 			SourceMsg:  sourceMsgID,
 			NextOffset: nextOffset,
+			Seq:        readSeq,
 		})
 		pendingBytes += int64(len(msg.Raw))
 
@@ -558,6 +590,16 @@ func ImportMbox(
 
 	if flushPending() {
 		return summary, runErr
+	}
+	// A full read of the file settles its earlier failures that did not recur.
+	unresolved, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	if err != nil {
+		log.Warn("failed to list unresolved mbox items", "error", err)
+	}
+	for _, item := range unresolved {
+		if strings.HasPrefix(item.SourceMessageID, itemPrefix) && !failed[item.SourceMessageID] {
+			recordItem(item.SourceMessageID, store.SyncRunItemStatusResolved, item.ErrorKind, 0)
+		}
 	}
 
 	finalOffset := r.Offset()

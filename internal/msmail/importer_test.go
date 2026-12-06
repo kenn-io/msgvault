@@ -649,12 +649,14 @@ func TestImportStoreFailureDoesNotAdvanceCursor(t *testing.T) {
 
 	_, err = f.sync(t, st)
 	require.Error(err)
+	assert.Equal(int64(1), unresolvedTotal(t, st))
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_m2`)
 	require.NoError(err)
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal(map[string]string{"m1": "Inbox", "m2": "Inbox"}, state(t, st))
+	assert.Zero(unresolvedTotal(t, st))
 }
 
 // A walk after an expired cursor that is interrupted starts over on the next
@@ -775,12 +777,19 @@ func TestImportNewMessageAttachmentWriteFails(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, sum.Errors)
 	assert.Equal([2]int{0, 0}, attachments(t, st))
+	assert.Equal(int64(1), unresolvedTotal(t, st))
+	f.badValue["m1"] = true
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(int64(1), unresolvedTotal(t, st), "a failed download keeps the attachment failure")
+	f.badValue["m1"] = false
 
 	f.attachDir = ""
 	f.expired["inbox"] = true // the next sync walks, and a walk skips known messages
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal([2]int{1, 1}, attachments(t, st))
+	assert.Zero(unresolvedTotal(t, st))
 	var hasDate bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT internal_date IS NOT NULL FROM messages WHERE source_message_id = 'm1'`).Scan(&hasDate))
 	assert.True(hasDate, "the retry keeps the receipt time")
@@ -961,6 +970,7 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err := f.sync(t, st)
 			require.NoError(err)
 			assert.Equal(1, sum.Errors)
+			assert.Equal(map[bool]int64{false: 1, true: 0}[archived], unresolvedTotal(t, st), "an older copy of the message is archived")
 			assert.Equal("Archive", state(t, st)["good2"])
 			assert.Equal("Inbox", state(t, st)["good1"])
 
@@ -983,6 +993,7 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err = f.sync(t, st)
 			require.NoError(err)
 			assert.Zero(sum.Errors)
+			assert.Zero(unresolvedTotal(t, st))
 			assert.Equal("Archive", state(t, st)["bad"])
 			want := "body bad v0"
 			if archived {
@@ -1258,4 +1269,16 @@ func TestImportRetiredFolderKeepsCursorUntilObservationSaved(t *testing.T) {
 	inbox, read := providerMailboxState(t, st, ids["moved"])
 	assert.Equal("outside", inbox)
 	assert.Equal("read", read)
+}
+
+func unresolvedTotal(t *testing.T, st *store.Store) int64 {
+	t.Helper()
+	var sourceID, total int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
+	groups, err := st.SummarizeUnresolvedItems(t.Context(), sourceID)
+	require.NoError(t, err)
+	for _, group := range groups {
+		total += group.Count
+	}
+	return total
 }

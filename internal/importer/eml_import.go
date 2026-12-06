@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/eml"
@@ -131,14 +133,15 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 
 	started := time.Now()
-	mailboxes, err := layout.discover(root)
-	discoveryErr := err
-	if err != nil && !errors.Is(err, eml.ErrNoMailboxes) && !errors.Is(err, maildir.ErrNoMailboxes) {
-		return nil, fmt.Errorf("discover directory mailboxes: %w", err)
-	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, fmt.Errorf("resolve directory root: %w", err)
+	}
+	// Absolute file paths name failures in Sources.
+	mailboxes, err := layout.discover(absRoot)
+	discoveryErr := err
+	if err != nil && !errors.Is(err, eml.ErrNoMailboxes) && !errors.Is(err, maildir.ErrNoMailboxes) {
+		return nil, fmt.Errorf("discover directory mailboxes: %w", err)
 	}
 	summary := &EMLImportSummary{MailboxesTotal: len(mailboxes)}
 
@@ -215,6 +218,26 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	if saved.FailedFiles == nil {
 		saved.FailedFiles = make(map[string]bool)
 	}
+	// A file an earlier run failed stays unresolved until a run stores it or finds it gone.
+	unresolved, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, source.ID)
+	if err != nil {
+		failSync(err.Error())
+		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
+	}
+	pending := make(map[string]bool)
+	for _, item := range unresolved {
+		if rel, err := filepath.Rel(absRoot, item.SourceMessageID); err == nil && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
+			pending[item.SourceMessageID] = true
+		}
+	}
+	recordFile := func(filename, status, kind string) error {
+		delete(pending, filename)
+		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: filename, Phase: "ingest", Status: status, ErrorKind: kind}); err != nil {
+			failSync(err.Error())
+			return fmt.Errorf("record directory message outcome: %w", err)
+		}
+		return nil
+	}
 	lastBox := 0
 	lastPath := ""
 	if len(mailboxes) > 0 {
@@ -244,6 +267,13 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			raw, err := layout.read(filename, opts.MaxMessageBytes)
 			if err != nil {
 				saved.FailedFiles[filename] = true
+				kind := "directory_read_error"
+				if errors.Is(err, errMessageTooLarge) {
+					kind = "directory_too_large"
+				}
+				if err := recordFile(filename, store.SyncRunItemStatusError, kind); err != nil {
+					return nil, err
+				}
 				checkpointBlocked = true
 				if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
 					failSync(err.Error())
@@ -299,6 +329,9 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					labelIDs, sourceMessageID, rawHash, raw, time.Time{}, log,
 				); err != nil {
 					saved.FailedFiles[filename] = true
+					if err := recordFile(filename, store.SyncRunItemStatusError, "directory_ingest_error"); err != nil {
+						return nil, err
+					}
 					checkpointBlocked = true
 					if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
 						failSync(err.Error())
@@ -317,6 +350,11 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			}
 
 			delete(saved.FailedFiles, filename)
+			if pending[filename] {
+				if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
+					return nil, err
+				}
+			}
 			if !checkpointBlocked {
 				lastBox = boxIndex
 				lastPath = mailbox.Path
@@ -335,6 +373,18 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		summary.MailboxesImported++
 	}
 
+	// A failed file that is gone no longer counts as an error.
+	for filename := range saved.FailedFiles {
+		pending[filename] = true
+	}
+	for filename := range pending {
+		if _, err := os.Lstat(filename); errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {
+			delete(saved.FailedFiles, filename)
+			if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
+				return nil, err
+			}
+		}
+	}
 	summary.Duration = time.Since(started)
 	summary.Errors = int64(len(saved.FailedFiles))
 	summary.HardErrors = summary.Errors > 0
@@ -361,6 +411,8 @@ func finishRawDirectory(st *store.Store, syncID int64, summary *EMLImportSummary
 	return summary, nil
 }
 
+var errMessageTooLarge = errors.New("message exceeds the size limit")
+
 func readEMLFile(path string, maxBytes int64) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -372,7 +424,7 @@ func readEMLFile(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(raw)) > maxBytes {
-		return nil, fmt.Errorf("message exceeds %d-byte limit", maxBytes)
+		return nil, fmt.Errorf("%w: %d-byte limit", errMessageTooLarge, maxBytes)
 	}
 	return raw, nil
 }

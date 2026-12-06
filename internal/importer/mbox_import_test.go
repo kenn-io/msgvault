@@ -899,3 +899,61 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 3, count)
 }
+
+func TestImportMbox_UnresolvedFailuresSettleOnRerun(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	require := require.New(t)
+	tmp := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	mboxPath := filepath.Join(tmp, "export.mbox")
+	require.NoError(os.WriteFile(mboxPath, []byte(strings.Join([]string{
+		"From sender@example.com Mon Jan 1 00:00:00 2024", "Subject: " + strings.Repeat("a", 200), "", "Body1", "",
+		"From sender@example.com Mon Jan 1 00:00:01 2024", "Subject: Two", "", "Body2", "",
+	}, "\n")), 0600))
+	opts := MboxImportOptions{Identifier: "me@example.com", MaxMessageBytes: 64,
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			return errors.New("disk full")
+		}}
+	summary, err := ImportMbox(t.Context(), st, mboxPath, opts)
+	require.NoError(err)
+	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Equal([]store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"export.mbox, message 1"}},
+		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"export.mbox, message 2"}},
+	}, groups)
+
+	opts.MaxMessageBytes, opts.IngestFunc = 0, nil
+	_, err = ImportMbox(t.Context(), st, mboxPath, opts)
+	require.NoError(err)
+	groups, err = st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(groups)
+}
+
+func TestImportMbox_MovedZipSettlesEarlierFailures(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	require := require.New(t)
+	tmp := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	// An extracted member keeps its content-keyed path when the ZIP moves.
+	member := filepath.Join(tmp, "extracted", "mail.mbox")
+	require.NoError(os.MkdirAll(filepath.Dir(member), 0o700))
+	require.NoError(os.WriteFile(member, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", Export: filepath.Join(tmp, "old.zip"),
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			return errors.New("disk full")
+		}}
+	summary, err := ImportMbox(t.Context(), st, member, opts)
+	require.NoError(err)
+	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Len(groups, 1)
+
+	opts.Export, opts.IngestFunc = filepath.Join(tmp, "moved.zip"), nil
+	_, err = ImportMbox(t.Context(), st, member, opts)
+	require.NoError(err)
+	groups, err = st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(groups)
+}

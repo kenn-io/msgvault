@@ -16843,27 +16843,28 @@ func (s SourceReference) Validate() error {
 }
 
 type SourceStatus struct {
-	ActiveSync            *SyncRunStatus `json:"active_sync,omitempty"`
-	CanSync               bool           `json:"can_sync"`
-	ConsecutiveFailures   *int64         `json:"consecutive_failures,omitempty"`
-	DisplayName           *string        `json:"display_name" validate:"required"`
-	FailingSince          *string        `json:"failing_since,omitzero"`
-	ID                    int64          `json:"id"`
-	Identifier            string         `json:"identifier" validate:"required"`
-	LastSuccessfulSync    *SyncRunStatus `json:"last_successful_sync,omitempty"`
-	LastSyncAt            *string        `json:"last_sync_at" validate:"required"`
-	LatestSync            *SyncRunStatus `json:"latest_sync,omitempty"`
-	NextSyncAt            *string        `json:"next_sync_at" validate:"required"`
-	Schedule              *string        `json:"schedule,omitzero"`
-	Scheduled             bool           `json:"scheduled"`
-	SchedulerLastError    *string        `json:"scheduler_last_error,omitzero"`
-	SchedulerPending      *bool          `json:"scheduler_pending,omitempty"`
-	SchedulerQueued       *bool          `json:"scheduler_queued,omitempty"`
-	SchedulerQueuedAt     *string        `json:"scheduler_queued_at,omitzero"`
-	SchedulerStartedAt    *string        `json:"scheduler_started_at,omitzero"`
-	SourceType            string         `json:"source_type" validate:"required"`
-	SyncUnavailableReason *string        `json:"sync_unavailable_reason,omitzero"`
-	UpdatedAt             string         `json:"updated_at" validate:"required"`
+	ActiveSync            *SyncRunStatus     `json:"active_sync,omitempty"`
+	CanSync               bool               `json:"can_sync"`
+	ConsecutiveFailures   *int64             `json:"consecutive_failures,omitempty"`
+	DisplayName           *string            `json:"display_name" validate:"required"`
+	FailingSince          *string            `json:"failing_since,omitzero"`
+	ID                    int64              `json:"id"`
+	Identifier            string             `json:"identifier" validate:"required"`
+	LastSuccessfulSync    *SyncRunStatus     `json:"last_successful_sync,omitempty"`
+	LastSyncAt            *string            `json:"last_sync_at" validate:"required"`
+	LatestSync            *SyncRunStatus     `json:"latest_sync,omitempty"`
+	NextSyncAt            *string            `json:"next_sync_at" validate:"required"`
+	Schedule              *string            `json:"schedule,omitzero"`
+	Scheduled             bool               `json:"scheduled"`
+	SchedulerLastError    *string            `json:"scheduler_last_error,omitzero"`
+	SchedulerPending      *bool              `json:"scheduler_pending,omitempty"`
+	SchedulerQueued       *bool              `json:"scheduler_queued,omitempty"`
+	SchedulerQueuedAt     *string            `json:"scheduler_queued_at,omitzero"`
+	SchedulerStartedAt    *string            `json:"scheduler_started_at,omitzero"`
+	SourceType            string             `json:"source_type" validate:"required"`
+	SyncUnavailableReason *string            `json:"sync_unavailable_reason,omitzero"`
+	Unresolved            *UnresolvedSummary `json:"unresolved,omitempty"`
+	UpdatedAt             string             `json:"updated_at" validate:"required"`
 }
 
 func (s SourceStatus) Validate() error {
@@ -16909,6 +16910,13 @@ func (s SourceStatus) Validate() error {
 	}
 	if err := typesValidator.Var(s.SourceType, "required"); err != nil {
 		errors = errors.Append("SourceType", err)
+	}
+	if s.Unresolved != nil {
+		if v, ok := any(s.Unresolved).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Unresolved", err)
+			}
+		}
 	}
 	if err := typesValidator.Var(s.UpdatedAt, "required"); err != nil {
 		errors = errors.Append("UpdatedAt", err)
@@ -17937,6 +17945,40 @@ type TriggerSyncResponse struct {
 
 func (t TriggerSyncResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(t))
+}
+
+type UnresolvedGroup struct {
+	Cause    string   `json:"cause" validate:"required"`
+	Count    int64    `json:"count"`
+	Examples []string `json:"examples" validate:"required"`
+}
+
+func (u UnresolvedGroup) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(u))
+}
+
+type UnresolvedSummary struct {
+	Groups       []UnresolvedGroup `json:"groups" validate:"required"`
+	RetryCommand *string           `json:"retry_command,omitzero"`
+	Total        int64             `json:"total"`
+}
+
+func (u UnresolvedSummary) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(u.Groups, "required"); err != nil {
+		errors = errors.Append("Groups", err)
+	}
+	for i, item := range u.Groups {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Groups[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type UpdateRequest struct {

@@ -416,16 +416,15 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				require.True(t, first.HardErrors)
 				require.NoError(t, os.RemoveAll(mailbox))
 				opts.MaxMessageBytes, opts.IngestFunc = 0, nil
-				for range 2 {
-					resumed, err := importDir(t.Context(), st, root, opts)
-					require.NoError(t, err)
-					assert.True(t, resumed.WasResumed)
-					assert.True(t, resumed.HardErrors)
-					assert.Equal(t, int64(1), resumed.Errors)
-					latest, err := st.GetLatestSync(resumed.SourceID)
-					require.NoError(t, err)
-					assert.Equal(t, store.SyncStatusFailed, latest.Status)
-				}
+				// A failed file that is gone no longer fails the run.
+				resumed, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				assert.True(t, resumed.WasResumed)
+				assert.False(t, resumed.HardErrors)
+				assert.Zero(t, resumed.Errors)
+				groups, err := st.SummarizeUnresolvedItems(t.Context(), resumed.SourceID)
+				require.NoError(t, err)
+				assert.Empty(t, groups)
 				if format == "maildir" {
 					email.Maildir(t, mailbox)
 				} else {
@@ -434,7 +433,6 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				writeTestEML(t, message, "One")
 				recovered, err := importDir(t.Context(), st, root, opts)
 				require.NoError(t, err)
-				assert.True(t, recovered.WasResumed)
 				assert.False(t, recovered.HardErrors)
 				assert.Equal(t, int64(1), recovered.MessagesAdded)
 			})
@@ -572,4 +570,35 @@ func TestImportEmptyDirectoryDoesNotCreateSource(t *testing.T) {
 	require.ErrorContains(t, err, "no .eml files found")
 	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), "eml", "empty@example.test")
 	assert.ErrorIs(t, err, store.ErrSourceNotFound)
+}
+
+func TestImportEMLDirUnresolvedFilesSettle(t *testing.T) {
+	require := require.New(t)
+	st, tmp := openTestStore(t)
+	mailbox := filepath.Join(tmp, "MailMate", "Inbox.mailbox")
+	require.NoError(os.MkdirAll(mailbox, 0o700))
+	unreadable, failed := filepath.Join(mailbox, "1.eml"), filepath.Join(mailbox, "2.eml")
+	writeTestEML(t, unreadable, strings.Repeat("Long subject ", 200))
+	writeTestEML(t, failed, "Two")
+	opts := EMLImportOptions{Identifier: "eml@example.test", NoResume: true, MaxMessageBytes: 1000,
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+			return errors.New("disk full")
+		}}
+	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "MailMate"), opts)
+	require.NoError(err)
+	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Equal([]store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"1.eml"}},
+		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"2.eml"}},
+	}, groups)
+
+	// A run that stores one file and finds the other gone settles both.
+	require.NoError(os.Remove(unreadable))
+	opts.MaxMessageBytes, opts.IngestFunc = 0, nil
+	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "MailMate"), opts)
+	require.NoError(err)
+	groups, err = st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(groups)
 }

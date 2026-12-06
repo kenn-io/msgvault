@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.59.0**.
+it is separate from the binary release version. The current schema is **5.60.0**.
+
+Schema 5.60.0 adds unresolved mail by cause to source status.
 
 Schema 5.59.0 adds optional approval state fencing to CardDAV writes (`expected` on `PATCH /api/v1/carddav/books/{id}` returning `409 carddav_roles_changed`, `review_revision` on conflict detail and `expected_review_revision` on `POST /api/v1/carddav/conflicts/{id}/resolve` returning `409 carddav_conflict_stale`, and `expected_address_book_id` on `DELETE /api/v1/carddav/publications/{person_id}` returning `409 carddav_publication_changed`; see [CardDAV Contacts](usage/people-carddav.md#resolve-competing-edits)). It also keeps saved CardDAV books and sync runs readable after a connection is removed from configuration and returns empty lists for configured connections before initial discovery.
 
@@ -2948,6 +2950,12 @@ recent per-item errors for that run. `skipped_count` counts expected
 per-item skips, such as Gmail messages that disappeared between list
 and fetch. `error_message` is `null` unless the sync run itself failed
 with a run-level error.
+
+Mail sources include `unresolved` while messages that a sync or import left
+out are still missing: `total`, and `groups` by `cause` (`unreadable`,
+`too_large`, `download`, `save`, `attachments`, or `other`), each with a
+`count` and up to three `examples`. A file import whose latest run holds every
+failure adds `retry_command`, which reruns that import.
 
 ---
 

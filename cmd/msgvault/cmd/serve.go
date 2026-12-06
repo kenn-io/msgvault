@@ -4407,6 +4407,10 @@ func (a *storeAPIAdapter) ListSyncRunItemsContext(ctx context.Context, syncRunID
 	return a.store.ListSyncRunItemsContext(ctx, syncRunID, status, limit)
 }
 
+func (a *storeAPIAdapter) SummarizeUnresolved(ctx context.Context, sourceID int64) (store.UnresolvedSummary, error) {
+	return a.store.SummarizeUnresolved(ctx, sourceID)
+}
+
 const personEnrichmentJob = "person-enrichment"
 
 type personEnrichmentScheduleWorker interface {

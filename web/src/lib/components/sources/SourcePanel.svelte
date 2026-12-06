@@ -41,6 +41,7 @@
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
+  const unresolved = $derived(source.unresolved);
   const runs = $derived([latest, source.last_successful_sync?.id !== latest?.id ? source.last_successful_sync : undefined].filter((run): run is NonNullable<typeof run> => Boolean(run)));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
@@ -83,6 +84,16 @@
     const cause = code ? ` Discord error code ${code}.` : status ? ` Discord returned HTTP ${status}.` : '';
     return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Some of its content couldn't be fetched this sync. The next sync will try again.${cause}`];
   }
+  const messages = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'message' : 'messages'}`;
+  const CAUSES: Record<string, (n: number) => string> = {
+    unreadable: n => `Couldn't read ${messages(n)} from the file.`,
+    too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.`,
+    download: n => `Couldn't download ${messages(n)}. Sync again to retry.`,
+    save: n => `Couldn't save ${messages(n)}. Check disk space and permissions${mail ? ', then sync again' : ''}.`,
+    attachments: n => `Couldn't archive attachments or images from ${messages(n)}.${mail ? ' Sync again to retry.' : ''}`,
+  };
+  // Causes where the message is archived but some of its content is missing.
+  const PARTIAL = ['attachments'];
 </script>
 
 <SidePanel {title} {onclose}>
@@ -95,6 +106,19 @@
         {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>
+    {#if unresolved}
+      <section class="block" aria-labelledby="unresolved-heading">
+        <h3 id="unresolved-heading">{messages(unresolved.total)} not {unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported</h3>
+        <ul class="causes">
+          {#each unresolved.groups as group (group.cause)}
+            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
+            </li>
+          {/each}
+        </ul>
+        {#if unresolved.retry_command}<CommandLine command={unresolved.retry_command} />{/if}
+      </section>
+    {/if}
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && (!syncing || needsReanchor(source))}
@@ -130,7 +154,7 @@
           {#each runs as run (run.id)}
             {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}</span>
-              {#if run.id === latest?.id && run.item_errors?.length}
+              {#if !unresolved && run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}
                 <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
               {/if}
@@ -206,13 +230,24 @@
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
   }
-  .runs {
+  .runs,
+  .causes,
+  .examples {
     display: grid;
     width: 100%;
     gap: var(--field-gap);
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+  .causes {
+    font-size: var(--font-size-sm);
+  }
+  .examples {
+    gap: var(--label-gap);
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
   .runs > li {
     display: flex;

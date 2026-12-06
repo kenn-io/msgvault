@@ -35,6 +35,7 @@ describe('source labels', () => {
     [{ active_sync: null, latest_sync: run('paused') }, 'paused'],
     [{ active_sync: run('running'), latest_sync: run('completed') }, 'running'],
     [{ active_sync: null, latest_sync: run('completed') }, 'succeeded'],
+    [{ active_sync: null, latest_sync: run('completed'), scheduler_queued: true, unresolved: { total: 1, groups: [] } }, 'partial'],
     [{ active_sync: null, latest_sync: run('failed') }, 'failed'],
     [{ active_sync: null, latest_sync: null }, undefined],
   ])('maps source run state %#', (source, want) => expect(sourceRunState(source)).toBe(want));
