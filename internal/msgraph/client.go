@@ -264,7 +264,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 					return nil, lastErr
 				}
 			} else {
-				lastErr = fmt.Errorf("%w: %w", lastErr, &StatusError{StatusCode: resp.StatusCode})
+				lastErr = fmt.Errorf("graph %s %s: %w", method, reqURL, &StatusError{StatusCode: resp.StatusCode})
 			}
 			continue
 		default:
