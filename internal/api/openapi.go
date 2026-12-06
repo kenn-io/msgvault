@@ -465,7 +465,8 @@ import (
 // 5.50.0 adds scoped-agent calendar event reads.
 // 5.51.0 rejects CardDAV mutations during archive upgrade with carddav_paused_for_upgrade.
 // 5.52.0 admits Telegram account, chat listing, and sync commands through the generic CLI runner.
-const APISchemaVersion = "5.52.0"
+// 5.53.0 reports Beeper re-anchor-required sources as unscheduled and rejects sync triggers with 409 Conflict.
+const APISchemaVersion = "5.53.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

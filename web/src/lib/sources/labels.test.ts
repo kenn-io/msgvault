@@ -17,6 +17,7 @@ describe('source labels', () => {
 
   it.each([
     ['source_not_schedulable', 'Imported file — nothing to sync'],
+    ['reanchor_required', 'Re-anchor required'],
     ['future_reason', 'Sync unavailable'],
     [undefined, 'Sync unavailable']
   ])('names sync reason %j', (code, want) => expect(syncUnavailableLabel(code)).toBe(want));
@@ -45,13 +46,14 @@ it('prefers the run error over the scheduler error', () => {
 
 
 it.each([
-  ['gmail', 'scheduler_unavailable', run('completed'), undefined],
-  ['gmail', 'sync_not_configured', run('completed'), 'msgvault sync --source-id 4'],
-  ['beeper', 'sync_not_configured', run('completed'), undefined],
-  ['gmail', 'sync_not_configured', null, 'msgvault sync-full --source-id 4'],
-  ['msmail', 'sync_not_configured', null, 'msgvault sync --source-id 4'],
-] as const)('offers a manual sync command for %s with reason %s and last successful sync %j', (source_type, sync_unavailable_reason, last_successful_sync, want) => {
-  expect(syncCommand({ id: 4, source_type, sync_unavailable_reason, last_successful_sync })).toBe(want);
+  ['gmail', 'user@example.com', 'scheduler_unavailable', run('completed'), undefined],
+  ['gmail', 'user@example.com', 'sync_not_configured', run('completed'), 'msgvault sync --source-id 4'],
+  ['beeper', 'signal', 'sync_not_configured', run('completed'), undefined],
+  ['beeper', 'signal', 'reanchor_required', run('completed'), 'msgvault sync-beeper reanchor --account signal'],
+  ['gmail', 'user@example.com', 'sync_not_configured', null, 'msgvault sync-full --source-id 4'],
+  ['msmail', 'user@example.com', 'sync_not_configured', null, 'msgvault sync --source-id 4'],
+] as const)('offers a manual sync command for %s (%s) with reason %s and last successful sync %j', (source_type, identifier, sync_unavailable_reason, last_successful_sync, want) => {
+  expect(syncCommand({ id: 4, identifier, source_type, sync_unavailable_reason, last_successful_sync })).toBe(want);
 });
 
 describe('sourceDisplayName', () => {

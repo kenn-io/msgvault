@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -930,4 +932,273 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T) {
+	t.Parallel()
+	require, assert := require.New(t), assert.New(t)
+	ctx := t.Context()
+
+	wavRetained := syntheticWAV(800, 96)
+	wavUnprocessed := syntheticWAV(800, 97)
+	base := time.Now().Add(-8 * time.Hour).UTC().Truncate(time.Second)
+
+	f := newFakeBeeper(t)
+	f.setAsset("mxc://beeper.local/voice-retained", wavRetained)
+	f.setAsset("mxc://beeper.local/voice-unprocessed", wavUnprocessed)
+	f.addChat(&fakeChat{
+		ID: "!voice-reanchor:beeper.local", AccountID: "signal", Network: "Signal", Title: "Voice", Type: "single",
+		Participants: []map[string]any{
+			{"id": "@me:beeper.local", "isSelf": true},
+			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
+		},
+		Msgs: []fakeMsg{
+			{
+				ID: "voice-1", SortKey: 1, Timestamp: base, Type: "AUDIO",
+				SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+				Attachments: []map[string]any{{
+					"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+					"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+					"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+				}},
+			},
+			{
+				ID: "voice-2", SortKey: 2, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+				SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+				Attachments: []map[string]any{{
+					"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+					"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+					"transcription": map[string]any{"transcription": "later words", "language": "en"},
+				}},
+			},
+			{
+				ID: "text-3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+				Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			},
+		},
+		LastActivity: base.Add(2 * time.Minute),
+	})
+
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	attDir := t.TempDir()
+	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
+	require.NoError(err)
+
+	blobs, err := attachmentstore.New(store.NewPackCatalog(st), attDir)
+	require.NoError(err)
+	docbank := newFakeDocbank(t)
+	server := newTestDocbankServer(t, docbank)
+	defer server.Close()
+	client, err := docbankmedia.NewClient(server.URL, func() (string, error) { return docbankTestKey, nil })
+	require.NoError(err)
+
+	// Retain both clips before re-anchor, then verify existing occurrences stay
+	// linked without re-uploading across re-anchor and a fresh destination can
+	// process both retired and rekeyed audio afterward.
+	submitter := NewMediaSubmitter(st, blobs, client, "beeper-reanchor-dest", t.TempDir())
+	runPasses(t, submitter, 20)
+	beforeRows := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(beforeRows, 2)
+	for _, row := range beforeRows {
+		assert.Equal("retained", row.State)
+	}
+	docbank.mu.Lock()
+	uploadsBefore := len(docbank.uploads)
+	docbank.mu.Unlock()
+	require.Equal(2, uploadsBefore)
+
+	// Reassign live IDs and re-anchor with ArchivedWindowLimit=2 so voice-1 is
+	// retired (msgvault-invalidated:*) while voice-2 and text-3 are rekeyed.
+	ch := f.chat("!voice-reanchor:beeper.local")
+	ch.Msgs = []fakeMsg{
+		{
+			ID: "live-voice-1", SortKey: 101, Timestamp: base, Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-voice-2", SortKey: 102, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "later words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-text-3", SortKey: 103, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+		},
+	}
+	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	require.NoError(err)
+	assert.True(applied.Applied)
+
+	// 1. Existing retained destination stays linked and searchable with zero
+	// local gaps and zero re-uploads on a fresh scan.
+	gaps, err := st.MediaSearchLocalGaps(ctx, "beeper-reanchor-dest", nil)
+	require.NoError(err)
+	assert.Equal(0, gaps, "re-anchor must keep retained audio linked to search")
+
+	liveOccs, err := st.ListMediaSearchOccurrences(ctx, "beeper-reanchor-dest", nil)
+	require.NoError(err)
+	assert.Len(liveOccs, 2, "both retired and rekeyed audio remain linked in search")
+
+	// Force the existing destination's full rescan to be due so discover()
+	// actually re-examines both retired and rekeyed attachments.
+	scanBefore, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	require.NoError(err)
+	scanDue := scanBefore
+	scanDue.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore, scanDue)
+	require.NoError(err)
+	require.True(advanced)
+
+	rescanRes, err := submitter.RunBatch(ctx)
+	require.NoError(err)
+	assert.GreaterOrEqual(rescanRes.Examined, 2, "rescan must re-examine both retired and rekeyed attachments")
+	runPasses(t, submitter, 4)
+	afterRows := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(afterRows, 2, "must not duplicate or revoke retained occurrences")
+	for _, row := range afterRows {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+	docbank.mu.Lock()
+	assert.Len(docbank.uploads, uploadsBefore, "re-anchor must not trigger redundant re-uploads")
+	docbank.mu.Unlock()
+
+	// 2. A fresh destination processing the same retired + rekeyed audio AFTER
+	// re-anchor must complete both retention and processing without
+	// source_changed errors and deliver both provider transcripts to Docbank.
+	docbank.mu.Lock()
+	processOpsBeforeFresh := len(docbank.processOps)
+	transcriptsBeforeFresh := len(docbank.transcripts)
+	docbank.mu.Unlock()
+
+	freshSubmitter := NewMediaSubmitter(st, blobs, client, "beeper-reanchor-fresh", t.TempDir())
+	runPasses(t, freshSubmitter, 20)
+	freshRows := occurrenceRows(t, st, "beeper-reanchor-fresh")
+	require.Len(freshRows, 2)
+	for _, row := range freshRows {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+
+	docbank.mu.Lock()
+	uploadsAfterFresh := len(docbank.uploads)
+	freshProcessOps := len(docbank.processOps) - processOpsBeforeFresh
+	freshTranscripts := append([]string(nil), docbank.transcripts[transcriptsBeforeFresh:]...)
+	docbank.mu.Unlock()
+	assert.Equal(2, freshProcessOps, "fresh destination must complete processing for both retired and rekeyed audio")
+	assert.ElementsMatch([]string{"retained words", "later words"}, freshTranscripts, "fresh destination must deliver both provider transcripts to Docbank")
+
+	// 3. Repeated recovery after a --full sync refreshes beeper_json to ID B,
+	// then a second reinstall moves IDs B -> C: retained audio must remain
+	// valid and searchable without source_changed errors.
+	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, AttachmentsDir: attDir})
+	require.NoError(err)
+	ch.Msgs = []fakeMsg{
+		{
+			ID: "live-c-voice-1", SortKey: 201, Timestamp: base, Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-c-voice-2", SortKey: 202, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "later words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-c-text-3", SortKey: 203, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+		},
+	}
+	applied2, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	require.NoError(err)
+	assert.True(applied2.Applied)
+
+	scanBefore2, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	require.NoError(err)
+	scanDue2 := scanBefore2
+	scanDue2.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced2, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore2, scanDue2)
+	require.NoError(err)
+	require.True(advanced2)
+	rescanRes2, err := submitter.RunBatch(ctx)
+	require.NoError(err)
+	assert.GreaterOrEqual(rescanRes2.Examined, 2)
+	afterRows2 := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(afterRows2, 2)
+	for _, row := range afterRows2 {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+	docbank.mu.Lock()
+	assert.Len(docbank.uploads, uploadsAfterFresh, "repeated re-anchor after --full must not trigger re-uploads")
+	docbank.mu.Unlock()
+
+	// 4. Another recovery (C -> D) BEFORE refreshing audio via sync must keep
+	// beeper_raw_source_message_id pointing at the saved JSON (B) so rescanning
+	// still validates cleanly without revoking or recording a blocked gap.
+	ch.Msgs = []fakeMsg{
+		{
+			ID: "live-d-voice-1", SortKey: 301, Timestamp: base, Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-d-voice-2", SortKey: 302, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "later words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-d-text-3", SortKey: 303, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+		},
+	}
+	applied3, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	require.NoError(err)
+	assert.True(applied3.Applied)
+
+	scanBefore3, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	require.NoError(err)
+	scanDue3 := scanBefore3
+	scanDue3.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced3, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore3, scanDue3)
+	require.NoError(err)
+	require.True(advanced3)
+	rescanRes3, err := submitter.RunBatch(ctx)
+	require.NoError(err)
+	assert.GreaterOrEqual(rescanRes3.Examined, 2)
+	afterRows3 := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(afterRows3, 2)
+	for _, row := range afterRows3 {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+	docbank.mu.Lock()
+	assert.Len(docbank.uploads, uploadsAfterFresh, "back-to-back re-anchor before sync must not revoke or re-upload audio")
+	docbank.mu.Unlock()
 }

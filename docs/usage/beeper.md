@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-04"
 title: Beeper
 description: Archive every chat network connected to Beeper Desktop through its local API.
 ---
@@ -484,10 +484,17 @@ sources appears twice in search. To search one copy, see
   distinct chats. Ordinary churn, such as deleting an anchored chat, is
   tolerated, and msgvault checks recently archived messages against the source
   only when no anchor survives. If the installation was rebuilt, sync stops
-  with an error and marks the account, and scheduled runs skip that account
-  with one warning instead of failing every run. After repairing Beeper
-  Desktop, run `msgvault sync-beeper --account <id>` to verify again and clear
-  the mark, or remove and re-add the Beeper source.
+  with an error and marks the account as needing re-anchor. Scheduled syncs and
+  unfiltered manual runs pause that account instead of retrying the same failing
+  work, and Sources shows it as unscheduled with `Re-anchor required`. To
+  recover without deleting archived history or losing source identity, preview
+  candidate anchors with `msgvault sync-beeper reanchor --account <id>`, resolve
+  any ambiguous or unmatched chats with `--anchor` (`keep-history` anchors at
+  the live head and skips existing unarchived live messages in normal syncs,
+  while `backfill` imports live history and may duplicate unmatched archived
+  messages), and apply with `--yes`.
+  After re-anchoring (or after restoring the original Beeper Desktop database),
+  run `msgvault sync-beeper --account <id>` to resume syncing.
 - **Remote daemons.** The Beeper API is loopback-only, so the msgvault daemon
   must run on the same machine as Beeper Desktop.
 - **iMessage.** Beeper carries iMessage only on macOS, so archiving it this way

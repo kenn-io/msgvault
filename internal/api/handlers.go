@@ -2279,7 +2279,19 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case status.ActiveSync != nil || schedulerRunning || status.SchedulerQueued || status.SchedulerPending:
+	case source.ReanchorRequired:
+		status.Scheduled = false
+		status.Schedule = ""
+		status.NextSyncAt = nil
+		status.SchedulerLastError = ""
+		status.SchedulerQueued = false
+		status.SchedulerQueuedAt = nil
+		status.SchedulerPending = false
+		status.SchedulerStartedAt = nil
+		status.SyncUnavailableReason = "reanchor_required"
+	case status.ActiveSync != nil:
+		status.SyncUnavailableReason = "sync_already_running"
+	case schedulerRunning || status.SchedulerQueued || status.SchedulerPending:
 		status.SyncUnavailableReason = "sync_already_running"
 	case s.scheduler == nil:
 		status.SyncUnavailableReason = "scheduler_unavailable"
@@ -2457,6 +2469,26 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "source_not_schedulable", "Source type cannot be scheduled: "+sourceType)
 		return
 	case sourceScheduleGeneric:
+		if sourceType == "beeper" {
+			if statusStore, ok := s.store.(SourceStatusStore); ok {
+				beeperSources, err := statusStore.ListSourcesContext(r.Context(), "beeper")
+				if err != nil {
+					s.logger.Error("failed to inspect beeper source state", "error", err)
+					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+					return
+				}
+				for _, src := range beeperSources {
+					if src.Identifier == account || (src.Alias != "" && strings.EqualFold(src.Alias, account)) {
+						if src.ReanchorRequired {
+							writeError(w, http.StatusConflict, "reanchor_required",
+								"Beeper source requires re-anchor; run 'msgvault sync-beeper reanchor --account "+src.Identifier+"'")
+							return
+						}
+						break
+					}
+				}
+			}
+		}
 		if !s.scheduler.IsJobScheduled(scheduling.jobName) {
 			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
 			return

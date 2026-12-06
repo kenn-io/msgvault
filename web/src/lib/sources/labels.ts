@@ -77,8 +77,15 @@ export function sourceFailure(
   return message || undefined;
 }
 
-/** The sync command for a source that has no schedule. */
-export function syncCommand(source: Pick<SourceStatus, 'id' | 'source_type' | 'sync_unavailable_reason' | 'last_successful_sync'>): string | undefined {
+export function needsReanchor(source: Pick<SourceStatus, 'sync_unavailable_reason'>): boolean {
+  return source.sync_unavailable_reason === 'reanchor_required';
+}
+
+/** The sync or recovery command for a source that cannot sync right now. */
+export function syncCommand(source: Pick<SourceStatus, 'id' | 'source_type' | 'sync_unavailable_reason' | 'last_successful_sync'> & Partial<Pick<SourceStatus, 'identifier'>>): string | undefined {
+  if (needsReanchor(source) && source.source_type === 'beeper' && source.identifier) {
+    return `msgvault sync-beeper reanchor --account ${source.identifier}`;
+  }
   if (source.sync_unavailable_reason !== 'sync_not_configured') return undefined;
   if (!['gmail', 'imap', 'msmail'].includes(source.source_type)) return undefined;
   return `msgvault ${source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id ${source.id}`;
@@ -96,6 +103,7 @@ export const SOURCE_SETTING_PREFIX: Readonly<Record<string, string>> = {
 
 const SYNC_UNAVAILABLE: Readonly<Record<string, string>> = {
   source_not_schedulable: 'Imported file — nothing to sync',
+  reanchor_required: 'Re-anchor required',
   sync_already_running: 'Sync in progress',
   scheduler_unavailable: 'Scheduler unavailable',
   sync_not_configured: 'Sync not set up'
