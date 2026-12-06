@@ -50,8 +50,8 @@ attachments alongside the records you browse.
   EML imports.
 - **Chat** — Matrix, Slack, Teams, Discord, Inline, Chatwoot, Facebook Page
   and Instagram inboxes, and chats available through Beeper Desktop; WhatsApp,
-  iMessage, Telegram, X, Discord, Google Voice, Messenger, LinkedIn, TikTok,
-  and SMS imports.
+  Signal (builds from `main`), iMessage, Telegram, X, Discord, Google Voice,
+  Messenger, LinkedIn, TikTok, and SMS imports.
 - **Meetings** — Granola, Plaud, Pocket, Circleback, Omi, Twenty, Twilio,
   Bland, Notion AI Meeting Notes, and Muesli in the same searchable record.
 - **Social and feeds** — Facebook Page and Instagram comments, RSS, Atom, and

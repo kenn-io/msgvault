@@ -135,6 +135,44 @@ func TestMergeParticipantsKeepsReactionSourceEvents(t *testing.T) {
 	assert.Zero(visible)
 }
 
+func TestMergeParticipantsPreservesAbsorbedDisplayName(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := storetest.New(t)
+	st := f.Store
+
+	absorbed, err := st.EnsureParticipantByIdentifierContext(t.Context(), "signal_aci", "00000000-0000-4000-8000-000000000011", "Absorbed Name")
+	require.NoError(err)
+	unnamedSurvivor, err := st.EnsureParticipantByPhone(t.Context(), "+15550100011", "", "signal")
+	require.NoError(err)
+
+	revBefore, err := st.ParticipantDisplayNameRevisionContext(t.Context())
+	require.NoError(err)
+	require.NoError(st.MergeParticipantsContext(t.Context(), absorbed, unnamedSurvivor))
+	revAfter, err := st.ParticipantDisplayNameRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(revBefore+1, revAfter, "filling a blank survivor display name advances display-name revision")
+
+	var name string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), unnamedSurvivor).Scan(&name))
+	assert.Equal("Absorbed Name", name)
+
+	namedAbsorbed, err := st.EnsureParticipantByIdentifierContext(t.Context(), "signal_aci", "00000000-0000-4000-8000-000000000012", "Other Name")
+	require.NoError(err)
+	namedSurvivor, err := st.EnsureParticipantByPhone(t.Context(), "+15550100012", "Survivor Name", "signal")
+	require.NoError(err)
+
+	revBefore, err = st.ParticipantDisplayNameRevisionContext(t.Context())
+	require.NoError(err)
+	require.NoError(st.MergeParticipantsContext(t.Context(), namedAbsorbed, namedSurvivor))
+	revAfter, err = st.ParticipantDisplayNameRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(revBefore, revAfter, "preserving an already-named survivor does not advance display-name revision")
+
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), namedSurvivor).Scan(&name))
+	assert.Equal("Survivor Name", name)
+}
+
 func TestEquivalentProviderReactionsRemainUntilEveryEventIsRedacted(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
