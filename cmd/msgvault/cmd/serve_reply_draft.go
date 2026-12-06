@@ -331,7 +331,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	sourceIDSet bool,
 	requestedFrom string,
 	grant *agentgrant.Grant,
-	inferReplySender bool,
+	isReply bool,
 ) (draftReplyTarget, string, []string, error) {
 	if grant != nil && parentID != nil {
 		var release func()
@@ -380,7 +380,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	} else if parentSource != nil && (parentSource.SourceType == "imap" || parentSource.SourceType == sourceTypeGmail) {
 		source = parentSource
 	} else if parentSource != nil {
-		return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", errors.New("an offline parent requires --account or --source-id for a live IMAP destination"))
+		return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", errors.New("an offline parent requires --account or --source-id for a live destination"))
 	} else {
 		return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", errors.New("--account or --source-id is required"))
 	}
@@ -394,7 +394,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	}
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
-	if inferReplySender && parentID != nil && requestedFrom == "" {
+	if isReply && parentID != nil && requestedFrom == "" {
 		for _, role := range []string{"to", "cc", "bcc"} {
 			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
 			if err != nil {
@@ -442,10 +442,9 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", fmt.Errorf("source %d sync config identifier does not match the source", source.ID))
 		}
 	case sourceTypeGmail:
-		if parentSource == nil {
-			return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", errors.New("draft-compose requires an IMAP source"))
-		}
-		if parentSource.ID != source.ID {
+		// A reply joins the parent's Gmail thread, so it must stay on the parent's
+		// source. Compose has no parent, and a forward starts a new thread.
+		if isReply && parentSource != nil && parentSource.ID != source.ID {
 			return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", errors.New("gmail draft replies must use the parent source"))
 		}
 		if err := authorizeGmailDraft(a.gmailDraftPolicy, source.ID, source.SourceType); err != nil {

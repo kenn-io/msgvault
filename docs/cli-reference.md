@@ -593,7 +593,7 @@ confirmed response, the archive stores the Gmail draft with its `DRAFT` label.
 
 ## draft-compose
 
-Create a new plain-text IMAP draft on one selected live source. Pass at least
+Create a new plain-text IMAP or Gmail draft on one selected live source. Pass at least
 one `--to`, `--cc`, or `--bcc` value; these flags are repeatable and keep their
 envelope roles.
 
@@ -606,10 +606,15 @@ msgvault draft-compose --source-id 42 --to recipient@example.com \
 ```
 
 You must pass a source selector. The daemon applies the same host draft policy,
-confirmed identity check, delegated sender grant, UIDPLUS requirement, and
-structured provider outcomes as `draft-reply`. It stores the Bcc envelope in the
-draft so your mail application can use it, and it never sends the message or
-validates provider send-as rights.
+confirmed identity check, delegated sender grant, and structured provider
+outcomes as `draft-reply`. It stores the Bcc envelope in the draft so your mail
+application can use it, and it never sends the message.
+
+On an IMAP source, the server must support UIDPLUS, and the daemon does not
+validate provider send-as rights. On a Gmail source, the draft is created
+through the Gmail API in a new thread, the source needs an enabled
+`[[gmail.drafts]]` entry, and the From address must be a confirmed identity that
+Gmail lists as a primary or accepted send-as address.
 
 ### Draft to a person
 
@@ -674,7 +679,7 @@ means Beeper Desktop or its saved token cannot be reached, and
 
 ## draft-forward
 
-Create an IMAP draft that forwards an archived message and reuses its retained
+Create an IMAP or Gmail draft that forwards an archived message and reuses its retained
 attachment files. Select exactly one destination with `--account` or
 `--source-id`, and pass at least one explicit `--to`, `--cc`, or `--bcc`. The
 command never copies the parent message's Bcc recipients. This command requires
@@ -693,9 +698,10 @@ those catalog references and does not restore skipped or missing files from raw
 MIME. Empty attachment parts need no stored file.
 
 Any pending, skipped, failed, unavailable, missing, unreadable, or unsupported
-occurrence stops the command before `APPEND`, and it never creates a partial
-draft. The IMAP source must have an enabled `[[imap.drafts]]` entry, and the
-selected sender must be a confirmed identity on that source.
+occurrence stops the command before creating the draft, and it never creates a
+partial draft. An IMAP source must have an enabled `[[imap.drafts]]` entry and a
+Gmail source an enabled `[[gmail.drafts]]` entry, and the selected sender must
+be a confirmed identity on that source. A Gmail forward starts a new thread.
 
 The draft contains two inline plain-text parts: your editable note, followed by a
 `---------- Forwarded message ----------` separator with the original headers
@@ -711,9 +717,10 @@ header marks the layout for note editing, and a mail client that preserves
 custom headers may keep it when you send the message. msgvault only creates the
 draft.
 
-When the server supplies a numeric `APPENDLIMIT`, msgvault checks the encoded
-size before uploading. Otherwise, the server's `APPEND` response decides. This
-upload check does not limit the memory used to build the draft.
+On IMAP, when the server supplies a numeric `APPENDLIMIT`, msgvault checks the
+encoded size before uploading; otherwise the server's `APPEND` response decides.
+On Gmail, the Gmail API enforces its own draft size limits. This upload check
+does not limit the memory used to build the draft.
 
 With `--json`, attachment preflight refusals write a JSON object to stderr with
 `status: "attachment_preflight_failed"` and a `problems` array. Each problem
@@ -783,7 +790,7 @@ with `not_supported` for the owner and `not_permitted` for delegated tokens.
 The delegated refusal does not reveal whether the draft exists. Gmail reconciliation works through
 edit and delete retries instead.
 
-Delegated tokens with `draft.create` can create Gmail reply drafts. For a Gmail
+Delegated tokens with `draft.create` can create Gmail reply and compose drafts. For a Gmail
 or IMAP draft, delegated `draft-get` accepts `draft.create`, `draft.edit`, or
 `draft.delete`, while `draft-edit` requires `draft.edit` and `draft-delete`
 requires `draft.delete`. Every command requires the source's exact type and

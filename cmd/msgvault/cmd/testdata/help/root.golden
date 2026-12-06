@@ -146,7 +146,7 @@ Drafts, calendar, and Kata (write to providers):
   draft-compose Create an email, native Beeper, or local chat draft
   draft-delete  Delete a managed draft
   draft-edit    Replace the body of a managed draft
-  draft-forward Create an IMAP draft forwarding an archived message
+  draft-forward Create an IMAP or Gmail draft forwarding an archived message
   draft-get     Read a managed draft or list a chat's local drafts
   draft-recover Recover an interrupted managed IMAP draft edit or delete
   draft-reply   Create an IMAP or Gmail reply draft from an archived message

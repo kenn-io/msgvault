@@ -2,10 +2,12 @@ package store_test
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -304,4 +306,88 @@ func TestGmailDraftRefusesInvalidTransitions(t *testing.T) {
 		_, err = st.ClaimGmailDraftContext(t.Context(), finished.DraftID, finished.Revision, operation, []byte("candidate"))
 		require.ErrorIs(err, store.ErrGmailDraftState, operation)
 	}
+}
+
+func TestGmailDraftAdoptExistingMessageUpdatesAttachments(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("gmail", "adopt-att@example.com")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "adopt-att-thread", "Draft thread")
+	require.NoError(err)
+	participants := []store.ParticipantPersistData{
+		{EmailAddress: "adopt-att@example.com", Domain: "example.com"},
+		{EmailAddress: "user@example.com", Domain: "example.com"},
+	}
+	initial := store.GmailDraftReceipt{
+		SourceID: source.ID, GmailDraftID: "gmail-draft-att",
+		GmailMessageID: "gmail-message-att-1", ThreadID: "adopt-att-thread",
+	}
+	draft, err := st.PersistGmailDraftContext(t.Context(), initial, participants,
+		gmailTestBuild(source.ID, conversationID, initial, []byte("original")))
+	require.NoError(err)
+
+	existingID, err := st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: source.ID, SourceMessageID: "gmail-message-att-2",
+			ConversationID: conversationID, MessageType: store.MessageTypeEmail,
+		},
+		BodyText: sql.NullString{String: "archived-body", Valid: true},
+		RawMIME:  []byte("archived-raw"),
+	})
+	require.NoError(err)
+	observed := store.GmailDraftReceipt{
+		SourceID: source.ID, GmailDraftID: initial.GmailDraftID,
+		GmailMessageID: "gmail-message-att-2", ThreadID: "adopt-att-thread",
+	}
+	hash := strings.Repeat("a", 64)
+	writes := []store.AttachmentWrite{{
+		Filename:      "photo.png",
+		MIMEType:      "image/png",
+		StoragePath:   "aa/" + hash,
+		ContentHash:   hash,
+		Size:          9,
+		MediaType:     "image",
+		Width:         640,
+		Height:        480,
+		SourcePartKey: "part:1.2",
+		State:         attachmentpolicy.StateStored,
+	}}
+
+	// Mismatched message identity must fail before updating attachments.
+	wrongReceipt := observed
+	wrongReceipt.GmailMessageID = "wrong-message-id"
+	_, err = st.AdoptGmailDraftObservationContext(t.Context(), draft.DraftID, 1, observed, participants, func(ids []int64) *store.MessagePersistData {
+		data := gmailTestBuild(source.ID, conversationID, wrongReceipt, []byte("ignored"))(ids)
+		data.MIMEAttachmentReplacement = &writes
+		return data
+	})
+	require.ErrorContains(err, "observed message identity")
+	refs, err := st.MessageMIMEAttachmentsContext(t.Context(), existingID)
+	require.NoError(err)
+	assert.Empty(refs)
+
+	adopted, err := st.AdoptGmailDraftObservationContext(t.Context(), draft.DraftID, 1, observed, participants, func(ids []int64) *store.MessagePersistData {
+		data := gmailTestBuild(source.ID, conversationID, observed, []byte("ignored"))(ids)
+		data.MIMEAttachmentReplacement = &writes
+		return data
+	})
+	require.NoError(err)
+	assert.Equal(existingID, adopted.CurrentMessageID)
+	assert.Equal(int64(2), adopted.Revision)
+
+	msg, err := st.GetMessageContext(t.Context(), existingID)
+	require.NoError(err)
+	assert.Equal("archived-body", msg.BodyText)
+	assert.True(msg.HasAttachments)
+
+	refs, err = st.MessageMIMEAttachmentsContext(t.Context(), existingID)
+	require.NoError(err)
+	require.Len(refs, 1)
+	assert.Equal("aa/"+hash, refs[0].StoragePath)
+	assert.Equal("image", refs[0].MediaType)
+	assert.Equal(int64(640), refs[0].Width)
+	assert.Equal(int64(480), refs[0].Height)
+	assert.Equal(attachmentpolicy.StateStored, refs[0].State)
 }
