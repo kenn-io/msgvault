@@ -478,9 +478,9 @@ func (a *storeAPIAdapter) observedGmailDraftAttachmentWrites(
 	sourceID, currentMessageID int64,
 	observed *gmail.Draft,
 	parsed *msgmime.Message,
-) (*[]store.AttachmentWrite, error) {
+) ([]store.AttachmentWrite, bool, error) {
 	if len(parsed.Attachments) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	for i := range parsed.Attachments {
 		parsed.Attachments[i].Filename = textutil.EnsureUTF8(parsed.Attachments[i].Filename)
@@ -490,7 +490,7 @@ func (a *storeAPIAdapter) observedGmailDraftAttachmentWrites(
 	if isForward {
 		currentRefs, err := a.store.MessageMIMEAttachmentsContext(ctx, currentMessageID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, ref := range currentRefs {
 			if isStoredAttachmentRef(ref) {
@@ -498,21 +498,21 @@ func (a *storeAPIAdapter) observedGmailDraftAttachmentWrites(
 			}
 		}
 		if writes, err := prepareIMAPDraftAttachmentWrites(ctx, parsed, retainedRefs); err == nil && writes != nil {
-			return &writes, nil
+			return writes, true, nil
 		}
 	}
 	existing, err := a.store.MessageExistsBatchContext(ctx, sourceID, []string{observed.Message.ID})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	existingID, alreadyArchived := existing[observed.Message.ID]
 	if alreadyArchived && !isForward {
-		return nil, nil
+		return nil, false, nil
 	}
 	if alreadyArchived {
 		existingRefs, err := a.store.MessageMIMEAttachmentsContext(ctx, existingID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		storedExisting := make([]store.AttachmentRef, 0, len(existingRefs))
 		for _, ref := range existingRefs {
@@ -521,15 +521,15 @@ func (a *storeAPIAdapter) observedGmailDraftAttachmentWrites(
 			}
 		}
 		if writes, err := prepareIMAPDraftAttachmentWrites(ctx, parsed, storedExisting); err == nil && writes != nil {
-			return nil, nil
+			return nil, false, nil
 		}
 		retainedRefs = append(retainedRefs, storedExisting...)
 	}
 	writes, err := gmailObservedAttachmentWrites(a.config, parsed.Attachments, retainedRefs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &writes, nil
+	return writes, true, nil
 }
 
 func gmailAddressStrings(addresses []msgmime.Address) []string {
@@ -1092,11 +1092,15 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			GmailMessageID: observed.Message.ID, ThreadID: observed.Message.ThreadID,
 		}
 		participants := gmailDraftParticipants(parsed)
-		attachmentWrites, attachmentErr := a.observedGmailDraftAttachmentWrites(
+		writes, replaceAttachments, attachmentErr := a.observedGmailDraftAttachmentWrites(
 			evidenceCtx, source.ID, draft.CurrentMessageID, observed, parsed,
 		)
 		if attachmentErr != nil {
 			return draftReplyError("local_persistence_failed", attachmentErr)
+		}
+		var attachmentWrites *[]store.AttachmentWrite
+		if replaceAttachments {
+			attachmentWrites = &writes
 		}
 		adopted, adoptErr := a.store.AdoptGmailDraftObservationContext(
 			evidenceCtx, intent.DraftID, intent.Revision, observedReceipt, participants,
