@@ -56,7 +56,7 @@ func runScheduledWhatsAppApple(ctx context.Context, s *store.Store, src config.W
 }
 
 type imessageCursor struct {
-	Version     int    `json:"version"`
+	Version     int    `json:"version"` // 2: unreadable text became a run error
 	FullReadDay string `json:"full_read_day"`
 	ROWID       int64  `json:"rowid"`
 	GUID        string `json:"guid"`
@@ -100,21 +100,21 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	var header struct {
 		Version int `json:"version"`
 	}
-	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &header) == nil && header.Version > 1 {
+	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &header) == nil && header.Version > 2 {
 		err := fmt.Errorf("unsupported iMessage cursor version %d", header.Version)
 		recordNotStartedAttempt(ctx, s, src, latestSyncRunID(ctx, s, src), err, state.logger)
 		return err
 	}
 	var cursor imessageCursor
-	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &cursor) == nil && cursor.Version == 1 && cursor.FullReadDay == today {
+	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &cursor) == nil && cursor.Version == 2 && cursor.FullReadDay == today {
 		client.ResumeAfter(ctx, cursor.ROWID, cursor.GUID)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 	summary, err := importImessageRecorded(ctx, s, client, src.ID)
-	if err == nil && summary.Skipped == 0 {
-		encoded, marshalErr := json.Marshal(imessageCursor{Version: 1, FullReadDay: today, ROWID: summary.LastROWID, GUID: summary.LastGUID})
+	if err == nil && summary.Errors() == 0 {
+		encoded, marshalErr := json.Marshal(imessageCursor{Version: 2, FullReadDay: today, ROWID: summary.LastROWID, GUID: summary.LastGUID})
 		if marshalErr == nil {
 			marshalErr = s.UpdateSourceSyncState(context.WithoutCancel(ctx), src.ID, string(encoded))
 		}
