@@ -121,6 +121,8 @@ func TestTimeToAppleTimestamp(t *testing.T) {
 	// In nanoseconds
 	gotNano := timeToAppleTimestamp(tm, true)
 	assert.Equal(t, int64(725760000000000000), gotNano, "nanoseconds")
+	assert.Equal(t, int64(math.MaxInt64), timeToAppleTimestamp(time.Date(2400, 1, 1, 0, 0, 0, 0, time.UTC), true))
+	assert.Equal(t, int64(math.MinInt64), timeToAppleTimestamp(time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC), true))
 }
 
 func TestRoundTripTimestamp(t *testing.T) {
