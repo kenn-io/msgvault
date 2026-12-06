@@ -495,6 +495,12 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if !fullRead {
 				deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, prevDelta, remainingLimit())
 				if derr != nil {
+					if !errors.Is(derr, msgraph.ErrGone) {
+						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", deltaReadReason(derr), opts.Progress, sum); err != nil {
+							return err
+						}
+						continue
+					}
 					fullRead = true
 				} else {
 					channelTruncated = deltaTruncated
@@ -657,6 +663,23 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 		}
 	}
 	return nil
+}
+
+// deltaReadReason keeps only Graph's fixed error text; the raw error carries the
+// request URL and delta token.
+func deltaReadReason(err error) error {
+	for _, known := range []error{msgraph.ErrUnauthorized, msgraph.ErrForbidden, msgraph.ErrNotFound} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	if status, ok := errors.AsType[*msgraph.StatusError](err); ok {
+		return status
+	}
+	if throttled, ok := errors.AsType[*msgraph.ThrottledError](err); ok {
+		return throttled
+	}
+	return errors.New("graph request failed")
 }
 
 func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, title, phase string, cause error, progress func(string), sum *ImportSummary) error {

@@ -47,8 +47,8 @@ func (e *ThrottledError) Error() string {
 	return fmt.Sprintf("graph throttled the request; retry after %s", e.RetryAfter)
 }
 
-// StatusError carries the HTTP status of a response that no other error
-// classifies, for example a 400 validation failure.
+// StatusError carries the HTTP status of an unclassified response, including
+// 4xx failures and 5xx responses after read retries are exhausted.
 type StatusError struct {
 	StatusCode int
 }
@@ -218,15 +218,20 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		if closeErr != nil {
 			return nil, fmt.Errorf("graph %s %s: close body: %w", method, reqURL, closeErr)
 		}
+		type errorNode struct {
+			Code       string     `json:"code"`
+			InnerError *errorNode `json:"innererror,case:ignore"`
+		}
 		var graphError struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
+			Error errorNode `json:"error"`
 		}
 		if resp.StatusCode >= http.StatusBadRequest {
 			_ = json.Unmarshal(body, &graphError)
 		}
-		expired := graphError.Error.Code == "syncStateNotFound"
+		expired := false
+		for node := &graphError.Error; node != nil; node = node.InnerError {
+			expired = expired || node.Code == "syncStateNotFound"
+		}
 		switch {
 		case ok(resp.StatusCode):
 			if maxBytes > 0 && int64(len(body)) > maxBytes {
@@ -255,6 +260,8 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 				if mode == retryNone {
 					return nil, lastErr
 				}
+			} else {
+				lastErr = fmt.Errorf("%w: %w", lastErr, &StatusError{StatusCode: resp.StatusCode})
 			}
 			continue
 		default:
