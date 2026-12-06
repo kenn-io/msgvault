@@ -225,14 +225,16 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	// More than one transaction's worth, with an ID repeated inside a batch
-	// and an email-typed message, which keeps the single-message path.
+	// More than one transaction's worth. The last ID is repeated while its
+	// first copy is still buffered, and an email-typed message keeps the
+	// single-message path.
 	lines := make([]string, 0, batchSize+4)
 	for i := range batchSize + 2 {
 		lines = append(lines, batchLine("chat-a", fmt.Sprintf("m-%d", i), fmt.Sprintf("line %d", i), ""))
 	}
+	repeated := fmt.Sprintf("m-%d", batchSize+1)
 	lines = append(lines,
-		batchLine("chat-a", "m-1", "line 1, edited later in the file", ""),
+		batchLine("chat-a", repeated, "edited later in the file", ""),
 		strings.Replace(batchLine("chat-a", "mail-1", "an email body", ""), `"chat_line"`, `"email"`, 1),
 	)
 
@@ -243,7 +245,7 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 	assert.Equal(batchSize+3, countRows(t, st, `SELECT COUNT(*) FROM messages`))
 	assert.Equal(1, countRows(t, st, `
 		SELECT COUNT(*) FROM messages m JOIN message_bodies b ON b.message_id = m.id
-		WHERE m.source_message_id = ? AND b.body_text = ?`, "m-1", "line 1, edited later in the file"),
+		WHERE m.source_message_id = ? AND b.body_text = ?`, repeated, "edited later in the file"),
 		"the later copy of a repeated ID wins")
 	assert.Equal(batchSize+3, countRows(t, st, `SELECT message_count FROM conversations`))
 
@@ -251,4 +253,71 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 	require.NoError(err)
 	// The repeated ID is written twice again, as replaying both requests would.
 	assert.Equal(BatchResult{Updated: 2, Unchanged: batchSize + 2}, result)
+}
+
+func TestImportFileKeepsFileOrderWhenSourceDetailsVary(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	renamed := func(line string) string {
+		line = strings.Replace(line, `"account_email": "user@example.com"`,
+			`"account_email": "second@example.com", "display_name": "Renamed chat"`, 1)
+		return line
+	}
+	lines := []string{
+		renamed(batchLine("chat-a", "a-1", "first version", "")),
+		batchLine("chat-a", "a-2", "another line", ""),
+		batchLine("chat-a", "a-1", "second version", ""),
+	}
+
+	result, skipped, err := importLines(t, st, "", lines...)
+	require.NoError(err)
+	assert.Empty(skipped)
+	assert.Equal(BatchResult{Created: 2, Updated: 1}, result)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM sources WHERE source_type = ?`, SourceType))
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM sync_runs`), "one sync run for the source")
+	assert.Equal(1, countRows(t, st, `
+		SELECT COUNT(*) FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ? AND b.body_text = ?`, "a-1", "second version"),
+		"the later line in the file wins")
+	assert.Equal(2, countRows(t, st, `
+		SELECT COUNT(*) FROM account_identities WHERE address IN (?, ?)`, "user@example.com", "second@example.com"),
+		"both account addresses are confirmed")
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM sources WHERE display_name = ?`, "Renamed chat"))
+}
+
+func TestImportFileSkipsAnAttachmentWithoutAPath(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+
+	result, skipped, err := importLines(t, st, t.TempDir(),
+		batchLine("chat-a", "a-1", "kept", ""),
+		batchLine("chat-a", "a-2", "has a broken attachment", `, "attachments": [{"path": " "}]`),
+		batchLine("chat-b", "b-1", "a later source still imports", ""),
+	)
+	require.NoError(err)
+	assert.Equal(BatchResult{Created: 2, Invalid: 1}, result)
+	require.Len(skipped, 1)
+	assert.Equal(2, skipped[0].line)
+	require.ErrorIs(skipped[0].err, ErrValidation)
+	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+}
+
+func TestImportFileCountsStoredMessagesWhenAnAttachmentFails(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	photo := filepath.Join(t.TempDir(), "photo.jpg")
+	require.NoError(os.WriteFile(photo, []byte("synthetic jpeg bytes"), 0o600))
+
+	// No attachment store: storing the file fails after its batch committed.
+	result, _, err := importLines(t, st, "",
+		batchLine("chat-a", "a-1", "with a file", fmt.Sprintf(`, "attachments": [{"path": %q}]`, photo)),
+		batchLine("chat-a", "a-2", "same batch", ""),
+	)
+	require.ErrorContains(err, "attachment store directory")
+	assert.Equal(2, result.Created, "messages stored before the failure are counted")
+	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assert.Equal(2, countRows(t, st, `SELECT messages_added FROM sync_runs`))
 }

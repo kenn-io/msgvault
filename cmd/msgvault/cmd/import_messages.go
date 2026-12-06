@@ -88,11 +88,10 @@ func runImportMessages(cmd *cobra.Command, path string) error {
 	if importErr == nil && total.Invalid > 0 {
 		importErr = fmt.Errorf("%d lines were not imported", total.Invalid)
 	}
-	var cacheErr error
-	if total.Created+total.Updated+total.AttachmentsStored > 0 {
-		// Cache already committed messages even after cancellation or partial failure.
-		cacheErr = rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
-	}
+	// Refresh even when no message changed: confirming an account address
+	// changes which messages count as sent. The refresh skips a current cache,
+	// and it must reach messages committed before a cancellation or failure.
+	cacheErr := rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
 	return errors.Join(importErr, cacheErr)
 }
 

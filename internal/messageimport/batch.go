@@ -10,6 +10,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/apiimport"
@@ -47,6 +48,9 @@ type BatchOptions struct {
 	// AttachmentsDir is the archive's attachment store. Items with
 	// attachments need it.
 	AttachmentsDir string
+	// AccountEmails are further addresses of the source's owner to confirm,
+	// beside the source's own, as separate API requests naming them would.
+	AccountEmails []string
 	// Skipped reports an item that failed validation or an attachment that
 	// could not be read. The batch continues past both.
 	Skipped func(item int, err error)
@@ -86,6 +90,12 @@ func (i *Importer) ImportBatch(ctx context.Context, source MessageImportSource, 
 			AccountEmail: source.AccountEmail,
 		},
 		Write: func(ctx context.Context, st *store.Store, sourceID int64) (apiimport.Write, error) {
+			for _, email := range opts.AccountEmails {
+				if err := st.AddAccountIdentityAndRefreshMessageAttributionContext(
+					ctx, sourceID, email, "account-email", ""); err != nil {
+					return apiimport.Write{}, fmt.Errorf("confirm source identity: %w", err)
+				}
+			}
 			err := writeBatch(ctx, st, sourceID, source.Identifier, items, opts, &result)
 			// Messages written before a failure or a stop request have
 			// committed, so their conversations are refreshed regardless.
@@ -128,17 +138,23 @@ func writeBatch(ctx context.Context, st *store.Store, sourceID int64, sourceIden
 			return nil
 		}
 		writes, err := writeSnapshots(ctx, st, sourceID, snapshots)
+		// Count what is stored before anything else can fail: the summary
+		// and the sync run must show messages that committed.
+		for _, write := range writes {
+			switch {
+			case write.MessageID == 0:
+			case write.Created:
+				result.Created++
+			case write.Changed:
+				result.Updated++
+			default:
+				result.Unchanged++
+			}
+		}
 		if err != nil {
 			return err
 		}
 		for k, write := range writes {
-			if write.Created {
-				result.Created++
-			} else if write.Changed {
-				result.Updated++
-			} else {
-				result.Unchanged++
-			}
 			index := indexes[k]
 			for _, file := range items[index].Attachments {
 				err := attachFile(ctx, st, opts.AttachmentsDir, write.MessageID, file)
@@ -165,6 +181,9 @@ func writeBatch(ctx context.Context, st *store.Store, sourceID int64, sourceIden
 		var snapshot Snapshot
 		if err == nil {
 			snapshot, err = buildMessageSnapshot(SourceType, sourceIdentifier, normalized)
+		}
+		if err == nil {
+			err = validateAttachments(item.Attachments)
 		}
 		if errors.Is(err, ErrValidation) {
 			result.Invalid++
@@ -197,10 +216,13 @@ func writeSnapshots(ctx context.Context, st *store.Store, sourceID int64, snapsh
 	if err != nil {
 		return nil, fmt.Errorf("lookup existing messages: %w", err)
 	}
+	// On an error the writes returned are the ones already stored: a queued
+	// message has no MessageID until its transaction commits.
 	writes := make([]apiimport.Write, len(snapshots))
 	var (
-		data  []*store.MessagePersistData
-		slots []int
+		data    []*store.MessagePersistData
+		slots   []int
+		created []bool
 	)
 	for i, snapshot := range snapshots {
 		prior, existed := existing[snapshot.SourceMessageID]
@@ -213,29 +235,40 @@ func writeSnapshots(ctx context.Context, st *store.Store, sourceID int64, snapsh
 		if store.IsEmailMessageType(snapshot.MessageType) || snapshot.MessageType == "calendar_event" {
 			write, err := persist(ctx, st, sourceID, snapshot)
 			if err != nil {
-				return nil, fmt.Errorf("message %q: %w", snapshot.SourceMessageID, err)
+				return writes, fmt.Errorf("message %q: %w", snapshot.SourceMessageID, err)
 			}
 			writes[i] = write
 			continue
 		}
 		senderID, err := resolveSender(ctx, st, snapshot)
 		if err != nil {
-			return nil, fmt.Errorf("message %q: %w", snapshot.SourceMessageID, err)
+			return writes, fmt.Errorf("message %q: %w", snapshot.SourceMessageID, err)
 		}
 		data, slots = append(data, persistData(sourceID, snapshot, senderID)), append(slots, i)
-		writes[i] = apiimport.Write{Created: !existed, Changed: true}
+		created = append(created, !existed)
 	}
 	if len(data) == 0 {
 		return writes, nil
 	}
 	messageIDs, err := st.PersistTelegramMessagesContext(ctx, data)
 	if err != nil {
-		return nil, fmt.Errorf("persist messages: %w", err)
+		return writes, fmt.Errorf("persist messages: %w", err)
 	}
 	for k, i := range slots {
-		writes[i].MessageID = messageIDs[k]
+		writes[i] = apiimport.Write{MessageID: messageIDs[k], Created: created[k], Changed: true}
 	}
 	return writes, nil
+}
+
+// validateAttachments rejects an attachment with no file to read, so its
+// line is reported and skipped like any other invalid line.
+func validateAttachments(files []Attachment) error {
+	for index, file := range files {
+		if strings.TrimSpace(file.Path) == "" {
+			return apiimport.ValidationError("attachments[%d].path is required", index)
+		}
+	}
+	return nil
 }
 
 // ErrAttachmentUnreadable marks a local file that could not be opened. The
@@ -322,9 +355,11 @@ type FileOptions struct {
 }
 
 // ImportFile imports JSON Lines, one BatchLine each, and returns the totals
-// over every source. Lines are grouped by their source object and each group
-// is one ImportBatch, in order of first appearance. A malformed or invalid
-// line is counted and skipped.
+// over every source. Lines are grouped by source identifier, in file order,
+// and each group is one ImportBatch, in order of first appearance. Within a
+// group the last display name wins and every account address is confirmed,
+// as posting the lines one by one would. A malformed or invalid line is
+// counted and skipped.
 func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions) (BatchResult, error) {
 	var total BatchResult
 	skipped := func(line int, err error) {
@@ -334,10 +369,11 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 	}
 	type group struct {
 		source MessageImportSource
+		emails []string
 		items  []BatchItem
 		lines  []int
 	}
-	groups := map[MessageImportSource]*group{}
+	groups := map[string]*group{}
 	var order []*group
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64<<10), int(MaxRequestBytes)+1)
@@ -355,16 +391,25 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 			// Checked here so an invalid line never creates its source.
 			_, err = normalizeMessage(decoded.Message)
 		}
+		if err == nil {
+			err = validateAttachments(decoded.Attachments)
+		}
 		if err != nil {
 			total.Invalid++
 			skipped(line, err)
 			continue
 		}
-		batch := groups[source]
+		batch := groups[source.Identifier]
 		if batch == nil {
 			batch = &group{source: source}
-			groups[source] = batch
+			groups[source.Identifier] = batch
 			order = append(order, batch)
+		}
+		if source.DisplayName != "" {
+			batch.source.DisplayName = source.DisplayName
+		}
+		if !slices.Contains(batch.emails, source.AccountEmail) {
+			batch.emails = append(batch.emails, source.AccountEmail)
 		}
 		batch.items = append(batch.items, BatchItem{Message: decoded.Message, Attachments: decoded.Attachments})
 		batch.lines = append(batch.lines, line)
@@ -373,8 +418,10 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 		return total, fmt.Errorf("read messages: %w", err)
 	}
 	for _, batch := range order {
+		batch.source.AccountEmail = batch.emails[0]
 		result, err := i.ImportBatch(ctx, batch.source, batch.items, BatchOptions{
 			AttachmentsDir: opts.AttachmentsDir,
+			AccountEmails:  batch.emails[1:],
 			Skipped:        func(item int, err error) { skipped(batch.lines[item], err) },
 		})
 		total.Created += result.Created
