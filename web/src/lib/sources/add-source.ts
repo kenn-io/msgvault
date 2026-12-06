@@ -28,3 +28,21 @@ export const ADD_SOURCE_KINDS: readonly AddSourceKind[] = [
     settings: 'carddav',
   },
 ];
+
+export interface IMAPPreset {
+  id: string;
+  name: string;
+  host: string;
+  /** The provider's page for creating the app password its IMAP access needs. */
+  appPasswords: string;
+}
+
+/** Providers from the setup guide's IMAP server table; each uses SSL/TLS on port 993. */
+export const IMAP_PRESETS: readonly IMAPPreset[] = [
+  { id: 'fastmail', name: 'Fastmail', host: 'imap.fastmail.com', appPasswords: 'https://www.fastmail.help/hc/en-us/articles/360058752854' },
+  { id: 'icloud', name: 'iCloud', host: 'imap.mail.me.com', appPasswords: 'https://support.apple.com/en-us/102654' },
+  { id: 'yahoo', name: 'Yahoo', host: 'imap.mail.yahoo.com', appPasswords: 'https://help.yahoo.com/kb/SLN15241.html' },
+];
+
+/** What a person pastes into a coding agent to have it set msgvault up. */
+export const AGENT_SETUP_PROMPT = 'Help me get started with msgvault. Read https://msgvault.io/llms.txt, help me connect my first email account or import a mail archive, and run `msgvault agent setup` so you can search my archive.';

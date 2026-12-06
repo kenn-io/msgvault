@@ -264,7 +264,7 @@ it.each(['registration', 'first sync'])('notifies the owner when closed during %
     finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n'));
     await waitFor(() => expect(refreshed).toBe(1));
   } else {
-    await screen.findByText('You can close this; Sources keeps showing its progress');
+    await screen.findByText('The sync continues if you leave; Sources shows its progress');
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect({ closed, done }).toEqual({ closed: 0, done: 1 });
   }
@@ -295,6 +295,23 @@ it('shows the entered username and keeps the primary action steady while adding 
   expect(screen.queryByText(/imaps:/)).toBeNull();
   expect(args).toEqual(expect.arrayContaining(['--host=imap.example.com', '--username=reader@example.com', '--starttls']));
   expect(fake.posts('/imports')[0].body).toEqual({ account: 'imap://reader%40example.com@imap.example.com:143', source_id: 42 });
+});
+
+it('fills a provider preset over earlier server settings', async () => {
+  const fake = daemon();
+  open('imap', fake);
+  await fillIMAP();
+  await fireEvent.input(screen.getByPlaceholderText('993'), { target: { value: '143' } });
+  await fireEvent.click(screen.getByRole('combobox', { name: /Security: SSL\/TLS/ }));
+  await fireEvent.click(screen.getByRole('option', { name: 'STARTTLS' }));
+  await fireEvent.click(screen.getByRole('radio', { name: 'iCloud' }));
+  expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.mail.me.com');
+  expect(screen.getByRole('link', { name: 'Create one' }).getAttribute('href')).toBe('https://support.apple.com/en-us/102654');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  await screen.findByText('First sync finished · 3 added');
+  const args = fake.posts('/cli/run')[0].body?.args as string[];
+  expect(args).toEqual(expect.arrayContaining(['add-imap', '--host=imap.mail.me.com', '--username=reader@example.com']));
+  expect(args.filter(arg => arg === '--starttls' || arg.startsWith('--port'))).toEqual([]);
 });
 
 it.each([

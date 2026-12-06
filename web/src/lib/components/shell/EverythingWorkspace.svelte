@@ -2,7 +2,7 @@
   import { groupRowName, type SourceInventory } from '../../explore/labels';
   import { tasksSettingsDestination } from './navigation';
   import { Button, MEDIA, overlayScrollbars, PageHeader, SearchByMeaningHint } from '@kenn-io/kit-ui';
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
 
   import { getLocalEmbeddings } from '../../api/generated/api/api';
@@ -79,7 +79,8 @@
     selectionPreflight: ExplorePreflight | undefined;
     meetingSelection: GeneratedExploreSelection | undefined;
     exportSelection: () => void;
-    onAddSource?: () => void;
+    /** Shown in place of the results. */
+    firstRun?: Snippet;
     onReviewDeletion?: (mode: 'explicit' | 'all_matching') => void;
     commitNavigation: (patch: Partial<ExploreURLState>) => void;
     commitSearch: (query: string, mode: ExploreSearchMode) => void;
@@ -119,7 +120,7 @@
     selectionPreflight,
     meetingSelection,
     exportSelection,
-    onAddSource,
+    firstRun,
     onReviewDeletion,
     commitNavigation,
     commitSearch,
@@ -698,9 +699,12 @@
 
 <svelte:element this={scope ? 'div' : 'main'} class="everything-workspace" aria-label={scope ? undefined : 'Messages'}>
   {#if !scope}<PageHeader title="Messages">
-    {#snippet actions()}<Button surface="outline" label="Save view…" onclick={onSaveView} />{/snippet}
+    {#snippet actions()}{#if !firstRun}<Button surface="outline" label="Save view…" onclick={onSaveView} />{/if}{/snippet}
   </PageHeader>{/if}
 
+  {#if firstRun}
+    <div class="first-run">{@render firstRun()}</div>
+  {:else}
   <ContextBar
     messages
     lockedFilter={scope}
@@ -874,7 +878,6 @@
               />
             {:else}
               <EverythingTable
-                {onAddSource}
                 rows={loader.rows}
                 selection={scope ? undefined : selection}
                 columns={exploreState.current.columns}
@@ -946,6 +949,7 @@
       {/snippet}
     </SplitPane>
   </div>
+  {/if}
 
   {#if localSearchOff && localSetup}
     <div class="local-search-hint">
@@ -971,6 +975,8 @@
     overflow: hidden;
   }
 
+  /* The panel scrolls inside the page, below the header. */
+  .first-run { min-height: 0; overflow-y: auto; }
   .meeting-overview { width: 100%; max-width: 100%; min-width: 0; max-height: 42vh; overflow-x: hidden; overflow-y: auto; flex: none; }
 
   .scope-note {

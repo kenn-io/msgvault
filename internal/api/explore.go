@@ -412,6 +412,15 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusServiceUnavailable, "identity_matches_unavailable", "Message identity matches could not be resolved")
 		return
 	}
+	// An empty archive has nothing the analytical cache would add, so a
+	// rebuild or cache warning would only distract from adding a first source.
+	archiveEmpty := false
+	if live && result.TotalCount == 0 && !s.archiveUpgradePending() {
+		// A failed check keeps the warning.
+		if empty, emptyErr := reader.ArchiveEmpty(r.Context()); emptyErr == nil {
+			archiveEmpty = empty
+		}
+	}
 	if releaseSnapshot != nil {
 		releaseSnapshot()
 	}
@@ -423,7 +432,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if prepared.request.SearchMode == exploreSearchModeFullText {
 		response.Warnings = search.LiteralORWarnings(prepared.request.Query)
 	}
-	if live {
+	if live && !archiveEmpty {
 		warning := ""
 		if s.archiveUpgradePending() {
 			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions are unavailable during the upgrade."
