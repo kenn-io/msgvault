@@ -10,6 +10,8 @@
 
   interface Props {
     client: APIClient;
+    /** Account registration started: keep setup mounted through registration and first sync. */
+    onregistering?: () => void;
     /** An account is registered: its first sync runs here until Done. */
     onadded: () => void;
     /** Adding failed, possibly after the account was saved. */
@@ -20,7 +22,7 @@
     onAnnounce?: (message: string) => void;
   }
 
-  let { client, onadded, onpartial, ondone, onimport, onOpenContacts, onAnnounce }: Props = $props();
+  let { client, onregistering, onadded, onpartial, ondone, onimport, onOpenContacts, onAnnounce }: Props = $props();
 
   const DOCS = 'https://msgvault.io/docs';
   const OTHER_SOURCES = [
@@ -48,6 +50,8 @@
   let added = $state(false), adding = $state(false);
   let primaryLabel = $state(''), primaryDisabled = $state(true), onprimary = $state<() => void>(() => {});
   const kind = $derived(mailKinds.find(item => item.id === tab));
+  let destroyed = false;
+  const startRegistration = () => { if (!destroyed) onregistering?.(); };
   const registered = () => { if (!added) { added = true; onadded(); } };
 
   const DOC_LINKS = [
@@ -66,7 +70,7 @@
     clearTimeout(copyReset);
     copyReset = setTimeout(() => (copyOutcome = undefined), 2000);
   }
-  onDestroy(() => clearTimeout(copyReset));
+  onDestroy(() => { destroyed = true; clearTimeout(copyReset); });
 </script>
 
 <section class="first-run" aria-labelledby="first-run-heading">
@@ -80,7 +84,7 @@
       {#snippet children(id)}
         <div class="panel">
           {#if kind}
-            {#key id}<AddSourceSteps {kind} {client} {ondone} autofocus={false} onadded={registered} {onpartial} bind:adding bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
+            {#key id}<AddSourceSteps {kind} {client} {ondone} autofocus={false} onregistering={startRegistration} onadded={registered} {onpartial} bind:adding bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
             {#if primaryLabel}<div><Button tone="info" surface="solid" label={primaryLabel} disabled={primaryDisabled} onclick={onprimary} /></div>{/if}
           {:else}
             <ImportMailFile {client} onstart={onimport} />

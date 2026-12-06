@@ -9,10 +9,12 @@
   import InlineNotice from '../common/InlineNotice.svelte';
   import CommandLine from './CommandLine.svelte';
 
-  let { kind, client, ondone, onadded = () => {}, onpartial = () => {}, autofocus = true, adding = $bindable(false), primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
+  let { kind, client, ondone, onregistering = () => {}, onadded = () => {}, onpartial = () => {}, autofocus = true, adding = $bindable(false), primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
     kind: CommandSourceKind; client: APIClient; ondone: () => void;
     /** Focus the first field on open; off where the form sits on a page. */
     autofocus?: boolean;
+    /** Account registration is starting; the source may appear in Sources before sync starts. */
+    onregistering?: () => void;
     /** The account is registered, so closing should refresh Sources to show its first sync. */
     onadded?: (sourceID: number) => void;
     onpartial?: () => void;
@@ -81,11 +83,13 @@
         urls = [];
         stage = 'waiting';
         readonly = await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
+        if (signal.aborted) return;
         if (!savedClient && status) status = { ...status, [kind.id === 'gmail' ? 'google_client' : 'microsoft_client']: true };
       }
       if (kind.id !== 'imap') authorized = { email: email.trim(), readonly };
       stage = 'adding';
       registering = true;
+      onregistering();
       account = kind.id === 'imap' ? username.trim() : email.trim();
       const args = kind.id === 'imap'
         ? ['add-imap', `--host=${host.trim()}`, `--username=${username.trim()}`, ...(port ? [`--port=${port}`] : []), ...(security === 'starttls' ? ['--starttls'] : [])]

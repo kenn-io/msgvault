@@ -269,11 +269,14 @@
   let sourcesPage = $state<{ refresh: () => void }>();
   let filesPage = $state<{ reloadListing: () => void }>();
 
-  // A registered account ends the no-sources state before setup shows its
-  // first sync or its registration error, so setup stays until Done.
+  // Registration saves the account before setup shows its first sync or its
+  // registration error, so hold setup from registration start until Done or
+  // leaving Messages; late callbacks from an abandoned form only refresh jobs.
   let holdFirstRun = $state(false);
-  function firstSourceRegistered(): void {
-    holdFirstRun = true;
+  function holdFirstRunSetup(): void {
+    if (showFirstRun) holdFirstRun = true;
+  }
+  function refreshFirstSource(): void {
     void shellData.jobs.refresh(true);
   }
   function firstSourceDone(): void {
@@ -1582,7 +1585,7 @@
         </main>
       {:else}
         {#snippet firstRun()}
-          <FirstRun {client} onadded={firstSourceRegistered} onpartial={firstSourceRegistered} ondone={firstSourceDone} onimport={() => commitWorkspace('sources')} onOpenContacts={openCardDAVSettings} onAnnounce={announceOperation} />
+          <FirstRun {client} onregistering={holdFirstRunSetup} onadded={refreshFirstSource} onpartial={refreshFirstSource} ondone={firstSourceDone} onimport={() => commitWorkspace('sources')} onOpenContacts={openCardDAVSettings} onAnnounce={announceOperation} />
         {/snippet}
         <EverythingWorkspace
           sources={shellData.jobs.sources}
