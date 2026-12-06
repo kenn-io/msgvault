@@ -55,3 +55,15 @@ func (c *Client) SummarizeCalls(ctx context.Context, q store.CallQuery) (*genera
 	}
 	return resp.JSON200, nil
 }
+
+// APISchemaVersion returns the daemon's advertised API schema version.
+func (c *Client) APISchemaVersion(ctx context.Context) (string, error) {
+	health, err := c.Health(ctx)
+	if err != nil {
+		return "", err
+	}
+	if health == nil || health.APISchemaVersion == nil {
+		return "", nil
+	}
+	return *health.APISchemaVersion, nil
+}
