@@ -351,6 +351,8 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 		require.NoError(err)
 	}
 	card := phoneCard(book, "accepted-card", "+12025550199")
+	// A blank FN before the real one must not hide the name.
+	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:accepted-card\r\nFN: \r\nFN:Alex Example\r\nTEL:+12025550199\r\nEND:VCARD\r\n")
 	applyParticipantBindingCards(t, st, account, book, card)
 	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
 	require.NoError(err)

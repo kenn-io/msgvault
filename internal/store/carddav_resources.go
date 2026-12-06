@@ -1333,8 +1333,8 @@ func (s *Store) adoptCardDAVNameForUnnamedPersonTx(
 }
 
 // adoptCardDAVNameOnAcceptTx applies name adoption when a reviewer accepts a
-// subscribed card's identity candidate, reading the card's first FN the same
-// way a pull does.
+// subscribed card's identity candidate, reading the card's first non-blank FN
+// the same way a pull does.
 func (s *Store) adoptCardDAVNameOnAcceptTx(
 	ctx context.Context, tx *loggedTx, resource *CardDAVResource, personID int64,
 ) (vcard.ResourceEnvelope, bool, error) {
@@ -1357,8 +1357,9 @@ func (s *Store) adoptCardDAVNameOnAcceptTx(
 			if err != nil {
 				return vcard.ResourceEnvelope{}, false, fmt.Errorf("decode accepted CardDAV candidate FN: %w", err)
 			}
-			input.DisplayName = strings.TrimSpace(value)
-			break
+			if input.DisplayName = strings.TrimSpace(value); input.DisplayName != "" {
+				break
+			}
 		}
 	}
 	return s.adoptCardDAVNameForUnnamedPersonTx(ctx, tx, resource.AddressBookID, personID, input)
