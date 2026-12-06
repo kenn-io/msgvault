@@ -12,6 +12,7 @@ import (
 const (
 	AcquisitionActive        = "active"
 	AcquisitionResolved      = "resolved"
+	AcquisitionDeferred      = "deferred"
 	AcquisitionHistorical    = "historical"
 	AcquisitionIndeterminate = "indeterminate"
 )
@@ -46,7 +47,8 @@ func acquisitionOperationOf(item store.SyncRunItem) acquisitionOperation {
 
 // DiagnoseAcquisitionContext classifies a source's recorded fetch and ingest
 // failures in one read snapshot. Active failures are the ones sync retries.
-// Resolved failures have an explicit resolution. Historical failures were
+// Deferred attachment repairs are waiting for new input. Resolved failures
+// have an explicit resolution. Historical failures were
 // skipped by cleanup. The remaining failures are indeterminate.
 func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID int64) ([]AcquisitionDiagnosticItem, error) {
 	ctx, release, err := st.BeginReadSnapshotContext(ctx)
@@ -70,6 +72,15 @@ func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID i
 		return nil, err
 	}
 
+	repairs, err := st.ListDeferredAttachmentRepairsContext(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	deferred := make(map[string]bool, len(repairs))
+	for _, repair := range repairs {
+		deferred[repair.SourceMessageID] = true
+	}
+
 	retries := make(map[string]store.SyncRunItem, len(candidates))
 	for _, item := range candidates {
 		retries[item.SourceMessageID] = item
@@ -89,6 +100,7 @@ func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID i
 		case outcome.Status != store.SyncRunItemStatusError && outcome.Status != store.SyncRunItemStatusSkipped:
 		case outcome.Status == store.SyncRunItemStatusSkipped && op != acquisitionUnknown && !resolved:
 			state = AcquisitionHistorical
+		case resolved && deferred[outcome.SourceMessageID] && materializationFromKind(outcome.ErrorKind)&materializeMIME != 0:
 		case op != acquisitionUnknown && resolved:
 			state = AcquisitionResolved
 		case outcome.Status == store.SyncRunItemStatusSkipped:
@@ -108,5 +120,8 @@ func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID i
 		items = append(items, AcquisitionDiagnosticItem{outcome.SourceMessageID, outcome.Phase, outcome.ErrorKind, state})
 	}
 	slices.Reverse(items)
+	for _, repair := range repairs {
+		items = append(items, AcquisitionDiagnosticItem{repair.SourceMessageID, store.SyncRunItemPhaseAttachmentRepair, syncItemKindAttachmentInconclusive, AcquisitionDeferred})
+	}
 	return items, nil
 }

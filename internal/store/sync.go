@@ -466,7 +466,7 @@ type Checkpoint struct {
 
 // SyncRunItem records an individual item outcome within a sync run.
 // Error items are actionable and count toward SyncRun.ErrorsCount; skipped
-// items preserve expected churn such as Gmail messages deleted before fetch.
+// items record expected churn or work deferred pending new input.
 // Resolved items settle earlier acquisition failures once a message is archived.
 type SyncRunItem struct {
 	ID              int64
@@ -1197,6 +1197,49 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	}
 	defer func() { _ = rows.Close() }()
 	return scanSyncRunItems(rows)
+}
+
+const SyncRunItemPhaseAttachmentRepair = "attachment_repair"
+
+// DeferredAttachmentRepair identifies retained MIME whose last repair could not
+// determine the complete attachment set.
+type DeferredAttachmentRepair struct {
+	MessageID       int64
+	SourceMessageID string
+	Detail          string
+}
+
+// ListDeferredAttachmentRepairsContext reads the latest attachment repair
+// outcome per archived identity. These outcomes outlive the acquisition replay
+// boundary and are independent of fetch, ingest and remote image outcomes.
+func (s *Store) ListDeferredAttachmentRepairsContext(ctx context.Context, sourceID int64) ([]DeferredAttachmentRepair, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, m.source_message_id, i.error_message
+		FROM sync_run_items i
+		JOIN messages m ON m.source_id = ? AND m.source_message_id = i.source_message_id
+		WHERE m.deleted_at IS NULL AND i.status = ? AND i.id IN (
+			SELECT MAX(outcome.id)
+			FROM sync_run_items outcome
+			JOIN sync_runs r ON r.id = outcome.sync_run_id
+			WHERE r.source_id = ? AND outcome.phase = ?
+			GROUP BY outcome.source_message_id
+		)
+		ORDER BY i.id
+	`, sourceID, SyncRunItemStatusSkipped, sourceID, SyncRunItemPhaseAttachmentRepair)
+	if err != nil {
+		return nil, fmt.Errorf("list deferred attachment repairs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var repairs []DeferredAttachmentRepair
+	for rows.Next() {
+		var repair DeferredAttachmentRepair
+		if err := rows.Scan(&repair.MessageID, &repair.SourceMessageID, &repair.Detail); err != nil {
+			return nil, fmt.Errorf("scan deferred attachment repair: %w", err)
+		}
+		repairs = append(repairs, repair)
+	}
+	return repairs, rows.Err()
 }
 
 // ListAcquisitionOutcomesContext returns every retained fetch or ingest

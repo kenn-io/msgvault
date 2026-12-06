@@ -25,6 +25,10 @@ const (
 	maxRecoveryHeaderBytes = 256 * 1024
 )
 
+// DecoderVersion invalidates saved inconclusive attachment repair outcomes.
+// Bump it when changes to msgvault's parser can alter MIME decoding.
+const DecoderVersion = 1
+
 var envelopeParser = enmime.NewParser(
 	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
 )

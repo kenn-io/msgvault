@@ -125,9 +125,18 @@ func (s *Syncer) repairPendingAttachments(ctx context.Context, sourceID int64, m
 		}
 	}
 	var pendingErr error
+	mimeInconclusive := s.deferredAttachmentRepairs[messageID] != ""
 	if work&materializeMIME != 0 {
-		if err := s.RepairMessageAttachments(ctx, RepairRequest{Reference: messageID, SourceID: sourceID}); err != nil {
+		inconclusive, err := s.repairPendingMIME(ctx, sourceID, messageID)
+		mimeInconclusive = inconclusive
+		if errors.Is(err, errAcquisitionFailureRecord) {
+			return err
+		}
+		if err != nil {
 			pendingErr = fmt.Errorf("%w: %w", errAttachmentMaterialization, err)
+		}
+		if inconclusive {
+			s.pendingAttachmentRepairs[messageID] = work &^ materializeMIME
 		}
 	}
 	// Image archival is independent of MIME publication. In particular it must
@@ -139,7 +148,7 @@ func (s *Syncer) repairPendingAttachments(ctx context.Context, sourceID int64, m
 			if readErr != nil {
 				err = readErr
 			} else {
-				err = s.archiveMessageRemoteImages(ctx, message.ID, message.BodyHTML, pendingErr != nil)
+				err = s.archiveMessageRemoteImages(ctx, message.ID, message.BodyHTML, mimeInconclusive || pendingErr != nil)
 			}
 		}
 		if err != nil {
@@ -165,7 +174,7 @@ func (s *Syncer) replayLocalMaterialization(ctx context.Context, syncID, sourceI
 	sort.Strings(ids)
 	for _, id := range ids {
 		if err := s.repairPendingAttachments(ctx, sourceID, id); err != nil {
-			if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) {
+			if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) || errors.Is(err, errAcquisitionFailureRecord) {
 				return nil, err
 			}
 			if recErr := s.recordAcquisitionFailure(syncID, id, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
