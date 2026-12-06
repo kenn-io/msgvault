@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-05"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -17,7 +17,7 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-reddit](#import-reddit), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-imazing-csv](#import-imazing-csv), [text imports](usage/text-messages.md) |
+| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-reddit](#import-reddit), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-imazing-csv](#import-imazing-csv), [import-messages](#import-messages), [text imports](usage/text-messages.md) |
 | Search and browse | [search](#search), [find-chat](#find-chat), [tui](#tui), [show-message](#show-message), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
@@ -3099,6 +3099,22 @@ completed chat if `result.json` stays in the same directory with unchanged conte
 behavior.
 
 ---
+
+## import-messages
+
+Import many messages from a JSON Lines file. Each line is one request body of
+`POST /api/v1/import/message`, optionally with local files to attach:
+
+```bash
+msgvault import-messages <file.jsonl>
+```
+
+Messages are validated and stored as the API stores them, with source setup
+and the sync run done once per source. A malformed or invalid line is reported
+with its line number and skipped, and the command then exits with an error
+after importing the rest. See
+[Messages from Any Source](usage/message-import.md#import-a-file-of-messages)
+for the line format.
 
 ## import-messenger
 

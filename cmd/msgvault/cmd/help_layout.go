@@ -114,6 +114,7 @@ var topLevelCommandGroups = map[string]string{
 	"import-imessage":          helpGroupImport,
 	"import-maildir":           helpGroupImport,
 	"import-mbox":              helpGroupImport,
+	"import-messages":          helpGroupImport,
 	"import-messenger":         helpGroupImport,
 	"import-pst":               helpGroupImport,
 	"import-slackdump":         helpGroupImport,
