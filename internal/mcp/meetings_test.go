@@ -258,7 +258,6 @@ func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.
 	checks.Contains(message.Text, "context_budget_too_small")
 	checks.Contains(message.Text, "max_bytes")
 	checks.Contains(message.Text, "1048576")
-
 }
 
 func meetingStructuredContent(t *testing.T, result *sdkmcp.CallToolResult) map[string]any {
@@ -395,5 +394,4 @@ func TestMeetingMCPSubtitleOldDaemon(t *testing.T) {
 			must.Contains(message.Text, "upgrade")
 		})
 	}
-
 }
