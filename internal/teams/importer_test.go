@@ -4451,6 +4451,33 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 	}
 }
 
+func TestChannelFullRereadDoesNotReconcileAfterFailedDeletion(t *testing.T) {
+	f := newTeamsDeletionFixture(t, "channel")
+	var conversationID int64
+	err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT conversation_id FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&conversationID)
+	require.NoError(t, err)
+	missingID := channelSourceMessageID("team1", "chan1", "missing")
+	_, err = f.st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: f.sourceID, SourceMessageID: missingID, MessageType: "teams"})
+	require.NoError(t, err)
+	f.blockDeletion(t, "m2")
+	f.phase.Store(1)
+	full := f.opts
+	full.Full = true
+	sum, err := f.imp.Import(t.Context(), full)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Errors)
+	var deleted sql.NullTime
+	err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, missingID).Scan(&deleted)
+	require.NoError(t, err)
+	assert.False(t, deleted.Valid, "an incomplete reread must not mark absent posts deleted")
+	f.unblockDeletion(t)
+	_, err = f.imp.Import(t.Context(), full)
+	require.NoError(t, err)
+	err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, missingID).Scan(&deleted)
+	require.NoError(t, err)
+	assert.True(t, deleted.Valid, "a completed reread marks absent posts deleted")
+}
+
 func TestTeamsKeepsDeletionMarkWhenLegacyIDCoexists(t *testing.T) {
 	f := newTeamsDeletionFixture(t, "chat")
 	var conversationID int64
