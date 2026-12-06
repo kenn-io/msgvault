@@ -1225,6 +1225,12 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 	nullableSchemaProperty(schemas["Metrics"], "first_meeting_at")
 	nullableSchemaProperty(schemas["Metrics"], "last_meeting_at")
 	nullableSchemaProperty(schemas["FactSummary"], "latest_claim_at")
+	if observation := schemas["CallObservationView"]; observation != nil {
+		if duration := observation.Properties["duration_seconds"]; duration != nil {
+			setCodegenGoType(duration, "*float64")
+		}
+		nullableSchemaProperty(observation, "duration_seconds")
+	}
 	for schemaName, property := range map[string]string{
 		"MeetingPerson":       emailProperty,
 		"Source":              "account_email",
@@ -1319,6 +1325,12 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		}
 	}
 	nullableSchemaProperty(schemas["PersonBriefEnrollment"], "enabled_at")
+	if request := schemas["CallImportRequest"]; request != nil {
+		request.Properties["record"].Extensions = map[string]any{
+			"x-go-type":        "jsontext.Value",
+			"x-go-type-import": map[string]any{pathKey: "encoding/json/jsontext"},
+		}
+	}
 	// Read responses preserve definitions from any stored schema version.
 	if view := schemas["SavedView"]; view != nil {
 		state := view.Properties["canonical_state"]

@@ -50,6 +50,7 @@ nav = [
     {"Telegram" = "usage/telegram.md"},
     {"Slack" = "usage/slack.md"},
     {"Meeting Notes and Transcripts" = "usage/meetings.md"},
+    {"Call History" = "usage/call-history.md"},
     {"RSS, Atom and JSON Feeds" = "usage/feeds.md"},
     {"Messages from Any Source" = "usage/message-import.md"},
   ]},

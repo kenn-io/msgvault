@@ -41,6 +41,10 @@ import type {
   CacheBuildAccepted,
   CacheBuildStatus,
   CacheStats,
+  CallEvidenceResponse,
+  CallImportRequest,
+  CallImportResponse,
+  CallSummaryResponse,
   CancelDeletionPathParameters,
   CancelDeletionResponse,
   CancelMicrosoftCardDAVAuthorizationPathParameters,
@@ -239,6 +243,7 @@ import type {
   LinkKataEvidencePathParameters,
   LinkPersonAgendaItemPathParameters,
   ListAttributeDefinitionsParams,
+  ListCallObservationsParams,
   ListCardDAVBooksParams,
   ListCardDAVRunsParams,
   ListChangedMessagesParams,
@@ -479,6 +484,7 @@ import type {
   Status,
   StatusMessageResponse,
   StructuredPersonProfile,
+  SummarizeCallsParams,
   SyncCLIParams,
   SyncFullCLIParams,
   SyncResult,
@@ -788,6 +794,30 @@ export const getCacheBuildStatus = (
       url: `/api/v1/cache-builds/${encodeURIComponent(String(jobId))}`,
       method: "GET",
     },
+    options,
+  );
+};
+/**
+ * @summary Inspect call observations
+ */
+export const listCallObservations = (
+  params?: ListCallObservationsParams,
+  options?: SecondParameter<typeof orvalFetch<CallEvidenceResponse>>,
+) => {
+  return orvalFetch<CallEvidenceResponse>(
+    { url: `/api/v1/calls`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * @summary Count call evidence per person
+ */
+export const summarizeCalls = (
+  params?: SummarizeCallsParams,
+  options?: SecondParameter<typeof orvalFetch<CallSummaryResponse>>,
+) => {
+  return orvalFetch<CallSummaryResponse>(
+    { url: `/api/v1/calls/summary`, method: "GET", params },
     options,
   );
 };
@@ -2092,6 +2122,23 @@ export const unlinkIdentityParticipants = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: identityLinkRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Import one supplied call observation
+ */
+export const importCallObservation = (
+  callImportRequest: CallImportRequest,
+  options?: SecondParameter<typeof orvalFetch<CallImportResponse>>,
+) => {
+  return orvalFetch<CallImportResponse>(
+    {
+      url: `/api/v1/import/calls`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: callImportRequest,
     },
     options,
   );
