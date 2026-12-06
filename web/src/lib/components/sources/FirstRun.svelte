@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { Button, Card, CopyButton, Tabs } from '@kenn-io/kit-ui';
+  import { onDestroy } from 'svelte';
+  import { Button, Card, Tabs, copyToClipboard } from '@kenn-io/kit-ui';
+  import CheckIcon from '@lucide/svelte/icons/check';
+  import CopyIcon from '@lucide/svelte/icons/copy';
   import type { APIClient } from '../../api/client';
   import { ADD_SOURCE_KINDS, AGENT_SETUP_PROMPT, type CommandSourceKind } from '../../sources/add-source';
   import AddSourceSteps from './AddSourceSteps.svelte';
@@ -44,6 +47,23 @@
   let primaryLabel = $state(''), primaryDisabled = $state(true), onprimary = $state<() => void>(() => {});
   const kind = $derived(mailKinds.find(item => item.id === tab));
   const registered = () => { if (!added) { added = true; onadded(); } };
+
+  const DOC_LINKS = [
+    ...mailKinds.map(item => ({ label: `${item.id === 'imap' ? 'IMAP' : item.name} guide`, href: item.docs })),
+    { label: 'Mail file imports', href: `${DOCS}/usage/importing/` },
+    { label: 'All sources', href: `${DOCS}/guides/sources/` },
+    { label: 'Agent quickstart', href: `${DOCS}/guides/agent-quickstart/` },
+  ];
+  // Backticked spans in the prompt are commands, shown as inline code.
+  const promptParts = AGENT_SETUP_PROMPT.split('`');
+  let copyOutcome = $state<string>();
+  let copyReset: ReturnType<typeof setTimeout> | undefined;
+  async function copyPrompt(): Promise<void> {
+    copyOutcome = await copyToClipboard(AGENT_SETUP_PROMPT) ? 'Copied' : "Couldn't copy";
+    clearTimeout(copyReset);
+    copyReset = setTimeout(() => (copyOutcome = undefined), 2000);
+  }
+  onDestroy(() => clearTimeout(copyReset));
 </script>
 
 <section class="first-run" aria-labelledby="first-run-heading">
@@ -72,7 +92,6 @@
                 </div>
               {/each}
             </div>
-            <a href={`${DOCS}/guides/sources/`} target="_blank" rel="noreferrer">All sources</a>
           {/if}
         </div>
       {/snippet}
@@ -82,18 +101,17 @@
   <Card level="default" padding="none">
     <div class="agent">
       <div class="agent__head">
-        <h3>Ask your coding agent to set up msgvault</h3>
-        <CopyButton text={AGENT_SETUP_PROMPT} ariaLabel="Copy prompt" title="Copy prompt" />
+        <h3>Set up with your coding agent</h3>
+        <Button size="sm" label={copyOutcome ?? 'Copy prompt'} onclick={() => void copyPrompt()}>
+          {#if copyOutcome === 'Copied'}<CheckIcon size={14} aria-hidden="true" />{:else}<CopyIcon size={14} aria-hidden="true" />{/if}
+        </Button>
       </div>
-      <p class="prompt">{AGENT_SETUP_PROMPT}</p>
+      <p class="prompt">{#each promptParts as part, index (index)}{#if index % 2 === 1}<code>{part}</code>{:else}{part}{/if}{/each}</p>
     </div>
   </Card>
 
   <nav aria-label="Documentation">
-    <a href={`${DOCS}/setup/`} target="_blank" rel="noreferrer">Setup guide</a>
-    <a href={`${DOCS}/guides/sources/`} target="_blank" rel="noreferrer">All sources</a>
-    <a href={`${DOCS}/guides/oauth-setup/`} target="_blank" rel="noreferrer">OAuth setup</a>
-    <a href={`${DOCS}/guides/agent-quickstart/`} target="_blank" rel="noreferrer">Agent quickstart</a>
+    {#each DOC_LINKS as link (link.href)}<a href={link.href} target="_blank" rel="noreferrer">{link.label}</a>{/each}
   </nav>
 </section>
 
@@ -112,7 +130,8 @@
   ul { display: grid; gap: var(--space-tight); margin: 0; padding: 0; list-style: none; }
   .agent { display: grid; gap: var(--space-group); padding: var(--space-pane) var(--pane-pad-x); }
   .agent__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-group); }
-  .prompt { padding: var(--space-group); border-radius: var(--radius-sm); background: var(--bg-inset); color: var(--text-primary); overflow-wrap: anywhere; }
+  .prompt { color: var(--text-primary); overflow-wrap: anywhere; }
+  .prompt code { padding: 0 var(--space-tight); border-radius: var(--radius-sm); background: var(--bg-inset); font-family: var(--font-mono); font-size: 0.92em; white-space: nowrap; }
   nav { display: flex; flex-wrap: wrap; gap: var(--space-group) var(--space-pane); }
   a, .link { justify-self: start; color: var(--link-ink); font-size: var(--type-meta-size); line-height: var(--type-meta-line); text-decoration: none; }
   .link { padding: 0; border: 0; background: none; font: inherit; font-size: var(--type-meta-size); cursor: pointer; text-align: start; }
