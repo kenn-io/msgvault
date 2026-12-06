@@ -720,3 +720,49 @@ func TestPersistentProviderRetryableDoesNotLoopTheBaseline(t *testing.T) {
 	require.Len(result.Work, 1)
 	assert.Equal(first, result.Work[0].Candidate.Owner.MessageID)
 }
+
+// An ineligible attachment journaled first without a content hash and then
+// with one must not wedge replay: the first page's rejection loses to the
+// later change, and the next page records it.
+func TestReplayRejectionRacingLaterChangeDoesNotWedge(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	consumerKey := "visual-test/late-hash"
+	reconciler, err := NewReconciler(f.Store, memoryOpener{data: []byte("%PDF-1.7")}, ReconcileConfig{
+		GenerationID: generation.ID, ConsumerKey: consumerKey, PageSize: 1,
+		LeaseOwner: "test-worker", LeaseDuration: time.Minute,
+		MediaPolicy: fullyAuthorizedPolicy(), ContextPolicy: ContextPolicy{
+			MaxChars: 4000, InputVersion: "visual-input-v1", EligibilityVersion: "visual-eligibility-v1",
+		},
+	})
+	require.NoError(err)
+	for range 3 {
+		_, err = reconciler.FullReconcile(t.Context())
+		require.NoError(err)
+	}
+
+	messageID := f.CreateMessage("late-hash")
+	write := store.AttachmentWrite{
+		Filename: "notes.pdf", MIMEType: "application/pdf", Size: 10,
+		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+		SourcePartKey: "part:1",
+	}
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	hash := strings.Repeat("c7", 32)
+	write.ContentHash, write.StoragePath = hash, hash[:2]+"/"+hash
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	highWater, err := f.Store.AttachmentChangeHighWater(t.Context())
+	require.NoError(err)
+
+	for range 10 {
+		_, err = reconciler.Replay(t.Context())
+		require.NoError(err)
+	}
+	consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), consumerKey)
+	require.NoError(err)
+	assert.Equal(highWater, consumer.LastSequence)
+	publication := visualPublicationForMessage(t, f, generation.ID, messageID)
+	assert.Equal("terminal", publication.OutcomeKind)
+}

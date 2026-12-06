@@ -899,3 +899,39 @@ func TestResolveVisualSearchOccurrenceReadsSentAt(t *testing.T) {
 	assert.Equal(owner.MessageID, occurrence.MessageID)
 	assert.True(sentAt.Equal(occurrence.SentAt), "sent_at %v, resolved %v", sentAt, occurrence.SentAt)
 }
+
+func TestRejectVisualPublicationDistinguishesJournaledChanges(t *testing.T) {
+	t.Run("later attachment change", func(t *testing.T) {
+		require := require.New(t)
+		f := storetest.New(t)
+		generation := createVisualGeneration(t, f)
+		owner, attachmentID, sourceFence := createVisualOwner(t, f, "visual-reject-journaled")
+		claim := claimVisualOwner(t, f, generation.ID, owner, "revision-1", sourceFence)
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+			`UPDATE attachments SET filename = ? WHERE id = ?`), "renamed.png", attachmentID)
+		require.NoError(err)
+
+		err = f.Store.RejectVisualPublication(t.Context(), claim, store.VisualOutcome{
+			Kind: "retryable", Reason: "content_unavailable",
+		})
+		require.ErrorIs(err, store.ErrVisualSourceJournaled)
+		require.ErrorIs(err, store.ErrVisualSourceChanged)
+	})
+
+	t.Run("message text edit only", func(t *testing.T) {
+		require := require.New(t)
+		f := storetest.New(t)
+		generation := createVisualGeneration(t, f)
+		owner, _, sourceFence := createVisualOwner(t, f, "visual-reject-text-edit")
+		claim := claimVisualOwner(t, f, generation.ID, owner, "revision-1", sourceFence)
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+			`UPDATE messages SET subject = ? WHERE id = ?`), "edited subject", owner.MessageID)
+		require.NoError(err)
+
+		err = f.Store.RejectVisualPublication(t.Context(), claim, store.VisualOutcome{
+			Kind: "retryable", Reason: "content_unavailable",
+		})
+		require.ErrorIs(err, store.ErrVisualSourceChanged)
+		require.NotErrorIs(err, store.ErrVisualSourceJournaled)
+	})
+}
