@@ -155,7 +155,7 @@ Examples:
 		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", summary.MessagesSkipped)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", summary.Errors)
 		if len(summary.FailedItems) > 0 {
-			_, _ = fmt.Fprintln(out, "  Not imported:")
+			_, _ = fmt.Fprintln(out, "  Import warnings:")
 			for _, item := range summary.FailedItems {
 				_, _ = fmt.Fprintf(out, "    %s\n", item)
 			}

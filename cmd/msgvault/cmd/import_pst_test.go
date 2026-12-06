@@ -246,7 +246,7 @@ func TestImportPstPrintsErrors(t *testing.T) {
 				require.ErrorContains(t, err, "ledger unavailable")
 			} else {
 				require.NoError(t, err)
-				assert.Contains(t, stdout.String(), "Not imported:")
+				assert.Contains(t, stdout.String(), "Import warnings:")
 				assert.Contains(t, stdout.String(), seed.FailedItems[0])
 			}
 			assert.Contains(t, stdout.String(), "Import complete (with errors).")
