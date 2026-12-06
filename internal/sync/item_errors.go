@@ -308,7 +308,7 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		var oauthErr *oauth2.RetrieveError
 		var imapErr *imapv2.Error
 		switch {
-		case s.opts.SourceType == sourceTypeIMAP && errors.As(err, &imapErr) && imapErr.Type == imapv2.StatusResponseTypeNo && (imapErr.Code == imapv2.ResponseCodeNoPerm || imapErr.Code == imapv2.ResponseCodeAuthorizationFailed):
+		case s.opts.SourceType == sourceTypeIMAP && errors.As(err, &imapErr) && imapErr.Type == imapv2.StatusResponseTypeNo && (imapErr.Code == imapv2.ResponseCodeNoPerm || imapErr.Code == imapv2.ResponseCodeAuthorizationFailed || imapErr.Code == "" && strings.Contains(strings.ToLower(imapErr.Text), "permission denied")):
 			kind += ":imap_access_denied"
 		case errors.Is(err, errRemoteImageDisabled):
 			kind += ":image_archiving_disabled"

@@ -6076,7 +6076,7 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 		MockAPI:  env.Mock,
 		filtered: true,
 		labelErrors: map[string]error{
-			vanishedID: fmt.Errorf("SELECT mailbox: %w", &imapv2.Error{Type: imapv2.StatusResponseTypeNo, Code: imapv2.ResponseCodeNoPerm, Text: "permission denied"}),
+			vanishedID: fmt.Errorf("SELECT mailbox: %w", &imapv2.Error{Type: imapv2.StatusResponseTypeNo, Text: "permission denied"}),
 		},
 	}
 	env.Syncer = New(filteredAPI, env.Store, opts)
