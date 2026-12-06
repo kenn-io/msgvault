@@ -207,28 +207,39 @@ func TestArchiveMessageDaemonGrantEnforcement(t *testing.T) {
 }
 
 func TestArchiveMessageDaemonAgentCLI(t *testing.T) {
-	assertionsForTest, requirementsForTest := assert.New(t), require.New(t)
 	_, source, id, _, serverURL, owner, _ := newArchiveDaemon(t) //nolint:dogsled // This case checks the CLI through the daemon.
 	cliGrant, err := owner.IssueAgentToken(t.Context(), "code reader", []string{"message.archive"}, []int64{source.ID}, nil, map[int64][]string{source.ID: {"codes@example.test"}}, time.Time{})
-	requirementsForTest.NoError(err)
+	require.NoError(t, err)
 
 	tokenFile := filepath.Join(t.TempDir(), "agent.token")
-	requirementsForTest.NoError(os.WriteFile(tokenFile, []byte(cliGrant.Secret), 0o600))
-	cliConfig := config.NewDefaultConfig()
-	cliConfig.HomeDir = t.TempDir()
-	cliConfig.Data.DataDir = cliConfig.HomeDir
-	cliContext := testInvocationContext(t.Context(), cliConfig, invocationOptions{agentURL: serverURL, agentTokenFile: tokenFile, agentAllowInsecure: true, agentURLChanged: true, agentTokenChanged: true})
-	root := newTestRootCmd()
-	root.AddCommand(newMessageArchiveCommand(true, nil))
-	root.SetArgs([]string{"archive", "--message", strconv.FormatInt(id, 10), "--dry-run", "--json"})
-	var output bytes.Buffer
-	root.SetOut(&output)
-	root.SetErr(&bytes.Buffer{})
-	requirementsForTest.NoError(root.ExecuteContext(cliContext))
-	var result emailtags.ArchiveResult
-	requirementsForTest.NoError(json.Unmarshal(output.Bytes(), &result))
-	assertionsForTest.True(result.Archived)
-	assertionsForTest.True(result.DryRun)
+	require.NoError(t, os.WriteFile(tokenFile, []byte(cliGrant.Secret), 0o600))
+	for _, tc := range []struct {
+		name     string
+		archived bool
+	}{
+		{"archive", true},
+		{"unarchive", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertionsForTest, requirementsForTest := assert.New(t), require.New(t)
+			root := newRootCommand()
+			root.AddCommand(newMessageArchiveCommand(true, nil), newMessageArchiveCommand(false, nil))
+			root.SetArgs([]string{
+				"--agent-url", serverURL,
+				"--agent-token-file", tokenFile,
+				"--agent-allow-insecure",
+				tc.name, "--message", strconv.FormatInt(id, 10), "--dry-run", "--json",
+			})
+			var output bytes.Buffer
+			root.SetOut(&output)
+			root.SetErr(&bytes.Buffer{})
+			requirementsForTest.NoError(executeRootContext(t.Context(), root))
+			var result emailtags.ArchiveResult
+			requirementsForTest.NoError(json.Unmarshal(output.Bytes(), &result))
+			assertionsForTest.Equal(tc.archived, result.Archived)
+			assertionsForTest.True(result.DryRun)
+		})
+	}
 }
 
 func TestArchiveMessageDaemonPreviewDuringSync(t *testing.T) {
