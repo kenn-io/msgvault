@@ -17735,7 +17735,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.47.0
+  version: 5.48.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
