@@ -197,9 +197,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.69.0**.
+it is separate from the binary release version. The current schema is **5.83.0**.
 
-Schema 5.69.0 adds the owner-only `GET /api/v1/people/{id}/fact-contests` report. For each fact the resolver left unsettled, it lists the current value, the competing claims with the resolver's decision, and their supported citations. Facts the owner has pinned or chosen are left out, and sensitive facts require `include_sensitive=true`.
+Schema 5.83.0 adds the owner-only `GET /api/v1/people/{id}/fact-contests` report. For each fact the resolver left unsettled, it lists the current value, the competing claims with the resolver's decision, and their supported citations. Facts the owner has pinned or chosen are left out, and sensitive facts require `include_sensitive=true`.
 
 Schema 5.74.0 adds `sender_class`, `sender_class_basis`, and
 `sender_relationship` to message details and `GET /api/v1/cli/message`; see
