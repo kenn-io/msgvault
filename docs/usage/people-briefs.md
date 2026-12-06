@@ -92,70 +92,42 @@ it does not become a profile attribute, observation, or task.
 | Follow-up | A question about the event. A dated event enters this state at midnight UTC after its full calendar day. An undated event gets a neutral check-in. |
 | Resolved | The summary marked resolved, with no follow-up question. This needs a later explicit outcome or cancellation; a passed date or silence is insufficient. |
 
-This is part of scheduled brief generation, with the same enrollment, tracking,
-provider consent, source limits, and budgets. Reading a saved brief makes no
-provider call. Existing briefs get one initial event-aware refresh after an
-upgrade, using the configured item, byte, and budget limits. A date becoming
-due can trigger a new version without another message. New activity can refresh
-retained unresolved events before the usual seven-day interval, so an outcome that reaches the evidence window can retire its question.
-A failed refresh uses the normal retry delay.
+This runs as part of scheduled brief generation under the same enrollment,
+tracking, provider consent, source limits, and budgets. Reading a saved brief
+makes no provider call. Existing briefs upgrade to event tracking lazily on
+their next qualifying scheduled refresh or when you run
+`msgvault person brief generate`. A dated event becoming due can trigger a
+refresh without another message. New activity can refresh unresolved events
+at most once every 24 hours, up to three early refreshes per unresolved event,
+before returning to the normal seven-day interval.
 
-Event memory holds at most eight events, with one event per source message.
-A new event is not saved while all eight retained events are unresolved; a
-resolved slot can be reused.
-The sweep re-reads their sources even after they leave the ordinary overlap
-window. Supported prior events survive a provider omission, and a supported
-resolution cannot be reopened by omitting its outcome. Unresolved events remain
-eligible for refresh until an outcome or source loss. Resolved entries can make
-room under evidence-window limits. If supported active memory and its sources
-cannot fit, the refresh defers and preserves the current brief. This deferral may
-appear as an internal failure; increase `max_items` or `max_bytes` under
-`[people.sweep.brief]`, or reject the brief to clear its derived event memory.
-The paragraph limit is soft when needed to keep retained event summaries and
-questions visible; ordinary items are still trimmed.
-All retained event sentences keep their source links.
+A brief keeps at most eight events, with one event per source message. Resolved
+slots can make room for new events when the limit is full, while unresolved
+events stay until an explicit outcome arrives or their source is removed. The
+560-character paragraph cap is soft for retained event sentences so a due
+question stays visible; ordinary items still trim to fit, and every retained
+event keeps its source links.
 
-The evidence window is bounded, so this is not a complete event ledger. A burst
-of newer messages or the byte limit can hide an outcome. After the first event-
-aware brief, an older announcement cannot introduce a new event by replay or
-backfill; the admission date only moves forward. This prevents old resolved
-questions from reappearing when their memory leaves the eight-event set. Late
-imports and rediscoveries with an event timestamp equal to the admission date
-are also excluded.
-Date normalization and classification are model interpretations, even though
-source identity and exact quotes are checked separately. A saved event’s date
-can change when an update cites a later message from the person with a revised
-date. Without new evidence, the saved date remains unchanged, including when
-it was initially unknown. Retiring a typed event does not semantically suppress
-free-form model follow-ups on ordinary highlights.
-
-If sources change or fall outside the provider's allowed dates, the next sweep
-revalidates the event before reusing it. When no admissible evidence remains,
-it retires the current event-aware paragraph while preserving its history. If
-some evidence remains, a validated empty replacement after memory loss also
-retires the current paragraph. Provider, parse, budget, and operational read
-failures leave the current version intact for retry. After partial source loss,
-a failed rebuild leaves the previous brief current until a retry succeeds; deleted
-sources are flagged as unsupported when their status has been projected.
-A successful replacement keeps only supported events. Restoring an excluded
-source afterward does not restore an event that replacement discarded: its old
-announcement remains at or before the admission date, even with forced generation.
-Rejecting a brief clears that version's carried event memory and requests
-regeneration. The admission date stays in place, so replaying an old
-announcement cannot restore it. There is no individual event dismissal command.
-No question is sent automatically, and no reminder or task is created.
+Because the evidence window is bounded, briefs are not a complete event ledger,
+and a burst of newer messages or the byte limit can push an outcome out of the
+window. If a cited source is deleted or falls outside the provider's allowed
+dates or lanes, the next sweep revalidates the brief and drops unsupported
+events or retires the current brief while keeping history intact. Rejecting a
+brief clears its carried events and schedules a fresh brief. There is no
+individual event dismissal command, no message is sent automatically, and no
+reminder or task is created.
 
 ## When briefs refresh
 
 Scheduled sweeps generate a brief for an enrolled, tracked person who has none,
 or whose latest brief was rejected. Otherwise, they wait for new activity and
 either a brief at least seven days old or a planned contact date within three
-days. Retained temporary events also refresh when their date becomes due, or
-when new activity may update their outcome. Event source revalidation can
-retire a paragraph even without a new message. When allowed sources return,
-a scheduled sweep can restore a retired brief from its retained event memory
-without waiting for new activity. This does not restore events discarded by a
-successful replacement. The sweep checks these conditions even when profile
+days. Retained temporary events can also refresh when their date becomes due,
+or on new activity under the 24-hour cooldown and three-refresh early cap.
+When allowed sources return after an automatic retirement, a scheduled sweep
+can generate a fresh brief without waiting for new activity; if the provider
+returns an empty replacement, the sweep waits out the normal seven-day interval
+before trying again. The sweep checks these conditions even when profile
 extraction has already caught up with the archive.
 
 Running `generate` bypasses those timing and new-activity checks, though it

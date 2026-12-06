@@ -632,7 +632,7 @@ func TestPersonSweepWorkerDoesNotRestoreRejectedEventMemoryFromAnInFlightWindow(
 	rejected, err := st.GetPersonBriefContext(t.Context(), personID, 1)
 	require.NoError(err)
 	assert.Equal(store.PersonBriefStatusRejected, rejected.Status)
-	versions, err := st.ListPersonBriefVersionsContext(t.Context(), personID, 10)
+	versions, err := st.ListPersonBriefVersionsContext(t.Context(), personID, 0, 10)
 	require.NoError(err)
 	require.Len(versions, 1, "the rejected version remains the only stored version")
 

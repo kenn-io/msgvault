@@ -18,14 +18,14 @@ func briefRetainedEvents(
 	if request.Previous == nil || len(request.Previous.EventMemory) == 0 {
 		return nil, nil, protected, nil
 	}
-	if len(request.Previous.EventMemory) > 8 {
-		return nil, nil, nil, errors.New("person brief event memory exceeds eight items")
+	if len(request.Previous.EventMemory) > briefMaxHighlights {
+		return nil, nil, nil, fmt.Errorf("person brief event memory exceeds %d items", briefMaxHighlights)
 	}
 	ids := make([]int64, 0)
 	for _, memory := range request.Previous.EventMemory {
 		// Match the frozen evidence_ids schema: every accepted citation set
 		// must remain replayable on the next run.
-		if len(memory.Sources) > 200 {
+		if len(memory.Sources) > briefMaxEventSources {
 			return nil, nil, nil, errors.New("person brief event has too many sources")
 		}
 		for _, ref := range memory.Sources {
@@ -69,7 +69,7 @@ func briefRetainedEvents(
 			}
 		}
 	}
-	events := make([]BriefHighlight, 0, 8)
+	events := make([]BriefHighlight, 0, briefMaxHighlights)
 	for _, memory := range request.Previous.EventMemory {
 		h, ok := normalizeBriefEvent(memory.Highlight, byID, request.PersonID, request.AsOf)
 		if !ok || h.LifeEvent == nil {
@@ -186,13 +186,42 @@ func freezeBriefEventMemory(window BriefWindow, events []BriefHighlight, byID ma
 	if previous := window.Request.Previous; previous != nil && previous.AdmissionThroughEventTime.After(boundary.AdmissionThroughEventTime) {
 		boundary.AdmissionThroughEventTime = previous.AdmissionThroughEventTime
 	}
+	prevEarlyRefreshes := make(map[string]int)
+	prevUnresolved := make(map[string]bool)
+	if previous := window.Request.Previous; previous != nil {
+		for _, prior := range previous.EventMemory {
+			anchorID := prior.AnchorID
+			if anchorID == "" && prior.Highlight.LifeEvent != nil {
+				anchorID = prior.Highlight.LifeEvent.AnchorID
+			}
+			if anchorID == "" {
+				continue
+			}
+			prevEarlyRefreshes[anchorID] = prior.EarlyRefreshes
+			if prior.Highlight.LifeEvent != nil && prior.Highlight.LifeEvent.State != BriefEventResolved {
+				prevUnresolved[anchorID] = true
+			}
+		}
+	}
 	for _, highlight := range events {
-		memory := BriefEventMemory{Highlight: highlight}
+		event := highlight.LifeEvent
+		earlyRefreshes := 0
+		if event.State != BriefEventResolved {
+			earlyRefreshes = prevEarlyRefreshes[event.AnchorID]
+			if window.Request.earlyEventRefresh && prevUnresolved[event.AnchorID] &&
+				earlyRefreshes < briefEventMaxEarlyRefreshes {
+				earlyRefreshes++
+			}
+		}
+		memory := BriefEventMemory{
+			AnchorID:       event.AnchorID,
+			EarlyRefreshes: earlyRefreshes,
+			Highlight:      highlight,
+		}
 		for _, id := range highlight.EvidenceIDs {
 			memory.Sources = append(memory.Sources, byID[id].Ref)
 		}
 		boundary.EventMemory = append(boundary.EventMemory, memory)
-		event := highlight.LifeEvent
 		if event.State == BriefEventUpcoming && event.Date != nil {
 			day, err := time.Parse(time.DateOnly, *event.Date)
 			if err == nil {

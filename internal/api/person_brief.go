@@ -380,7 +380,7 @@ func (s *Server) personBriefDTO(
 		Sentences:        sentences,
 		Structured:       s.sanitizedPersonBriefStructure(brief),
 		Evidence:         pointers,
-		Boundary:         sanitizedPersonBriefBoundary(brief.Boundary),
+		Boundary:         personBriefJSON(brief.Boundary),
 		DroppedItemCount: brief.DroppedItemCount,
 		ProgramID:        brief.ProgramID,
 		ProgramVersion:   brief.ProgramVersion,
@@ -441,22 +441,6 @@ func sanitizeBriefHighlight(highlight *peoplesweep.BriefHighlight) {
 			event.Resolution.Quote = textutil.SanitizeTerminal(event.Resolution.Quote)
 		}
 	}
-}
-
-// sanitizedPersonBriefBoundary omits duplicate prose from known stored boundaries.
-func sanitizedPersonBriefBoundary(raw jsontext.Value) jsontext.Value {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return personBriefJSON(raw)
-	}
-	var boundary peoplesweep.BriefBoundary
-	if err := json.Unmarshal(raw, &boundary); err != nil || boundary.EventMemoryVersion > 1 {
-		return personBriefJSON(raw)
-	}
-	encoded, err := json.Marshal(boundary, json.Deterministic(true))
-	if err != nil {
-		return personBriefJSON(raw)
-	}
-	return encoded
 }
 
 func personBriefJSON(raw jsontext.Value) jsontext.Value {

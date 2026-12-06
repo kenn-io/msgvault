@@ -16,6 +16,22 @@ const (
 	BriefEventUpcoming BriefEventState = "upcoming"
 	BriefEventFollowUp BriefEventState = "follow_up"
 	BriefEventResolved BriefEventState = "resolved"
+
+	// briefMaxHighlights matches the frozen schema's highlights.maxItems (8)
+	// and bounds both retained event memory and merged brief highlights.
+	briefMaxHighlights = 8
+
+	// briefMaxEventSources matches evidenceIDsSchema's maxItems (200) so every
+	// accepted citation set remains replayable on the next run.
+	briefMaxEventSources = 200
+
+	// briefEventRefreshMinInterval bounds how often fresh activity can refresh
+	// an unresolved event ahead of the normal brief min_interval.
+	briefEventRefreshMinInterval = 24 * time.Hour
+
+	// briefEventMaxEarlyRefreshes caps how many sub-min_interval refreshes one
+	// unresolved event can trigger before falling back to the normal cadence.
+	briefEventMaxEarlyRefreshes = 3
 )
 
 type BriefEventResolution struct {
@@ -34,11 +50,14 @@ type BriefLifeEvent struct {
 	State      BriefEventState       `json:"state"`
 }
 
-// BriefEventMemory persists source refs alongside the version. Eligibility
-// restores Highlight from the same row's structured output before reuse.
+// BriefEventMemory persists anchor identity, early-refresh budget usage, and
+// source refs alongside the version. Eligibility restores Highlight from the
+// same row's structured output by AnchorID before reuse.
 type BriefEventMemory struct {
-	Highlight BriefHighlight `json:"-"`
-	Sources   []EvidenceRef  `json:"sources"`
+	AnchorID       string         `json:"anchor_id"`
+	EarlyRefreshes int            `json:"early_refreshes,omitempty"`
+	Highlight      BriefHighlight `json:"-"`
+	Sources        []EvidenceRef  `json:"sources"`
 }
 
 // BriefEventContext is included only in canonical brief packets. AsOf freezes
@@ -114,8 +133,20 @@ func normalizeBriefEvent(
 	return highlight, true
 }
 
+var briefQuoteReplacer = strings.NewReplacer(
+	"\u2018", "'",
+	"\u2019", "'",
+	"\u201c", `"`,
+	"\u201d", `"`,
+)
+
+func normalizeBriefQuote(text string) string {
+	return strings.Join(strings.Fields(briefQuoteReplacer.Replace(text)), " ")
+}
+
 func briefEventQuoteSupported(item EvidenceItem, quote string, personID int64) bool {
-	return strings.TrimSpace(quote) != "" && strings.Contains(item.Excerpt, quote) &&
+	normalized := normalizeBriefQuote(quote)
+	return normalized != "" && strings.Contains(normalizeBriefQuote(item.Excerpt), normalized) &&
 		item.PersonID == personID && item.SubjectPersonID != nil &&
 		*item.SubjectPersonID == personID && !item.Tombstone &&
 		item.SourceClass == SourceConversationText
@@ -132,38 +163,103 @@ func mergeBriefEvents(
 	if context != nil {
 		asOf = context.AsOf
 	}
-	kept := make([]BriefHighlight, 0, 8)
-	byAnchor := make(map[string]int)
+	kept, byAnchor := seedRetainedBriefEvents(context, evidence, personID, asOf)
 	indexes := make(map[int]int)
 	dropped := 0
-	var resolved []BriefHighlight
-	if context != nil {
-		for _, old := range context.Events {
-			h, ok := normalizeBriefEvent(old, evidence, personID, asOf)
-			if !ok || h.LifeEvent == nil {
-				continue
-			}
-			if h.LifeEvent.State == BriefEventResolved {
-				resolved = append(resolved, h)
-				continue
-			}
-			if _, duplicate := byAnchor[h.LifeEvent.AnchorID]; duplicate {
-				continue
-			}
-			byAnchor[h.LifeEvent.AnchorID] = len(kept)
-			kept = append(kept, h)
+	for _, original := range orderBriefEventCandidates(candidates, byAnchor) {
+		h, ok := normalizeBriefEvent(candidates[original], evidence, personID, asOf)
+		if !ok {
+			dropped++
+			continue
 		}
+		if h.LifeEvent != nil {
+			event := h.LifeEvent
+			if index, exists := byAnchor[event.AnchorID]; exists {
+				updated, ok := mergeRetainedBriefEvent(kept[index], h, evidence, personID, asOf)
+				if !ok {
+					dropped++
+					continue
+				}
+				kept[index] = updated
+				indexes[original] = index
+				continue
+			}
+			if !briefNewEventAdmitted(evidence[event.AnchorID], context, asOf) {
+				dropped++
+				continue
+			}
+			if len(kept) == briefMaxHighlights {
+				if evicted, replaced := replaceResolvedBriefEvent(kept, byAnchor, indexes, h, original); replaced {
+					dropped += evicted
+					continue
+				}
+				dropped++
+				continue
+			}
+			byAnchor[event.AnchorID] = len(kept)
+		} else if len(kept) == briefMaxHighlights {
+			// An ordinary candidate can reuse a resolved slot, but never
+			// displaces a supported active event.
+			if !slices.ContainsFunc(kept, func(item BriefHighlight) bool { return item.LifeEvent == nil }) {
+				if evicted, replaced := replaceResolvedBriefEvent(kept, byAnchor, indexes, h, original); replaced {
+					dropped += evicted
+					continue
+				}
+			}
+			dropped++
+			continue
+		}
+		indexes[original] = len(kept)
+		kept = append(kept, h)
+	}
+	return kept, indexes, dropped
+}
+
+func seedRetainedBriefEvents(
+	context *BriefEventContext, evidence map[string]EvidenceItem, personID int64, asOf time.Time,
+) ([]BriefHighlight, map[string]int) {
+	kept := make([]BriefHighlight, 0, briefMaxHighlights)
+	byAnchor := make(map[string]int)
+	if context == nil {
+		return kept, byAnchor
+	}
+	var resolved []BriefHighlight
+	for _, old := range context.Events {
+		h, ok := normalizeBriefEvent(old, evidence, personID, asOf)
+		if !ok || h.LifeEvent == nil {
+			continue
+		}
+		if h.LifeEvent.State == BriefEventResolved {
+			resolved = append(resolved, h)
+			continue
+		}
+		if len(kept) == briefMaxHighlights {
+			continue
+		}
+		if _, duplicate := byAnchor[h.LifeEvent.AnchorID]; duplicate {
+			continue
+		}
+		byAnchor[h.LifeEvent.AnchorID] = len(kept)
+		kept = append(kept, h)
 	}
 	// Supported resolved entries are absorbing even if output reopens them.
 	for _, old := range resolved {
-		if len(kept) == 8 {
+		if len(kept) == briefMaxHighlights {
 			break
+		}
+		if _, duplicate := byAnchor[old.LifeEvent.AnchorID]; duplicate {
+			continue
 		}
 		byAnchor[old.LifeEvent.AnchorID] = len(kept)
 		kept = append(kept, old)
 	}
-	// Resolve or update retained anchors first so a new announcement can use a
-	// slot freed by a resolution regardless of provider candidate order.
+	return kept, byAnchor
+}
+
+// orderBriefEventCandidates processes retained updates before new announcements
+// and ordinary highlights so a new announcement can use a slot freed by a
+// resolution regardless of provider candidate order.
+func orderBriefEventCandidates(candidates []BriefHighlight, byAnchor map[string]int) []int {
 	retainedUpdates := make([]int, 0, len(candidates))
 	newEvents := make([]int, 0, len(candidates))
 	ordinary := make([]int, 0, len(candidates))
@@ -182,106 +278,76 @@ func mergeBriefEvents(
 	order = append(order, retainedUpdates...)
 	order = append(order, newEvents...)
 	order = append(order, ordinary...)
-	forgetCandidateAt := func(outputIndex int) {
-		for candidateIndex, mappedIndex := range indexes {
-			if mappedIndex == outputIndex {
-				delete(indexes, candidateIndex)
-				dropped++
-			}
+	return order
+}
+
+func mergeRetainedBriefEvent(
+	existing, candidate BriefHighlight, evidence map[string]EvidenceItem, personID int64, asOf time.Time,
+) (BriefHighlight, bool) {
+	old := existing.LifeEvent
+	if normalizeBriefQuote(old.Quote) != normalizeBriefQuote(candidate.LifeEvent.Quote) {
+		return BriefHighlight{}, false
+	}
+	if old.State == BriefEventResolved {
+		return existing, true
+	}
+	oldIDs := existing.EvidenceIDs
+	anchor := evidence[old.AnchorID]
+	newEvidence := slices.ContainsFunc(candidate.EvidenceIDs, func(id string) bool {
+		item := evidence[id]
+		return !slices.Contains(oldIDs, id) && item.EventTime.After(anchor.EventTime) &&
+			briefEventQuoteSupported(item, item.Excerpt, personID)
+	})
+	if !newEvidence {
+		candidate.LifeEvent.Date = old.Date
+	}
+	ids := slices.Clone(oldIDs)
+	for _, id := range candidate.EvidenceIDs {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
 	}
-	for _, original := range order {
-		candidate := candidates[original]
-		h, ok := normalizeBriefEvent(candidate, evidence, personID, asOf)
-		if !ok {
-			dropped++
-			continue
-		}
-		if h.LifeEvent != nil {
-			event := h.LifeEvent
-			if index, exists := byAnchor[event.AnchorID]; exists {
-				old := kept[index].LifeEvent
-				if old.Quote != event.Quote {
-					dropped++
-					continue
-				}
-				if old.State != BriefEventResolved {
-					oldIDs := kept[index].EvidenceIDs
-					anchor := evidence[old.AnchorID]
-					newEvidence := slices.ContainsFunc(h.EvidenceIDs, func(id string) bool {
-						item := evidence[id]
-						return !slices.Contains(oldIDs, id) && item.EventTime.After(anchor.EventTime) &&
-							briefEventQuoteSupported(item, item.Excerpt, personID)
-					})
-					if !newEvidence {
-						h.LifeEvent.Date = old.Date
-					}
-					ids := slices.Clone(oldIDs)
-					for _, id := range h.EvidenceIDs {
-						if !slices.Contains(ids, id) {
-							ids = append(ids, id)
-						}
-					}
-					if len(ids) > 200 {
-						dropped++
-						continue
-					}
-					h.EvidenceIDs = ids
-					h.LifeEvent.State, _ = briefLifeEventState(*h.LifeEvent, asOf)
-					kept[index] = h
-				}
-				indexes[original] = index
-				continue
-			}
-			if evidence[event.AnchorID].EventTime.After(asOf) {
-				dropped++
-				continue
-			}
-			if context != nil && !context.Bootstrap &&
-				!evidence[event.AnchorID].EventTime.After(context.AdmissionThrough) {
-				dropped++
-				continue
-			}
-			if len(kept) == 8 {
-				// Free a resolved slot before declining a new live event.
-				index := slices.IndexFunc(kept, func(item BriefHighlight) bool {
-					return item.LifeEvent != nil && item.LifeEvent.State == BriefEventResolved
-				})
-				if index >= 0 {
-					delete(byAnchor, kept[index].LifeEvent.AnchorID)
-					forgetCandidateAt(index)
-					kept[index] = h
-					byAnchor[event.AnchorID] = index
-					indexes[original] = index
-					continue
-				}
-			}
-			if len(kept) < 8 {
-				byAnchor[event.AnchorID] = len(kept)
-			}
-		}
-		if len(kept) == 8 {
-			// An ordinary candidate can reuse a resolved slot, but never
-			// displaces a supported active event.
-			if h.LifeEvent == nil && !slices.ContainsFunc(kept, func(item BriefHighlight) bool {
-				return item.LifeEvent == nil
-			}) {
-				index := slices.IndexFunc(kept, func(item BriefHighlight) bool {
-					return item.LifeEvent != nil && item.LifeEvent.State == BriefEventResolved
-				})
-				if index >= 0 {
-					delete(byAnchor, kept[index].LifeEvent.AnchorID)
-					forgetCandidateAt(index)
-					kept[index] = h
-					indexes[original] = index
-					continue
-				}
-			}
-			dropped++
-			continue
-		}
-		indexes[original] = len(kept)
-		kept = append(kept, h)
+	if len(ids) > briefMaxEventSources {
+		return BriefHighlight{}, false
 	}
-	return kept, indexes, dropped
+	candidate.LifeEvent.Quote = old.Quote
+	candidate.EvidenceIDs = ids
+	candidate.LifeEvent.State, _ = briefLifeEventState(*candidate.LifeEvent, asOf)
+	return candidate, true
+}
+
+func briefNewEventAdmitted(anchor EvidenceItem, context *BriefEventContext, asOf time.Time) bool {
+	if anchor.EventTime.After(asOf) {
+		return false
+	}
+	if context != nil && !context.Bootstrap && !anchor.EventTime.After(context.AdmissionThrough) {
+		return false
+	}
+	return true
+}
+
+func replaceResolvedBriefEvent(
+	kept []BriefHighlight, byAnchor map[string]int, indexes map[int]int,
+	replacement BriefHighlight, original int,
+) (int, bool) {
+	slot := slices.IndexFunc(kept, func(item BriefHighlight) bool {
+		return item.LifeEvent != nil && item.LifeEvent.State == BriefEventResolved
+	})
+	if slot < 0 {
+		return 0, false
+	}
+	delete(byAnchor, kept[slot].LifeEvent.AnchorID)
+	evicted := 0
+	for candidateIndex, mappedIndex := range indexes {
+		if mappedIndex == slot {
+			delete(indexes, candidateIndex)
+			evicted++
+		}
+	}
+	kept[slot] = replacement
+	if replacement.LifeEvent != nil {
+		byAnchor[replacement.LifeEvent.AnchorID] = slot
+	}
+	indexes[original] = slot
+	return evicted, true
 }

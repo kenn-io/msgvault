@@ -1361,3 +1361,39 @@ func TestPersonSweepDueEventStillRequiresBudgetReservation(t *testing.T) {
 	assert.Empty(t, outcome.brief.retireCalls, "budget denial keeps the current event paragraph")
 	assert.Equal(t, 1, outcome.driver.calls, "date transitions cannot bypass the paid-call reservation")
 }
+
+func TestPersonSweepPlanRefusedProfileRetiresEventMemoryWithoutPlanningRun(t *testing.T) {
+	anchor := briefWindowItem(10, SourceConversationText, 10, "I move on August 31.")
+	highlight := eventHighlight(anchor, "2026-08-31")
+	boundary := &BriefBoundary{
+		ThroughSequence:    40,
+		EventMemoryVersion: 1,
+		EventMemory:        []BriefEventMemory{{AnchorID: highlight.LifeEvent.AnchorID, Highlight: highlight, Sources: []EvidenceRef{anchor.Ref}}},
+	}
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	worker := Worker{
+		Config: mustDefaultedBriefConfig(t),
+		Brief: &briefFakeStore{
+			enrolled: true, highWater: 90, changedAfter: 90,
+			eligibility: BriefEligibility{Version: 4, Status: BriefStatusCurrent, Boundary: boundary},
+		},
+		Archive: &briefFakeArchive{items: []EvidenceItem{anchor}},
+	}
+	for _, tc := range []struct {
+		name    string
+		profile ProviderProfile
+	}{
+		{name: "allow_sensitive false", profile: ProviderProfile{Fingerprint: "p1", AllowSensitive: false, AllowedSources: []SourceClass{SourceConversationText}}},
+		{name: "no brief lane", profile: ProviderProfile{Fingerprint: "p2", AllowSensitive: true, AllowedSources: []SourceClass{SourceMeetingText}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []BriefMode{BriefModeAuto, BriefModeForce} {
+				plan, err := worker.planPersonBrief(t.Context(), 7, mode, tc.profile, now)
+				require.NoError(t, err)
+				assert.False(t, plan.run, "refused profile must never plan a brief run")
+				assert.True(t, plan.retireOnly)
+				assert.Equal(t, 4, plan.retireVersion)
+			}
+		})
+	}
+}

@@ -99,17 +99,35 @@ func (s *Store) PersonSweepBriefEligibility(
 		if err := json.Unmarshal(versions[0].Structured, &output); err != nil {
 			return peoplesweep.BriefEligibility{}, false, fmt.Errorf("decode person %d brief events: %w", personID, err)
 		}
-		var events []peoplesweep.BriefHighlight
+		byAnchor := make(map[string]peoplesweep.BriefHighlight, len(output.Highlights))
 		for _, highlight := range output.Highlights {
-			if highlight.LifeEvent != nil {
-				events = append(events, highlight)
+			if highlight.LifeEvent == nil || highlight.LifeEvent.AnchorID == "" {
+				continue
 			}
+			if _, duplicate := byAnchor[highlight.LifeEvent.AnchorID]; duplicate {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: duplicate structured anchor %q", personID, highlight.LifeEvent.AnchorID)
+			}
+			byAnchor[highlight.LifeEvent.AnchorID] = highlight
 		}
-		if len(events) != len(boundary.EventMemory) {
-			return peoplesweep.BriefEligibility{}, false, fmt.Errorf("decode person %d brief events: memory count mismatch", personID)
-		}
-		for i := range events {
-			boundary.EventMemory[i].Highlight = events[i]
+		seen := make(map[string]struct{}, len(boundary.EventMemory))
+		for i := range boundary.EventMemory {
+			anchorID := boundary.EventMemory[i].AnchorID
+			if anchorID == "" {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: event memory entry %d missing anchor_id", personID, i)
+			}
+			if _, duplicate := seen[anchorID]; duplicate {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: duplicate event memory anchor %q", personID, anchorID)
+			}
+			highlight, ok := byAnchor[anchorID]
+			if !ok {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: anchor %q missing from structured highlights", personID, anchorID)
+			}
+			seen[anchorID] = struct{}{}
+			boundary.EventMemory[i].Highlight = highlight
 		}
 	}
 	eligibility.Boundary = &boundary
@@ -118,6 +136,30 @@ func (s *Store) PersonSweepBriefEligibility(
 	eligibility.Status = versions[0].Status
 	generated := versions[0].GeneratedAt
 	eligibility.GeneratedAt = &generated
+	if versions[0].Status == PersonBriefStatusSuperseded && versions[0].SupersededAt != nil {
+		supersededAt := versions[0].SupersededAt.UTC()
+		eligibility.SupersededAt = &supersededAt
+		var (
+			failureClass string
+			failureAt    nullableTimestamp
+		)
+		err := s.db.QueryRowContext(ctx, s.Rebind(`
+			SELECT brief_failure_class, COALESCE(completed_at, started_at)
+			FROM person_sweep_attempts
+			WHERE person_id = ? AND brief_failure_class <> ''
+			ORDER BY started_at DESC, id DESC
+			LIMIT 1`), personID).Scan(&failureClass, &failureAt)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+				"read person %d brief failure state: %w", personID, err)
+		}
+		if err == nil && failureAt.Valid &&
+			!failureAt.Time.UTC().Truncate(time.Millisecond).Before(supersededAt.Truncate(time.Millisecond)) {
+			at := failureAt.Time.UTC()
+			eligibility.LastBriefFailureClass = peoplesweep.FailureClass(failureClass)
+			eligibility.LastBriefFailureAt = &at
+		}
+	}
 	return eligibility, true, nil
 }
 

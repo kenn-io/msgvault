@@ -93,3 +93,46 @@ func TestBriefEventRequiresExactQuotesAndLaterResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestBriefEventQuoteMatchingNormalizesCurlyQuotesAndWhitespace(t *testing.T) {
+	anchor := briefWindowItem(10, SourceConversationText, 10, "I\u2019m moving to \u201cAustin\u201d\n  on August 15.")
+	later := briefWindowItem(11, SourceConversationText, 12, "We\u2019ve\t\tcancelled the \u201cmove\u201d.")
+	anchorID, laterID := packetEvidenceID(anchor), packetEvidenceID(later)
+	day := "2026-08-15"
+	highlight := BriefHighlight{
+		Text: "a move", Speaker: BriefSpeakerPerson, EvidenceIDs: []string{anchorID, laterID},
+		LifeEvent: &BriefLifeEvent{
+			Date: &day, AnchorID: anchorID,
+			Quote:    `I'm moving to "Austin" on August 15.`,
+			Question: "How did the move go?",
+			Resolution: &BriefEventResolution{
+				EvidenceID: laterID,
+				Quote:      `We've cancelled the "move".`,
+			},
+		},
+	}
+	evidence := map[string]EvidenceItem{anchorID: anchor, laterID: later}
+	asOf := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
+
+	got, ok := normalizeBriefEvent(highlight, evidence, briefTestPersonID, asOf)
+	require.True(t, ok, "straight quotes and collapsed whitespace should match curly quotes and newlines")
+	assert.Equal(t, BriefEventResolved, got.LifeEvent.State)
+
+	// Retained updates keep matching when the provider echoes curly vs straight quotes.
+	prior := BriefHighlight{
+		Text: "a move", Speaker: BriefSpeakerPerson, EvidenceIDs: []string{anchorID},
+		LifeEvent: &BriefLifeEvent{
+			Date: &day, AnchorID: anchorID,
+			Quote:    "I\u2019m moving to \u201cAustin\u201d on August 15.",
+			Question: "How did the move go?",
+			State:    BriefEventFollowUp,
+		},
+	}
+	kept, _, dropped := mergeBriefEvents([]BriefHighlight{highlight}, &BriefEventContext{
+		AsOf: asOf, Events: []BriefHighlight{prior},
+	}, evidence, briefTestPersonID, asOf)
+	require.Equal(t, 0, dropped)
+	require.Len(t, kept, 1)
+	assert.Equal(t, BriefEventResolved, kept[0].LifeEvent.State)
+	assert.Equal(t, prior.LifeEvent.Quote, kept[0].LifeEvent.Quote)
+}

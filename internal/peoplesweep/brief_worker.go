@@ -89,11 +89,14 @@ var (
 type BriefEligibility struct {
 	ProgramVersion string
 
-	PersonID    int64
-	EnabledAt   time.Time
-	Version     int
-	Status      string
-	GeneratedAt *time.Time
+	PersonID              int64
+	EnabledAt             time.Time
+	Version               int
+	Status                string
+	GeneratedAt           *time.Time
+	SupersededAt          *time.Time
+	LastBriefFailureClass FailureClass
+	LastBriefFailureAt    *time.Time
 	// Boundary is the latest version's stored input boundary, or nil when the
 	// person has no brief yet. Its ThroughSequence bounds the new-activity
 	// check and its ThroughEventTime bounds the overlap window.
@@ -150,6 +153,7 @@ type briefPlan struct {
 	preflightFailure        error
 	preflightWindow         *BriefWindow
 	bootstrap               bool
+	earlyEventRefresh       bool
 	run                     bool
 	previous                *BriefBoundary
 	throughSequence         int64
@@ -183,14 +187,13 @@ func (w *Worker) planPersonBrief(
 	if !enrolled {
 		return briefPlan{}, nil
 	}
-	// Refused profiles skip generation, but must still retire existing event memory.
+	// Refused profiles never generate a brief, and still retire existing event memory.
 	profileAllowed := profile.AllowSensitive && len(briefWindowLanes(profile.AllowedSources)) > 0
 	if !profileAllowed {
 		if eligibility.Status != BriefStatusCurrent || eligibility.Boundary == nil || len(eligibility.Boundary.EventMemory) == 0 {
 			return briefPlan{}, nil
 		}
-		return briefPlan{previous: eligibility.Boundary, asOf: now.UTC(), run: true,
-			retireVersion: eligibility.Version, retireOnly: true}, nil
+		return briefPlan{retireVersion: eligibility.Version, retireOnly: true}, nil
 	}
 	through, err := w.Brief.LatestPersonSweepChangeSequence(ctx)
 	if err != nil {
@@ -208,18 +211,29 @@ func (w *Worker) planPersonBrief(
 		previous.NextEventAt = nil
 		plan.previous = &previous
 	}
-	if mode.normalized() == BriefModeForce || plan.bootstrap {
+	if mode.normalized() == BriefModeForce {
 		plan.run = true
 		return plan, nil
 	}
-	// A retired version has no current paragraph. Recheck the bounded window
-	// so restored sources can recover it without another message journal row.
 	// Ruling R10: a rejected version is the owner asking for a different brief,
 	// so it counts as "no brief yet" for the cadence rules. Its boundary still
 	// seeds the overlap, because the window it summarized is still the stretch
 	// the next brief should recognize as already covered.
 	if eligibility.Version == 0 || eligibility.Boundary == nil ||
-		eligibility.Status == BriefStatusRejected || eligibility.Status == BriefStatusSuperseded {
+		eligibility.Status == BriefStatusRejected {
+		plan.run = true
+		return plan, nil
+	}
+	// A retired version has no current paragraph. Recheck the bounded window so
+	// restored sources can recover it without another journal row, but wait out
+	// min_interval after an empty or unusable replacement so a retired brief
+	// does not repeat paid provider calls on every sweep.
+	if eligibility.Status == BriefStatusSuperseded {
+		if eligibility.LastBriefFailureClass == FailureInvalidOutput &&
+			eligibility.LastBriefFailureAt != nil &&
+			eligibility.LastBriefFailureAt.Add(w.Config.Brief.MinInterval).After(now) {
+			return plan, nil
+		}
 		plan.run = true
 		return plan, nil
 	}
@@ -236,10 +250,6 @@ func (w *Worker) planPersonBrief(
 	if !fresh {
 		return plan, nil
 	}
-	if hasUnresolvedBriefEvent(eligibility.Boundary.EventMemory) {
-		plan.run = true
-		return plan, nil
-	}
 	if eligibility.GeneratedAt == nil ||
 		!eligibility.GeneratedAt.Add(w.Config.Brief.MinInterval).After(now) {
 		plan.run = true
@@ -253,15 +263,25 @@ func (w *Worker) planPersonBrief(
 	// about to reach out and the brief is what they need before they do.
 	if hasDue && !dueAt.After(now.Add(w.Config.Brief.PreCallWindow)) {
 		plan.run = true
+		return plan, nil
+	}
+	eventInterval := min(briefEventRefreshMinInterval, w.Config.Brief.MinInterval)
+	if hasEligibleUnresolvedBriefEvent(eligibility.Boundary.EventMemory) &&
+		!eligibility.GeneratedAt.Add(eventInterval).After(now) {
+		plan.run = true
+		plan.earlyEventRefresh = true
 	}
 	return plan, nil
 }
 
-// Only unresolved events can gain a new outcome on fresh activity. All
-// retained events still undergo source revalidation through retireVersion.
-func hasUnresolvedBriefEvent(memory []BriefEventMemory) bool {
+// Only unresolved events within their early-refresh budget can trigger a
+// sub-min_interval refresh on fresh activity. All retained events still undergo
+// source revalidation through retireVersion.
+func hasEligibleUnresolvedBriefEvent(memory []BriefEventMemory) bool {
 	for _, item := range memory {
-		if item.Highlight.LifeEvent != nil && item.Highlight.LifeEvent.State != BriefEventResolved {
+		if item.Highlight.LifeEvent != nil &&
+			item.Highlight.LifeEvent.State != BriefEventResolved &&
+			item.EarlyRefreshes < briefEventMaxEarlyRefreshes {
 			return true
 		}
 	}
@@ -276,6 +296,7 @@ func (w *Worker) briefWindowRequest(
 ) BriefWindowRequest {
 	return BriefWindowRequest{
 		initialWindow:           plan.bootstrap,
+		earlyEventRefresh:       plan.earlyEventRefresh,
 		priorEventMemoryVersion: plan.priorEventMemoryVersion,
 		PersonID:                personID, Catalog: catalog, Profile: profile, AsOf: plan.asOf,
 		MaxItems: w.Config.Brief.MaxItems, MaxBytes: w.Config.Brief.MaxBytes,

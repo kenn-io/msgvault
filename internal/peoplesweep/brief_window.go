@@ -75,6 +75,7 @@ type BriefWindowRequest struct {
 	AsOf                       time.Time
 	retainedEvents             []BriefHighlight
 	initialWindow              bool // Known-v1 upgrade uses the bounded initial window.
+	earlyEventRefresh          bool // True when an unresolved event triggered a sub-min_interval refresh.
 	priorEventMemoryVersion    int
 	retainedEventMemoryVersion int
 

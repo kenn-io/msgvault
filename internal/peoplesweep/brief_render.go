@@ -407,19 +407,19 @@ func briefDropTrailingItem(output BriefOutput) (BriefOutput, int, bool) {
 // follow-up after the dropped one would name the wrong highlight entirely. The
 // trimmer reaches highlights only once the follow-ups are gone, so the cascade
 // is the invariant that keeps that ordering from being load-bearing.
-func briefDropHighlight(output BriefOutput, last int) (BriefOutput, int) {
-	if last < 0 {
+func briefDropHighlight(output BriefOutput, index int) (BriefOutput, int) {
+	if index < 0 || index >= len(output.Highlights) {
 		return output, 0
 	}
-	output.Highlights = append(slices.Clone(output.Highlights[:last]), output.Highlights[last+1:]...)
+	output.Highlights = append(slices.Clone(output.Highlights[:index]), output.Highlights[index+1:]...)
 	kept := make([]BriefFollowUp, 0, len(output.FollowUps))
 	dropped := 1
 	for _, followUp := range output.FollowUps {
-		if followUp.HighlightIndex == last {
+		if followUp.HighlightIndex == index {
 			dropped++
 			continue
 		}
-		if followUp.HighlightIndex > last {
+		if followUp.HighlightIndex > index {
 			followUp.HighlightIndex--
 		}
 		kept = append(kept, followUp)

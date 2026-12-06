@@ -1125,7 +1125,7 @@ when no version is stored.
   "boundary": {
     "event_memory_version": 1,
     "event_memory": [
-      {"sources": [{"source_lane": "conversation_text", "source_id": 21, "message_id": 4411, "attachment_id": 0, "source_message_id": "example-message", "occurrence_key": "", "chunk_key": "", "span_start": 0, "span_end": 0}]}
+      {"anchor_id": "evidence:...", "sources": [{"source_lane": "conversation_text", "source_id": 21, "message_id": 4411, "attachment_id": 0, "source_message_id": "example-message", "occurrence_key": "", "chunk_key": "", "span_start": 0, "span_end": 0}]}
     ],
     "admission_through_event_time": "2026-08-29T18:41:55Z",
     "next_event_at": "2026-09-03T00:00:00Z",
@@ -1165,7 +1165,7 @@ structured items msgvault refused. Responses set `Cache-Control: no-store`, and
 a brief can include short evidence-backed event and outcome quotes. The
 boundary contains retained event source references, the admission watermark,
 and the next scheduled event transition when present. Event prose lives in
-`structured`; known-version boundaries omit the duplicate stored highlight. See
+`structured`. See
 [People briefs](usage/people-briefs.md) for event states and retention limits.
 
 ---

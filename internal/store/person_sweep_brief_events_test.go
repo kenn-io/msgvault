@@ -140,6 +140,10 @@ func TestPersonSweepEventLifecyclePersistsDateOnlyRefreshAndResolution(t *testin
 		return storeEventCandidate(t, packet, "I interview on September 2.", "2026-09-02", "their interview", "How did the interview go?")
 	}
 	*now = now.Add(2 * time.Hour)
+	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	assert.Equal(before, f.runner.briefRequests, "fresh activity inside the 24h event cooldown does not make a paid brief call")
+
+	*now = now.Add(22 * time.Hour)
 	resolved := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
 	require.Equal(1, resolved.PeopleSucceeded)
 	current, err = st.GetPersonBriefContext(t.Context(), person, 0)
@@ -202,7 +206,7 @@ func TestPersonSweepEventRetiresCurrentParagraphOnceWhenAllTextIsGone(t *testing
 	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
 	_, err = st.GetPersonBriefContext(t.Context(), person, 0)
 	require.ErrorIs(err, store.ErrPersonBriefNotFound)
-	history, err := st.ListPersonBriefVersionsContext(t.Context(), person, 10)
+	history, err := st.ListPersonBriefVersionsContext(t.Context(), person, 0, 10)
 	require.NoError(err)
 	require.Len(history, 1)
 	assert.Equal(store.PersonBriefStatusSuperseded, history[0].Status)
@@ -250,7 +254,7 @@ func TestPersonSweepEventRetiresLostSourceWithOtherEligibleTextAndEmptyOutput(t 
 	checks.GreaterOrEqual(result.People[0].Usage.Requests, 1)
 	_, err = st.GetPersonBriefContext(t.Context(), person, 0)
 	required.ErrorIs(err, store.ErrPersonBriefNotFound)
-	history, err := st.ListPersonBriefVersionsContext(t.Context(), person, 10)
+	history, err := st.ListPersonBriefVersionsContext(t.Context(), person, 0, 10)
 	required.NoError(err)
 	required.Len(history, 1)
 	checks.Equal(store.PersonBriefStatusSuperseded, history[0].Status)
@@ -262,6 +266,25 @@ func TestPersonSweepEventRetiresLostSourceWithOtherEligibleTextAndEmptyOutput(t 
 		checks.Equal(pointers[i].EvidenceID, after[i].EvidenceID)
 		checks.Equal(pointers[i].SourceRef, after[i].SourceRef)
 	}
+
+	// Follow-up sweeps inside min_interval must not repeat paid brief calls
+	// after an empty replacement retired the brief.
+	retiredRequests := f.runner.briefRequests
+	for _, step := range []time.Duration{5 * time.Minute, 12 * time.Hour, 3 * 24 * time.Hour} {
+		*now = now.Add(step)
+		runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+		checks.Equal(retiredRequests, f.runner.briefRequests, "retired empty brief waits out min_interval")
+	}
+
+	// Once min_interval elapses, the retired brief can recover again.
+	*now = now.Add(5 * 24 * time.Hour)
+	f.runner.candidate = nil
+	recovered := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	required.Equal(1, recovered.PeopleSucceeded)
+	checks.Equal(retiredRequests+1, f.runner.briefRequests)
+	current, err := st.GetPersonBriefContext(t.Context(), person, 0)
+	required.NoError(err)
+	checks.Equal(2, current.Version)
 }
 
 func TestPersonSweepEventAlignmentRaceKeepsExtractionAndRetriesBrief(t *testing.T) {
@@ -309,7 +332,7 @@ func TestPersonSweepEventRetirementRequiresLeaseAndExactVersion(t *testing.T) {
 	require.ErrorIs(err, store.ErrPersonBriefNotFound)
 }
 
-func TestPersonSweepEventBootstrapsLegacyBriefWithoutActivityBeyondOverlap(t *testing.T) {
+func TestPersonSweepEventUpgradesLegacyBriefLazilyOnQualifyingActivity(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f, now, _ := newStoreEventFixture(t, "bootstrap")
@@ -340,7 +363,23 @@ func TestPersonSweepEventBootstrapsLegacyBriefWithoutActivityBeyondOverlap(t *te
 	f.runner.candidate = func(packet map[string]any) json.RawMessage {
 		return storeEventCandidate(t, packet, "I interview on September 2.", "2026-09-02", "their interview", "How did the interview go?")
 	}
+
+	// Upgrading does not trigger an immediate burst with no qualifying activity.
+	before := f.runner.briefRequests
 	*now = now.Add(time.Minute)
+	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	assert.Equal(before, f.runner.briefRequests, "v1 brief does not trigger an immediate upgrade burst")
+
+	// New activity before min_interval still waits for the normal cadence.
+	earlyMsg := f.journal.insertMessage(t, "bootstrap-early-msg", "chat", f.journal.aliceID, now.Add(time.Hour))
+	addSweepBody(t, f.journal, earlyMsg, "Quick check-in.")
+	*now = now.Add(2 * time.Hour)
+	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	assert.Equal(before, f.runner.briefRequests, "v1 brief respects min_interval on new activity")
+
+	// Once min_interval elapses, the v1 brief upgrades lazily using the initial
+	// window so the announcement beyond overlap is still discovered.
+	*now = now.Add(f.config.Brief.MinInterval)
 	result := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
 	require.Equal(1, result.PeopleSucceeded)
 	current, err = st.GetPersonBriefContext(t.Context(), person, 0)
@@ -349,10 +388,58 @@ func TestPersonSweepEventBootstrapsLegacyBriefWithoutActivityBeyondOverlap(t *te
 	assert.Equal("v2", current.ProgramVersion)
 	require.NoError(json.Unmarshal(current.Boundary, &boundary))
 	require.Len(boundary.EventMemory, 1)
-	assert.Contains(current.RenderedText, "Upcoming:")
-	before := f.runner.briefRequests
+	assert.Contains(current.RenderedText, "How did the interview go?")
+	after := f.runner.briefRequests
 	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
-	assert.Equal(before, f.runner.briefRequests, "committed v2 bootstrap does not repeat")
+	assert.Equal(after, f.runner.briefRequests, "committed v2 upgrade does not repeat")
+}
+
+func TestPersonSweepEventEarlyRefreshRespectsCooldownAndCap(t *testing.T) {
+	checks := assert.New(t)
+	required := require.New(t)
+	f, now, _ := newStoreEventFixture(t, "early-cap")
+	st, person := f.journal.store, f.journal.alicePersonID
+	// Use a date far ahead so NextEventAt does not trigger during the early-refresh loop.
+	f.runner.candidate = func(packet map[string]any) json.RawMessage {
+		return storeEventCandidate(t, packet, "I interview on September 2.", "2026-10-15", "their interview", "How did the interview go?")
+	}
+	runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	briefs := f.runner.briefRequests
+
+	// Activity inside the 24h cooldown skips paid brief generation.
+	msg := f.journal.insertMessage(t, "early-cap-within-cooldown", "chat", f.journal.aliceID, now.Add(time.Hour))
+	addSweepBody(t, f.journal, msg, "Still preparing.")
+	*now = now.Add(2 * time.Hour)
+	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	checks.Equal(briefs, f.runner.briefRequests, "unresolved event waits out 24h cooldown")
+
+	// Three early refreshes at 24h intervals succeed and increment EarlyRefreshes.
+	for attempt := 1; attempt <= 3; attempt++ {
+		msg = f.journal.insertMessage(t, fmt.Sprintf("early-cap-day-%d", attempt), "chat", f.journal.aliceID, now.Add(24*time.Hour))
+		addSweepBody(t, f.journal, msg, fmt.Sprintf("Day %d chatter.", attempt))
+		*now = now.Add(24 * time.Hour)
+		runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+		briefs++
+		checks.Equal(briefs, f.runner.briefRequests, "early refresh %d runs after 24h cooldown", attempt)
+		current, err := st.GetPersonBriefContext(t.Context(), person, 0)
+		required.NoError(err)
+		var boundary peoplesweep.BriefBoundary
+		required.NoError(json.Unmarshal(current.Boundary, &boundary))
+		required.Len(boundary.EventMemory, 1)
+		checks.Equal(attempt, boundary.EventMemory[0].EarlyRefreshes)
+	}
+
+	// Fourth early refresh after another 24h is blocked by the cap.
+	msg = f.journal.insertMessage(t, "early-cap-day-4", "chat", f.journal.aliceID, now.Add(24*time.Hour))
+	addSweepBody(t, f.journal, msg, "Day 4 chatter.")
+	*now = now.Add(24 * time.Hour)
+	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	checks.Equal(briefs, f.runner.briefRequests, "unresolved event stops early refreshes once capped")
+
+	// Normal min_interval (7d) still refreshes the brief when due.
+	*now = now.Add(f.config.Brief.MinInterval)
+	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	checks.Equal(briefs+1, f.runner.briefRequests, "normal min_interval refresh still runs after early cap")
 }
 
 func TestPersonSweepEventPolicyRefusalRetiresCurrentOnceWithoutInference(t *testing.T) {
@@ -383,7 +470,7 @@ func TestPersonSweepEventPolicyRefusalRetiresCurrentOnceWithoutInference(t *test
 			runStoreEvent(t, f, peoplesweep.BriefModeAuto)
 			_, err = st.GetPersonBriefContext(t.Context(), person, 0)
 			require.ErrorIs(err, store.ErrPersonBriefNotFound)
-			history, err := st.ListPersonBriefVersionsContext(t.Context(), person, 10)
+			history, err := st.ListPersonBriefVersionsContext(t.Context(), person, 0, 10)
 			require.NoError(err)
 			require.Len(history, 1)
 			assert.Equal(store.PersonBriefStatusSuperseded, history[0].Status)
@@ -391,7 +478,7 @@ func TestPersonSweepEventPolicyRefusalRetiresCurrentOnceWithoutInference(t *test
 			retiredAt := *history[0].SupersededAt
 			*now = now.Add(time.Minute)
 			runStoreEvent(t, f, peoplesweep.BriefModeAuto)
-			history, err = st.ListPersonBriefVersionsContext(t.Context(), person, 10)
+			history, err = st.ListPersonBriefVersionsContext(t.Context(), person, 0, 10)
 			require.NoError(err)
 			require.Len(history, 1)
 			require.NotNil(history[0].SupersededAt)

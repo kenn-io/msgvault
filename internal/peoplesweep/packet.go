@@ -262,7 +262,7 @@ func canonicalPacket(packet EvidencePacket) (EvidencePacket, error) {
 		return EvidencePacket{}, errors.New("person brief packet requires event context")
 	}
 	if packet.BriefContext != nil {
-		if packet.ProgramID != BriefProgramID || packet.BriefContext.AsOf.IsZero() || len(packet.BriefContext.Events) > 8 {
+		if packet.ProgramID != BriefProgramID || packet.BriefContext.AsOf.IsZero() || len(packet.BriefContext.Events) > briefMaxHighlights {
 			return EvidencePacket{}, errors.New("invalid person brief event context")
 		}
 		context := *packet.BriefContext

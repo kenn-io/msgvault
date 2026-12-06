@@ -380,18 +380,23 @@ func TestBriefEventPlannedRefreshBuildsItsArchiveWindowOnce(t *testing.T) {
 func TestBriefEventFreshActivityRespectsIntervalForResolvedMemory(t *testing.T) {
 	config, _ := workerTestConfig(t)
 	now := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
-	generated := now.Add(-time.Hour)
 	for _, tc := range []struct {
-		name    string
-		states  []BriefEventState
-		wantRun bool
+		name           string
+		states         []BriefEventState
+		age            time.Duration
+		earlyRefreshes int
+		wantRun        bool
+		wantEarly      bool
 	}{
-		{"resolved only", []BriefEventState{BriefEventResolved}, false},
-		{"mixed unresolved", []BriefEventState{BriefEventResolved, BriefEventFollowUp}, true},
+		{"resolved only past cooldown", []BriefEventState{BriefEventResolved}, 25 * time.Hour, 0, false, false},
+		{"unresolved inside 24h cooldown", []BriefEventState{BriefEventFollowUp}, time.Hour, 0, false, false},
+		{"mixed unresolved past 24h cooldown", []BriefEventState{BriefEventResolved, BriefEventFollowUp}, 24 * time.Hour, 0, true, true},
+		{"unresolved at early refresh cap", []BriefEventState{BriefEventFollowUp}, 24 * time.Hour, briefEventMaxEarlyRefreshes, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checks := assert.New(t)
 			required := require.New(t)
+			generated := now.Add(-tc.age)
 			memory := make([]BriefEventMemory, 0, len(tc.states))
 			for index, state := range tc.states {
 				anchor := briefWindowItem(int64(10+index), SourceConversationText, 10+index, "I have an event.")
@@ -404,7 +409,12 @@ func TestBriefEventFreshActivityRespectsIntervalForResolvedMemory(t *testing.T) 
 					highlight.LifeEvent.Resolution = &BriefEventResolution{EvidenceID: packetEvidenceID(resolution), Quote: resolution.Excerpt}
 					sources = append(sources, resolution.Ref)
 				}
-				memory = append(memory, BriefEventMemory{Highlight: highlight, Sources: sources})
+				memory = append(memory, BriefEventMemory{
+					AnchorID:       highlight.LifeEvent.AnchorID,
+					EarlyRefreshes: tc.earlyRefreshes,
+					Highlight:      highlight,
+					Sources:        sources,
+				})
 			}
 			store := &briefFakeStore{enrolled: true, highWater: 41, changedAfter: 41,
 				eligibility: BriefEligibility{Version: 3, Status: BriefStatusCurrent, GeneratedAt: &generated,
@@ -413,6 +423,7 @@ func TestBriefEventFreshActivityRespectsIntervalForResolvedMemory(t *testing.T) 
 			plan, err := worker.planPersonBrief(t.Context(), 7, BriefModeAuto, briefWindowProfile(), now)
 			required.NoError(err)
 			checks.Equal(tc.wantRun, plan.run)
+			checks.Equal(tc.wantEarly, plan.earlyEventRefresh)
 		})
 	}
 }

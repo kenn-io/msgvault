@@ -59,17 +59,54 @@ func TestPersonSweepBriefEligibilityRejectsUnknownEventMemoryVersion(t *testing.
 	assert.Error(t, err)
 }
 
-// A stored boundary must not supply a second, possibly stale copy of event prose.
+// A stored boundary joins event memory to same-row structured highlights by AnchorID.
 func TestPersonSweepBriefEligibilityReconstructsSameRowEvents(t *testing.T) {
+	defaultBoundary := `{"event_memory_version":1,"event_memory":[{"anchor_id":"first","sources":[{"message_id":41}]},{"anchor_id":"second","sources":[{"message_id":42}]}]}`
 	for _, tc := range []struct {
 		name       string
 		structured string
+		boundary   string
 		wantError  bool
 	}{
-		{"ordered events", `{"highlights":[{"text":"ordinary"},{"text":"move","life_event":{"anchor_id":"first","state":"upcoming"}},{"text":"trip","life_event":{"anchor_id":"second","state":"resolved"}}]}`, false},
-		{"too few events", `{"highlights":[{"life_event":{"anchor_id":"first"}}]}`, true},
-		{"too many events", `{"highlights":[{"life_event":{}},{"life_event":{}},{"life_event":{}}]}`, true},
-		{"invalid structured shape", `{"highlights":"invalid"}`, true},
+		{
+			name:       "ordered events",
+			structured: `{"highlights":[{"text":"ordinary"},{"text":"move","life_event":{"anchor_id":"first","state":"upcoming"}},{"text":"trip","life_event":{"anchor_id":"second","state":"resolved"}}]}`,
+			boundary:   defaultBoundary,
+		},
+		{
+			name:       "reordered events join by anchor id",
+			structured: `{"highlights":[{"text":"trip","life_event":{"anchor_id":"second","state":"resolved"}},{"text":"ordinary"},{"text":"move","life_event":{"anchor_id":"first","state":"upcoming"}}]}`,
+			boundary:   defaultBoundary,
+		},
+		{
+			name:       "extra structured event does not fail join",
+			structured: `{"highlights":[{"text":"extra","life_event":{"anchor_id":"third","state":"upcoming"}},{"text":"move","life_event":{"anchor_id":"first","state":"upcoming"}},{"text":"trip","life_event":{"anchor_id":"second","state":"resolved"}}]}`,
+			boundary:   defaultBoundary,
+		},
+		{
+			name:       "missing structured anchor",
+			structured: `{"highlights":[{"text":"move","life_event":{"anchor_id":"first"}}]}`,
+			boundary:   defaultBoundary,
+			wantError:  true,
+		},
+		{
+			name:       "missing boundary anchor id",
+			structured: `{"highlights":[{"text":"move","life_event":{"anchor_id":"first"}}]}`,
+			boundary:   `{"event_memory_version":1,"event_memory":[{"sources":[{"message_id":41}]}]}`,
+			wantError:  true,
+		},
+		{
+			name:       "duplicate boundary anchor id",
+			structured: `{"highlights":[{"text":"move","life_event":{"anchor_id":"first"}}]}`,
+			boundary:   `{"event_memory_version":1,"event_memory":[{"anchor_id":"first","sources":[{"message_id":41}]},{"anchor_id":"first","sources":[{"message_id":42}]}]}`,
+			wantError:  true,
+		},
+		{
+			name:       "invalid structured shape",
+			structured: `{"highlights":"invalid"}`,
+			boundary:   defaultBoundary,
+			wantError:  true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPersonBriefFixture(t, "same-row-event-memory")
@@ -77,7 +114,7 @@ func TestPersonSweepBriefEligibilityReconstructsSameRowEvents(t *testing.T) {
 			require.NoError(t, err)
 			input := f.briefInsert(7700, personBriefNow)
 			input.Structured = jsontext.Value(tc.structured)
-			input.Boundary = jsontext.Value(`{"event_memory_version":1,"event_memory":[{"highlight":{"text":"stale"},"sources":[{"message_id":41}]},{"sources":[{"message_id":42}]}]}`)
+			input.Boundary = jsontext.Value(tc.boundary)
 			f.applyBrief(t, input)
 			got, enrolled, err := f.store.PersonSweepBriefEligibility(t.Context(), f.personID)
 			if tc.wantError {
@@ -89,6 +126,8 @@ func TestPersonSweepBriefEligibilityReconstructsSameRowEvents(t *testing.T) {
 			require.NotNil(t, got.Boundary)
 			require.Len(t, got.Boundary.EventMemory, 2)
 			first, second := got.Boundary.EventMemory[0], got.Boundary.EventMemory[1]
+			assert.Equal(t, "first", first.AnchorID)
+			assert.Equal(t, "second", second.AnchorID)
 			assert.Equal(t, "move", first.Highlight.Text)
 			assert.Equal(t, "trip", second.Highlight.Text)
 			require.NotNil(t, first.Highlight.LifeEvent)

@@ -1340,7 +1340,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 					if errors.Is(err, ErrNoBriefEvidence) && plan.retireVersion == 0 {
 						continue
 					}
-					if err == nil && !plan.run && !briefEventMemoryChanged(plan, window) {
+					if err == nil && !plan.run && !plan.retireOnly && !briefEventMemoryChanged(plan, window) {
 						continue
 					}
 					if ctx.Err() != nil {
