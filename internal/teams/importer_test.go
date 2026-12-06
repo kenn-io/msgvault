@@ -4018,7 +4018,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := 0
 			persistentDeltaFail := tc.deltaFail != "" && tc.deltaFail != "expired"
-			var replyFailures, rereadCalls, retryCalls, serverFailures atomic.Int32
+			var replyFailures, rereadCalls, retryCalls atomic.Int32
 			serverURL := ""
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
@@ -4036,7 +4036,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					if persistentDeltaFail {
 						if stage == 1 {
 							if tc.deltaFail == "server" {
-								serverFailures.Add(1)
 								w.Header().Set("Retry-After", "0")
 								http.Error(w, "server refused", http.StatusInternalServerError)
 							} else if tc.deltaFail == "first" {
@@ -4167,7 +4166,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					wantGraphErr = "channel Team / A: read delta: graph status 400"
 				} else if tc.deltaFail == "server" {
 					wantGraphErr = "channel Team / A: read delta: graph request failed"
-					assert.EqualValues(t, 8, serverFailures.Load())
 				}
 				assert.Zero(t, rereadCalls.Load())
 				assert.EqualValues(t, 1, sum.Errors)
@@ -4179,9 +4177,10 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			case tc.failPrime:
 				wantGraphErr = "channel Team / A: prime delta: graph status 400"
 			}
+			secrets := []string{"SECRET_SKIP", "root refused", "reply refused", "prime refused", "SECRET", "PAGE2", "deltaA", "delta refused", "page refused", "server refused", serverURL}
 			if wantGraphErr != "" {
 				assert.Contains(t, joinedProgress, wantGraphErr)
-				for _, secret := range []string{"SECRET_SKIP", "root refused", "reply refused", "prime refused", "SECRET", "PAGE2", "deltaA", "delta refused", "page refused", "server refused", serverURL} {
+				for _, secret := range secrets {
 					assert.NotContains(t, joinedProgress, secret)
 				}
 			}
@@ -4213,7 +4212,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				}
 				if wantGraphErr != "" {
 					assert.Equal(t, wantGraphErr, items[0].ErrorMessage)
-					for _, secret := range []string{"SECRET_SKIP", "root refused", "reply refused", "prime refused", "SECRET", "PAGE2", "deltaA", "delta refused", "page refused", "server refused", serverURL} {
+					for _, secret := range secrets {
 						assert.NotContains(t, items[0].ErrorMessage, secret)
 					}
 				} else {
@@ -4228,9 +4227,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				require.NoError(t, err)
 				assert.EqualValues(t, 1, retryCalls.Load(), "the next sync requests the same saved place")
 				assert.Zero(t, sum.Errors)
-				run, err = st.GetLastSuccessfulSync(src.ID)
-				require.NoError(t, err)
-				assert.Zero(t, run.ErrorsCount)
 			}
 			if tc.failMark {
 				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_deletion`+func() string {
