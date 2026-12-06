@@ -1642,6 +1642,9 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 					if cc.opts.hasInvalidatedMessages {
 						reconnectedID, skipInsert, rerr := imp.tryReconnectInvalidatedMessage(ctx, cc, m, sum)
 						if rerr != nil {
+							if errors.Is(rerr, errRetryPage) {
+								return nil
+							}
 							return rerr
 						}
 						if skipInsert || reconnectedID == 0 {
@@ -2249,7 +2252,31 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 	sum *ImportSummary,
 ) (reconnectedID int64, skipInsert bool, err error) {
 	if m.Timestamp.IsZero() {
-		return 0, false, nil
+		if cc.cs != nil && cc.cs.ReanchorBackfill {
+			return 0, false, nil
+		}
+		retiredIDs, rerr := imp.store.FindTimestamplessInvalidatedBeeperMessageIDs(ctx, cc.sourceID, cc.convID)
+		if rerr != nil {
+			return 0, false, rerr
+		}
+		if len(retiredIDs) == 0 {
+			return 0, false, nil
+		}
+		candidateIDs := make([]string, len(retiredIDs))
+		for i, id := range retiredIDs {
+			candidateIDs[i] = fmt.Sprintf("#%d", id)
+		}
+		ambigErr := fmt.Errorf(
+			"live message %s in chat %s has no timestamp and retired timestampless archived message(s) [%s] exist; skipped without duplicating or overwriting archived history",
+			m.ID, cc.chatID, strings.Join(candidateIDs, ", "),
+		)
+		imp.recordItem(cc.syncID, m.ID, "reanchor", store.SyncRunItemStatusSkipped, "beeper_retired_match_uncertain", ambigErr)
+		sum.SkippedRetiredMatches = append(sum.SkippedRetiredMatches, SkippedRetiredMatch{
+			ChatID:             cc.chatID,
+			LiveMessageID:      m.ID,
+			ArchivedMessageIDs: retiredIDs,
+		})
+		return 0, true, nil
 	}
 	ts := m.Timestamp.UTC()
 	retiredRows, err := imp.store.FindInvalidatedBeeperMessagesInRange(

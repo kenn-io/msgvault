@@ -48,6 +48,7 @@ var (
 	errBeeperMediaSourceUnavailable  = errors.New("source_unavailable")
 	errBeeperMediaNoLiveOccurrence   = errors.New("no_live_occurrence")
 	errBeeperMediaGateBusy           = errors.New("operation gate busy")
+	errBeeperMediaCandidateChanged   = errors.New("beeper media candidate changed during discovery")
 )
 
 // MediaDescriptor contains immutable claims for one verified stored-media
@@ -296,16 +297,44 @@ func (w *MediaSubmitter) discover(ctx context.Context, archiveUID string) (Media
 	return result, err
 }
 
-// reconcileCandidate reads and parses outside the daemon's write gate.
+// reconcileCandidate reads and parses outside the daemon's write gate, then
+// re-checks the attachment's message identity under the write gate so
+// concurrent re-anchor updates cannot be overwritten with stale message IDs.
 func (w *MediaSubmitter) reconcileCandidate(
 	ctx context.Context, archiveUID string, candidate store.BeeperMediaCandidate,
 ) (store.BeeperMediaMapping, error) {
-	mapping, err := w.mappingForCandidate(ctx, archiveUID, candidate)
-	if err != nil || mapping.OccurrenceRef == "" {
-		return store.BeeperMediaMapping{}, err
+	for range 2 {
+		mapping, err := w.mappingForCandidate(ctx, archiveUID, candidate)
+		if err != nil || mapping.OccurrenceRef == "" {
+			return store.BeeperMediaMapping{}, err
+		}
+		var refreshed *store.BeeperMediaCandidate
+		err = w.gated(ctx, func() error {
+			current, gerr := w.store.GetBeeperMediaCandidate(ctx, candidate.AttachmentID)
+			if errors.Is(gerr, sql.ErrNoRows) {
+				mapping = store.BeeperMediaMapping{}
+				return nil
+			}
+			if gerr != nil {
+				return gerr
+			}
+			if current.MessageID != candidate.MessageID ||
+				current.SourceMessageID != candidate.SourceMessageID ||
+				current.OriginalSourceMessageID != candidate.OriginalSourceMessageID {
+				refreshed = &current
+				return nil
+			}
+			return w.store.ReconcileBeeperMediaMapping(ctx, mapping)
+		})
+		if err != nil {
+			return store.BeeperMediaMapping{}, err
+		}
+		if refreshed == nil {
+			return mapping, nil
+		}
+		candidate = *refreshed
 	}
-	err = w.gated(ctx, func() error { return w.store.ReconcileBeeperMediaMapping(ctx, mapping) })
-	return mapping, err
+	return store.BeeperMediaMapping{}, errBeeperMediaCandidateChanged
 }
 
 // replayJournal resolves journaled row IDs to current attachments, commits

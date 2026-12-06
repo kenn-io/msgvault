@@ -3011,3 +3011,184 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
 	require.ErrorIs(err, ErrNeedsReanchor)
 }
+
+func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
+	f := newFakeBeeper(t)
+	f.pageSize = 1
+	f.addChat(&fakeChat{
+		ID: "!a-retry:beeper.local", AccountID: "signal", Network: "Signal", Title: "RetryChat", Type: "single",
+		Participants: []map[string]any{
+			{"id": "@me:beeper.local", "isSelf": true},
+			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
+		},
+		Msgs: []fakeMsg{
+			{ID: "orig-1", SortKey: 1, Timestamp: base, Text: "archived orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+		},
+		LastActivity: base.Add(time.Hour),
+	})
+	f.addChat(&fakeChat{
+		ID: "!b-later:beeper.local", AccountID: "signal", Network: "Signal", Title: "LaterChat", Type: "single",
+		Participants: []map[string]any{
+			{"id": "@me:beeper.local", "isSelf": true},
+			{"id": "@signal_bob:beeper.local", "fullName": "Bob"},
+		},
+		Msgs:         nil,
+		LastActivity: base,
+	})
+
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+
+	// Put 27 event-only pages ahead of live-orig-1 in !a-retry so keep-history
+	// leaves its cursor unset and runs a keep-history backfill walk. Add a
+	// second older message so nearbyLiveMessagesForReconnect fetches the next
+	// page while reconnecting live-orig-1.
+	retryMsgs := []fakeMsg{
+		{ID: "live-older-neighbor", SortKey: 99, Timestamp: base.Add(-time.Second), Text: "neighbor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+		{ID: "live-orig-1", SortKey: 100, Timestamp: base, Text: "archived orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+	}
+	for i := 1; i <= 27; i++ {
+		retryMsgs = append(retryMsgs, fakeMsg{
+			ID:              fmt.Sprintf("rx-%d", i),
+			SortKey:         100 + i,
+			Timestamp:       base.Add(time.Duration(i) * time.Minute),
+			Type:            "REACTION",
+			LinkedMessageID: "live-orig-1",
+			SenderID:        "@me:beeper.local",
+		})
+	}
+	f.chat("!a-retry:beeper.local").Msgs = retryMsgs
+	f.chat("!a-retry:beeper.local").LastActivity = base.Add(35 * time.Minute)
+
+	chatA, resA, err := ParseAnchorResolution("!a-retry:beeper.local=keep-history")
+	require.NoError(err)
+	chatB, resB, err := ParseAnchorResolution("!b-later:beeper.local=keep-history")
+	require.NoError(err)
+	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+		AccountID: "signal",
+		Apply:     true,
+		Resolutions: map[string]AnchorResolution{
+			chatA: resA,
+			chatB: resB,
+		},
+	})
+	require.NoError(err)
+	assert.True(applied.Applied)
+
+	// Add a new message to !b-later, and inject a fetch failure on the neighbor
+	// page fetch (29th page of !a-retry: 27 reactions + live-orig-1 + neighbor).
+	f.chat("!b-later:beeper.local").Msgs = []fakeMsg{
+		{ID: "later-msg", SortKey: 10, Timestamp: base.Add(30 * time.Minute), Text: "later chat message", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
+	}
+	f.chat("!b-later:beeper.local").LastActivity = base.Add(30 * time.Minute)
+	f.mu.Lock()
+	f.failMessageLists["!a-retry:beeper.local"] = false
+	f.mu.Unlock()
+	// Fail the neighbor lookup for !a-retry by expiring budget right when
+	// live-orig-1 triggers a neighbor fetch (after 28 pages of !a-retry).
+	f.mu.Lock()
+	f.pagesServed = 0
+	f.mu.Unlock()
+	sum, err := imp.Import(ctx, ImportOptions{
+		AccountID: "signal",
+		NoMedia:   true,
+		ShouldStop: func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.pagesServed >= 28
+		},
+	})
+	require.NoError(err, "errRetryPage during keep-history reconnection must stop cleanly instead of failing Import")
+	assert.True(sum.Stopped)
+
+	// Re-running without the stop must succeed and import !b-later's message.
+	sum2, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	assert.Equal(int64(1), sum2.MessagesAdded)
+	var laterCount int
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'later-msg'`).Scan(&laterCount))
+	assert.Equal(1, laterCount)
+}
+
+func TestReanchorFullSyncSkipsTimestamplessLiveWhenRetiredTimestamplessExists(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
+	f := newFakeBeeper(t)
+	f.addChat(&fakeChat{
+		ID: "!mixed-ts:beeper.local", AccountID: "signal", Network: "Signal", Title: "MixedTS", Type: "single",
+		Participants: []map[string]any{
+			{"id": "@me:beeper.local", "isSelf": true},
+			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
+		},
+		Msgs: []fakeMsg{
+			{ID: "old-nots", SortKey: 1, Timestamp: time.Time{}, Text: "no timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+			{ID: "old-ts", SortKey: 2, Timestamp: base, Text: "has timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+		},
+		LastActivity: base,
+	})
+
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+
+	// Ensure old-nots has sent_at = NULL in storage while old-ts has a timestamp.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET sent_at = NULL WHERE source_message_id = ?`), "old-nots")
+	require.NoError(err)
+
+	// Reassign both IDs; automatic re-anchor matches old-ts -> live-ts and
+	// leaves old-nots retired with sent_at IS NULL.
+	ch := f.chat("!mixed-ts:beeper.local")
+	ch.Msgs = []fakeMsg{
+		{ID: "live-nots", SortKey: 101, Timestamp: time.Time{}, Text: "no timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+		{ID: "live-ts", SortKey: 102, Timestamp: base, Text: "has timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
+	}
+
+	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	require.NoError(err)
+	assert.True(applied.Applied)
+	assert.Equal(1, applied.MatchedChats)
+
+	// --full must NOT silently duplicate live-nots while retired old-nots exists.
+	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	require.NoError(err)
+	assert.Equal(int64(0), sum.MessagesAdded, "timestampless live message must not duplicate retired timestampless row")
+	require.Len(sum.SkippedRetiredMatches, 1)
+	assert.Equal("live-nots", sum.SkippedRetiredMatches[0].LiveMessageID)
+
+	var totalCount int
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE message_type = 'beeper'`).Scan(&totalCount))
+	assert.Equal(2, totalCount)
+
+	// Explicit --anchor <chat>=backfill allows importing live-nots separately.
+	chatID, bfRes, err := ParseAnchorResolution("!mixed-ts:beeper.local=backfill")
+	require.NoError(err)
+	appliedBF, err := imp.Reanchor(ctx, ReanchorOptions{
+		AccountID:   "signal",
+		Apply:       true,
+		Resolutions: map[string]AnchorResolution{chatID: bfRes},
+	})
+	require.NoError(err)
+	assert.True(appliedBF.Applied)
+
+	sumBF, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	assert.GreaterOrEqual(sumBF.MessagesAdded, int64(1), "explicit backfill must allow importing timestampless message")
+	var liveNoTSCount int
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'live-nots'`).Scan(&liveNoTSCount))
+	assert.Equal(1, liveNoTSCount)
+}

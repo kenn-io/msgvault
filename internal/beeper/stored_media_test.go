@@ -1202,3 +1202,71 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	assert.Len(docbank.uploads, uploadsAfterFresh, "back-to-back re-anchor before sync must not revoke or re-upload audio")
 	docbank.mu.Unlock()
 }
+
+func TestBeeperMediaDiscoverRetriesWhenReanchorChangesCandidateBeforeWriteGate(t *testing.T) {
+	t.Parallel()
+	require, assert := require.New(t), assert.New(t)
+	ctx := t.Context()
+
+	wav := syntheticWAV(800, 97)
+	world := importVoiceChat(t, voiceSpec{
+		id: "orig-voice-1", asset: "mxc://beeper.local/race-voice", mime: "audio/wav",
+		fileName: "race.wav", transcript: "race words", data: wav,
+	})
+
+	docbank := newFakeDocbank(t)
+	server := newTestDocbankServer(t, docbank)
+	defer server.Close()
+
+	// First retain the occurrence under its original message ID.
+	submitter := world.submitter(t, server, "race-dest")
+	runPasses(t, submitter, 10)
+	beforeRows := occurrenceRows(t, world.st, "race-dest")
+	require.Len(beforeRows, 1)
+	require.Equal("retained", beforeRows[0].State)
+	require.Equal("orig-voice-1", beforeRows[0].MessageID)
+
+	// Make a full scan due again.
+	scanBefore, err := world.st.LoadBeeperMediaScan(ctx, "race-dest")
+	require.NoError(err)
+	scanDue := scanBefore
+	scanDue.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced, err := world.st.AdvanceBeeperMediaScan(ctx, "race-dest", scanBefore, scanDue)
+	require.NoError(err)
+	require.True(advanced)
+
+	src, err := world.st.GetSourceByTypeAndIdentifier(ctx, "beeper", "signal")
+	require.NoError(err)
+	var msgDBID int64
+	require.NoError(world.st.DB().QueryRowContext(ctx, world.st.Rebind(
+		`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`,
+	), src.ID, "orig-voice-1").Scan(&msgDBID))
+
+	// Intercept the write gate right when reconcileCandidate tries to write
+	// the mapping built from the pre-reanchor candidate (the 3rd gate call in
+	// Discover: 1=EnsureAttachmentChangeConsumer, 2=LoadBeeperMediaScan,
+	// 3=reconcileCandidate), and run ApplyBeeperReanchor first.
+	gateCalls := 0
+	reanchored := false
+	submitter.WithOperationGate(func(gctx context.Context) (func(), bool) {
+		gateCalls++
+		if gateCalls == 3 && !reanchored {
+			reanchored = true
+			_, rerr := world.st.ApplyBeeperReanchor(gctx, src.ID, store.BeeperReanchorApply{
+				Rekeys:        []store.BeeperMessageRekey{{MessageID: msgDBID, NewSourceMessageID: "reanchored-voice-1"}},
+				SyncStateJSON: `{"chats":{}}`,
+			})
+			require.NoError(rerr)
+		}
+		return func() {}, true
+	})
+
+	_, err = submitter.RunBatch(ctx)
+	require.NoError(err)
+	require.True(reanchored, "gate hook must have interleaved ApplyBeeperReanchor before reconcileCandidate write")
+
+	afterRows := occurrenceRows(t, world.st, "race-dest")
+	require.Len(afterRows, 1)
+	assert.Equal("retained", afterRows[0].State, "concurrent re-anchor before write gate must not revoke retained audio")
+	assert.Equal("reanchored-voice-1", afterRows[0].MessageID, "occurrence must retain the re-anchored message ID, not stale pre-reanchor ID")
+}

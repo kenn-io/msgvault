@@ -390,6 +390,48 @@ func (s *Store) FindInvalidatedBeeperMessagesInRange(
 	return out, nil
 }
 
+// FindTimestamplessInvalidatedBeeperMessageIDs returns up to 20 active retired
+// (msgvault-invalidated:*) message IDs in one conversation whose sent_at is NULL.
+// Used when reconnection sees a timestampless live message so --full does not
+// silently duplicate archived history that has no timestamp to match on.
+func (s *Store) FindTimestamplessInvalidatedBeeperMessageIDs(
+	ctx context.Context,
+	sourceID, conversationID int64,
+) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+		SELECT m.id
+		FROM messages m
+		WHERE m.source_id = ?
+		  AND m.conversation_id = ?
+		  AND m.source_message_id LIKE 'msgvault-invalidated:%'
+		  AND m.sent_at IS NULL
+		  AND m.deleted_at IS NULL
+		  AND m.deleted_from_source_at IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id
+		  )
+		ORDER BY m.id DESC
+		LIMIT 20
+	`), sourceID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("find timestampless invalidated beeper messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan timestampless invalidated beeper message id: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate timestampless invalidated beeper message ids: %w", err)
+	}
+	return out, nil
+}
+
 // RekeyInvalidatedBeeperMessage rebinds one retired (msgvault-invalidated:*)
 // archived message row on sourceID to its verified live Beeper source_message_id
 // and keeps any docbank media occurrence links aligned with the updated ID.
