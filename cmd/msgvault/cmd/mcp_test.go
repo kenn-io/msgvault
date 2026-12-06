@@ -358,6 +358,8 @@ func TestDaemonMCPServeOptionsOffersDaemonTools(t *testing.T) {
 			opts := daemonMCPServeOptions(t.Context(), client, invocationFromContext(t.Context()))
 			assert.NotNil(opts.PeopleBackend)
 			assert.NotNil(opts.DirectoryBackend)
+			assert.NotNil(opts.SemanticPeopleBackend)
+			assert.NotNil(opts.OrganizationBackend)
 			assert.NotNil(opts.PersonCreator)
 			assert.True(opts.PersonCreateIfExists)
 			assert.NotNil(opts.ChatDiscoveryBackend)

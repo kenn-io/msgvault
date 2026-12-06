@@ -4086,10 +4086,13 @@ search, MCP, and CardDAV.
 
 | Command | Purpose |
 |---|---|
-| `person search <free-text> [--limit 20] [--json]` | Search curated profiles semantically; requires person embeddings and consent |
+| `person search <free-text> [--organization-id ID] [--limit 20] [--json]` | Search curated profiles semantically; requires person embeddings and consent |
 | `person files <person-id> [flags]` | Find archived attachments related to the person's linked identities |
 
-`person search` accepts `--limit` from 1 to 100. `person files` defaults to the
+`person search` accepts `--limit` from 1 to 100. `--organization-id` narrows
+results to current employment at an active organization. JSON output includes
+canonical vCard UIDs, and the query reaches the configured embedding provider
+under separate people consent. `person files` defaults to the
 `metadata` lane and 100 results, with `--direction`, `--filename`,
 `--mime-family`, `--after`, and `--before` as its main filters. `--lane visual`
 and `--lane all` require `--query`, and a `--cursor` belongs to one lane and
@@ -4371,6 +4374,12 @@ msgvault person directory --query "Alex Example"
 msgvault person directory --address alex@example.test
 ```
 
+Directory filters include `--organization-id`, `--organization` (canonical
+name), `--category`, `--contact-state active|inactive`, `--limit`, `--sort`, and `--cursor`.
+All filters intersect. Follow each cursor with the same filters; only saved
+people with current curated employment qualify. See
+[company-scoped discovery](/docs/usage/people/#find-someone-within-a-company).
+
 To find an observed contact by address without creating a person, run:
 
 ```bash
@@ -4610,6 +4619,7 @@ msgvault person directory --last-contact-after 2026-06-01 --cursor "<next_cursor
 | `--cadence <filter>` | absent | `overdue`, `due`, `no_list`, or `unknown` |
 | `--due-within-days <days>` | `0` | Inclusive UTC horizon 0..3660; requires `--cadence due` |
 | `--cursor <cursor>` | absent | Opaque `next_cursor` from the previous page |
+| `--limit <count>` | `50` | Maximum rows per page; the daemon caps it at 100 |
 | `--json` | `false` | Output the full Directory page envelope |
 
 Date-only bounds mean midnight UTC on that date, while RFC3339 bounds accept

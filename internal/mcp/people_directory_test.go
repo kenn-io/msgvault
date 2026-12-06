@@ -58,7 +58,7 @@ func TestMCPListDirectoryPeopleForwardsQueryAndReturnsRows(t *testing.T) {
 		"address": `ÉCOLE+%_\@example.test`,
 		"sort":    "last_contact_asc", "last_contact_after": after.Format(time.RFC3339Nano),
 		"last_contact_before": before.Format(time.RFC3339Nano), "contact_state": "active",
-		"category": "friend", "organization": "Example Org", "primary_channel": "chat",
+		"category": "friend", "organization": "Example Org", "organization_id": 13, "primary_channel": "chat",
 	})
 	assert.NotEqual(true, result["isError"], "result: %#v", result)
 	assert.Equal(store.DirectoryPeopleQuery{
@@ -66,7 +66,7 @@ func TestMCPListDirectoryPeopleForwardsQueryAndReturnsRows(t *testing.T) {
 		Address: `ÉCOLE+%_\@example.test`,
 		Sort:    store.DirectoryPeopleSortLastContactAsc, LastContactAfter: &after,
 		LastContactBefore: &before, ContactState: "active", Category: "friend",
-		Organization: "Example Org", PrimaryChannel: "chat",
+		Organization: "Example Org", OrganizationID: 13, PrimaryChannel: "chat",
 	}, backend.query)
 	structured := toolStructuredContent(t, result)
 	assert.Equal("opaque/cursor+bytes", structured["next_cursor"])

@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.44.0**.
+it is separate from the binary release version. The current schema is **5.48.0**.
+
+Schema 5.48.0 adds exact organization scope to Directory and semantic person searches, and matches current saved organization names in organization lists.
 
 Schema 5.44.0 adds `GET /api/v1/mail-files`, which lists `.mbox` and `.pst` files in the daemon user's Downloads folder and in `Downloads/Takeout*/Mail/`, with their sizes.
 

@@ -245,6 +245,8 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	}
 	people := daemonclient.NewPeopleBrowser(engine)
 	opts.DirectoryBackend = people
+	opts.SemanticPeopleBackend = people
+	opts.OrganizationBackend = people
 	opts.PeopleBackend = people
 	if supportsNamedPromotion(capabilities) {
 		opts.PeopleBackend = daemonMCPNamedPeopleBrowser{PeopleBrowser: people, client: st}
