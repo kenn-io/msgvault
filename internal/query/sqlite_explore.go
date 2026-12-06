@@ -115,6 +115,16 @@ func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.C
 	return ctx, release, revision, nil
 }
 
+// ArchiveEmpty reports whether the archive holds no messages at all, as
+// opposed to a request whose filters match none of them.
+func (e *LiveExploreEngine) ArchiveEmpty(ctx context.Context) (bool, error) {
+	var exists bool
+	if err := e.queryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM messages)").Scan(&exists); err != nil {
+		return false, fmt.Errorf("check for archived messages: %w", err)
+	}
+	return !exists, nil
+}
+
 // Explore lists current archive rows while auto mode has no analytical cache.
 func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest) (*ExploreResponse, error) {
 	if len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0 ||

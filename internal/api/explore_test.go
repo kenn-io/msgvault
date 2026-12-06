@@ -168,6 +168,43 @@ func TestLiveExploreWarnings(t *testing.T) {
 	}
 }
 
+func TestLiveExploreOmitsCacheWarningsForEmptyArchive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	engine := query.NewLiveExploreEngine(st.DB(), path)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	empty := newTestServerWithEngine(t, engine)
+	filled, _, _ := liveExploreTestServer(t)
+	for _, tc := range []struct {
+		name       string
+		srv        *Server
+		rebuilding bool
+		request    string
+		warning    string
+	}{
+		{"empty archive while rebuilding", empty, true, `{}`, ""},
+		{"empty archive without a cache", empty, false, `{}`, ""},
+		{"no matches while rebuilding", filled, true, `{"filters":[{"dimension":"source","values":["99"]}]}`, "while the analytical cache rebuilds"},
+		{"no matches without a cache", filled, false, `{"filters":[{"dimension":"source","values":["99"]}]}`, "build-cache --full-rebuild"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.srv.SetAnalyticsEngine(tc.srv.QueryEngine(), AnalyticsModeSQLFallback)
+			tc.srv.SetAnalyticsInitializationActive(tc.rebuilding)
+			response := postExploreJSON(t, tc.srv, "/api/v1/explore", tc.request)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var page ExploreHTTPResponse
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+			require.Empty(t, page.Rows)
+			if tc.warning == "" {
+				assert.Empty(t, page.Warnings)
+				return
+			}
+			require.Len(t, page.Warnings, 1)
+			assert.Contains(t, page.Warnings[0], tc.warning)
+		})
+	}
+}
+
 func TestLiveExplorePaginationAcrossUpgradeRevisions(t *testing.T) {
 	srv, st, _ := liveExploreTestServer(t)
 	srv.store = st

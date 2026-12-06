@@ -489,7 +489,8 @@ for (const theme of ['light', 'dark'] as const) {
   for (const density of ['compact', 'comfortable'] as const) {
     test(`${theme}/${density} login, loading, empty, error, and degraded states have no axe violations`, async ({ page }) => {
       await stubOperationStatus(page);
-      let sources: ReturnType<typeof sourceStatus>[] = [];
+      // An archive without sources shows first-run setup in place of the results.
+      let sources = [sourceStatus({ scheduled: false })];
       await page.route('**/api/v1/sources/status', route => route.fulfill({ json: { sources } }));
       let sessionRequired = true;
       let exploreMode: 'loading' | 'empty' | 'error' | 'degraded' = 'loading';
@@ -538,8 +539,9 @@ for (const theme of ['light', 'dark'] as const) {
       await assertNoViolations(page, `loading ${theme}/${density}`);
 
       exploreMode = 'empty';
+      sources = [];
       await page.reload();
-      await expect(page.getByText('No mail yet')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Add your first source' })).toBeVisible();
       await assertNoViolations(page, `empty archive ${theme}/${density}`);
 
       sources = [sourceStatus({ scheduled: false })];

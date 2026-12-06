@@ -3302,7 +3302,8 @@ In auto mode on SQLite, `POST /api/v1/explore` serves live archive rows while
 the analytical cache rebuilds and after a failed build. Date, source, account,
 identity, domain, mailing-list, kind, and full-text filters stay available, and
 responses include a warning about operations that need the cache along with
-recovery instructions after a failed build.
+recovery instructions after a failed build. An archive with no messages gets
+no warning.
 
 Grouping, person filters, semantic and hybrid search, per-row exact-match
 counts, bulk actions, **Files**, **People**, and the reader's **Open person**
