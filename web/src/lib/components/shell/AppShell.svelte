@@ -64,6 +64,7 @@
   import GroupTable from '../explore/GroupTable.svelte';
   import SaveViewDialog from '../saved-views/SaveViewDialog.svelte';
   import SourcesWorkspace from '../sources/SourcesWorkspace.svelte';
+  import FirstRun from '../sources/FirstRun.svelte';
   import DeletionReview from '../deletions/DeletionReview.svelte';
   import FileFilters from '../files/FileFilters.svelte';
   import { fileFilterChips } from '../files/filter-chips';
@@ -265,13 +266,19 @@
     replaceCommittedNavigation({ settingsCategory: 'carddav' });
   }
   let historyDialog = $state<{ restoreFocus: () => Promise<void> }>();
-  let sourcesPage = $state<{ refresh: () => void; openAddSource: () => void }>();
+  let sourcesPage = $state<{ refresh: () => void }>();
   let filesPage = $state<{ reloadListing: () => void }>();
 
-  async function addSource(): Promise<void> {
-    commitWorkspace('sources');
-    await tick().then(() => navigationFocusTarget()?.focus());
-    sourcesPage?.openAddSource();
+  // Sources report the new account before its first sync ends; the panel stays until Done.
+  let firstSourceSyncing = $state(false);
+  function firstSourceAdded(): void {
+    firstSourceSyncing = true;
+    void shellData.jobs.refresh(true);
+  }
+  function firstSourceDone(): void {
+    firstSourceSyncing = false;
+    void shellData.jobs.refresh(true);
+    loader.retry();
   }
   const runHistory = $derived(exploreState.current.operationHistory
     ? { operationLane: exploreState.current.operationLane, operationKind: exploreState.current.operationKind, operationState: exploreState.current.operationState, operationStartedFrom: exploreState.current.operationStartedFrom, operationStartedBefore: exploreState.current.operationStartedBefore, operationRunID: exploreState.current.operationRunID, operationStatus: exploreState.current.operationStatus }
@@ -564,6 +571,10 @@
       onSearchAccepted: (query, mode, signal, count) => { reportWhenVisible(() => reportSearch(client, query, mode, exploreState.current.workspace === 'everything' && !media?.absent ? undefined : count), signal); },
     },
   );
+  // A search, filter, or grouping keeps its own results even before the first source.
+  const emptyDefaultView = $derived(!loader.loading && !loader.error && loader.rows.length === 0 && loader.groupRows.length === 0
+    && (Boolean(loader.result) || Boolean(loader.unavailable)) && !exploreState.current.query.trim()
+    && exploreState.current.filters.length === 0 && exploreState.current.groupingChain.length === 0);
   // Owned here (not by EverythingWorkspace) so coverage-poll backoff, the
   // exact lexical match-count cache, and loaded reading-pane group detail
   // survive a workspace round-trip: AppShell renders EverythingWorkspace
@@ -1559,9 +1570,12 @@
           {/if}
         </main>
       {:else}
+        {#snippet firstRun()}
+          <FirstRun {client} onadded={firstSourceAdded} onpartial={() => void shellData.jobs.refresh(true)} ondone={firstSourceDone} onimport={() => commitWorkspace('sources')} onOpenContacts={openCardDAVSettings} />
+        {/snippet}
         <EverythingWorkspace
           sources={shellData.jobs.sources}
-          onAddSource={shellData.jobs.noSources ? addSource : undefined}
+          firstRun={firstSourceSyncing || (shellData.jobs.noSources && emptyDefaultView) ? firstRun : undefined}
           bind:resultsWidth
           bind:readingTitle
           {client}

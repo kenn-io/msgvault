@@ -43,7 +43,6 @@
     onActiveKey?: (key: string) => void;
     onVisibleRows?: (rowKeys: string[]) => void;
     onRetry?: () => void;
-    onAddSource?: () => void;
   }
 
   let {
@@ -70,8 +69,7 @@
     onLoadThroughEnd = undefined,
     onActiveKey = undefined,
     onVisibleRows = undefined,
-    onRetry = undefined,
-    onAddSource = undefined
+    onRetry = undefined
   }: Props = $props();
 
   const compact = new MediaQuery(MEDIA.compact);
@@ -496,13 +494,7 @@
         </div>
       {:else if rows.length === 0}
         <div role="row"><div class="empty" role="gridcell" aria-colspan={visibleColumns.length + 1}>
-          {#if onAddSource}
-            <EmptyState title="No mail yet" description="Add an account or import an export to start your archive.">
-              <Button size="sm" tone="info" surface="solid" label="Add source…" onclick={onAddSource} />
-            </EmptyState>
-          {:else}
-            <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
-          {/if}
+          <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
         </div></div>
       {:else if !slice || rowHeight === undefined}
         <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}><p class="empty" role="status">Preparing table layout…</p></div></div>

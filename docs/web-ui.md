@@ -313,7 +313,8 @@ selection limits, source coverage, unknown duration, and action filters.
 
 The web tables share one analytical cache across message types. In auto mode,
 Messages serves live archive rows during a full rebuild and shows a notice
-naming the operations that still need the cache. If a rebuild fails to produce
+naming the operations that still need the cache. An archive with no messages
+shows no notice, because nothing waits on the cache. If a rebuild fails to produce
 a usable cache, those live rows remain available alongside recovery steps.
 Other cache-dependent views show the cache state and recovery steps instead. A
 live pagination cursor expires when the archive changes or the replacement
@@ -620,10 +621,16 @@ Sources.
 To add a source, select **Add source…** (or **Add your first source** on an
 empty Sources page). You can choose Gmail, Microsoft 365 or Outlook.com, IMAP
 mailbox, or Contacts. Choosing Contacts opens **Settings › Contacts**. The
-other options ask for an address, or an IMAP server and username, and then show
-the command to run, quoted for macOS or Linux or for Windows when the two
-differ. Selecting **Copy** changes the button label to "Copied" for two
-seconds. Run the command, then select **Done** to reload Sources.
+other options add the mailbox and run its first sync. For IMAP, choose
+Fastmail, iCloud, or Yahoo to fill in the server, or **Other** to enter it.
+msgvault tests the connection before it saves the password; a failed test
+saves nothing.
+
+Until the archive has a source, Messages shows **Add your first source** in
+place of the table, with Gmail, Microsoft, and IMAP forms, **Other sources**
+links to each importer's guide, and a prompt to copy into a coding agent that
+sets msgvault up for you. The panel stays through the first sync; select
+**Done** to show the new messages.
 
 The source choices, on an empty Sources page and in **Add source**, also
 offer **Import a mail file** for a Google Takeout `.mbox` or Outlook `.pst`
