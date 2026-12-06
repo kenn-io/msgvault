@@ -62,6 +62,7 @@ type ImportSummary struct {
 	SyncRunID               int64
 	RepairRan               bool
 	ContainersProcessed     int64
+	Errors                  int64
 	MessagesProcessed       int64
 	MessagesAdded           int64
 	MessagesUpdated         int64
@@ -75,6 +76,7 @@ type ImportSummary struct {
 	CatalogIssues           []CatalogIssue
 	ContainerIssues         []ContainerIssue
 	processedMessageIDs     map[string]struct{}
+	failedChannels          map[string]struct{}
 }
 
 // ContainerIssueKind classifies a message-container scan that was skipped
@@ -83,6 +85,7 @@ type ImportSummary struct {
 type ContainerIssueKind string
 
 const (
+	ContainerIssueAPI            ContainerIssueKind = "api"
 	ContainerIssueForbidden      ContainerIssueKind = "forbidden"
 	ContainerIssueUnknownChannel ContainerIssueKind = "unknown_channel"
 )
@@ -91,6 +94,7 @@ const (
 // thread, or forum post. It intentionally contains no raw error or URL.
 type ContainerIssue struct {
 	ContainerID string
+	Name        string
 	Kind        ContainerIssueKind
 	StatusCode  int
 	DiscordCode int
@@ -147,6 +151,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	summary = &ImportSummary{
 		SourceID:            source.ID,
 		processedMessageIDs: make(map[string]struct{}),
+		failedChannels:      make(map[string]struct{}),
 	}
 	if opts.PublicChannels != nil {
 		if len(opts.PublicChannels) == 0 {
@@ -244,13 +249,33 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 		}
 	}
 
+	knownParents := make(map[string]string)
+	if len(opts.GuildConfig.Include) > 0 {
+		metadata, err := imp.store.ConversationMetadataBatchContext(ctx, source.ID, opts.GuildConfig.Include)
+		if err != nil {
+			return summary, fmt.Errorf("load selected Discord container metadata: %w", err)
+		}
+		for id, value := range metadata {
+			if parent, ok := storedContainerParent(value); ok && parent != "" {
+				knownParents[id] = parent
+			}
+		}
+	}
 	catalog, catalogErr := discoverCatalog(
 		ctx, imp.api, opts.GuildID, opts.GuildConfig, state.ThreadCatalog, catalogScan{
-			full:       opts.Full || !hadBaseline || opts.PublicChannels != nil,
-			publicOnly: opts.PublicChannels != nil,
+			full:         opts.Full || !hadBaseline || opts.PublicChannels != nil,
+			publicOnly:   opts.PublicChannels != nil,
+			knownParents: knownParents,
 		},
 	)
 	summary.CatalogIssues = append(summary.CatalogIssues, catalog.Issues...)
+	for _, issue := range catalog.Issues {
+		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.Selected {
+			if err := imp.recordChannelFailure(ctx, syncID, issue.ParentID, issue.ParentName, issue.Err, summary); err != nil {
+				return summary, err
+			}
+		}
+	}
 	if catalogErr != nil {
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
@@ -328,13 +353,16 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 				ParticipantCount: max(container.Channel.MemberCount, floor.count),
 			})
 		}
+		issueCount := len(summary.ContainerIssues)
 		if err := imp.importContainer(
 			ctx, source.ID, syncID, container, staged[container.Channel.ID], lowerBound, state, summary, media,
 			repairLower, opts.Full,
 		); err != nil {
 			return summary, fmt.Errorf("import Discord container %s: %w", container.Channel.ID, err)
 		}
-		summary.ContainersProcessed++
+		if len(summary.ContainerIssues) == issueCount || summary.ContainerIssues[len(summary.ContainerIssues)-1].Kind != ContainerIssueAPI {
+			summary.ContainersProcessed++
+		}
 		if opts.Progress != nil {
 			opts.Progress(fmt.Sprintf("Discord container %s: %d messages", container.Channel.ID, summary.MessagesProcessed))
 		}
@@ -622,6 +650,10 @@ func (imp *Importer) importerContainers(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("load stored Discord container metadata: %w", err)
 	}
+	storedTitles, err := imp.store.ConversationTitlesBatchContext(ctx, sourceID, storedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load stored Discord container titles: %w", err)
+	}
 
 	// A thread can disappear from the active/archived catalog while remaining
 	// accessible. Recover its archived parent before reapplying today's filters;
@@ -643,7 +675,7 @@ func (imp *Importer) importerContainers(ctx context.Context,
 		}
 		containers = append(containers, importerContainer{
 			Channel: Channel{
-				ID: containerID, GuildID: guildID,
+				ID: containerID, GuildID: guildID, Name: storedTitles[containerID],
 				MemberCount: storedContainerMemberCount(storedMetadata[containerID]),
 			},
 			preserveMetadata: true,
@@ -778,7 +810,7 @@ func (imp *Importer) importContainer(
 			lowerBound, &containerState, state, summary, media,
 		); err != nil {
 			return imp.handleContainerError(ctx,
-				syncID, conversationID, container.Channel.ID, err, state, summary,
+				syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 			)
 		}
 	}
@@ -797,7 +829,7 @@ func (imp *Importer) importContainer(
 		&containerState, state, summary, media,
 	); err != nil {
 		return imp.handleContainerError(ctx,
-			syncID, conversationID, container.Channel.ID, err, state, summary,
+			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
 	if err := imp.reconcile(
@@ -805,7 +837,7 @@ func (imp *Importer) importContainer(
 		containerState.RepairLower, full, summary, media,
 	); err != nil {
 		return imp.handleContainerError(ctx,
-			syncID, conversationID, container.Channel.ID, err, state, summary,
+			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
 	if staged.hasAccessMarkers {
@@ -1239,14 +1271,23 @@ func filterRepairPage(
 
 func (imp *Importer) handleContainerError(ctx context.Context,
 	syncID, conversationID int64,
-	containerID string,
+	containerID, name string,
 	importErr error,
 	state *SyncState,
 	summary *ImportSummary,
 ) error {
 	marker, reason, ok := containerAccessMarker(importErr)
 	if !ok {
-		return importErr
+		issue, classified := newContainerIssue(containerID, importErr)
+		if !classified {
+			return importErr
+		}
+		issue.Name = name
+		summary.ContainerIssues = append(summary.ContainerIssues, issue)
+		if err := imp.recordChannelFailure(ctx, syncID, containerID, name, importErr, summary); err != nil {
+			return errors.Join(importErr, err)
+		}
+		return imp.saveCheckpoint(ctx, syncID, state, summary)
 	}
 	if err := imp.setContainerAccessMarker(ctx, conversationID, marker, reason); err != nil {
 		return errors.Join(importErr, err)
@@ -1261,6 +1302,31 @@ func (imp *Importer) handleContainerError(ctx context.Context,
 	return nil
 }
 
+func channelFetchFailure(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode >= 500 && apiErr.StatusCode <= 599)
+}
+
+// recordChannelFailure counts and lists each failed channel once per run.
+func (imp *Importer) recordChannelFailure(ctx context.Context, syncID int64, channelID, name string, err error, summary *ImportSummary) error {
+	if _, seen := summary.failedChannels[channelID]; seen {
+		return nil
+	}
+	summary.failedChannels[channelID] = struct{}{}
+	summary.Errors++
+	label := channelID
+	if name != "" {
+		label = fmt.Sprintf("%s (%s)", name, channelID)
+	}
+	if recordErr := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: syncID, SourceMessageID: channelID, Phase: "fetch", Status: store.SyncRunItemStatusError,
+		ErrorKind: "discord_fetch_error", ErrorMessage: "Discord channel " + label + ": " + err.Error(),
+	}); recordErr != nil {
+		return fmt.Errorf("record Discord channel failure: %w", recordErr)
+	}
+	return nil
+}
+
 func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
@@ -1270,6 +1336,10 @@ func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 		ContainerID: containerID,
 		StatusCode:  apiErr.StatusCode,
 		DiscordCode: apiErr.Code,
+	}
+	if channelFetchFailure(err) {
+		issue.Kind = ContainerIssueAPI
+		return issue, true
 	}
 	switch apiErr.StatusCode {
 	case http.StatusForbidden:
@@ -1983,6 +2053,7 @@ func (imp *Importer) checkpoint(state *SyncState, summary *ImportSummary) *store
 		MessagesProcessed: summary.MessagesProcessed,
 		MessagesAdded:     summary.MessagesAdded,
 		MessagesUpdated:   summary.MessagesUpdated,
+		ErrorsCount:       summary.Errors,
 	}
 }
 

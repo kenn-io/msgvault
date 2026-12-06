@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"sort"
 	"testing"
@@ -182,29 +183,46 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 }
 
 func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
-	_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
-	require.NoError(err)
-	api := newDiscordCLIServer(t)
-	api.fail["/channels/"+testDiscordChannel+"/users/@me/threads/archived/private"] = http.StatusForbidden
-	api.fail["/channels/"+testDiscordChannel+"/messages"] = http.StatusForbidden
-
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
-	var output bytes.Buffer
-	cmd.SetArgs([]string{testDiscordGuildA})
-	cmd.SetOut(&output)
-	cmd.SetErr(&output)
-	require.NoError(cmd.Execute())
-	assert.Contains(output.String(), "Private archived threads unavailable")
-	assert.Contains(output.String(), "Container inaccessible")
-	assert.Contains(output.String(), testDiscordChannel)
-	assert.Contains(output.String(), "HTTP 403")
-	assert.NotContains(output.String(), "synthetic failure")
-	assert.NotContains(output.String(), testDiscordBotToken)
+	for _, tc := range []struct {
+		name     string
+		paths    []string
+		status   int
+		warnings []string
+		errors   bool
+	}{
+		{name: "forbidden", paths: []string{"/users/@me/threads/archived/private", "/messages"}, status: http.StatusForbidden, warnings: []string{"Private archived threads unavailable", "Container inaccessible", testDiscordChannel}},
+		{name: "messages", paths: []string{"/messages"}, status: http.StatusBadRequest, warnings: []string{"Container sync failed", "general (" + testDiscordChannel + ")"}, errors: true},
+		{name: "archive", paths: []string{"/threads/archived/public"}, status: http.StatusBadRequest, warnings: []string{"Public archived threads unavailable", "general (" + testDiscordChannel + ")"}, errors: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newDiscordCLIStore(t)
+			tokensDir := t.TempDir()
+			require.NoError(t, discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+			_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+			require.NoError(t, err)
+			api := newDiscordCLIServer(t)
+			for _, path := range tc.paths {
+				api.fail["/channels/"+testDiscordChannel+path] = tc.status
+			}
+			cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+			var output bytes.Buffer
+			cmd.SetArgs([]string{testDiscordGuildA})
+			cmd.SetOut(&output)
+			cmd.SetErr(&output)
+			require.NoError(t, cmd.Execute())
+			for _, warning := range tc.warnings {
+				assert.Contains(t, output.String(), warning)
+			}
+			assert.Contains(t, output.String(), fmt.Sprintf("HTTP %d", tc.status))
+			if tc.errors {
+				assert.Contains(t, output.String(), "Errors: 1")
+			} else {
+				assert.NotContains(t, output.String(), "Errors:")
+			}
+			assert.NotContains(t, output.String(), "synthetic failure")
+			assert.NotContains(t, output.String(), testDiscordBotToken)
+		})
+	}
 }
 
 func TestSyncDiscordWarnsWhenGuildMembershipIsUnavailable(t *testing.T) {

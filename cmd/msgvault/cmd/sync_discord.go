@@ -110,6 +110,9 @@ func writeDiscordSyncSummary(out io.Writer, label string, summary *discord.Impor
 	_, _ = fmt.Fprintf(out, "  Containers processed: %d\n", summary.ContainersProcessed)
 	_, _ = fmt.Fprintf(out, "  Messages added: %d\n", summary.MessagesAdded)
 	_, _ = fmt.Fprintf(out, "  Messages updated: %d\n", summary.MessagesUpdated)
+	if summary.Errors > 0 {
+		_, _ = fmt.Fprintf(out, "  Errors: %d\n", summary.Errors)
+	}
 	if summary.RepairRan {
 		_, _ = fmt.Fprintf(out, "  Message metadata repaired: %d\n", summary.MessageMetadataRepaired)
 		_, _ = fmt.Fprintf(out, "  Attachments retagged from archive: %d\n", summary.AttachmentsRetagged)
@@ -142,18 +145,27 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 		target := issue.GuildID
 		if issue.ParentID != "" {
 			target = issue.ParentID
+			if issue.ParentName != "" {
+				target = fmt.Sprintf("%s (%s)", issue.ParentName, issue.ParentID)
+			}
 		}
 		_, _ = fmt.Fprintf(out, "  Warning: %s for %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}
 	for _, issue := range summary.ContainerIssues {
 		label := "Container unavailable"
 		switch issue.Kind {
+		case discord.ContainerIssueAPI:
+			label = "Container sync failed"
 		case discord.ContainerIssueForbidden:
 			label = "Container inaccessible"
 		case discord.ContainerIssueUnknownChannel:
 			label = "Container missing upstream"
 		}
-		_, _ = fmt.Fprintf(out, "  Warning: %s: %s (%s)\n", label, issue.ContainerID, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
+		target := issue.ContainerID
+		if issue.Name != "" {
+			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
+		}
+		_, _ = fmt.Fprintf(out, "  Warning: %s: %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}
 }
 

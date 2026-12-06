@@ -2300,7 +2300,11 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
-	lastSuccessful, err := statusStore.GetLastSuccessfulSyncExcludingTypeContext(ctx, source.ID, meta.WebhookSyncType)
+	lastSync := statusStore.GetLastSuccessfulSyncExcludingTypeContext
+	if source.SourceType == "discord" {
+		lastSync = statusStore.GetLastErrorFreeSyncExcludingTypeContext
+	}
+	lastSuccessful, err := lastSync(ctx, source.ID, meta.WebhookSyncType)
 	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return SourceStatus{}, fmt.Errorf("get last successful sync: %w", err)
 	}
