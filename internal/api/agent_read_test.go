@@ -977,7 +977,7 @@ func TestAgentIncomingSenderScopesReads(t *testing.T) {
 		{"/api/v1/cli/stats", http.StatusOK, `"total_messages":1`, `"total_messages":2`},
 		{"/api/v1/cli/accounts", http.StatusOK, `"message_count":1`, `"message_count":2`},
 		{"/api/v1/cli/collections", http.StatusOK, `"message_count":1`, `"message_count":2`},
-		{"/api/v1/aggregates?view=sender", http.StatusOK, `"count":1`, `"private@example.test"`},
+		{"/api/v1/aggregates?view=sender", http.StatusOK, `"key":"changed@example.test","count":1`, `"other@example.test"`},
 		{fmt.Sprintf("/api/v1/cli/message/thread?id=%d", allowed), http.StatusOK, "allowed code", "private code"},
 		{fmt.Sprintf("/api/v1/cli/message/thread?id=%d", denied), http.StatusNotFound, "", "private code"},
 		{fmt.Sprintf("/api/v1/attachments/%d", deniedAttachment), http.StatusNotFound, "", "private.bin"},
