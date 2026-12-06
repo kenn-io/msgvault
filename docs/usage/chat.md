@@ -311,7 +311,7 @@ For example, call `list_meeting_action_items` with:
 
 For subtitles, call `get_meeting_context` with
 `{"message_ids":[42],"format":"vtt","max_bytes":4096}`. SRT/VTT require daemon
-API schema 5.44.0, include transcript evidence automatically, and apply the
+API schema 5.51.0, include transcript evidence automatically, and apply the
 budget to complete subtitle output only. See [subtitle timing and format
 limits](meetings.md#export-subtitles).
 

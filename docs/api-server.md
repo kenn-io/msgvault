@@ -179,7 +179,7 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.50.0**.
+it is separate from the binary release version. The current schema is **5.51.0**.
 
 Schema 5.50.0 lets delegated agent grants with `calendar.event.read` read `GET /api/v1/calendar/events`, scoped to the grant's sources (with optional delegated `account`, `collection`, `source_id`, or `source_ids` narrowing). Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
@@ -4056,4 +4056,4 @@ by later slices for search confirmation and draft quotes. Grant
 `verification.read` only when the delegated reader should receive verification
 content.
 
-Meeting context exports also support `srt` and `vtt` for one distinct meeting ID with retained timing. See [subtitle export](usage/meetings.md#export-subtitles) for limits and failure behavior. Subtitle formats require API schema 5.44.0.
+Meeting context exports also support `srt` and `vtt` for one distinct meeting ID with retained timing. See [subtitle export](usage/meetings.md#export-subtitles) for limits and failure behavior. Subtitle formats require API schema 5.51.0.

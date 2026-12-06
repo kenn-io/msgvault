@@ -391,7 +391,7 @@ func TestMeetingMCPSubtitleOldDaemon(t *testing.T) {
 			message, ok := result.Content[0].(*sdkmcp.TextContent)
 			must.True(ok)
 			must.Contains(message.Text, "invalid_meeting_format")
-			must.Contains(message.Text, "5.44.0")
+			must.Contains(message.Text, "5.51.0")
 			must.Contains(message.Text, "upgrade")
 		})
 	}

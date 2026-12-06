@@ -143,7 +143,7 @@ func TestMeetingSubtitleOldDaemon(t *testing.T) {
 	for _, format := range []string{"srt", "vtt"} {
 		t.Run(format, func(t *testing.T) {
 			stdout, _, err := executeMeetingsCommand(t, client, "context", "--id", "1", "--format", format)
-			require.ErrorContains(t, err, "5.1.0")
+			require.ErrorContains(t, err, "5.51.0")
 			require.ErrorContains(t, err, "upgrade")
 			assert.Empty(t, stdout)
 		})
