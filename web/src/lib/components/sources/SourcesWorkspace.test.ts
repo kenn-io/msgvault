@@ -165,7 +165,7 @@ describe('SourcesWorkspace', () => {
     expect(within(within(summary).getByText('Gmail refused access to 1 message. Check your account permissions or reauthorize Gmail.').closest('li')!).getByText('Sync again to retry.')).toBeDefined();
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
-    expect(within(summary).getByText('/exports/mail.mbox').closest('.retry')?.textContent).toContain('Import /exports/mail.mbox again to retry.');
+    expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
     for (const text of ['1 message has more than 64 remote images. The remaining images cannot be archived.', "1 message links to unsupported image content. SVG images can't be archived.", "1 message links to images over the 10 MiB limit. Those images can't be archived."]) expect(within(summary).getByText(text).closest('li')!.textContent).not.toContain('retry');
     expect(within(summary).getByText("1 message links to unsupported image content. SVG images can't be archived. Other linked images couldn't be downloaded.").closest('li')!.textContent).toContain('Sync again to retry.');
     expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
@@ -182,7 +182,7 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 2, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
-    expect(screen.getByText('/exports/mail.mbox').closest('.retry')?.textContent).toContain('Import /exports/mail.mbox again to retry.');
+    expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
     expect(screen.getByRole('region', { name: '2 messages not fully imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
   });
   it('describes an IMAP label failure without saying the archived message is missing', async () => {
