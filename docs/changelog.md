@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-19"
+last_edited: "2026-12-06"
 title: Changelog
 description: Release history for msgvault
 ---
@@ -7,15 +7,6 @@ description: Release history for msgvault
 All notable changes to msgvault, grouped by release.
 
 ## Unreleased
-
-### New features
-
-- Read the order, delivery, invoice and reservation details an email carries as schema.org markup with the MCP tool `get_message_records`, without sending the message anywhere.
-- Let owner MCP clients read person attributes and definitions, and enable attribute edits with `--allow-attribute-writes`. The owner approves the previewed value, and the write refuses if that value or empty slot changes before saving. The tools require an updated daemon. Existing archives migrate attribute JSON on writable open; upgrade applications using embedded archive readers alongside the daemon. Numbers stored before this change may have already lost their original spelling.
-
-### Improvements
-
-- In a 14,000-message Telegram import benchmark on SQLite, saving up to 50 messages at once reduced import time from 326 seconds to 119 seconds, about 2.7 times faster.
 
 ## 0.26.0
 <small>2026-11-19</small>
@@ -31,20 +22,19 @@ several servers with `--remote <name>`.
 
 ### Upgrade notes
 
-- **The archive upgrades to schema 49 on first start.** 0.25.0 archives are at
-  schema 42. The upgrade also fills in the outcome of earlier fact decisions
-  where their history shows it; decisions it can't settle show
-  **Result unavailable** in Facts.
-- **Review some CardDAV cards again.** People whose names, contact points, or
-  postal addresses came from extraction or enrichment, including earlier MCP
-  profile writes, are not republished until you
+- **The archive upgrades on first start.** Upgrading from 0.25.0 fills in the
+  outcome of earlier fact decisions where their history shows it; decisions
+  msgvault cannot settle show **Result unavailable** in Facts.
+- **Review inferred CardDAV cards again.** msgvault holds back republication
+  for people whose names, contact points, or postal addresses came from
+  extraction, enrichment, or earlier MCP profile writes until you
   [review their cards](usage/people-carddav.md#review-inferred-changes-before-they-are-exported).
-- **Upgrade servers before clients.** `export-messages` against a remote needs
-  server API schema 5.19.0. An older server makes the CLI stop and ask you to
-  upgrade the server.
-- **`[telemetry] enabled = false` is now ignored.** Usage reporting is off
-  unless you opt in through Kenn or set `TELEMETRY_ENABLED=1`. To keep it off
-  after opting in, set `MSGVAULT_TELEMETRY_ENABLED=0`; see
+- **Upgrade servers before clients.** Running `export-messages` against a
+  remote requires a 0.26.0 or newer server; an older server makes the CLI stop
+  and ask you to upgrade it.
+- **`[telemetry] enabled = false` is now ignored.** Usage reporting stays off
+  unless you opt in or set `TELEMETRY_ENABLED=1`. To keep it off after opting
+  in, set `MSGVAULT_TELEMETRY_ENABLED=0`; see
   [Usage reporting](configuration.md#usage-reporting). Consent changes take
   effect at the next start.
 
@@ -86,8 +76,8 @@ several servers with `--remote <name>`.
   `msgvault comment reply`. Each profile opts in with `actions`; delete needs
   `--yes`, and msgvault refuses to send the same reply to a comment twice.
 - Archive [Bland calls](usage/meetings.md#bland) with `add-bland` and
-  `sync-bland`. Summaries, transcripts, and recordings are saved locally, so
-  they stay available after Bland's links expire.
+  `sync-bland`. msgvault saves summaries, transcripts, and recordings locally,
+  so they stay available after Bland's links expire.
 - See emailed meeting invitations, updates, and cancellations in
   `calendar events`. Import `.ics` files with
   [`import-ics`](cli-reference.md#import-ics), and run
@@ -137,7 +127,7 @@ several servers with `--remote <name>`.
   remain, so keep paging while `has_more` is true.
 - Start and follow a bounded Gmail or IMAP historical import over MCP with
   `create_import_job`. Owners set a message limit and can narrow the import by
-  date or Gmail query. Starting a job needs `--allow-import-writes` and
+  date or Gmail query. Starting a job requires `--allow-import-writes` and
   confirmation.
 - Read structured person profiles, their history, and stored photos over MCP
   with `get_person_record` and related tools. With `--allow-curated-writes` and
@@ -152,7 +142,7 @@ several servers with `--remote <name>`.
   retries with
   [`msgvault diagnose-acquisition --source-id N`](cli-reference.md#diagnose-acquisition).
   `--all` adds failures that were resolved, retired, or could not be
-  classified. An empty list doesn't prove the archive is complete.
+  classified. An empty list does not prove the archive is complete.
 
 ### Improvements
 
@@ -188,8 +178,8 @@ several servers with `--remote <name>`.
 - `msgvault message-tags` reads a source-deleted message's current tags when
   the provider still has the message. Editing its tags is still refused.
 - An IMAP sync no longer crashes when the server drops the connection and
-  reconnecting fails, as DavMail does when it restarts. The mailbox is skipped
-  or the run ends with an error.
+  reconnecting fails, as DavMail does when it restarts. msgvault skips the
+  mailbox or ends the run with an error.
 - Circleback syncs wait and retry for up to about two minutes when Circleback
   answers `429 Too Many Requests`, instead of failing every remaining meeting.
 - Scheduled Beeper imports stop between members of a large group chat when
