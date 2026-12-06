@@ -3850,12 +3850,14 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		failPrime   bool
 		deletedRoot bool
 		primeOnly   bool
+		twoRoots    bool
 		limit       int
 		wantLink    string
 		deletedIDs  []string
 	}{
 		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA", deletedIDs: []string{"c1"}},
+		{name: "two replies refused", refuseReply: true, twoRoots: true, wantLink: "/deltaA"},
 		{name: "deleted root and truncated by limit", limit: 1, deletedRoot: true, wantLink: "/deltaA", deletedIDs: []string{"c1"}},
 		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
@@ -3866,6 +3868,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := 0
+			var replyFailures atomic.Int32
 			serverURL := ""
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
@@ -3912,6 +3915,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					}
 					if stage == 1 && tc.refuseReply && strings.Contains(r.URL.Path, "chanA") {
 						if r.URL.Query().Get("$skiptoken") == "SECRET_SKIP" {
+							replyFailures.Add(1)
 							http.Error(w, "reply refused", http.StatusBadRequest)
 						} else {
 							_, _ = fmt.Fprintf(w, `{"value":[],"@odata.nextLink":%q}`, serverURL+"/teams/team1/channels/chanA/messages/c1/replies?$skiptoken=SECRET_SKIP")
@@ -3940,6 +3944,8 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						message = `{"id":"other","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"other"}}`
 					} else if stage == 0 {
 						message += `,{"id":"c2","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"two"}}`
+					} else if stage == 1 && tc.twoRoots {
+						message += `,{"id":"c3","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"three"}}`
 					}
 					if tc.primeOnly && stage == 1 && strings.Contains(r.URL.Path, "chanA") {
 						message = ""
@@ -4004,7 +4010,11 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark {
 				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
-				require.NotEmpty(t, items)
+				require.Len(t, items, 1)
+				if tc.twoRoots {
+					assert.EqualValues(t, 2, replyFailures.Load(), "both root reply requests must fail")
+					assert.EqualValues(t, 1, sum.Errors, "multiple reply failures in one channel combine into one error")
+				}
 				if wantGraphErr != "" {
 					assert.Equal(t, wantGraphErr, items[0].ErrorMessage)
 					for _, secret := range []string{"SECRET_SKIP", "root refused", "reply refused", "prime refused", serverURL} {

@@ -551,6 +551,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					continue
 				}
 				channelTruncated = channelTruncated || rootsTruncated
+				var replyErr error
 				readReplies := func(root ChatMessage) error {
 					replyLimit := remainingLimit()
 					if opts.Limit > 0 && replyLimit == 0 {
@@ -559,8 +560,14 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					}
 					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, root.ID, replyLimit)
 					if rerr != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
 						channelComplete = false
-						return imp.recordChannelError(ctx, syncID, key, title, "read replies", graphErrorReason(rerr), opts.Progress, sum)
+						if replyErr == nil {
+							replyErr = graphErrorReason(rerr)
+						}
+						return nil
 					}
 					channelTruncated = channelTruncated || repliesTruncated
 					for i := range replies {
@@ -596,6 +603,11 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 							newDelta = dl
 							snapshotComplete = true
 						}
+					}
+				}
+				if replyErr != nil {
+					if err := imp.recordChannelError(ctx, syncID, key, title, "read replies", replyErr, opts.Progress, sum); err != nil {
+						return err
 					}
 				}
 			}
