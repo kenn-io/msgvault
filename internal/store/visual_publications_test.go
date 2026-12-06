@@ -875,3 +875,27 @@ func TestVisualPublicationRevisionTracksCurrentSet(t *testing.T) {
 	require.NoError(err)
 	assert.NotEqual(published, tombstoned, "a tombstone moves the revision")
 }
+
+func TestResolveVisualSearchOccurrenceReadsSentAt(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	generation, owner, _ := publishVisualOwner(t, f, "visual-resolve-sent-at")
+	sentAt := time.Date(2026, 11, 30, 18, 4, 5, 0, time.UTC)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+		`UPDATE messages SET sent_at = ? WHERE id = ?`), sentAt, owner.MessageID)
+	require.NoError(err)
+	highWater, err := f.Store.AttachmentChangeHighWater(t.Context())
+	require.NoError(err)
+	require.NoError(f.Store.ConsentVisualGeneration(t.Context(), generation.ID, "synthetic-policy-fingerprint"))
+	require.NoError(f.Store.AdvanceVisualGenerationSourceFence(t.Context(), generation.ID, highWater))
+	_, err = f.Store.ActivateVisualGeneration(t.Context(), generation.ID, highWater)
+	require.NoError(err)
+	publication, err := f.Store.GetVisualPublication(t.Context(), generation.ID, owner)
+	require.NoError(err)
+
+	occurrence, err := f.Store.ResolveVisualSearchOccurrence(t.Context(), generation.ID, publication.CurrentVectorToken)
+	require.NoError(err)
+	assert.Equal(owner.MessageID, occurrence.MessageID)
+	assert.True(sentAt.Equal(occurrence.SentAt), "sent_at %v, resolved %v", sentAt, occurrence.SentAt)
+}

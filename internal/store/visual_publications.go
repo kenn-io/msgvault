@@ -129,7 +129,7 @@ type VisualSearchOccurrence struct {
 // representative attachment occurrence that was validated at publication.
 func (s *Store) ResolveVisualSearchOccurrence(ctx context.Context, generationID int64, token string) (VisualSearchOccurrence, error) {
 	var occurrence VisualSearchOccurrence
-	var sentAt sql.NullTime
+	var sentAt nullableTimestamp // SQLite returns the COALESCE as text
 	err := s.db.QueryRowContext(ctx, s.dialect.Rebind(`
 		SELECT vp.current_vector_token, vp.generation_id, a.id, m.id,
 		       COALESCE(m.conversation_id, 0), m.source_id,
