@@ -595,7 +595,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, prevDelta, remainingLimit())
 				if derr != nil {
 					if !errors.Is(derr, msgraph.ErrGone) {
-						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", derr, opts.Progress, sum); err != nil {
+						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", graphErrorReason(derr), opts.Progress, sum); err != nil {
 							return err
 						}
 						continue

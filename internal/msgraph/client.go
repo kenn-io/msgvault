@@ -218,15 +218,23 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		if closeErr != nil {
 			return nil, fmt.Errorf("graph %s %s: close body: %w", method, reqURL, closeErr)
 		}
+		type errorNode struct {
+			Code       string     `json:"code"`
+			InnerError *errorNode `json:"innererror,case:ignore"`
+		}
 		var graphError struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
+			Error errorNode `json:"error"`
 		}
 		if resp.StatusCode >= http.StatusBadRequest {
 			_ = json.Unmarshal(body, &graphError)
 		}
-		expired := graphError.Error.Code == "syncStateNotFound"
+		expired := false
+		for node := &graphError.Error; node != nil; node = node.InnerError {
+			if node.Code == "syncStateNotFound" {
+				expired = true
+				break
+			}
+		}
 		switch {
 		case ok(resp.StatusCode):
 			if maxBytes > 0 && int64(len(body)) > maxBytes {
@@ -244,7 +252,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		case resp.StatusCode == http.StatusForbidden:
 			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrForbidden)
 		case resp.StatusCode >= 500 && once:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s", method, reqURL, resp.StatusCode, string(body))
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode})
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("graph %s %s: status %d", method, reqURL, resp.StatusCode)
 			retryAfter = resp.Header.Get("Retry-After")
@@ -255,6 +263,8 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 				if mode == retryNone {
 					return nil, lastErr
 				}
+			} else {
+				lastErr = fmt.Errorf("%w: %w", lastErr, &StatusError{StatusCode: resp.StatusCode})
 			}
 			continue
 		default:
