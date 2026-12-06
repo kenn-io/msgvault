@@ -229,3 +229,148 @@ func TestCardDAVAdoptedNameOwnership(t *testing.T) {
 		assert.False(resource.OwnsDisplayName)
 	})
 }
+
+func TestCardDAVImportMatchingTwoParticipantPeopleCreatesReviewCandidates(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	first, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
+	require.NoError(err)
+	second, err := st.EnsureParticipant("other@example.test", "", "example.test")
+	require.NoError(err)
+	require.NoError(st.SetParticipantIdentifier(second, "whatsapp", "+12025550100"))
+	firstPerson, _, err := st.CreatePersonFromParticipant(first)
+	require.NoError(err)
+	secondPerson, _, err := st.CreatePersonFromParticipant(second)
+	require.NoError(err)
+	card := phoneCard(book, "shared-phone", "+12025550100")
+
+	applyParticipantBindingCards(t, st, account, book, card)
+
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	require.NoError(err)
+	assert.Nil(resource.PersonID)
+	assert.Equal(store.CardDAVMappingAmbiguous, resource.MappingStatus)
+	people, err := st.ListPersonsContext(t.Context())
+	require.NoError(err)
+	assert.Len(people, 2)
+	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), []store.IdentityMatchState{store.IdentityMatchStateConflict}, 10, 0)
+	require.NoError(err)
+	var right []int64
+	for _, candidate := range candidates {
+		assert.Equal(store.IdentityMatchCardDAVResource, candidate.LeftKind)
+		assert.Equal(resource.ID, candidate.LeftID)
+		assert.Equal(store.IdentityMatchPhone, candidate.Basis)
+		right = append(right, candidate.RightID)
+	}
+	assert.ElementsMatch([]int64{firstPerson.ID, secondPerson.ID}, right)
+}
+
+func TestCardDAVImportIgnoresParticipantPersonAlreadyHoldingAnotherCard(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	first := phoneCard(book, "first-card", "+12025550100")
+	applyParticipantBindingCards(t, st, account, book, first)
+	_, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
+	require.NoError(err)
+	applyParticipantBindingCards(t, st, account, book)
+	firstPerson := bindingCardPerson(t, st, book, first.Href)
+	require.Len(firstPerson.ParticipantIDs, 1)
+
+	second := phoneCard(book, "second-card", "+12025550100")
+	applyParticipantBindingCards(t, st, account, book, second)
+
+	secondPerson := bindingCardPerson(t, st, book, second.Href)
+	assert.NotEqual(firstPerson.ID, secondPerson.ID)
+}
+
+func TestCardDAVImportBindsOnlyFirstCardInPlanToParticipantPerson(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	participant, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
+	require.NoError(err)
+	archived, _, err := st.CreatePersonFromParticipant(participant)
+	require.NoError(err)
+	first := phoneCard(book, "first-card", "+12025550100")
+	second := phoneCard(book, "second-card", "+12025550100")
+
+	applyParticipantBindingCards(t, st, account, book, first, second)
+
+	people := map[int64]bool{}
+	for _, card := range []store.CardDAVRemoteResource{first, second} {
+		people[bindingCardPerson(t, st, book, card.Href).ID] = true
+	}
+	assert.Len(people, 2)
+	assert.True(people[archived.ID])
+}
+
+func TestCardDAVImportKeepsRejectedParticipantPersonExcluded(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
+		id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
+		require.NoError(err)
+		require.NoError(st.SetParticipantIdentifier(id, alias, "+12025550199"))
+		_, _, err = st.CreatePersonFromParticipant(id)
+		require.NoError(err)
+	}
+	card := phoneCard(book, "shared-card", "+12025550199")
+	applyParticipantBindingCards(t, st, account, book, card)
+	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+	require.NoError(err)
+	require.Len(candidates, 2)
+	rejected, err := st.DecideIdentityMatchCandidateContext(t.Context(), candidates[0].ID,
+		store.IdentityMatchStateRejected, "user", nil)
+	require.NoError(err)
+	other, err := st.GetPersonContext(t.Context(), candidates[1].RightID)
+	require.NoError(err)
+	require.NoError(st.DeletePersonContext(t.Context(), other.ID, other.Revision))
+
+	card.RemoteETag = "two"
+	applyParticipantBindingCards(t, st, account, book, card)
+
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	require.NoError(err)
+	require.NotNil(resource.PersonID)
+	assert.NotEqual(rejected.RightID, *resource.PersonID)
+	assert.Equal(store.CardDAVGovernanceRemote, resource.Governance)
+}
+
+func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
+		id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
+		require.NoError(err)
+		require.NoError(st.SetParticipantIdentifier(id, alias, "+12025550199"))
+		_, _, err = st.CreatePersonFromParticipant(id)
+		require.NoError(err)
+	}
+	card := phoneCard(book, "accepted-card", "+12025550199")
+	applyParticipantBindingCards(t, st, account, book, card)
+	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+	require.NoError(err)
+	require.Len(candidates, 2)
+	chosen := candidates[0].RightID
+
+	_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidates[0].ID, "user", nil)
+	require.NoError(err)
+
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	require.NoError(err)
+	require.NotNil(resource.PersonID)
+	assert.Equal(chosen, *resource.PersonID)
+	assert.True(resource.OwnsDisplayName)
+	person, err := st.GetPersonContext(t.Context(), chosen)
+	require.NoError(err)
+	require.NotNil(person.DisplayName)
+	assert.Equal("Alex Example", *person.DisplayName)
+	assert.Positive(cardDAVImportedRows(t, st, chosen))
+	other, err := st.GetPersonContext(t.Context(), candidates[1].RightID)
+	require.NoError(err)
+	assert.Nil(other.DisplayName)
+}

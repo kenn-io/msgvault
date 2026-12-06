@@ -1029,6 +1029,20 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 			}
 			return fmt.Errorf("lock CardDAV candidate person: %w", err)
 		}
+		var adoptedEnvelope vcard.ResourceEnvelope
+		adopted := false
+		if resource.PersonID == nil {
+			adoptedEnvelope, adopted, err = s.adoptCardDAVNameOnAcceptTx(ctx, tx, resource, candidate.RightID)
+			if err != nil {
+				return err
+			}
+			if adopted {
+				if err := tx.QueryRowContext(ctx, `SELECT revision FROM persons WHERE id = ?`,
+					candidate.RightID).Scan(&personRevision); err != nil {
+					return fmt.Errorf("reload CardDAV candidate person revision: %w", err)
+				}
+			}
+		}
 		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, candidate.RightID)
 		if err != nil {
 			return fmt.Errorf("hash accepted CardDAV candidate person: %w", err)
@@ -1036,17 +1050,23 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 		if resource.PersonID == nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET
 				mapping_status = ?, mapping_revision = mapping_revision + 1,
-				governance = ?, person_id = ?, person_revision_at_bind = ?, owns_display_name = FALSE,
+				governance = ?, person_id = ?, person_revision_at_bind = ?, owns_display_name = ?,
 				local_hash = ?, updated_at = `+s.dialect.Now()+` WHERE id = ?`,
 				CardDAVMappingMapped, CardDAVGovernanceLocal, candidate.RightID,
-				personRevision, snapshot.Fingerprint, resource.ID,
+				personRevision, adopted, snapshot.Fingerprint, resource.ID,
 			); err != nil {
 				return fmt.Errorf("bind accepted CardDAV identity candidate: %w", err)
 			}
-			if err := s.putCardDAVEnvelopeTx(ctx, tx, resource.AddressBookID,
-				candidate.RightID, CardDAVRemoteResource{
-					Href: resource.Href, RemoteBody: resource.RemoteBody,
-				}); err != nil {
+			if adopted {
+				err = s.putCardDAVPreparedEnvelopeTx(ctx, tx, resource.AddressBookID,
+					candidate.RightID, resource.Href, adoptedEnvelope)
+			} else {
+				err = s.putCardDAVEnvelopeTx(ctx, tx, resource.AddressBookID,
+					candidate.RightID, CardDAVRemoteResource{
+						Href: resource.Href, RemoteBody: resource.RemoteBody,
+					})
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -1310,6 +1330,38 @@ func (s *Store) adoptCardDAVNameForUnnamedPersonTx(
 		return vcard.ResourceEnvelope{}, false, err
 	}
 	return incoming, true, nil
+}
+
+// adoptCardDAVNameOnAcceptTx applies name adoption when a reviewer accepts a
+// subscribed card's identity candidate, reading the card's first FN the same
+// way a pull does.
+func (s *Store) adoptCardDAVNameOnAcceptTx(
+	ctx context.Context, tx *loggedTx, resource *CardDAVResource, personID int64,
+) (vcard.ResourceEnvelope, bool, error) {
+	var subscribed bool
+	if err := tx.QueryRowContext(ctx, `SELECT is_subscribed FROM carddav_address_books WHERE id = ?`,
+		resource.AddressBookID).Scan(&subscribed); err != nil {
+		return vcard.ResourceEnvelope{}, false, fmt.Errorf("load accepted CardDAV candidate book: %w", err)
+	}
+	if !subscribed {
+		return vcard.ResourceEnvelope{}, false, nil
+	}
+	envelope, err := vcard.ParseResourceEnvelope(resource.RemoteBody)
+	if err != nil {
+		return vcard.ResourceEnvelope{}, false, fmt.Errorf("parse accepted CardDAV candidate card: %w", err)
+	}
+	input := CardDAVRemoteResource{Href: resource.Href, RemoteBody: resource.RemoteBody}
+	for _, occurrence := range envelope.PropertyTree {
+		if strings.EqualFold(occurrence.Property.Name, "FN") {
+			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+			if err != nil {
+				return vcard.ResourceEnvelope{}, false, fmt.Errorf("decode accepted CardDAV candidate FN: %w", err)
+			}
+			input.DisplayName = strings.TrimSpace(value)
+			break
+		}
+	}
+	return s.adoptCardDAVNameForUnnamedPersonTx(ctx, tx, resource.AddressBookID, personID, input)
 }
 
 func (s *Store) createCardDAVImportedPersonTx(
