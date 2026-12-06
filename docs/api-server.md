@@ -551,7 +551,8 @@ that source. Addresses are canonicalized; invalid or duplicate addresses,
 empty/null lists, unselected sources, and grants carrying permissions outside
 the sender-scoped set (`draft.edit`, `draft.delete`, `calendar.*`) are rejected.
 These lists limit reads, reply parents, and archive writes independently of
-outgoing `sender_selections`. Responses omit shared conversation titles for
+outgoing `sender_selections`. Grants with `incoming_senders` on a source cannot
+retrieve managed drafts on that source with `draft-get`. Responses omit shared conversation titles for
 sender-restricted sources. Verification checks use the complete archived context,
 including the title. Every recorded literal From address must be allowed. Missing
 From envelopes, including legacy NULL envelopes, fail closed for sender-restricted

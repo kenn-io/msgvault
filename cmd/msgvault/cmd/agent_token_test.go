@@ -277,6 +277,38 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	assert.Contains(getEvents[0].Data, `"content":"original`)
 	assert.Equal("complete", getEvents[1].Type)
 
+	// Incoming-sender-restricted grants cannot retrieve managed drafts, because
+	// an owner-created forward or reply draft may quote a disallowed sender.
+	restrictedBody, err := json.Marshal(map[string]any{
+		"label":             "incoming-restricted-draft-create",
+		"permissions":       []string{"draft.create"},
+		"source_ids":        []int64{fixture.source.ID},
+		"sender_selections": ownerSender,
+		"incoming_senders":  map[string][]string{sourceID: {"codes@example.test"}},
+	})
+	require.NoError(err)
+	restrictedReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/agent-tokens", bytes.NewReader(restrictedBody))
+	require.NoError(err)
+	restrictedReq.Header.Set("Content-Type", "application/json")
+	restrictedReq.Header.Set("X-Api-Key", "owner-test-key")
+	restrictedResp, err := http.DefaultClient.Do(restrictedReq)
+	require.NoError(err)
+	defer func() { _ = restrictedResp.Body.Close() }()
+	require.Equal(http.StatusCreated, restrictedResp.StatusCode)
+	var restrictedIssued agentTokenIssueFixture
+	require.NoError(json.NewDecoder(restrictedResp.Body).Decode(&restrictedIssued))
+	beforeIncomingProviderCalls := providerCalls
+	beforeIncomingClientCalls := fixture.client.getCalls + fixture.client.updateCalls + fixture.client.deleteCalls
+	incomingCode, incomingEvents := run(restrictedIssued.Secret, []string{
+		api.CLIRunDraftGetCommand, draft.DraftID, "--json",
+	})
+	require.Equal(http.StatusOK, incomingCode)
+	require.Len(incomingEvents, 1)
+	assert.Equal("error", incomingEvents[0].Type)
+	assert.Equal("not_permitted", incomingEvents[0].Error)
+	assert.Equal(beforeIncomingProviderCalls, providerCalls)
+	assert.Equal(beforeIncomingClientCalls, fixture.client.getCalls+fixture.client.updateCalls+fixture.client.deleteCalls)
+
 	originalRaw, err := fixture.store.GetMessageRawContext(t.Context(), draft.CurrentMessageID)
 	require.NoError(err)
 	differentSenderRaw := strings.Replace(string(originalRaw), "From: owner@example.test", "From: other@example.test", 1)
