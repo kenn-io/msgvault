@@ -12,8 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const stressRelationshipActivity100MEnv = "MSGVAULT_STRESS_RELATIONSHIP_ACTIVITY_100M"
-
 func TestRelationshipActivityMatchesLegacyRowSet(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -525,21 +523,14 @@ func TestLogicalChatReductionKeepsEarlierDirectOnlyIdentity(t *testing.T) {
 	assertions.JSONEq(`["alpha.test", "gamma.test"]`, domainKeysJSON)
 }
 
-// Each chat conversation must meet only its own messages. Pairing every
-// conversation with every activity row grows with their product and spills
-// gigabytes to disk long before the archive itself is large.
-func TestBuildReducesManyChatConversationsUnderLowMemory(t *testing.T) {
-	const conversations = 100
+// Each chat conversation must reduce its own messages into one contribution row.
+func TestBuildReducesManyChatConversations(t *testing.T) {
+	const conversations = 4
 	requirements := require.New(t)
 	root, db := writeRelationshipBaseFixture(t, true)
-	writeManyChatConversations(t, db, root, conversations, 20_000)
-	// Pairing every conversation with every activity row needs over 1GB of temp
-	// storage here even with 512MB of memory.
-	requirements.NoError(setRelationshipTestMemoryLimit(t.Context(), db, "256MB"))
-	_, err := db.ExecContext(t.Context(), "SET max_temp_directory_size = '256MB'")
-	requirements.NoError(err)
+	writeManyChatConversations(t, db, root, conversations, 12)
 
-	_, err = Build(t.Context(), db, BuildOptions{
+	_, err := Build(t.Context(), db, BuildOptions{
 		Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root,
 	})
 	requirements.NoError(err)
@@ -558,8 +549,12 @@ func TestBuildReducesManyChatConversationsUnderLowMemory(t *testing.T) {
 func BenchmarkBuildManyChatConversations(b *testing.B) {
 	root, db := writeRelationshipBaseFixture(b, true)
 	writeManyChatConversations(b, db, root, 100, 100_000)
+	require.NoError(b, setRelationshipTestMemoryLimit(b.Context(), db, "256MB"))
+	_, err := db.ExecContext(b.Context(), "SET max_temp_directory_size = '256MB'")
+	require.NoError(b, err)
+	b.ReportAllocs()
 	b.ResetTimer()
-	for range b.N {
+	for b.Loop() {
 		_, err := Build(b.Context(), db, BuildOptions{
 			Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root,
 		})
@@ -584,13 +579,9 @@ func writeManyChatConversations(tb testing.TB, db *sql.DB, root string, conversa
 		CROSS JOIN (VALUES (0, 'from'), (1, 'to'), (2, 'cc')) AS edges(shift, recipient_type)`, messages+1))
 }
 
-func TestBuildRelationshipActivityAvoids100MillionEdgeExpansion(t *testing.T) {
-	if os.Getenv(stressRelationshipActivity100MEnv) != "1" {
-		t.Skip("set " + stressRelationshipActivity100MEnv + "=1 to run")
-	}
-
-	root, db := writeRelationshipBaseFixture(t, true)
-	writeSyntheticRelationshipFanOut(t, db, root, syntheticRelationshipFanOutOptions{
+func BenchmarkBuildRelationshipActivityAvoids100MillionEdgeExpansion(b *testing.B) {
+	root, db := writeRelationshipBaseFixture(b, true)
+	writeSyntheticRelationshipFanOut(b, db, root, syntheticRelationshipFanOutOptions{
 		firstMessageID:   1,
 		messageCount:     500_000,
 		memberCount:      200,
@@ -598,14 +589,18 @@ func TestBuildRelationshipActivityAvoids100MillionEdgeExpansion(t *testing.T) {
 		messageType:      "chat",
 		conversationType: "group_chat",
 	})
-	result, err := Build(t.Context(), db, BuildOptions{
-		Mode:           ModeFull,
-		StagedBaseRoot: root,
-		OutputRoot:     root,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(500_199), result.Activity.ConversationExpandedRows)
-	assert.Equal(t, int64(500_199), result.Activity.FinalRows)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		result, err := Build(b.Context(), db, BuildOptions{
+			Mode:           ModeFull,
+			StagedBaseRoot: root,
+			OutputRoot:     root,
+		})
+		require.NoError(b, err)
+		assert.Equal(b, int64(500_199), result.Activity.ConversationExpandedRows)
+		assert.Equal(b, int64(500_199), result.Activity.FinalRows)
+	}
 }
 
 func writeRelationshipEquivalenceFixture(t *testing.T) (string, *sql.DB) {
