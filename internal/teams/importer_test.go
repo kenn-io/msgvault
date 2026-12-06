@@ -4547,6 +4547,100 @@ func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
 	}
 }
 
+func TestInterruptedFullSyncResumesEachConversation(t *testing.T) {
+	for _, kind := range []string{"chat", "channel"} {
+		t.Run(kind, func(t *testing.T) {
+			var resumed atomic.Bool
+			var mu sync.Mutex
+			var requests []string
+			serverURL := ""
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if selfChatAbsent(w, r) {
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if resumed.Load() && (strings.Contains(r.URL.Path, "/messages") || strings.HasPrefix(r.URL.Path, "/delta/")) {
+					mu.Lock()
+					requests = append(requests, r.URL.Path+"?"+r.URL.RawQuery)
+					mu.Unlock()
+				}
+				switch {
+				case r.URL.Path == "/me/chats":
+					if kind == "chat" {
+						_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"group"},{"id":"chat2","chatType":"group"}]}`))
+					} else {
+						_, _ = w.Write([]byte(`{"value":[]}`))
+					}
+				case r.URL.Path == "/me/joinedTeams":
+					_, _ = w.Write([]byte(`{"value":[{"id":"team1","displayName":"Team"}]}`))
+				case strings.HasSuffix(r.URL.Path, "/channels"):
+					_, _ = w.Write([]byte(`{"value":[{"id":"chan1","displayName":"One","membershipType":"standard"},{"id":"chan2","displayName":"Two","membershipType":"standard"}]}`))
+				case strings.HasSuffix(r.URL.Path, "/members"), strings.HasSuffix(r.URL.Path, "/replies"):
+					_, _ = w.Write([]byte(`{"value":[]}`))
+				case strings.HasPrefix(r.URL.Path, "/delta/"):
+					_, _ = fmt.Fprintf(w, `{"value":[],"@odata.deltaLink":%q}`, serverURL+r.URL.Path)
+				case strings.HasSuffix(r.URL.Path, "/messages/delta"):
+					channel := strings.Split(r.URL.Path, "/")[4]
+					_, _ = fmt.Fprintf(w, `{"value":[],"@odata.deltaLink":%q}`, serverURL+"/delta/"+channel)
+				case strings.Contains(r.URL.Path, "/chats/") && strings.HasSuffix(r.URL.Path, "/messages"):
+					_, _ = w.Write([]byte(`{"value":[{"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"hello"}}]}`))
+				case strings.HasSuffix(r.URL.Path, "/messages"):
+					_, _ = w.Write([]byte(`{"value":[]}`))
+				default:
+					http.Error(w, "404", http.StatusNotFound)
+				}
+			}))
+			serverURL = srv.URL
+			t.Cleanup(srv.Close)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource(sourceTypeTeams, "me@example.com")
+			require.NoError(t, err)
+			baseline := NewSyncState()
+			for _, id := range []string{"chat1", "chat2"} {
+				baseline.SetChatCursor(id, "2025-02-01T00:00:00Z")
+			}
+			for _, id := range []string{"chan1", "chan2"} {
+				baseline.SetChannelDelta("team1/"+id, serverURL+"/old/"+id)
+			}
+			blob, err := baseline.Marshal()
+			require.NoError(t, err)
+			syncID, err := st.StartSync(src.ID, "teams")
+			require.NoError(t, err)
+			require.NoError(t, st.CompleteSync(syncID, blob))
+			imp := NewImporter(st, NewClient(serverURL, func(context.Context) (string, error) { return "t", nil }, 50))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			opts := ImportOptions{Email: "me@example.com", IncludeChannels: kind == "channel", Full: true}
+			opts.Progress = func(message string) {
+				if strings.HasPrefix(message, "chat 1/") || strings.HasPrefix(message, "channel Team / One:") {
+					cancel()
+				}
+			}
+			_, err = imp.Import(ctx, opts)
+			require.ErrorIs(t, err, context.Canceled)
+			resumed.Store(true)
+			opts.Full = false
+			opts.Progress = nil
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			mu.Lock()
+			got := append([]string(nil), requests...)
+			mu.Unlock()
+			if kind == "chat" {
+				require.Len(t, got, 2)
+				assert.Contains(t, got[0], "/chats/chat1/messages?")
+				assert.Contains(t, got[0], "2024-12-31T23:59:59Z")
+				assert.Equal(t, "/me/chats/chat2/messages?$top=50", got[1])
+			} else {
+				require.Len(t, got, 3)
+				assert.Equal(t, "/delta/chan1?", got[0])
+				assert.Contains(t, got[1], "/channels/chan2/messages?")
+				assert.Contains(t, got[2], "/channels/chan2/messages/delta?")
+			}
+		})
+	}
+}
+
 func TestFullSyncCheckpointsBeforeFetchingConversations(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource(sourceTypeTeams, "me@example.com")
