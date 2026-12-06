@@ -4162,9 +4162,10 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			switch {
 			case persistentDeltaFail:
 				wantGraphErr = "channel Team / A: read delta: graph request forbidden"
-				if tc.deltaFail == "later" {
+				switch tc.deltaFail {
+				case "later":
 					wantGraphErr = "channel Team / A: read delta: graph status 400"
-				} else if tc.deltaFail == "server" {
+				case "server":
 					wantGraphErr = "channel Team / A: read delta: graph request failed"
 				}
 				assert.Zero(t, rereadCalls.Load())
