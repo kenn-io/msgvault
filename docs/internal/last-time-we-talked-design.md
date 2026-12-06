@@ -554,9 +554,9 @@ in `docs/usage/people.md`.
 - Sensitive attribute keys stay excluded from `possible_attributes` unless the
   profile already allows them, by reusing the catalog the extraction program
   receives.
-- Logs, attempt rows, and history carry counts, hashes, and identifiers, never
-  excerpts or rendered text. The read surfaces return source references and
-  dates for cited items, never the archive text the brief was derived from.
+- Logs and attempt rows carry counts, hashes, and identifiers, not excerpts or
+  rendered text. Saved brief versions and their history contain the rendered text
+  and event quotes, along with source references and dates for cited items.
 
 ## Failure and retry
 
@@ -586,6 +586,46 @@ next run without failing the attempt.
   brief skipped under `min_interval`, and manual force.
 - API contract, CLI allowlist, MCP handler, TUI, and web card tests following
   the existing files for tracking and the profile tool.
+
+## Temporary event follow-ups (v2)
+
+Program version `v2` (`person-brief-render-v2`) extends highlights with typed
+`life_event` entries (`anchor_id`, `quote`, `question`, optional `date`, and
+optional `resolution`). Go computes `state` (`upcoming`, `follow_up`, or
+`resolved`) deterministically from `brief_context.as_of`, the event date, and
+whether a later cited resolution exists. Quote checks normalize curly quotes and
+whitespace against the cited message excerpt.
+
+- **Boundary memory and join key.** `boundary_json` stores `event_memory_version`,
+  `admission_through_event_time`, optional `next_event_at`, and up to 8
+  `event_memory` entries. Each entry stores its `anchor_id`, `early_refreshes`
+  count, and source `EvidenceRef`s (capped at 200 sources per event). Eligibility
+  reconstructs each entry's `Highlight` from the same row's `structured_json` by
+  `anchor_id` rather than slice position.
+- **Admission watermark and replay bounds.** After the first event-aware brief,
+  `admission_through_event_time` only advances (never moves backward, clamped to
+  `as_of`). New announcements at or before the watermark cannot enter event memory
+  through overlap replay, late imports, or backfill, which stops evicted resolved
+  events or rejected events from reappearing. Rejecting a brief clears its carried
+  `event_memory` and `next_event_at` while preserving the admission watermark.
+- **Bounded refresh triggers.** Existing `v1` briefs upgrade lazily on the next
+  qualifying refresh (normal cadence or manual force), using the bounded initial
+  window once so recent announcements beyond overlap are still found. Unresolved
+  events can trigger an early refresh on new activity at most once per 24 hours
+  (capped at `min_interval` if smaller), up to 3 early refreshes per unresolved
+  event before returning to `min_interval`. `next_event_at` triggers a one-shot
+  transition when a dated upcoming event becomes due at UTC midnight after its day.
+- **Capacity, revalidation, and retirement.** The sweep rehydrates retained event
+  sources even after they leave ordinary overlap. Supported prior events survive a
+  provider omission, and supported resolutions cannot be reopened. Under item or
+  byte limits, resolved events may retire to make room, while active events must
+  fit or the refresh defers with the current brief intact. When a profile revokes
+  `allow_sensitive` or removes `conversation_text`, or when all admissible text is
+  gone, preflight retires the current event-aware brief (`status = 'superseded'`)
+  without inference. If some text remains after event-source loss and the provider
+  returns a validated empty replacement, the worker retires the current brief and
+  records `invalid_output`; subsequent scheduled sweeps wait out `min_interval`
+  after a retired brief's `invalid_output` attempt instead of repeating paid calls.
 
 ## Rollout and follow-ups
 

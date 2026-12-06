@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-09-08"
+last_edited: "2026-11-06"
 title: Person Briefs
 description: Remember what someone recently shared before your next conversation, with links to the archived sources.
 ---
@@ -55,7 +55,7 @@ running `person brief generate` again bypasses that delay.
 In the Web UI, open **People**, select the person's **Details** tab, and find
 **Last time we talked**. From that card, you can enroll the person or generate a
 brief, expand a sentence to see its sources, and open the history to inspect
-version dates and status. To read earlier paragraphs and sources, run
+version dates and status. Event details show the saved event sentence. To read earlier paragraphs and sources, run
 `msgvault person brief history 7 --json`. If a source cannot be tied to an
 individual sentence, the card labels it as a source for the whole brief. Turning
 enrollment off hides the brief and history in the card, while saved versions
@@ -79,12 +79,55 @@ Every command accepts `--json` to print the daemon's response. MCP assistants ca
 [MCP access](#mcp-access) for the other brief tools. See [MCP brief text](/docs/usage/chat/#brief-text-is-data)
 and the [brief API](/docs/api-server/#get-apiv1peopleidbrief) for response details.
 
+## Follow up on temporary events
+
+Briefs can remember an explicit temporary event the person mentioned, such as a
+move, interview, or trip. Each event keeps its announcement quote and, when
+available, a later outcome quote. It stays in the existing brief history;
+it does not become a profile attribute, observation, or task.
+
+| State | What the brief shows |
+|---|---|
+| Upcoming | The event summary, without a question that assumes it has happened. |
+| Follow-up | A question about the event. A dated event enters this state at midnight UTC after its full calendar day. An undated event gets a neutral check-in. |
+| Resolved | The summary marked resolved, with no follow-up question. This needs a later explicit outcome or cancellation; a passed date or silence is insufficient. |
+
+This runs as part of scheduled brief generation under the same enrollment,
+tracking, provider consent, source limits, and budgets. Reading a saved brief
+makes no provider call. Existing briefs upgrade to event tracking lazily on
+their next qualifying scheduled refresh or when you run
+`msgvault person brief generate`. A dated event becoming due can trigger a
+refresh without another message. New activity can refresh unresolved events
+at most once every 24 hours, up to three early refreshes per unresolved event,
+before returning to the normal seven-day interval.
+
+A brief keeps at most eight events, with one event per source message. Resolved
+slots can make room for new events when the limit is full, while unresolved
+events stay until an explicit outcome arrives or their source is removed. The
+560-character paragraph cap is soft for retained event sentences so a due
+question stays visible; ordinary items still trim to fit, and every retained
+event keeps its source links.
+
+Because the evidence window is bounded, briefs are not a complete event ledger,
+and a burst of newer messages or the byte limit can push an outcome out of the
+window. If a cited source is deleted or falls outside the provider's allowed
+dates or lanes, the next sweep revalidates the brief and drops unsupported
+events or retires the current brief while keeping history intact. Rejecting a
+brief clears its carried events and schedules a fresh brief. There is no
+individual event dismissal command, no message is sent automatically, and no
+reminder or task is created.
+
 ## When briefs refresh
 
-Scheduled sweeps generate a brief for any enrolled, tracked person who has none
-or whose latest brief was rejected. Otherwise, sweeps wait for new activity
-along with either a brief that is at least seven days old or a planned contact
-date within three days. The sweep checks these conditions even when profile
+Scheduled sweeps generate a brief for an enrolled, tracked person who has none,
+or whose latest brief was rejected. Otherwise, they wait for new activity and
+either a brief at least seven days old or a planned contact date within three
+days. Retained temporary events can also refresh when their date becomes due,
+or on new activity under the 24-hour cooldown and three-refresh early cap.
+When allowed sources return after an automatic retirement, a scheduled sweep
+can generate a fresh brief without waiting for new activity; if the provider
+returns an empty replacement, the sweep waits out the normal seven-day interval
+before trying again. The sweep checks these conditions even when profile
 extraction has already caught up with the archive.
 
 Running `generate` bypasses those timing and new-activity checks, though it
@@ -93,7 +136,8 @@ and available budget. Regenerating saves a new dated version and keeps earlier
 versions in history, while rejecting a brief hides it until a replacement is
 generated.
 
-The default paragraph limit is 560 characters. You can change generation timing,
+The default paragraph limit is 560 characters. Retained event sentences can
+exceed it so a due question is not silently omitted. You can change generation timing,
 input limits, and output limits in
 [brief configuration](/docs/configuration/#peoplesweepbrief), or turn off brief
 generation for everyone without removing enrollments.

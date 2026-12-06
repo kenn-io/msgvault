@@ -28,6 +28,8 @@ const extractionMaxOutputTokens = 4096
 const extractionMaxOutputTokensLimit = maxStructuredOutputTokens
 
 type EvidencePacket struct {
+	BriefContext *BriefEventContext
+
 	PersonID          int64
 	ProgramID         string
 	ProgramVersion    string
@@ -53,6 +55,8 @@ type ProjectedValue struct {
 }
 
 type packetWireEnvelope struct {
+	BriefContext *BriefEventContext `json:"brief_context,omitempty"`
+
 	PersonID          int64                `json:"person_id"`
 	ProgramID         string               `json:"program_id"`
 	ProgramVersion    string               `json:"program_version"`
@@ -254,6 +258,26 @@ func canonicalPacket(packet EvidencePacket) (EvidencePacket, error) {
 		return EvidencePacket{}, errors.New("person sweep packet does not use a frozen program")
 	}
 	canonical := packet
+	if packet.ProgramID == BriefProgramID && packet.BriefContext == nil {
+		return EvidencePacket{}, errors.New("person brief packet requires event context")
+	}
+	if packet.BriefContext != nil {
+		if packet.ProgramID != BriefProgramID || packet.BriefContext.AsOf.IsZero() || len(packet.BriefContext.Events) > briefMaxHighlights {
+			return EvidencePacket{}, errors.New("invalid person brief event context")
+		}
+		context := *packet.BriefContext
+		context.AsOf = context.AsOf.UTC()
+		context.AdmissionThrough = context.AdmissionThrough.UTC()
+		// JSON round-trip detaches nested highlights, event dates and resolutions.
+		raw, err := json.Marshal(context.Events)
+		if err != nil {
+			return EvidencePacket{}, err
+		}
+		if err := json.Unmarshal(raw, &context.Events); err != nil {
+			return EvidencePacket{}, err
+		}
+		canonical.BriefContext = &context
+	}
 	canonical.Catalog.Targets = append([]personfacts.TargetDescriptor(nil), packet.Catalog.Targets...)
 	seenTargets := make(map[string]struct{}, len(canonical.Catalog.Targets))
 	for index := range canonical.Catalog.Targets {
@@ -430,7 +454,7 @@ func marshalPacketEnvelope(packet EvidencePacket) ([]byte, error) {
 	// Nested catalog and claim types own their canonical JSON shapes.
 	encoded, err := json.Marshal(packetWireEnvelope{
 		PersonID: packet.PersonID, ProgramID: packet.ProgramID, ProgramVersion: packet.ProgramVersion,
-		Catalog: packet.Catalog, CurrentProjection: packet.CurrentProjection,
+		Catalog: packet.Catalog, CurrentProjection: packet.CurrentProjection, BriefContext: packet.BriefContext,
 		UnresolvedClaims: packet.UnresolvedClaims, Seeds: seeds, Context: context,
 	}, json.Deterministic(true))
 	if err != nil {
@@ -466,7 +490,13 @@ func packetEvidenceID(item EvidenceItem) string {
 	if err != nil {
 		return ""
 	}
-	digest := sha256.Sum256([]byte(ref + "\x00" + item.SourceVersion + "\x00" + item.ContentSHA256))
+	return PersonSweepEvidenceID(ref, item.SourceVersion, item.ContentSHA256)
+}
+
+// PersonSweepEvidenceID identifies the exact source version used in a packet.
+// Stored brief pointers use it to recover sentence citations after alignment.
+func PersonSweepEvidenceID(sourceRef, sourceVersion, contentSHA256 string) string {
+	digest := sha256.Sum256([]byte(sourceRef + "\x00" + sourceVersion + "\x00" + contentSHA256))
 	return "evidence:" + hex.EncodeToString(digest[:])
 }
 

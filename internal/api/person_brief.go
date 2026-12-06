@@ -81,7 +81,7 @@ type PersonBriefSentence struct {
 
 // PersonBrief is one immutable brief version. It carries the paragraph, the
 // sentence-to-item map, the validated structure, and the cited archive items —
-// never an excerpt of the archive text the brief was derived from.
+// including short evidence-backed event quotes when present.
 type PersonBrief struct {
 	Version          int                                `json:"version"`
 	Status           string                             `json:"status"`
@@ -367,7 +367,7 @@ func (s *Server) personBriefDTO(
 	// first, because it must match the stored paragraph byte for byte, and
 	// only then is every prose string stripped of control characters and
 	// terminal escapes, the same way the TUI strips them before rendering.
-	sentences := s.personBriefSentences(brief, len(pointers))
+	sentences := s.personBriefSentences(brief, pointers)
 	for index := range sentences {
 		sentences[index].Text = textutil.SanitizeTerminal(sentences[index].Text)
 	}
@@ -410,7 +410,7 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 			textutil.SanitizeTerminal(output.LastMeaningfulInteraction.Summary)
 	}
 	for index := range output.Highlights {
-		output.Highlights[index].Text = textutil.SanitizeTerminal(output.Highlights[index].Text)
+		sanitizeBriefHighlight(&output.Highlights[index])
 	}
 	for index := range output.FollowUps {
 		output.FollowUps[index].Question = textutil.SanitizeTerminal(output.FollowUps[index].Question)
@@ -429,6 +429,18 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 		return personBriefJSON(brief.Structured)
 	}
 	return encoded
+}
+
+// sanitizeBriefHighlight leaves evidence identifiers untouched.
+func sanitizeBriefHighlight(highlight *peoplesweep.BriefHighlight) {
+	highlight.Text = textutil.SanitizeTerminal(highlight.Text)
+	if event := highlight.LifeEvent; event != nil {
+		event.Quote = textutil.SanitizeTerminal(event.Quote)
+		event.Question = textutil.SanitizeTerminal(event.Question)
+		if event.Resolution != nil {
+			event.Resolution.Quote = textutil.SanitizeTerminal(event.Resolution.Quote)
+		}
+	}
 }
 
 func personBriefJSON(raw jsontext.Value) jsontext.Value {
@@ -453,14 +465,13 @@ func personBriefJSON(raw jsontext.Value) jsontext.Value {
 //
 // Each sentence also carries the ordinals of the evidence pointers its own
 // structured item cites, recovered by peoplesweep.BriefCitationOrdinals from
-// the parser's citation order. That walk fails closed: when it cannot account
-// for exactly pointerCount pointers, every sentence gets no ordinals and a
-// client falls back to the version's whole evidence list.
+// exact saved evidence identities for v2. Legacy v1 uses the parser's citation
+// order and fails closed when the pointer count no longer matches.
 func (s *Server) personBriefSentences(
-	brief store.PersonBrief, pointerCount int,
+	brief store.PersonBrief, pointers []store.PersonBriefEvidencePointer,
 ) []PersonBriefSentence {
 	empty := []PersonBriefSentence{}
-	if brief.RendererPolicy != peoplesweep.BriefRendererPolicyV1 {
+	if brief.RendererPolicy != peoplesweep.BriefRendererPolicyV1 && brief.RendererPolicy != peoplesweep.BriefRendererPolicyV2 {
 		return empty
 	}
 	var output peoplesweep.BriefOutput
@@ -468,6 +479,13 @@ func (s *Server) personBriefSentences(
 		s.logger.Error("person brief structure could not be decoded",
 			"person_id", brief.PersonID, "version", brief.Version)
 		return empty
+	}
+	if brief.RendererPolicy == peoplesweep.BriefRendererPolicyV1 {
+		for _, highlight := range output.Highlights {
+			if highlight.LifeEvent != nil {
+				return empty
+			}
+		}
 	}
 	rendered, err := peoplesweep.RenderBrief(
 		peoplesweep.ParsedBrief{Output: output}, peoplesweep.BriefWindow{})
@@ -500,7 +518,14 @@ func (s *Server) personBriefSentences(
 		}
 		head = strings.TrimSuffix(brief.RenderedText, " "+tail)
 	}
-	citations, _ := peoplesweep.BriefCitationOrdinals(output, pointerCount)
+	citations, _ := peoplesweep.BriefCitationOrdinals(output, len(pointers))
+	if brief.RendererPolicy == peoplesweep.BriefRendererPolicyV2 {
+		ordinals := make(map[string]int, len(pointers))
+		for _, pointer := range pointers {
+			ordinals[pointer.PacketEvidenceID] = pointer.Ordinal
+		}
+		citations = peoplesweep.BriefCitationOrdinalsByID(output, ordinals)
+	}
 	sentences := make([]PersonBriefSentence, 0, len(rendered.Sentences))
 	for index, sentence := range rendered.Sentences {
 		text := sentence.Text

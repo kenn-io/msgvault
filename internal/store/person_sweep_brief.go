@@ -90,7 +90,76 @@ func (s *Store) PersonSweepBriefEligibility(
 		return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
 			"decode person %d brief boundary: %w", personID, err)
 	}
+	if boundary.EventMemoryVersion != 0 && boundary.EventMemoryVersion != 1 {
+		return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+			"decode person %d brief boundary: unsupported event memory version %d", personID, boundary.EventMemoryVersion)
+	}
+	if len(boundary.EventMemory) > 0 {
+		var output peoplesweep.BriefOutput
+		if err := json.Unmarshal(versions[0].Structured, &output); err != nil {
+			return peoplesweep.BriefEligibility{}, false, fmt.Errorf("decode person %d brief events: %w", personID, err)
+		}
+		byAnchor := make(map[string]peoplesweep.BriefHighlight, len(output.Highlights))
+		for _, highlight := range output.Highlights {
+			if highlight.LifeEvent == nil || highlight.LifeEvent.AnchorID == "" {
+				continue
+			}
+			if _, duplicate := byAnchor[highlight.LifeEvent.AnchorID]; duplicate {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: duplicate structured anchor %q", personID, highlight.LifeEvent.AnchorID)
+			}
+			byAnchor[highlight.LifeEvent.AnchorID] = highlight
+		}
+		seen := make(map[string]struct{}, len(boundary.EventMemory))
+		for i := range boundary.EventMemory {
+			anchorID := boundary.EventMemory[i].AnchorID
+			if anchorID == "" {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: event memory entry %d missing anchor_id", personID, i)
+			}
+			if _, duplicate := seen[anchorID]; duplicate {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: duplicate event memory anchor %q", personID, anchorID)
+			}
+			highlight, ok := byAnchor[anchorID]
+			if !ok {
+				return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+					"decode person %d brief events: anchor %q missing from structured highlights", personID, anchorID)
+			}
+			seen[anchorID] = struct{}{}
+			boundary.EventMemory[i].Highlight = highlight
+		}
+	}
 	eligibility.Boundary = &boundary
+	eligibility.ProgramVersion = versions[0].ProgramVersion
+	eligibility.Version = versions[0].Version
+	eligibility.Status = versions[0].Status
+	generated := versions[0].GeneratedAt
+	eligibility.GeneratedAt = &generated
+	if versions[0].Status == PersonBriefStatusSuperseded && versions[0].SupersededAt != nil {
+		supersededAt := versions[0].SupersededAt.UTC()
+		eligibility.SupersededAt = &supersededAt
+		var (
+			failureClass string
+			failureAt    nullableTimestamp
+		)
+		err := s.db.QueryRowContext(ctx, s.Rebind(`
+			SELECT brief_failure_class, COALESCE(completed_at, started_at)
+			FROM person_sweep_attempts
+			WHERE person_id = ? AND brief_failure_class <> ''
+			ORDER BY started_at DESC, id DESC
+			LIMIT 1`), personID).Scan(&failureClass, &failureAt)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+				"read person %d brief failure state: %w", personID, err)
+		}
+		if err == nil && failureAt.Valid &&
+			!failureAt.Time.UTC().Truncate(time.Millisecond).Before(supersededAt.Truncate(time.Millisecond)) {
+			at := failureAt.Time.UTC()
+			eligibility.LastBriefFailureClass = peoplesweep.FailureClass(failureClass)
+			eligibility.LastBriefFailureAt = &at
+		}
+	}
 	return eligibility, true, nil
 }
 
@@ -136,4 +205,38 @@ func (s *Store) HasPersonSweepChangesAfter(
 		return false, fmt.Errorf("read person %d sweep change activity: %w", personID, err)
 	}
 	return exists, nil
+}
+
+// RetirePersonSweepBrief removes unsupported event prose from current reads,
+// preserving its history and admission watermark. A stale worker cannot retire
+// a replacement version or write after losing its person lease.
+func (s *Store) RetirePersonSweepBrief(
+	ctx context.Context, lease peoplesweep.Lease, expectedVersion int, at time.Time,
+) error {
+	if expectedVersion <= 0 || at.IsZero() {
+		return errors.New("retire person brief requires a version and timestamp")
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		current, err := s.lockPersonSweepWorkRowTx(ctx, tx, lease)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return peoplesweep.ErrLeaseLost
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE person_briefs SET status = ?, superseded_at = ?
+			WHERE person_id = ? AND version = ? AND status = ?`,
+			PersonBriefStatusSuperseded, at.UTC(), lease.PersonID, expectedVersion, PersonBriefStatusCurrent)
+		if err != nil {
+			return fmt.Errorf("retire person brief: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return errors.New("current person brief changed before event retirement")
+		}
+		return nil
+	})
 }
