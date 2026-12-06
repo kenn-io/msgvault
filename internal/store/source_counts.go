@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
 // SourceMessageCounts holds per-source message totals as account listings
@@ -20,6 +22,9 @@ type SourceMessageCounts struct {
 // zero). Triggers on messages keep the rows current in the writing
 // transaction, so the read never scans messages.
 func (s *Store) SourceMessageCountsContext(ctx context.Context) (map[int64]SourceMessageCounts, error) {
+	if sourcescope.IncomingRestricted(ctx) {
+		return s.incomingScopedSourceMessageCountsContext(ctx)
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT source_id, live_count, source_deleted_count FROM source_message_counts`)
 	if err != nil {
@@ -37,6 +42,36 @@ func (s *Store) SourceMessageCountsContext(ctx context.Context) (map[int64]Sourc
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read source message counts: %w", err)
+	}
+	return counts, nil
+}
+
+func (s *Store) incomingScopedSourceMessageCountsContext(ctx context.Context) (map[int64]SourceMessageCounts, error) {
+	scope, scopeArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	stmt := fmt.Sprintf(`
+		SELECT m.source_id,
+			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0)
+		FROM messages m
+		WHERE 1=1%s
+		GROUP BY m.source_id`,
+		LiveMessagesWhere("m", true), SourceDeletedMessagesWhere("m"), scope)
+	rows, err := s.db.QueryContext(ctx, stmt, scopeArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("read scoped source message counts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	counts := make(map[int64]SourceMessageCounts)
+	for rows.Next() {
+		var sourceID int64
+		var c SourceMessageCounts
+		if err := rows.Scan(&sourceID, &c.Live, &c.SourceDeleted); err != nil {
+			return nil, fmt.Errorf("scan scoped source message counts: %w", err)
+		}
+		counts[sourceID] = c
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read scoped source message counts: %w", err)
 	}
 	return counts, nil
 }

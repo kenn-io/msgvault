@@ -137,6 +137,23 @@ func (s agentReadScope) sourceCount() int {
 	return count
 }
 
+func hasIncomingSenders(incoming map[int64][]string) bool {
+	for _, keys := range incoming {
+		if len(keys) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func installAgentReadScope(r *http.Request, allowed []int64, incoming map[int64][]string, scope agentReadScope) {
+	ctx := sourcescope.WithSourceIDs(r.Context(), allowed)
+	if hasIncomingSenders(incoming) {
+		ctx = sourcescope.WithIncomingSenders(ctx, incoming)
+	}
+	*r = *r.WithContext(context.WithValue(ctx, agentReadScopeKey{}, scope))
+}
+
 func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission, indexGeneration uint64, indexComplete bool) *apiHTTPError {
 	resolver, ok := s.store.(operationSourceLister)
 	if !ok {
@@ -147,25 +164,48 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		return newAPIHTTPError(503, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	allowed := make([]int64, 0)
+	incoming := make(map[int64][]string)
 	account := r.URL.Query().Get("account")
 	accountGranted := false
 	for _, src := range sources {
-		if grant == nil || grant.MatchesSource(agentgrant.SourceRef{Type: src.SourceType, Identifier: src.Identifier}) {
+		if grant == nil {
 			allowed = append(allowed, src.ID)
+			accountGranted = accountGranted || src.Identifier == account
+			continue
+		}
+		ref := agentgrant.SourceRef{Type: src.SourceType, Identifier: src.Identifier}
+		if selected, ok := grant.MatchingSource(ref); ok {
+			allowed = append(allowed, src.ID)
+			incoming[src.ID] = selected.IncomingSenderKeys
 			accountGranted = accountGranted || src.Identifier == account
 		}
 	}
-	*r = *r.WithContext(context.WithValue(r.Context(), agentReadScopeKey{}, agentReadScope{ids: allowed}))
 	switch operation {
 	case "getMeetingRecord", "suggestMeetingLinks":
+		if grant != nil {
+			for _, source := range grant.Sources {
+				if len(source.IncomingSenderKeys) > 0 {
+					return agentReadDenied(permission)
+				}
+			}
+		}
 		*r = *r.WithContext(sourcescope.WithSourceIDs(r.Context(), allowed))
 		return nil
 	case "getCLIMessageThread":
 		if account != "" && !accountGranted {
 			return agentReadDenied(permission)
 		}
+		installAgentReadScope(r, allowed, incoming, agentReadScope{ids: allowed})
 		return nil
-	case "getMessage", "getCLIMessage", "getAttachment", "getAttachmentContent", "getCLIAttachment", "listCLIAccounts", "listCLICollections":
+	case "listCLICollections":
+		ctx := r.Context()
+		if hasIncomingSenders(incoming) {
+			ctx = sourcescope.WithIncomingSenders(ctx, incoming)
+		}
+		*r = *r.WithContext(context.WithValue(ctx, agentReadScopeKey{}, agentReadScope{ids: allowed}))
+		return nil
+	case "getMessage", "getCLIMessage", "getAttachment", "getAttachmentContent", "getCLIAttachment", "listCLIAccounts":
+		installAgentReadScope(r, allowed, incoming, agentReadScope{ids: allowed})
 		return nil
 	}
 	requested := []int64(nil)
@@ -233,7 +273,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	if len(requested) == 0 {
 		requested = []int64{-1}
 	} // an explicit empty population must never become unrestricted.
-	*r = *r.WithContext(context.WithValue(r.Context(), agentReadScopeKey{}, agentReadScope{ids: requested, scope: resolved}))
+	installAgentReadScope(r, allowed, incoming, agentReadScope{ids: requested, scope: resolved})
 	if operation == "deepSearch" {
 		if len(requested) != 1 {
 			return newAPIHTTPError(400, "unsupported_agent_scope", "Deep search requires exactly one granted source")

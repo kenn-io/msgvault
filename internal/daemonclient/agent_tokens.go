@@ -17,9 +17,13 @@ func (c *Client) IssueAgentToken(
 	label string,
 	permissions []string,
 	sourceIDs []int64,
-	senderSelections map[int64][]string,
+	senderSelections, incomingSenders map[int64][]string,
 	expires time.Time,
 ) (*generated.AgentTokenIssueResponse, error) {
+	encodedIncomingSenders := make(map[string][]string, len(incomingSenders))
+	for sourceID, values := range incomingSenders {
+		encodedIncomingSenders[strconv.FormatInt(sourceID, 10)] = append([]string(nil), values...)
+	}
 	encodedSelections := make(map[string][]string, len(senderSelections))
 	for sourceID, values := range senderSelections {
 		encodedSelections[strconv.FormatInt(sourceID, 10)] = append([]string(nil), values...)
@@ -34,6 +38,7 @@ func (c *Client) IssueAgentToken(
 				Label: label, Permissions: permissions, SourceIds: sourceIDs,
 				ExpiresAt:        expiresAt,
 				SenderSelections: encodedSelections,
+				IncomingSenders:  encodedIncomingSenders,
 			},
 		})
 	})

@@ -217,8 +217,9 @@ type ServeOptions struct {
 	IdentityReview IdentityReviewBackend
 	// PersonCardDAV is present only when the daemon serves revision-guarded
 	// person merge and token-guarded CardDAV publication routes.
-	PersonCardDAV PersonCardDAVBackend
-	MessageTags   MessageTagBackend
+	PersonCardDAV  PersonCardDAVBackend
+	MessageTags    MessageTagBackend
+	MessageArchive MessageArchiveBackend
 	// PersonCreator is present only when the daemon serves standalone person
 	// creation. Older daemons omit create_person.
 	PersonCreator PersonCreator
@@ -519,6 +520,7 @@ func newMCPServerWithPolicy(
 		personCardDAV:        opts.PersonCardDAV,
 		messageTags:          opts.MessageTags,
 		personCreator:        opts.PersonCreator,
+		messageArchive:       opts.MessageArchive,
 		identityScoring:      opts.IdentityScoring,
 		drafts:               opts.Drafts,
 		contactRoutesBackend: opts.ContactRoutesBackend,
@@ -740,8 +742,8 @@ func bearerAuthHandler(apiKey string, next http.Handler) http.Handler {
 	})
 }
 
-// agentReadToolPermission names the grant permission the daemon requires for a read tool.
-func agentReadToolPermission(name string) (agentgrant.Permission, bool) {
+// agentToolPermission names the grant permission the daemon requires for a tool.
+func agentToolPermission(name string) (agentgrant.Permission, bool) {
 	switch name {
 	case ToolSearchMessages, ToolSearchMetadata, ToolSearchMessageBodies, ToolListMessages, ToolAggregate, ToolSearchByDomains:
 		return agentgrant.PermissionSearchRead, true
@@ -751,6 +753,8 @@ func agentReadToolPermission(name string) (agentgrant.Permission, bool) {
 		return agentgrant.PermissionAttachmentRead, true
 	case ToolGetStats:
 		return agentgrant.PermissionStatsRead, true
+	case ToolArchiveMessage:
+		return agentgrant.PermissionMessageArchive, true
 	}
 	return "", false
 }

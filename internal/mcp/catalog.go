@@ -68,6 +68,7 @@ type catalogCapabilities struct {
 	identityReview       bool
 	personCardDAV        bool
 	messageTags          bool
+	messageArchive       bool
 	personCreate         bool
 	personCreateIfExists bool
 }
@@ -169,6 +170,7 @@ func capabilitiesFor(opts ServeOptions) catalogCapabilities {
 		identityReview:       opts.IdentityReview != nil,
 		personCardDAV:        opts.PersonCardDAV != nil,
 		messageTags:          opts.MessageTags != nil,
+		messageArchive:       opts.MessageArchive != nil,
 		personCreate:         opts.PersonCreator != nil,
 		personCreateIfExists: opts.PersonCreateIfExists,
 	}
@@ -208,7 +210,7 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 	}
 	if opts.DelegatedOnly && opts.Engine != nil {
 		for _, definition := range stableOperationCatalogs.get(capabilitiesFor(opts)) {
-			if permission, ok := agentReadToolPermission(definition.name); ok && slices.Contains(opts.GrantPermissions, string(permission)) {
+			if permission, ok := agentToolPermission(definition.name); ok && slices.Contains(opts.GrantPermissions, string(permission)) {
 				definitions = append(definitions, definition)
 			}
 		}
@@ -268,6 +270,7 @@ func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 		getMessageRecordsDefinition(),
 		messageTagDefinition(false),
 		messageTagDefinition(true),
+		messageArchiveDefinition(),
 		getIdentityMatchDefinition(),
 		getPersonMergeContextDefinition(),
 		getCardDAVPublicationDefinition(),

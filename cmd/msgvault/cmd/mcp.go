@@ -186,6 +186,7 @@ func delegatedMCPServeOptions(ctx context.Context, st *daemonclient.Client) (mcp
 		Engine: daemonclient.NewEngineAdapter(st), AttachmentReader: st,
 		Calendar: st, GrantPermissions: grant.Permissions, Families: families,
 		Meetings: st, MeetingRecords: true, MeetingSuggestions: true,
+		MessageArchive: st,
 	}
 	return opts, nil
 }
@@ -273,6 +274,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.IdentityReview = st
 	opts.PersonCardDAV = st
 	opts.MessageTags = st
+	opts.MessageArchive = st
 	opts.IdentityScoring = st
 	opts.DraftCommands = mcpDraftCommands(false)
 	return opts

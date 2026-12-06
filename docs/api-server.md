@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.48.0**.
+it is separate from the binary release version. The current schema is **5.49.0**.
+
+Schema 5.49.0 adds message archiving and incoming sender restrictions for delegated grants.
 
 Schema 5.48.0 adds exact organization scope to Directory and semantic person searches, and matches current saved organization names in organization lists.
 
@@ -508,6 +510,66 @@ Call `GET /api/v1/people/by-uid?uid={uid}` to resolve an exact current person
 UID, a retired UID that still aliases a person, or the UID of a CardDAV card
 mapped to that person. If the same CardDAV UID maps to different people, the
 API returns `409 person_uid_ambiguous`.
+
+### Message archiving
+
+`POST /api/v1/messages/{id}/archive` sets a Gmail message's archive state or the
+state of the entire Beeper chat containing a message.
+Requires API schema 5.49.0 and owner authorization or a `message.archive` grant
+for the message's source. Beeper requires `whole_chat: true`.
+Other providers return 501 `archive_unsupported`.
+Beeper chat archive state changes only in Beeper; the local archive does not change.
+
+```json
+{"archived":true,"dry_run":false}
+```
+
+`archived` is required: `true` removes Gmail's `INBOX` label and `false` restores
+it. `dry_run` defaults to `false`; a preview changes neither Gmail nor the local
+archive. The result contains `message_id`, `source_id`, `archived`, `changed`,
+`dry_run`, and `verified`. Previews report the projected state and are unverified.
+
+For Gmail, the daemon reads current labels from Gmail before modifying. A write
+modifies only `INBOX` when needed, reads it back, and saves the verified snapshot
+locally. Unrelated labels and read/unread state are preserved. Source ownership
+and the daemon work gate follow the [native tag write rules](#native-email-tags).
+For 409 `sync_active`, retry after the active sync finishes.
+
+For Beeper, send `{"archived":true,"whole_chat":true}` (or `archived:false`
+to restore the chat). This affects the whole chat, including messages newer than
+the local archive. The result also includes `chat_id`. Sender-restricted grants
+cannot archive Beeper chats and receive `404 message_not_found`; use an owner
+or a source-wide `message.archive` grant. Beeper state is read live, checked
+against the source account, and verified after writing. Missing archive state
+returns `archive_unsupported`; a rejected write returns `provider_write_failed`,
+and an uncertain write or failed readback returns `remote_unknown`.
+
+Owners may issue `incoming_senders`, a map from selected source IDs to nonempty
+incoming mailbox lists, with read, archive, or `draft.create` permissions only.
+Each source view exposes its `incoming_senders`. Omission allows any sender on
+that source. Addresses are canonicalized; invalid or duplicate addresses,
+empty/null lists, unselected sources, and grants carrying permissions outside
+the sender-scoped set (`draft.edit`, `draft.delete`, `calendar.*`) are rejected.
+These lists limit reads, reply parents, and archive writes independently of
+outgoing `sender_selections`. Grants with `incoming_senders` on a source cannot
+retrieve managed drafts on that source with `draft-get`. Responses omit shared conversation titles for
+sender-restricted sources. Verification checks use the complete archived context,
+including the title. Every recorded literal From address must be allowed. Missing
+From envelopes, including legacy NULL envelopes, fail closed for sender-restricted
+grants. This literal From filter does not authenticate the sender. Disallowed,
+missing, or invalid From targets return `404 message_not_found`, matching
+wrong-source targets. A token without `message.archive` receives
+`403 permission_denied` before the message lookup.
+
+Raw API callers must check that `/api/v1/health` reports `api_schema_version` 5.49.0 or newer before issuing `incoming_senders`: older daemons ignore this field and issue an unrestricted grant.
+
+Gmail writes require `gmail.modify` or `mail.google.com`. Missing consent returns
+403 `insufficient_scope`; reauthorize with `msgvault add-account <account> --force`.
+Readback failures return `remote_unknown`, mismatches return
+`verification_failed`, and failed local reconciliation returns
+`remote_accepted_local_failed`, with the last observed label result when available
+to owners or grants with `message.read`. Archive-only grants receive the error code
+without label state.
 
 ### Native email tags
 
@@ -2873,7 +2935,8 @@ partner titles are masked.
 Call `GET /api/v1/meetings/record?ref=...` (API schema 5.9.0) to fetch the
 notes and calendar copies for a `msg:<id>` or `evt:<id>[@occurrence key]`
 reference. A `message.read` grant returns notes and calendar copies from its
-authorized sources.
+authorized sources. Grants with incoming sender restrictions cannot use meeting
+records or suggestions.
 
 Post owner requests to `POST /api/v1/meetings/links/decisions` (API schema
 5.10.0) with `left`, `right`, and `decision` (`link`, `unlink`, or `clear`).

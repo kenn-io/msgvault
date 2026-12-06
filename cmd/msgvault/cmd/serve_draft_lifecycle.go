@@ -921,6 +921,9 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 		return false, draftReplyNotPermitted(fmt.Errorf("load source %d: %w", sourceID, err))
 	}
 	ref := draftSourceRef(source)
+	if selected, ok := grant.MatchingSource(ref); !ok || len(selected.IncomingSenderKeys) > 0 {
+		return false, draftReplyNotPermitted(fmt.Errorf("source %d is not permitted for draft lifecycle in grant %s for %s", source.ID, grant.ID, intent.Operation))
+	}
 	for _, permission := range api.CLIRunDraftLifecyclePermissions(intent.Operation) {
 		if !grant.Allows(permission, ref) {
 			continue
@@ -968,7 +971,8 @@ func (a *storeAPIAdapter) authorizeDraftRecovery(
 	}
 	if grant != nil {
 		ref := agentgrant.SourceRef{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}
-		if !grant.Allows(permission, ref) {
+		selected, ok := grant.MatchingSource(ref)
+		if !ok || len(selected.IncomingSenderKeys) > 0 || !grant.Allows(permission, ref) {
 			return nil, draftReplyNotPermitted(fmt.Errorf("source %d is not in grant %s", source.ID, grant.ID))
 		}
 	}

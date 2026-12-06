@@ -21,6 +21,7 @@ explains their defaults. Flags a parent command defines, such as
 | Search and browse | [search](#search), [find-chat](#find-chat), [tui](#tui), [show-message](#show-message), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
+| Archive or restore a Gmail message or Beeper chat | [archive and unarchive](#archive-and-unarchive) |
 | Edit live email tags | [message-tags](#message-tags) |
 | Find a partial address | [address](#address) |
 | Inspect room policy | [policy](#policy) |
@@ -390,6 +391,43 @@ msgvault saves credentials in `tokens/imap_<hash>.json` with `0600` file permiss
 ---
 
 After you add an account, sync it with `msgvault sync-full`. IMAP accounts use the same `sync` and `sync-full` commands as Gmail. See the [Setup Guide](/docs/setup/#add-an-imap-account) for a walkthrough.
+
+---
+
+## archive and unarchive
+
+Remove one Gmail message from its inbox, or restore it, through the selected
+daemon. Use msgvault's positive archived message ID.
+
+```bash
+msgvault archive --message 42 --dry-run --json
+msgvault archive --message 42
+msgvault unarchive --message 42
+```
+
+`--dry-run` previews without changing Gmail or local labels. `--json` returns
+`message_id`, `source_id`, `archived`, `changed`, `dry_run`, and `verified`.
+The daemon reads live Gmail labels, updates `INBOX` when needed, and saves the
+verified labels locally after a non-preview request.
+Unrelated labels and read/unread state are preserved.
+
+The owner has access. Delegated calls require `message.archive` on the message's
+source. Gmail writes require `gmail.modify` or `mail.google.com`; reauthorize
+with `msgvault add-account <account> --force` if the daemon reports
+`insufficient_scope`. Providers other than Gmail and Beeper return `archive_unsupported`.
+See the [API contract](api-server.md#message-archiving) for readback and errors.
+
+For Beeper, select a locally archived message and opt into changing its entire chat:
+
+```bash
+msgvault archive --message 42 --whole-chat --dry-run
+msgvault archive --message 42 --whole-chat
+msgvault unarchive --message 42 --whole-chat
+```
+
+The operation affects all messages in that Beeper chat.
+Use owner access or a source-wide `message.archive` grant without incoming sender
+restrictions. JSON results include `chat_id`; previews never write to Beeper.
 
 ---
 
@@ -796,8 +834,10 @@ the returned `chat-draft-` ID and report `location` as `msgvault`. A stale
 revision returns `revision_mismatch` and leaves the draft unchanged.
 `draft-recover` returns `not_supported`. Delegated tokens use the same
 permissions as mail drafts, scoped to the conversation's source, except that
-listing and retrieval need `draft.edit` or `draft.delete`. Removing the source or
-conversation deletes its local drafts.
+listing and retrieval need `draft.edit` or `draft.delete`. Incoming sender
+restrictions apply to `--reply-to` and omit the native reply parent ID from
+draft list, get, edit, and delete output. Removing the source or conversation
+deletes its local drafts.
 
 ## draft-send-as
 
@@ -6794,6 +6834,25 @@ A grant stays valid until you revoke it, it reaches its optional expiry, or the
 daemon restarts. Revoking a grant blocks new authentication attempts, while
 requests already authenticated may finish.
 
+### Restrict incoming senders
+
+Grant archive access to selected incoming From addresses independently of
+outgoing draft identities:
+
+```bash
+msgvault agent-token issue --label code-reader \
+  --permissions search.read,message.read,verification.read,message.archive --source-ids 1 \
+  --incoming-sender 1=codes@example.test --expires 24h
+```
+
+Repeat `--incoming-sender SOURCE_ID=ADDRESS` for additional allowed addresses.
+Raw API callers must check that the daemon reports API schema 5.49.0 or newer,
+because older daemons ignore the field.
+Omitting the flag allows reads and archiving from any sender on the selected sources.
+The restriction matches recorded From addresses and does not authenticate the sender. It applies to reads, reply parents, and archive writes. The separate `--sender` flag still selects
+confirmed outgoing draft identities. See the [archive API](api-server.md#message-archiving)
+for validation and missing From-envelope behavior.
+
 ### Scoped archive reads
 
 Issue a scoped grant when an agent needs read access to your archive, and keep
@@ -6881,10 +6940,11 @@ msgvault agent-token issue --label <name> \
 | Flag | Description |
 |---|---|
 | `--label <name>` | (required) Human-readable name for the grant |
-| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-reply`, `draft-compose`, and `draft-get`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
+| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-reply`, `draft-compose`, and `draft-get`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
 | `--source-ids <ids>` | Comma-separated source IDs that the permissions apply to |
 | `--expires <expiry>` | Optional future RFC3339 timestamp or positive duration such as `24h`; the CLI clock converts a duration to absolute expiry |
 | `--sender <source-id>=<address>` | Restrict a source to one confirmed sender identity; repeat for multiple choices |
+| `--incoming-sender <source-id>=<address>` | Limit incoming senders; see [incoming sender restrictions](#restrict-incoming-senders) |
 
 The grant stays valid until you revoke it, it reaches its optional expiry, or
 the daemon restarts.

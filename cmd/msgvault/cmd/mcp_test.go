@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -375,6 +376,7 @@ func TestDaemonMCPServeOptionsOffersDaemonTools(t *testing.T) {
 			assert.NotNil(opts.PersonCardDAV)
 			assert.NotNil(opts.IdentityScoring)
 			assert.NotNil(opts.MessageTags)
+			assert.NotNil(opts.MessageArchive)
 		})
 	}
 }
@@ -616,4 +618,27 @@ func TestDaemonMCPDocbankProbeFailureIsLogged(t *testing.T) {
 	assert.False(opts.KataDocbank)
 	assert.Contains(logs.String(), "Kata transcript citations hidden because the Docbank status probe failed")
 	assert.Contains(logs.String(), "503")
+}
+
+func TestDelegatedMCPArchiveCapability(t *testing.T) {
+	assertionsForTest := assert.New(t)
+	requirementsForTest := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/health":
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": api.APISchemaVersion}))
+		case "/api/v1/agent-tokens/self":
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": "fixture", "label": "agent", "permissions": []string{"message.archive"}, "sources": []any{map[string]any{"id": 1, "type": "gmail", "identifier": "owner@example.test"}}, "created_at": time.Now().UTC()}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AgentToken: "fixture", AllowInsecure: true})
+	requirementsForTest.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	opts, err := delegatedMCPServeOptions(t.Context(), client)
+	requirementsForTest.NoError(err)
+	assertionsForTest.NotNil(opts.MessageArchive)
 }

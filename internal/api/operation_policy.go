@@ -45,6 +45,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"suggestFiles":       {},
 	"suggestPersonFiles": {},
 	"updateMessageTags":  {},
+	"archiveMessage":     {Delegated: true},
 
 	"createDayEntry":         {},
 	"deleteDayEntry":         {},
