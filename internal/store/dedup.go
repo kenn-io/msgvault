@@ -634,8 +634,10 @@ func (s *Store) GetAllRawMIMECandidates(
 		FROM messages m
 		JOIN sources s ON s.id = m.source_id
 		JOIN message_raw mr ON mr.message_id = m.id
-		WHERE ` + LiveMessagesWhere("m", true) + ` AND COALESCE(mr.raw_format, 'mime') <> 'ics'`
-	var args []any
+		WHERE ` + LiveMessagesWhere("m", true) + `
+		  AND COALESCE(m.message_type, '') <> ?
+		  AND COALESCE(mr.raw_format, 'mime') <> 'ics'`
+	var args = []any{callhistory.MessageType}
 	if len(sourceIDs) > 0 {
 		placeholders := make([]string, len(sourceIDs))
 		for i, id := range sourceIDs {

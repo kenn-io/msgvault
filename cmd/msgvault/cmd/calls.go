@@ -14,10 +14,10 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-const callsMinAPIVersion = "5.2.0"
+const callsMinAPIVersion = "5.47.0"
 
 type callCommandClient interface {
-	APISchemaVersion(ctx context.Context) (string, error)
+	Health(ctx context.Context) (*generated.HealthResponse, error)
 	ImportCallObservation(ctx context.Context, data []byte) (*generated.CallImportResponse, error)
 	ListCallObservations(ctx context.Context, q store.CallQuery) (*generated.CallEvidenceResponse, error)
 	SummarizeCalls(ctx context.Context, q store.CallQuery) (*generated.CallSummaryResponse, error)
@@ -36,7 +36,11 @@ func newCallsCommand(deps callCommandDeps) *cobra.Command {
 		if err != nil {
 			return nil, func() {}, err
 		}
-		version, err := client.APISchemaVersion(ctx)
+		health, err := client.Health(ctx)
+		var version string
+		if health != nil && health.APISchemaVersion != nil {
+			version = *health.APISchemaVersion
+		}
 		if err != nil || !daemonclient.APISchemaVersionAtLeast(version, callsMinAPIVersion) {
 			cleanup()
 			if err != nil {
