@@ -115,7 +115,7 @@
         const limit = examples[0]?.match(/attachment budget of (.+?) exhausted/)?.[1];
         return `${count(n, 'attachment')} exceeded the per-message ${limit ? `limit of ${limit.replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}` : 'attachment limit'}.`;
       }
-      case 'pst_attachments': return n === 1 && /could not be read: .*damaged/i.test(examples[0] ?? '') ? "1 attachment couldn't be read because it was damaged." : `${count(n, 'attachment')} couldn't be imported during a PST import.`;
+      case 'pst_attachments': return n === 1 && /could not be read: .*damaged/i.test(examples[0] ?? '') ? "1 attachment is damaged and couldn't be read." : `${count(n, 'attachment')} couldn't be imported.`;
       case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't finish processing ${count(n, 'message')}.`;
     }
@@ -133,8 +133,7 @@
     {#snippet unresolvedWarnings()}
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-labelledby="unresolved-heading">
-        <h3 id="unresolved-heading">{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, 'import warning')}` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
-        {#if unresolved.groups.some(group => group.retry === 'import-pst')}<div class="retry">To clear earlier warnings, retry with the original, unchanged PST. A replacement won't clear them.</div>{/if}
+        <h3 id="unresolved-heading">{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, unresolved.groups.every(group => ['pst_attachment_budget', 'pst_attachments'].includes(group.cause)) ? 'attachment' : 'item')} not imported` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>

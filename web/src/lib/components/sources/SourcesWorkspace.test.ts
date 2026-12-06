@@ -194,22 +194,21 @@ describe('SourcesWorkspace', () => {
   it('shows PST omissions in the source summary', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [{ cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Trip photos" in Inbox: attachment "photos.zip" (130 MiB) left out (attachment budget of 128 MiB exhausted)'] }, { cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Project notes" in Inbox: attachment "notes.pdf" (2 MiB) could not be read: damaged attachment'] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByRole('heading', { name: '2 import warnings' })).toBeDefined();
-    expect(screen.getByText("To clear earlier warnings, retry with the original, unchanged PST. A replacement won't clear them.")).toBeDefined();
+    expect(screen.getByRole('heading', { name: '2 attachments not imported' })).toBeDefined();
     const budget = screen.getByText('1 attachment exceeded the per-message limit of 128 MiB.').closest('li')!;
     const detail = within(budget).getByText('“Trip photos” in Inbox: photos.zip (130 MiB).');
     expect(detail.textContent).toContain('130\u00a0MiB');
     expect(within(budget).getByText('/exports/mail.pst')).toBeDefined();
     expect(detail.closest('li')?.textContent).toContain('(130\u00a0MiB). · /exports/mail.pst');
     expect(within(budget).queryByText(/to retry/)).toBeNull();
-    expect(screen.getByText("1 attachment couldn't be read because it was damaged.")).toBeDefined();
+    expect(screen.getByText("1 attachment is damaged and couldn't be read.")).toBeDefined();
     expect(screen.getByText('“Project notes” in Inbox: notes.pdf (2 MiB).')).toBeDefined();
-    const damaged = screen.getByText("1 attachment couldn't be read because it was damaged.").closest('li')!;
+    const damaged = screen.getByText("1 attachment is damaged and couldn't be read.").closest('li')!;
     expect(within(damaged).getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
     expect(screen.queryByText('Warning')).toBeNull();
     expect(screen.queryByRole('note')).toBeNull();
     expect(screen.queryByText('To resume an interrupted import, omit --no-resume.')).toBeNull();
-    expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: '2 import warnings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: '2 attachments not imported' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it('identifies each PST when size warnings have different files', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [
@@ -230,7 +229,7 @@ describe('SourcesWorkspace', () => {
   ])('shows %s warnings on a custom source', async (cause, retry, retry_path, reason, example, advice) => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-mail', unresolved: { total: 1, groups: [{ cause, retry, retry_path, count: 1, examples: [example] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const summary = screen.getByRole('region', { name: cause === 'pst_folder' ? '1 import warning' : '1 message not imported' });
+    const summary = screen.getByRole('region', { name: cause === 'pst_folder' ? '1 item not imported' : '1 message not imported' });
     expect(within(summary).getByText(reason)).toBeDefined();
     expect(within(summary).getByText(example)).toBeDefined();
     expect(summary.textContent).toContain(advice);
