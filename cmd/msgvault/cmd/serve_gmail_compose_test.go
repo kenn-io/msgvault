@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
@@ -288,70 +289,163 @@ func TestGmailForwardRetainsAttachmentsThroughEdit(t *testing.T) {
 }
 
 func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := newGmailDraftTestFixture(t)
-	raw := testemail.NewMessage().From("sender@example.test").To(f.source.Identifier).Subject("Source topic").
-		Body("Original text").WithAttachment("photo.png", "image/png", []byte("png-bytes")).CRLF().Bytes()
-	parsed, err := msgmime.Parse(raw)
-	require.NoError(err)
-	require.NoError(f.store.UpsertMessageRaw(f.parentID, raw))
-	writes, err := gmailDraftAttachmentWrites(f.adapter.config, parsed.Attachments)
-	require.NoError(err)
-	require.Len(writes, 1)
-	writes[0].MediaType = "image"
-	writes[0].Width = 640
-	writes[0].Height = 480
-	require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, writes[0]))
-	maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
-	require.NoError(err)
-	t.Cleanup(func() { _ = maintenance.close() })
-	f.adapter.attachmentMaintenance = maintenance
+	for _, tc := range []struct {
+		name string
+	}{
+		{name: "unsynced"},
+		{name: "synced_complete"},
+		{name: "synced_raw_only"},
+		{name: "synced_skipped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			f := newGmailDraftTestFixture(t)
+			raw := testemail.NewMessage().From("sender@example.test").To(f.source.Identifier).Subject("Source topic").
+				Body("Original text").WithAttachment("photo.png", "image/png", []byte("png-bytes")).CRLF().Bytes()
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(err)
+			require.NoError(f.store.UpsertMessageRaw(f.parentID, raw))
+			writes, err := gmailDraftAttachmentWrites(f.adapter.config, parsed.Attachments)
+			require.NoError(err)
+			require.Len(writes, 1)
+			writes[0].MediaType = "image"
+			writes[0].Width = 640
+			writes[0].Height = 480
+			writes[0].Metadata = `{"camera":"test"}`
+			writes[0].State = attachmentpolicy.StateStored
+			require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, writes[0]))
+			maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+			require.NoError(err)
+			t.Cleanup(func() { _ = maintenance.close() })
+			f.adapter.attachmentMaintenance = maintenance
 
-	var events []api.CLIRunEvent
-	require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
-		"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
-		"--to", "to@example.test", "--body", "note", "--json",
-	}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
-	require.Len(events, 1)
-	var out gmailDraftReplyOutput
-	require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
-	draft, err := f.store.GetGmailDraft(out.DraftID)
-	require.NoError(err)
-	currentRaw, err := f.store.GetMessageRaw(draft.CurrentMessageID)
-	require.NoError(err)
-	replacement, err := imaplib.BuildIMAPDraftReplacement(currentRaw, "recovered note", time.Now(), "")
-	require.NoError(err)
+			var events []api.CLIRunEvent
+			require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+				"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
+				"--to", "to@example.test", "--body", "note", "--json",
+			}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+			require.Len(events, 1)
+			var out gmailDraftReplyOutput
+			require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
+			draft, err := f.store.GetGmailDraft(out.DraftID)
+			require.NoError(err)
+			currentRaw, err := f.store.GetMessageRaw(draft.CurrentMessageID)
+			require.NoError(err)
+			replacement, err := imaplib.BuildIMAPDraftReplacement(currentRaw, "recovered note", time.Now(), "")
+			require.NoError(err)
 
-	// Simulate an edit whose remote outcome was uncertain, then observed on retry.
-	_, err = f.store.ClaimGmailDraftContext(t.Context(), draft.DraftID, draft.Revision, store.GmailDraftOperationEdit, replacement.Raw)
-	require.NoError(err)
-	require.NoError(f.store.RecordGmailDraftOutcomeContext(t.Context(), draft.DraftID, draft.Revision, "remote_unknown", "recovered-msg"))
+			// Simulate an edit whose remote outcome was uncertain, then observed on retry.
+			_, err = f.store.ClaimGmailDraftContext(t.Context(), draft.DraftID, draft.Revision, store.GmailDraftOperationEdit, replacement.Raw)
+			require.NoError(err)
+			require.NoError(f.store.RecordGmailDraftOutcomeContext(t.Context(), draft.DraftID, draft.Revision, "remote_unknown", "recovered-msg"))
 
-	// Point AttachmentsDir at an empty temp dir to prove recovery reuses the
-	// catalog row instead of writing a duplicate loose file.
-	freshDir := t.TempDir()
-	f.adapter.config.Data.DataDir = freshDir
-	f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
-		ID: "recovered-msg", ThreadID: draft.CurrentReceipt.ThreadID, Raw: replacement.Raw,
-	}}
-	_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "recovered note")
-	require.EqualError(err, "revision_mismatch")
+			var syncedMessageID int64
+			if tc.name != "unsynced" {
+				senderID, senderErr := f.store.EnsureParticipant(f.source.Identifier, "", "example.test")
+				require.NoError(senderErr)
+				convID, convErr := f.store.EnsureConversation(t.Context(), f.source.ID, draft.CurrentReceipt.ThreadID, replacement.Parsed.Subject)
+				require.NoError(convErr)
+				starredID, labelErr := f.store.EnsureLabel(t.Context(), f.source.ID, "STARRED", "STARRED", "system")
+				require.NoError(labelErr)
+				syncedMessageID, err = f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: f.source.ID, SourceMessageID: "recovered-msg",
+						MessageType: store.MessageTypeEmail, ConversationID: convID,
+						SenderID: sql.NullInt64{Int64: senderID, Valid: true},
+						Subject:  sql.NullString{String: replacement.Parsed.Subject, Valid: true},
+					},
+					BodyText: sql.NullString{String: "synced-body-marker", Valid: true},
+					RawMIME:  replacement.Raw,
+					LabelIDs: []int64{starredID},
+				})
+				require.NoError(err)
+				switch tc.name {
+				case "synced_complete":
+					require.NoError(f.store.UpsertAttachmentRecord(t.Context(), syncedMessageID, store.AttachmentWrite{
+						Filename:      "photo.png",
+						MIMEType:      "image/png",
+						StoragePath:   writes[0].StoragePath,
+						ContentHash:   writes[0].ContentHash,
+						Size:          writes[0].Size,
+						SourcePartKey: replacement.Parsed.Attachments[0].PartKey,
+						State:         attachmentpolicy.StateStored,
+					}))
+				case "synced_skipped":
+					require.NoError(f.store.UpsertAttachmentRecord(t.Context(), syncedMessageID, store.AttachmentWrite{
+						Filename:      "photo.png",
+						MIMEType:      "image/png",
+						ContentHash:   writes[0].ContentHash,
+						Size:          writes[0].Size,
+						SourcePartKey: replacement.Parsed.Attachments[0].PartKey,
+						State:         attachmentpolicy.StateSkipped,
+						SkipReason:    attachmentpolicy.SkipSizeCap,
+					}))
+				}
+			}
 
-	adopted, err := f.store.GetGmailDraft(out.DraftID)
-	require.NoError(err)
-	assert.Equal(int64(2), adopted.Revision)
-	refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), adopted.CurrentMessageID)
-	require.NoError(err)
-	require.Len(refs, 1)
-	assert.Equal(writes[0].StoragePath, refs[0].StoragePath)
-	assert.Equal("image", refs[0].MediaType)
-	assert.Equal(int64(640), refs[0].Width)
-	assert.Equal(int64(480), refs[0].Height)
-	entries, err := os.ReadDir(f.adapter.config.AttachmentsDir())
-	if err == nil {
-		assert.Empty(entries, "recovery should reuse the retained catalog row instead of writing a duplicate file")
-	} else {
-		assert.ErrorIs(err, os.ErrNotExist)
+			// Point AttachmentsDir at an empty temp dir to prove recovery reuses the
+			// catalog row instead of writing a duplicate loose file.
+			freshDir := t.TempDir()
+			f.adapter.config.Data.DataDir = freshDir
+			f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
+				ID: "recovered-msg", ThreadID: draft.CurrentReceipt.ThreadID, Raw: replacement.Raw,
+			}}
+			_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "recovered note")
+			require.EqualError(err, "revision_mismatch")
+
+			adopted, err := f.store.GetGmailDraft(out.DraftID)
+			require.NoError(err)
+			assert.Equal(int64(2), adopted.Revision)
+			if tc.name != "unsynced" {
+				assert.Equal(syncedMessageID, adopted.CurrentMessageID)
+				msg, msgErr := f.store.GetMessageContext(t.Context(), adopted.CurrentMessageID)
+				require.NoError(msgErr)
+				assert.Equal("synced-body-marker", msg.BodyText, "other archived fields on the synced message must be preserved")
+				assert.Contains(msg.Labels, "STARRED", "synced labels must be preserved")
+				assert.True(msg.HasAttachments)
+			}
+			refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), adopted.CurrentMessageID)
+			require.NoError(err)
+			require.Len(refs, 1)
+			assert.Equal(writes[0].StoragePath, refs[0].StoragePath)
+			assert.Equal("image", refs[0].MediaType)
+			assert.Equal(int64(640), refs[0].Width)
+			assert.Equal(int64(480), refs[0].Height)
+			assert.Equal(`{"camera":"test"}`, refs[0].Metadata)
+			assert.Equal(attachmentpolicy.StateStored, refs[0].State)
+			assert.Empty(refs[0].SkipReason)
+			entries, err := os.ReadDir(f.adapter.config.AttachmentsDir())
+			if err == nil {
+				assert.Empty(entries, "recovery should reuse the retained catalog row instead of writing a duplicate file")
+			} else {
+				assert.ErrorIs(err, os.ErrNotExist)
+			}
+
+			// A subsequent edit after recovery must succeed and preserve the catalog row.
+			f.client.updateDraft = &gmail.Draft{ID: adopted.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
+				ID: "post-recovery-edit", ThreadID: adopted.CurrentReceipt.ThreadID,
+			}}
+			_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "after recovery note")
+			require.NoError(err)
+			edited, err := f.store.GetGmailDraft(out.DraftID)
+			require.NoError(err)
+			assert.Equal(int64(3), edited.Revision)
+			editedRefs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), edited.CurrentMessageID)
+			require.NoError(err)
+			require.Len(editedRefs, 1)
+			assert.Equal(writes[0].StoragePath, editedRefs[0].StoragePath)
+			assert.Equal("image", editedRefs[0].MediaType)
+			assert.Equal(int64(640), editedRefs[0].Width)
+			assert.Equal(int64(480), editedRefs[0].Height)
+			assert.Equal(`{"camera":"test"}`, editedRefs[0].Metadata)
+			editedRaw, err := f.store.GetMessageRaw(edited.CurrentMessageID)
+			require.NoError(err)
+			editedParsed, err := msgmime.Parse(editedRaw)
+			require.NoError(err)
+			require.Len(editedParsed.Attachments, 1)
+			assert.Equal([]byte("png-bytes"), editedParsed.Attachments[0].Content)
+			assert.Contains(editedParsed.BodyText, "after recovery note")
+		})
 	}
 }

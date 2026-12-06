@@ -1025,13 +1025,21 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 					imaplib.ReplyDraft{Raw: observed.Message.Raw, Parsed: parsed},
 				)
 			}
-			if writes == nil || attachmentErr != nil {
-				writes, attachmentErr = gmailDraftAttachmentWrites(a.config, parsed.Attachments)
-				if attachmentErr != nil {
-					return draftReplyError("local_persistence_failed", attachmentErr)
+			if writes != nil && attachmentErr == nil {
+				attachmentWrites = &writes
+			} else {
+				existing, existsErr := a.store.MessageExistsBatchContext(evidenceCtx, source.ID, []string{observed.Message.ID})
+				if existsErr != nil {
+					return draftReplyError("local_persistence_failed", existsErr)
+				}
+				if _, alreadyArchived := existing[observed.Message.ID]; !alreadyArchived {
+					writes, attachmentErr = gmailDraftAttachmentWrites(a.config, parsed.Attachments)
+					if attachmentErr != nil {
+						return draftReplyError("local_persistence_failed", attachmentErr)
+					}
+					attachmentWrites = &writes
 				}
 			}
-			attachmentWrites = &writes
 		}
 		adopted, adoptErr := a.store.AdoptGmailDraftObservationContext(
 			evidenceCtx, intent.DraftID, intent.Revision, observedReceipt, participants,

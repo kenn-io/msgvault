@@ -468,6 +468,16 @@ func (s *Store) AdoptGmailDraftObservationContext(
 			messageID, err = s.persistMessageWithParticipantsTx(ctx, tx, nil, participants, build, prepare, s.persistGmailDraftAttachments)
 		} else if err != nil {
 			return fmt.Errorf("find observed Gmail message: %w", err)
+		} else {
+			data := build(make([]int64, len(participants)))
+			if data != nil && data.MIMEAttachmentReplacement != nil {
+				if data.Message == nil || data.Message.SourceID != draft.SourceID || data.Message.SourceMessageID != observed.GmailMessageID {
+					return errors.New("observed message identity does not match receipt")
+				}
+				if err := s.persistGmailDraftAttachments(ctx, tx, data, messageID); err != nil {
+					return err
+				}
+			}
 		}
 		if err != nil {
 			return err
