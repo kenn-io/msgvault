@@ -321,3 +321,42 @@ func TestImportFileCountsStoredMessagesWhenAnAttachmentFails(t *testing.T) {
 	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
 	assert.Equal(2, countRows(t, st, `SELECT messages_added FROM sync_runs`))
 }
+
+func TestImportFileSkipsALineTooLongToRead(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	huge := batchLine("chat-a", "a-2", strings.Repeat("x", int(MaxRequestBytes)), "")
+
+	result, skipped, err := importLines(t, st, "",
+		batchLine("chat-a", "a-1", "before the long line", ""),
+		huge,
+		batchLine("chat-a", "a-3", "after the long line", ""),
+	)
+	require.NoError(err)
+	assert.Equal(BatchResult{Created: 2, Invalid: 1}, result)
+	require.Len(skipped, 1)
+	assert.Equal(2, skipped[0].line)
+	require.ErrorIs(skipped[0].err, ErrValidation)
+	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+}
+
+func TestImportFileSkipsAttachmentTextTheArchiveCannotStore(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	photo := filepath.Join(t.TempDir(), "photo.jpg")
+	require.NoError(os.WriteFile(photo, []byte("synthetic jpeg bytes"), 0o600))
+
+	result, skipped, err := importLines(t, st, t.TempDir(),
+		batchLine("chat-a", "a-1", "bad attachment name",
+			fmt.Sprintf(`, "attachments": [{"path": %q, "filename": "bad\u0000name.jpg"}]`, photo)),
+		batchLine("chat-a", "a-2", "still imported", ""),
+	)
+	require.NoError(err)
+	assert.Equal(BatchResult{Created: 1, Invalid: 1}, result)
+	require.Len(skipped, 1)
+	assert.Equal(1, skipped[0].line)
+	require.ErrorIs(skipped[0].err, ErrValidation)
+	assert.Zero(countRows(t, st, `SELECT COUNT(*) FROM attachments`))
+}

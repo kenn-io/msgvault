@@ -233,11 +233,13 @@ func writeSnapshots(ctx context.Context, st *store.Store, sourceID int64, snapsh
 		// Email and calendar writes take a source lock the batched store
 		// call does not, so they keep the single-message path.
 		if store.IsEmailMessageType(snapshot.MessageType) || snapshot.MessageType == "calendar_event" {
+			// persist can fail after its write committed (the stats
+			// refresh), so the result is kept either way.
 			write, err := persist(ctx, st, sourceID, snapshot)
+			writes[i] = write
 			if err != nil {
 				return writes, fmt.Errorf("message %q: %w", snapshot.SourceMessageID, err)
 			}
-			writes[i] = write
 			continue
 		}
 		senderID, err := resolveSender(ctx, st, snapshot)
@@ -260,12 +262,18 @@ func writeSnapshots(ctx context.Context, st *store.Store, sourceID int64, snapsh
 	return writes, nil
 }
 
-// validateAttachments rejects an attachment with no file to read, so its
-// line is reported and skipped like any other invalid line.
+// validateAttachments rejects an attachment with no file to read, or with
+// text the archive cannot store, so its line is reported and skipped like
+// any other invalid line.
 func validateAttachments(files []Attachment) error {
 	for index, file := range files {
 		if strings.TrimSpace(file.Path) == "" {
 			return apiimport.ValidationError("attachments[%d].path is required", index)
+		}
+		for field, value := range map[string]string{"filename": file.Filename, "mime_type": file.MIMEType, "id": file.ID} {
+			if err := apiimport.ValidateText(fmt.Sprintf("attachments[%d].%s", index, field), value); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -375,11 +383,21 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 	}
 	groups := map[string]*group{}
 	var order []*group
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64<<10), int(MaxRequestBytes)+1)
-	for line := 1; scanner.Scan(); line++ {
-		text := bytes.TrimSpace(scanner.Bytes())
-		if len(text) == 0 {
+	reader := bufio.NewReaderSize(r, 64<<10)
+	for line := 1; ; line++ {
+		text, tooLong, readErr := readLine(reader, int(MaxRequestBytes))
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return total, fmt.Errorf("read messages: %w", readErr)
+		}
+		if tooLong {
+			total.Invalid++
+			skipped(line, apiimport.ValidationError("line is longer than %d bytes", MaxRequestBytes))
+		}
+		text = bytes.TrimSpace(text)
+		if len(text) == 0 || tooLong {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
 			continue
 		}
 		decoded, err := apiimport.Decode[BatchLine](bytes.NewReader(text), MaxRequestBytes)
@@ -413,9 +431,9 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 		}
 		batch.items = append(batch.items, BatchItem{Message: decoded.Message, Attachments: decoded.Attachments})
 		batch.lines = append(batch.lines, line)
-	}
-	if err := scanner.Err(); err != nil {
-		return total, fmt.Errorf("read messages: %w", err)
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
 	}
 	for _, batch := range order {
 		batch.source.AccountEmail = batch.emails[0]
@@ -438,4 +456,24 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 		}
 	}
 	return total, nil
+}
+
+// readLine returns the next line without its newline. A line longer than
+// limit is read through its newline and reported as tooLong, so the lines
+// after it can still be imported. The error is io.EOF with the last line.
+func readLine(r *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
+	for {
+		part, readErr := r.ReadSlice('\n')
+		if !tooLong {
+			if len(line)+len(part) > limit+1 {
+				line, tooLong = nil, true
+			} else {
+				line = append(line, part...)
+			}
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		return bytes.TrimSuffix(line, []byte("\n")), tooLong, readErr
+	}
 }
