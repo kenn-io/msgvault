@@ -250,7 +250,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error:image_archiving_disabled"},
 		{SourceMessageID: "many-images", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: remote image count exceeds limit"},
 		{SourceMessageID: "large-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
-		{SourceMessageID: "large-image-and-attachment", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
+		{SourceMessageID: "large-image-and-attachment", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit\nRemote content is not a permitted image type\nRemote image host returned status 503"},
 		{SourceMessageID: "other-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: fetch failed"},
 		{SourceMessageID: "svg-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote content is not a permitted image type\nRemote image host returned status 503"},
 		{SourceMessageID: "svg-only", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "attachment write failed\narchive remote images: Remote content is not a permitted image type"},
@@ -269,9 +269,9 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	for _, group := range groups {
 		byCause[group.Cause] = group
 	}
-	assert.Equal(t, []int64{4, 2, 2, 0}, []int64{byCause["unreadable"].Count, byCause["download_failed"].Count, byCause["remote_image_size_limit"].Count, int64(len(byCause["remote_image_size_limit"].Examples))})
+	assert.Equal(t, []int64{4, 2, 1, 2, 0}, []int64{byCause["unreadable"].Count, byCause["download_failed"].Count, byCause["remote_image_size_limit"].Count, byCause["remote_image_unsupported_mixed"].Count, int64(len(byCause["remote_image_size_limit"].Examples))})
 	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
-	for _, cause := range []string{"delete_failed", "image_archiving_disabled", "remote_image_limit", "remote_image_unsupported", "remote_image_unsupported_mixed", "attachments", "attachment_permission"} {
+	for _, cause := range []string{"delete_failed", "image_archiving_disabled", "remote_image_limit", "remote_image_unsupported", "attachments", "attachment_permission"} {
 		assert.Equal(t, int64(1), byCause[cause].Count, cause)
 	}
 	assert.Equal(t, []string{"Work"}, byCause["imap_access_denied"].Examples)
