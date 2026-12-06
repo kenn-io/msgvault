@@ -451,3 +451,123 @@ func TestSignalRerunPreservesArchiveLabels(t *testing.T) {
 	require.NoError(err)
 	assert.Equal([]int64{labelID}, labels)
 }
+
+func TestReimportPNIContactGainsACIWithoutPhonePreservesHistory(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	dir := t.TempDir()
+	signalfixture.WritePNIOnly(t, dir, signalfixture.Current)
+	changeFixture(t, dir,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (599, 1700000390000, 1700000390001, 14, 7, 1, `+ms(signalfixture.TypeIncoming)+`, 'before ACI')`)
+	st, attachments := testutil.NewTestStore(t), t.TempDir()
+	runImport(t, st, dir, attachments)
+
+	// Reimport retains the PNI, adds an ACI, and omits the phone number and name.
+	const danaACI = "0f0f0f0f-0000-4000-8000-000000000006"
+	changeFixture(t, dir,
+		`UPDATE recipient SET aci = '`+danaACI+`', e164 = NULL, system_joined_name = NULL, profile_joined_name = NULL WHERE _id = 7`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (601, 1700000410000, 1700000410001, 14, 7, 1, `+ms(signalfixture.TypeIncoming)+`, 'after ACI')`)
+	summary := runImport(t, st, dir, attachments)
+	assert.Equal(int64(1), summary.MessagesAdded)
+	assert.Equal(int64(2), summary.MessagesUpdated)
+
+	danaPID, hasPhone, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, danaACI)
+	require.NoError(err)
+	require.NotZero(danaPID)
+	assert.True(hasPhone, "merging PNI history preserves the archived phone number")
+
+	pniPID, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, signalfixture.DanaPNI)
+	require.NoError(err)
+	assert.Equal(danaPID, pniPID)
+
+	var phone, name string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(phone_number, ''), COALESCE(display_name, '') FROM participants WHERE id = ?`), danaPID).Scan(&phone, &name))
+	assert.Equal(signalfixture.DanaPhone, phone)
+	assert.Equal("Dana Example", name)
+
+	chatID := "signal:pni:" + signalfixture.DanaPNI
+	assert.Equal(2, countRows(t, st, `
+		SELECT COUNT(*) FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id
+		WHERE c.source_conversation_id = ?`, chatID), "direct chat lists owner and contact once each")
+	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE sender_id = ?`, danaPID))
+
+	// An explicit ACI conflict on the same PNI must not merge two distinct contacts.
+	const otherPhone = "+15555550198"
+	const otherACI = "0f0f0f0f-0000-4000-8000-000000000099"
+	changeFixture(t, dir,
+		`INSERT INTO recipient (_id, aci, pni, e164, system_joined_name) VALUES (8, '`+otherACI+`', '`+signalfixture.DanaPNI+`', '`+otherPhone+`', 'Other Contact')`,
+		`INSERT INTO thread (_id, recipient_id) VALUES (15, 8)`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (602, 1700000420000, 1700000420001, 15, 8, 1, `+ms(signalfixture.TypeIncoming)+`, 'conflicting ACI')`)
+	runImport(t, st, dir, attachments)
+
+	otherPID, _, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, otherACI)
+	require.NoError(err)
+	require.NotZero(otherPID)
+	assert.NotEqual(danaPID, otherPID)
+	stillDana, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, signalfixture.DanaPNI)
+	require.NoError(err)
+	assert.Equal(danaPID, stillDana)
+
+	// An explicit phone conflict on a PNI with no ACI must also keep contacts separate.
+	const sharedPNI = "0f0f0f0f-0000-4000-8000-000000000088"
+	const phoneA, phoneB = "+15555550196", "+15555550197"
+	changeFixture(t, dir,
+		`INSERT INTO recipient (_id, pni, e164, system_joined_name) VALUES (9, '`+sharedPNI+`', '`+phoneA+`', 'First Phone')`,
+		`INSERT INTO thread (_id, recipient_id) VALUES (16, 9)`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (603, 1700000430000, 1700000430001, 16, 9, 1, `+ms(signalfixture.TypeIncoming)+`, 'first phone')`)
+	runImport(t, st, dir, attachments)
+	firstPhonePID, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, sharedPNI)
+	require.NoError(err)
+	require.NotZero(firstPhonePID)
+
+	changeFixture(t, dir,
+		`INSERT INTO recipient (_id, pni, e164, system_joined_name) VALUES (10, '`+sharedPNI+`', '`+phoneB+`', 'Second Phone')`,
+		`INSERT INTO thread (_id, recipient_id) VALUES (17, 10)`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (604, 1700000440000, 1700000440001, 17, 10, 1, `+ms(signalfixture.TypeIncoming)+`, 'second phone')`)
+	runImport(t, st, dir, attachments)
+
+	secondPhonePID, _, err := st.ParticipantByIdentifierContext(t.Context(), SourceType, phoneB)
+	require.NoError(err)
+	require.NotZero(secondPhonePID)
+	assert.NotEqual(firstPhonePID, secondPhonePID)
+	stillFirst, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, sharedPNI)
+	require.NoError(err)
+	assert.Equal(firstPhonePID, stillFirst)
+}
+
+func TestReimportNoteToSelfGainsACIKeepsPhoneChat(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	dir := t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir,
+		`UPDATE recipient SET aci = NULL WHERE _id = 1`,
+		`DELETE FROM thread`,
+		`DELETE FROM message`,
+		`DELETE FROM reaction`,
+		`DELETE FROM attachment`,
+		`INSERT INTO thread (_id, recipient_id) VALUES (20, 1)`,
+		`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+		 VALUES (800, 1700000500000, 1700000500001, 20, 1, 1, `+ms(signalfixture.TypeOutgoing)+`, 'remember milk')`)
+	st, attachments := testutil.NewTestStore(t), t.TempDir()
+	first := runImport(t, st, dir, attachments)
+	assert.Equal(int64(1), first.MessagesAdded)
+
+	noteChat := "signal:tel:" + signalfixture.OwnPhone
+	before := importedMessages(t, st)
+	require.Equal(map[string]importedMessage{
+		noteChat + ":self:1700000500000": {conversation: noteChat, body: "remember milk", fromMe: true},
+	}, before)
+
+	// A later backup records the owner's ACI; Note to Self must stay in its phone chat.
+	changeFixture(t, dir, `UPDATE recipient SET aci = '`+signalfixture.OwnACI+`' WHERE _id = 1`)
+	second := runImport(t, st, dir, attachments)
+	assert.Zero(second.MessagesAdded)
+	assert.Equal(int64(1), second.MessagesUpdated)
+	assert.Equal(before, importedMessages(t, st))
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM conversations`))
+}

@@ -280,18 +280,35 @@ func (r *run) bindPNI(ctx context.Context, target int64, pni, aci, phone string)
 		return nil
 	}
 	if existing != 0 {
-		identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{existing})
+		identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{existing, target})
 		if err != nil {
 			return fmt.Errorf("read Signal PNI identity: %w", err)
 		}
+		targetPhone := phone
+		for _, member := range identity.Members {
+			if member.ParticipantID == target && targetPhone == "" {
+				targetPhone = member.Phone
+			}
+		}
+		targetACIs := make(map[string]bool)
+		if aci != "" {
+			targetACIs[aci] = true
+		}
 		for _, identifier := range identity.Identifiers {
-			if identifier.Type == ACIIdentifierType && (aci == "" || identifier.Value != aci) {
-				// Leave a PNI bound to another Signal account untouched.
-				return nil
+			if identifier.ParticipantID == target && identifier.Type == ACIIdentifierType {
+				targetACIs[identifier.Value] = true
+			}
+		}
+		for _, identifier := range identity.Identifiers {
+			if identifier.ParticipantID == existing && identifier.Type == ACIIdentifierType {
+				if len(targetACIs) == 0 || !targetACIs[identifier.Value] {
+					// Leave a PNI bound to another Signal account untouched.
+					return nil
+				}
 			}
 		}
 		for _, member := range identity.Members {
-			if member.Phone != "" && (phone == "" || member.Phone != phone) {
+			if member.ParticipantID == existing && member.Phone != "" && targetPhone != "" && member.Phone != targetPhone {
 				// Leave a PNI bound to another phone number untouched.
 				return nil
 			}
@@ -342,7 +359,7 @@ func (r *run) aciParticipant(ctx context.Context, recipient sigRecipient) (int64
 		return 0, err
 	}
 	if recipient.PNI != "" {
-		return pid, r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, "")
+		return pid, r.bindPNI(ctx, pid, recipient.PNI, recipient.ACI, recipient.E164)
 	}
 	return pid, nil
 }
@@ -532,8 +549,12 @@ func (r *run) renumberedChat(ctx context.Context, thread sigThread, archived map
 
 // chatArchive returns the thread's chat and the archived chats it may reuse.
 // A phone chat counts only if the chat's ACI shares it, so an account that
-// takes a recycled number does not inherit the old account's chat.
+// takes a recycled number does not inherit the old account's chat. The
+// verified owner's own thread (Note to Self) keeps its archived phone chat.
 func (r *run) chatArchive(ctx context.Context, thread sigThread, archived map[string]bool) (sigRecipient, map[string]bool, error) {
+	if thread.RecipientID == r.selfRecipientID {
+		return r.recipients[thread.RecipientID], archived, nil
+	}
 	chat, err := r.renumberedChat(ctx, thread, archived)
 	if err != nil {
 		return chat, nil, err
