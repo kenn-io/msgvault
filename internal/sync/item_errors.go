@@ -117,14 +117,16 @@ func (s *Syncer) getMessagesRawBatchWithIdentityValidation(
 	validationIDs map[string]inconclusiveLabelRefresh,
 ) ([]gmail.RawMessageBatchResult, error) {
 	client, ok := s.client.(rawBatchWithIdentityValidation)
-	if !ok || len(validationIDs) == 0 {
+	if !ok || len(validationIDs) == 0 && len(s.pendingAcquisitions) == 0 {
 		return s.getMessagesRawBatchWithDiagnostics(ctx, messageIDs)
 	}
 
 	var requiredIDs, ordinaryIDs []string
 	var requiredIdx, ordinaryIdx []int
 	for i, id := range messageIDs {
-		if _, needsValidation := validationIDs[id]; needsValidation {
+		_, needsValidation := validationIDs[id]
+		_, pending := s.pendingAcquisitions[id]
+		if needsValidation || pending {
 			requiredIDs = append(requiredIDs, id)
 			requiredIdx = append(requiredIdx, i)
 		} else {
@@ -132,7 +134,6 @@ func (s *Syncer) getMessagesRawBatchWithIdentityValidation(
 			ordinaryIdx = append(ordinaryIdx, i)
 		}
 	}
-
 	results := make([]gmail.RawMessageBatchResult, len(messageIDs))
 	required, err := client.GetMessagesRawBatchWithIdentityValidation(ctx, requiredIDs)
 	if err != nil {

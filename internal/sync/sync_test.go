@@ -6019,17 +6019,17 @@ func TestIMAPCompleteLimitedRescanReconcilesProcessedExistingLabels(t *testing.T
 	env.Mock.Labels = []*gmail.Label{
 		{ID: "[Gmail]/All Mail", Name: "All Mail", Type: labelTypeSystem},
 		{ID: "Archive", Name: "Archive", Type: "user"},
+		{ID: "UNREAD", Name: "UNREAD", Type: labelTypeSystem},
 	}
 
 	const processedID = "[Gmail]/All Mail|41"
 	const truncatedID = "[Gmail]/All Mail|42"
 	env.Mock.Profile.MessagesTotal = 2
 	env.Mock.MessagePages = [][]string{{processedID, truncatedID}}
-	env.Mock.AddMessage(processedID, testMIME(), []string{"[Gmail]/All Mail", "Archive"})
+	env.Mock.AddMessage(processedID, testMIME(), []string{"[Gmail]/All Mail", "UNREAD"})
 	env.Mock.AddMessage(truncatedID, testMIME(), []string{"[Gmail]/All Mail", "Archive"})
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(2))})
-	assertMessageHasLabel(t, env.Store, processedID, "Archive")
 
 	env.Mock.Messages[processedID].LabelIDs = []string{"[Gmail]/All Mail"}
 	limitedOpts := DefaultOptions()
@@ -6039,16 +6039,22 @@ func TestIMAPCompleteLimitedRescanReconcilesProcessedExistingLabels(t *testing.T
 		MockAPI:     env.Mock,
 		complete:    true,
 		deferLabels: true,
+		labelErrors: map[string]error{processedID: errors.New("temporary label failure")},
 	}
 	env.Syncer = New(completeAPI, env.Store, limitedOpts)
 
+	summary = runFullSync(t, env)
+	assertSummary(t, summary, WantSummary{Found: new(int64(1)), Errors: new(int64(1))})
+	assertMessageHasLabel(t, env.Store, processedID, "UNREAD")
+	delete(completeAPI.labelErrors, processedID)
+	completeAPI.labelCalls = nil
 	summary = runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{
 		Found:   new(int64(1)),
 		Updated: new(int64(1)),
 	})
 	assert.Equal(t, [][]string{{processedID}}, completeAPI.labelCalls)
-	assertMessageNotHasLabel(t, env.Store, processedID, "Archive")
+	assertMessageNotHasLabel(t, env.Store, processedID, "UNREAD")
 	assertMessageHasLabel(t, env.Store, truncatedID, "Archive")
 }
 

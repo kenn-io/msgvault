@@ -987,10 +987,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 					result.skipped--
 					continue
 				}
-				if _, pending := s.pendingAcquisitions[sourceMessageID]; pending {
-					fetchIDs = append(fetchIDs, sourceMessageID)
-					continue
-				}
 			}
 
 			changed, err := s.reconcileValidatedMessageLabels(
@@ -1026,6 +1022,10 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if changed {
 				result.updated++
 				result.skipped--
+			}
+			if _, pending := s.pendingAcquisitions[sourceMessageID]; pending && s.opts.SourceType == sourceTypeIMAP {
+				fetchIDs = append(fetchIDs, sourceMessageID)
+				continue
 			}
 			result.acknowledged = append(result.acknowledged, sourceMessageID)
 		}
