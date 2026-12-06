@@ -125,14 +125,14 @@
   h2 { margin: 0; font-size: var(--type-title-size); line-height: var(--type-title-line); }
   h3 { margin: 0; color: var(--text-primary); font-size: var(--type-body-size); font-weight: 600; line-height: var(--type-body-line); }
   p { margin: 0; color: var(--text-secondary); font-size: var(--type-body-size); line-height: var(--type-body-line); }
-  /* The selected tab's content is padded like the Sources table's cells. */
-  .panel { display: grid; gap: var(--space-pane); padding: var(--space-pane) var(--pane-pad-x); min-width: 0; }
+  /* The selected tab's content is padded like the Sources table's cells; the tab panel already pads its top. */
+  .panel { display: grid; gap: var(--space-pane); padding: 0 var(--pane-pad-x) var(--space-pane); min-width: 0; }
   .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--space-pane); }
   .group { display: grid; gap: var(--space-tight); align-content: start; }
   .group h3 { color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   ul { display: grid; gap: var(--space-tight); margin: 0; padding: 0; list-style: none; }
   .agent { display: grid; gap: var(--space-group); padding: var(--space-pane) var(--pane-pad-x); }
-  .agent__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-group); }
+  .agent__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-group); }
   .prompt { color: var(--text-primary); overflow-wrap: anywhere; }
   .prompt code { padding: 0 var(--space-tight); border-radius: var(--radius-sm); background: var(--bg-inset); font-family: var(--font-mono); font-size: 0.92em; white-space: nowrap; }
   nav { display: flex; flex-wrap: wrap; gap: var(--space-group) var(--space-pane); }

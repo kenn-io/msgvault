@@ -136,8 +136,8 @@
 <div class="steps">
   {#if stage === 'form'}
     {#if kind.id === 'imap'}
-      <SegmentedControl ariaLabel="Provider" value={preset?.id ?? 'other'} options={[...IMAP_PRESETS.map(item => ({ value: item.id, label: item.name })), { value: 'other', label: 'Other' }]}
-        onchange={value => { host = IMAP_PRESETS.find(item => item.id === value)?.host ?? ''; port = null; security = 'tls'; }} />
+      <div><SegmentedControl ariaLabel="Provider" value={preset?.id ?? 'other'} options={[...IMAP_PRESETS.map(item => ({ value: item.id, label: item.name })), { value: 'other', label: 'Other' }]}
+        onchange={value => { host = IMAP_PRESETS.find(item => item.id === value)?.host ?? ''; port = null; security = 'tls'; }} /></div>
       <label>Server<TextInput block bind:value={host} placeholder="imap.example.com" {autofocus} /></label>
       <div class="row">
         <label>Port<NumberInput block min={1} max={65535} placeholder={security === 'starttls' ? '143' : '993'} bind:value={port} /></label>
