@@ -208,10 +208,13 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByText('To resume an interrupted import, omit --no-resume.')).toBeNull();
     expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: '2 import warnings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
-  it('shows PST warnings on a custom source', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-pst', unresolved: { total: 1, groups: [{ cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
+  it.each([
+    ['pst_folder', 'import-pst', '/exports/mail.pst', 'Import /exports/mail.pst again with --no-resume to retry.'],
+    ['attachment_permission', 'import-mbox', '/exports/mail.mbox', 'Import /exports/mail.mbox again to retry.'],
+  ])('shows %s warnings on a custom source', async (cause, retry, retry_path, advice) => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-mail', unresolved: { total: 1, groups: [{ cause, retry, retry_path, count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
+    expect(screen.getByRole('dialog', { name: 'Archive' }).textContent).toContain(advice);
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
