@@ -4451,6 +4451,66 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 	}
 }
 
+func TestFullChannelFailedDeletionCountedOnce(t *testing.T) {
+	f := newTeamsDeletionFixture(t, "channel")
+	f.blockDeletion(t, "m2")
+	f.phase.Store(1)
+	full := f.opts
+	full.Full = true
+	sum, err := f.imp.Import(t.Context(), full)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Errors)
+	run, err := f.st.GetLatestSync(f.sourceID)
+	require.NoError(t, err)
+	items, err := f.st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 100)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, f.messageID(), items[0].SourceMessageID)
+	f.unblockDeletion(t)
+	_, err = f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	assert.True(t, f.deleted(t))
+}
+
+func TestDeletionFailureReportWriteFails(t *testing.T) {
+	for _, kind := range []string{"chat", "channel"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newTeamsDeletionFixture(t, kind)
+			f.blockDeletion(t, "m2")
+			var query string
+			if f.st.IsPostgreSQL() {
+				query = `CREATE FUNCTION fail_teams_item() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'item blocked'; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_item BEFORE INSERT ON sync_run_items FOR EACH ROW EXECUTE FUNCTION fail_teams_item()`
+			} else {
+				query = `CREATE TRIGGER fail_teams_item BEFORE INSERT ON sync_run_items BEGIN SELECT RAISE(ABORT, 'item blocked'); END`
+			}
+			_, err := f.st.DB().ExecContext(t.Context(), query)
+			require.NoError(t, err)
+			f.phase.Store(1)
+			_, err = f.imp.Import(t.Context(), f.opts)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, f.messageID())
+			assert.ErrorContains(t, err, "delete blocked")
+			assert.ErrorContains(t, err, "item blocked")
+			run, err := f.st.GetLatestSync(f.sourceID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusFailed, run.Status)
+			assert.Contains(t, run.ErrorMessage.String, f.messageID())
+			assert.Contains(t, run.ErrorMessage.String, "delete blocked")
+			assert.Contains(t, run.ErrorMessage.String, "item blocked")
+			drop := `DROP TRIGGER fail_teams_item`
+			if f.st.IsPostgreSQL() {
+				drop += ` ON sync_run_items`
+			}
+			_, err = f.st.DB().ExecContext(t.Context(), drop)
+			require.NoError(t, err)
+			f.unblockDeletion(t)
+			_, err = f.imp.Import(t.Context(), f.opts)
+			require.NoError(t, err)
+			assert.True(t, f.deleted(t))
+		})
+	}
+}
+
 func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
 	for _, kind := range []string{"chat", "channel"} {
 		t.Run(kind, func(t *testing.T) {

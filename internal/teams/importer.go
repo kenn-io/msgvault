@@ -740,7 +740,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if snapshotComplete {
+			if snapshotComplete && channelComplete {
 				present := make(map[string]struct{}, len(collected))
 				for _, gm := range collected {
 					if gm.DeletedDateTime == nil {
@@ -1054,9 +1054,9 @@ var errDeletionUnsaved = errors.New("teams deletion not saved")
 // the message in the run's failed items so the run reports what to retry.
 // It records with context.WithoutCancel(ctx) so a canceled run still keeps
 // the failed item.
-func (imp *Importer) recordDeletionFailure(ctx context.Context, sum *ImportSummary, sourceMessageID string, cause error) {
+func (imp *Importer) recordDeletionFailure(ctx context.Context, sum *ImportSummary, sourceMessageID string, cause error) error {
 	sum.Errors++
-	_ = imp.store.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
+	return imp.store.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
 		SyncRunID:       imp.syncID,
 		SourceMessageID: sourceMessageID,
 		Phase:           "deletion",
@@ -1079,7 +1079,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	}
 	if gm.DeletedDateTime != nil {
 		if err := imp.store.MarkMessageDeletedContext(ctx, sourceID, sourceMessageID); err != nil {
-			imp.recordDeletionFailure(ctx, sum, sourceMessageID, err)
+			if reportErr := imp.recordDeletionFailure(ctx, sum, sourceMessageID, err); reportErr != nil {
+				return 0, false, fmt.Errorf("save deletion of Teams post %s: %w; record failure: %w", sourceMessageID, err, reportErr)
+			}
 			return 0, false, errDeletionUnsaved
 		}
 		return 0, false, nil
