@@ -1390,7 +1390,7 @@ func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int6
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+unresolvedItemsFrom(importOnly)+` AND r.id = ?)
  OR (SELECT errors_count FROM sync_runs WHERE id = ?) > (SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = ? AND
 		(status = 'error' OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND error_kind IN (
-		'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error', 'remote_image_error',
+		'fetch_error', 'batch_fetch_error', 'label_fetch_error', 'ingest_error', 'attachment_error', 'remote_image_error',
 		'attachment_remote_image_error', 'msmail_download', 'msmail_attachment', 'mbox_read', 'mbox_too_large',
 		'mbox_ingest', 'directory_read_error', 'directory_too_large', 'directory_ingest_error') OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND (`+classifiedSyncItemKind+`)))))`,
 		sourceID, sourceID, runID, runID, runID).Scan(&found)

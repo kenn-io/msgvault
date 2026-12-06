@@ -244,7 +244,6 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "gone", Phase: "fetch", Status: "skipped", ErrorKind: "gmail_not_found"},
 		{SourceMessageID: "recovered", Phase: "ingest", Status: "error", ErrorKind: "ingest_error"},
 		{SourceMessageID: "recovered", Phase: "ingest", Status: "resolved"},
-		{SourceMessageID: "purged", Phase: "fetch", Status: "skipped", ErrorKind: "label_fetch_error"},
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
@@ -269,7 +268,6 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	assert.Equal(t, int64(1), byCause["delete_failed"].Count)
 	assert.Equal(t, int64(1), byCause["image_archiving_disabled"].Count)
 	assert.Equal(t, int64(1), byCause["attachment_permission"].Count)
-	assert.NotContains(t, byCause, "label_refresh_failed")
 	has, err := f.Store.HasUnresolvedSyncItems(t.Context(), f.Source.ID, run, false)
 	require.NoError(t, err)
 	assert.True(t, has)
@@ -280,6 +278,11 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	imapRun, err := f.Store.StartSync(imap.ID, "full")
 	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: imapRun, SourceMessageID: "purged", Phase: "fetch", Status: "skipped", ErrorKind: "label_fetch_error"}))
+	require.NoError(t, f.Store.UpdateSyncCheckpoint(imapRun, &store.Checkpoint{ErrorsCount: 1}))
+	has, err = f.Store.HasUnresolvedSyncItems(t.Context(), imap.ID, imapRun, false)
+	require.NoError(t, err)
+	assert.False(t, has)
 	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: imapRun, SourceMessageID: "Work|42", Phase: "fetch", Status: "error", ErrorKind: "label_fetch_error:imap_access_denied"}))
 	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), imap.ID, false)
 	require.NoError(t, err)
