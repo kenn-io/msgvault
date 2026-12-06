@@ -1724,7 +1724,7 @@ func (c *failingIMAPClient) GetMessagesRawBatchWithErrors(_ context.Context, ids
 
 func TestIMAPFullSyncResolvesOnlyAbsentAcquisitions(t *testing.T) {
 	env := newTestEnv(t)
-	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Archive": 0})
 	testutil.AppendIMAPMessageWithMessageID(t, user, "INBOX", "present@example.com")
 	opts := DefaultOptions()
 	opts.SourceType = sourceTypeIMAP
@@ -1738,36 +1738,15 @@ func TestIMAPFullSyncResolvesOnlyAbsentAcquisitions(t *testing.T) {
 		store.SyncRunItem{SourceMessageID: "INBOX|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
 		store.SyncRunItem{SourceMessageID: "INBOX|98", Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindAttachmentError},
 		store.SyncRunItem{SourceMessageID: "INBOX|1", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+		store.SyncRunItem{SourceMessageID: "Archive|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
 	)
 	require.NoError(t, client.Close())
-	env.Syncer = New(&failingIMAPClient{newSyncTestIMAPClient(t, addr, imapclient.WithFolderStates(saved)).Client}, env.Store, opts)
+	env.Syncer = New(&failingIMAPClient{newSyncTestIMAPClient(t, addr, imapclient.WithFolderStates(saved), imapclient.WithSavedFolderExclusions([]string{"Archive"})).Client}, env.Store, opts)
 	runFullSync(t, env)
 	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
 	require.NoError(t, err)
-	require.Len(t, items, 2)
-	assert.ElementsMatch(t, []string{"INBOX|98", "INBOX|1"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
-}
-
-func TestIMAPFullSyncResolvesAbsentAcquisitionsWithExcludedFolder(t *testing.T) {
-	env := newTestEnv(t)
-	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Archive": 0})
-	opts := DefaultOptions()
-	opts.SourceType = sourceTypeIMAP
-	env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
-	runFullSync(t, env)
-	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
-	require.NoError(t, err)
-	recordIncrementalSyncRunItems(t, env, source.ID,
-		store.SyncRunItem{SourceMessageID: "INBOX|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
-		store.SyncRunItem{SourceMessageID: "Archive|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
-		store.SyncRunItem{SourceMessageID: "INBOX|98", Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindAttachmentError},
-	)
-	env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithSavedFolderExclusions([]string{"Archive"})), env.Store, opts)
-	runFullSync(t, env)
-	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
-	require.NoError(t, err)
-	require.Len(t, items, 2)
-	assert.ElementsMatch(t, []string{"Archive|99", "INBOX|98"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+	require.Len(t, items, 3)
+	assert.ElementsMatch(t, []string{"INBOX|98", "INBOX|1", "Archive|99"}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID})
 }
 
 func TestIncrementalSyncFetchReplayPreservesCursorAndFence(t *testing.T) {
