@@ -1390,7 +1390,7 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 					return fmt.Errorf("accept remote ownership of cleared imported display name: %w", err)
 				}
 			}
-			_, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, input.Remote, false, preparedEnvelope, cardDAVRebaseAcceptRemote)
+			_, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, input.Remote, false, preparedEnvelope, cardDAVRebaseAcceptRemote, &cardDAVParticipantHolders{})
 			if err != nil {
 				return err
 			}

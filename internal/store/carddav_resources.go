@@ -267,11 +267,12 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 		}
 
 		var appliedHrefs []string
+		holders := &cardDAVParticipantHolders{}
 		for _, item := range prepared {
 			if _, supplied := conflicts[item.input.Href]; supplied {
 				continue
 			}
-			created, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, item.input, plan.CompletesFullReconcile, item.envelope, cardDAVRebaseSync)
+			created, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, item.input, plan.CompletesFullReconcile, item.envelope, cardDAVRebaseSync, holders)
 			if err != nil {
 				return err
 			}
@@ -759,7 +760,7 @@ func (s *Store) cardDAVImportedPersonPublishedTx(
 func (s *Store) applyCardDAVResourceTx(
 	ctx context.Context, tx *loggedTx, book CardDAVAddressBook,
 	input CardDAVRemoteResource, reconcileBinding bool, rebasedEnvelope *vcard.ResourceEnvelope,
-	mode cardDAVRebaseMode,
+	mode cardDAVRebaseMode, holders *cardDAVParticipantHolders,
 ) (bool, bool, error) {
 	current, err := s.findCardDAVResourceTx(ctx, tx, book.ID, input.Href)
 	created := errors.Is(err, ErrCardDAVResourceNotFound)
@@ -796,7 +797,7 @@ func (s *Store) applyCardDAVResourceTx(
 		if !created {
 			resourceID = current.ID
 		}
-		personID, ambiguous, err = s.resolveCardDAVPersonTx(ctx, tx, resourceID, input)
+		personID, ambiguous, err = s.resolveCardDAVPersonTx(ctx, tx, resourceID, input, holders)
 		if err != nil {
 			return false, false, err
 		}
@@ -1092,6 +1093,7 @@ type cardDAVPersonMatch struct {
 
 func (s *Store) resolveCardDAVPersonTx(
 	ctx context.Context, tx *loggedTx, resourceID int64, input CardDAVRemoteResource,
+	holders *cardDAVParticipantHolders,
 ) (*int64, []cardDAVPersonMatch, error) {
 	rejected := map[int64]struct{}{}
 	if resourceID != 0 {
@@ -1203,11 +1205,11 @@ func (s *Store) resolveCardDAVPersonTx(
 			if !ok {
 				continue
 			}
-			holders, err := cardDAVParticipantPeopleTx(ctx, tx, address, resourceID, input.RemoteUID)
+			people, err := holders.peopleTx(ctx, tx, address, resourceID, input.RemoteUID)
 			if err != nil {
 				return nil, nil, err
 			}
-			for _, personID := range holders {
+			for _, personID := range people {
 				if _, wasRejected := rejected[personID]; wasRejected {
 					continue
 				}

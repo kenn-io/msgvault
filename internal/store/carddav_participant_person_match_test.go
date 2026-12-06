@@ -23,6 +23,7 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 	}{{
 		name: "participant phone",
 		hold: func(t *testing.T, st *store.Store) int64 {
+			t.Helper()
 			id, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
 			require.NoError(t, err)
 			return id
@@ -33,6 +34,7 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 	}, {
 		name: "phone identifier on another participant",
 		hold: func(t *testing.T, st *store.Store) int64 {
+			t.Helper()
 			id, err := st.EnsureParticipant("alex@example.test", "", "example.test")
 			require.NoError(t, err)
 			require.NoError(t, st.SetParticipantIdentifier(id, "whatsapp", "+12025550100"))
@@ -43,8 +45,32 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 			return phoneCard(book, "identifier-card", "tel:+1-202-555-0100")
 		},
 	}, {
+		name: "formatted participant phone",
+		hold: func(t *testing.T, st *store.Store) int64 {
+			t.Helper()
+			id, err := st.EnsureParticipantByPhone(t.Context(), "+1 (202) 555-0100", "", "imessage")
+			require.NoError(t, err)
+			return id
+		},
+		card: func(book store.CardDAVAddressBook) store.CardDAVRemoteResource {
+			return phoneCard(book, "formatted-card", "+12025550100")
+		},
+	}, {
+		name: "formatted phone identifier",
+		hold: func(t *testing.T, st *store.Store) int64 {
+			t.Helper()
+			id, err := st.EnsureParticipant("alex@example.test", "", "example.test")
+			require.NoError(t, err)
+			require.NoError(t, st.SetParticipantIdentifier(id, "whatsapp", "+1 202-555-0100"))
+			return id
+		},
+		card: func(book store.CardDAVAddressBook) store.CardDAVRemoteResource {
+			return phoneCard(book, "formatted-identifier-card", "+12025550100")
+		},
+	}, {
 		name: "participant email",
 		hold: func(t *testing.T, st *store.Store) int64 {
+			t.Helper()
 			id, err := st.EnsureParticipant("alex@example.test", "", "example.test")
 			require.NoError(t, err)
 			return id
@@ -135,4 +161,25 @@ func TestCardDAVImportIgnoresParticipantPersonAlreadyHoldingAnotherCard(t *testi
 
 	secondPerson := bindingCardPerson(t, st, book, second.Href)
 	assert.NotEqual(firstPerson.ID, secondPerson.ID)
+}
+
+func TestCardDAVImportBindsOnlyFirstCardInPlanToParticipantPerson(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	participant, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
+	require.NoError(err)
+	archived, _, err := st.CreatePersonFromParticipant(participant)
+	require.NoError(err)
+	first := phoneCard(book, "first-card", "+12025550100")
+	second := phoneCard(book, "second-card", "+12025550100")
+
+	applyParticipantBindingCards(t, st, account, book, first, second)
+
+	people := map[int64]bool{}
+	for _, card := range []store.CardDAVRemoteResource{first, second} {
+		people[bindingCardPerson(t, st, book, card.Href).ID] = true
+	}
+	assert.Len(people, 2)
+	assert.True(people[archived.ID])
 }
