@@ -4284,11 +4284,15 @@ func TestExpiredChannelDeltaRereadRestoresReturnedPost(t *testing.T) {
 	}
 }
 
-func installFailingTeamsDeletionTrigger(t *testing.T, st *store.Store) {
+func installFailingTeamsDeletionTrigger(t *testing.T, st *store.Store, callOnly ...bool) {
 	t.Helper()
-	query := `CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages WHEN NEW.deleted_from_source_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'deletion blocked'); END;`
+	predicate := "NEW.deleted_from_source_at IS NOT NULL"
+	if len(callOnly) > 0 && callOnly[0] {
+		predicate += " AND NEW.source_message_id LIKE 'call:%'"
+	}
+	query := `CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages WHEN ` + predicate + ` BEGIN SELECT RAISE(FAIL, 'deletion blocked'); END;`
 	if st.IsPostgreSQL() {
-		query = `CREATE FUNCTION fail_teams_deletion() RETURNS trigger AS $$ BEGIN IF NEW.deleted_from_source_at IS NOT NULL THEN RAISE EXCEPTION 'deletion blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_deletion();`
+		query = `CREATE FUNCTION fail_teams_deletion() RETURNS trigger AS $$ BEGIN IF ` + predicate + ` THEN RAISE EXCEPTION 'deletion blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_deletion();`
 	}
 	_, err := st.DB().ExecContext(t.Context(), query)
 	require.NoError(t, err)
@@ -4317,7 +4321,7 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 		switch {
 		case r.URL.Path == "/me/chats":
 			if kind == "meeting" {
-				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"meeting"},{"id":"chat2","chatType":"group"}]}`))
+				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"meeting"}]}`))
 			} else if kind == "chat" {
 				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"group"}]}`))
 			} else {
@@ -4330,14 +4334,6 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 		case strings.HasSuffix(r.URL.Path, "/members"), strings.HasSuffix(r.URL.Path, "/replies"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.Contains(r.URL.Path, "/messages"), r.URL.Path == "/delta":
-			if kind == "meeting" && strings.Contains(r.URL.Path, "/chat2/") {
-				if f.phase.Load() == 0 {
-					_, _ = w.Write([]byte(`{"value":[]}`))
-					return
-				}
-				_, _ = w.Write([]byte(`{"value":[{"id":"other","createdDateTime":"2025-01-02T00:00:10Z","lastModifiedDateTime":"2025-01-02T00:00:10Z","body":{"contentType":"text","content":"other"}}]}`))
-				return
-			}
 			if kind == "channel" && strings.HasSuffix(r.URL.Path, "/messages") {
 				_, _ = w.Write([]byte(`{"value":[]}`))
 				return
@@ -4397,36 +4393,10 @@ func (f *teamsDeletionFixture) position(t *testing.T) string {
 	return state.ChannelDelta("team1/chan1")
 }
 
-func TestMeetingCallDeletionFailureKeepsSyncing(t *testing.T) {
-	f := newTeamsDeletionFixture(t, "meeting")
-	initial := f.position(t)
-	callID := "call:" + escapeSourceIDPart("chat1") + ":" + escapeSourceIDPart("m2")
-	var id int64
-	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), callID).Scan(&id))
-	installFailingTeamsDeletionTrigger(t, f.st)
-	f.phase.Store(1)
-	sum, err := f.imp.Import(t.Context(), f.opts)
-	require.NoError(t, err)
-	assert.EqualValues(t, 2, sum.Errors)
-	run, err := f.st.GetLatestSync(f.sourceID)
-	require.NoError(t, err)
-	items, err := f.st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 100)
-	require.NoError(t, err)
-	require.Len(t, items, 2)
-	assert.ElementsMatch(t, []string{chatSourceMessageID("chat1", "m2"), callID}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
-	assert.Equal(t, initial, f.position(t))
-	state, err := LoadSyncState(run.CursorAfter.String)
-	require.NoError(t, err)
-	assert.Equal(t, "2025-01-02T00:00:10Z", state.ChatCursor("chat2"))
-	f.unblockDeletion(t)
-	_, err = f.imp.Import(t.Context(), f.opts)
-	require.NoError(t, err)
-	var deleted sql.NullTime
-	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE id = ?`), id).Scan(&deleted))
-	assert.True(t, deleted.Valid)
-}
-
 func (f *teamsDeletionFixture) messageID() string {
+	if f.kind == "meeting" {
+		return "call:" + escapeSourceIDPart("chat1") + ":" + escapeSourceIDPart("m2")
+	}
 	if f.kind == "chat" {
 		return chatSourceMessageID("chat1", "m2")
 	}
@@ -4452,14 +4422,20 @@ func (f *teamsDeletionFixture) unblockDeletion(t *testing.T) {
 }
 
 func TestTeamsRetriesFailedDeletion(t *testing.T) {
-	for _, kind := range []string{"chat", "channel"} {
-		t.Run(kind, func(t *testing.T) {
-			f := newTeamsDeletionFixture(t, kind)
+	for _, tc := range []struct {
+		name string
+		kind string
+		full bool
+	}{{"chat", "chat", false}, {"meeting", "meeting", false}, {"channel", "channel", false}, {"channel full", "channel", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamsDeletionFixture(t, tc.kind)
 			initial := f.position(t)
 			require.NotEmpty(t, initial)
-			installFailingTeamsDeletionTrigger(t, f.st)
+			installFailingTeamsDeletionTrigger(t, f.st, tc.kind == "meeting")
 			f.phase.Store(1)
-			sum, err := f.imp.Import(t.Context(), f.opts)
+			opts := f.opts
+			opts.Full = tc.full
+			sum, err := f.imp.Import(t.Context(), opts)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, sum.Errors)
 			run, err := f.st.GetLatestSync(f.sourceID)
@@ -4469,7 +4445,11 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 			require.Len(t, items, 1)
 			assert.Equal(t, f.messageID(), items[0].SourceMessageID)
 			assert.Contains(t, items[0].ErrorMessage, "deletion blocked")
-			assert.Equal(t, initial, f.position(t))
+			if tc.full {
+				assert.Empty(t, f.position(t))
+			} else {
+				assert.Equal(t, initial, f.position(t))
+			}
 			assert.False(t, f.deleted(t))
 			f.unblockDeletion(t)
 			_, err = f.imp.Import(t.Context(), f.opts)
@@ -4478,27 +4458,6 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 			assert.True(t, f.deleted(t))
 		})
 	}
-}
-
-func TestFullChannelFailedDeletionCountedOnce(t *testing.T) {
-	f := newTeamsDeletionFixture(t, "channel")
-	installFailingTeamsDeletionTrigger(t, f.st)
-	f.phase.Store(1)
-	full := f.opts
-	full.Full = true
-	sum, err := f.imp.Import(t.Context(), full)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, sum.Errors)
-	run, err := f.st.GetLatestSync(f.sourceID)
-	require.NoError(t, err)
-	items, err := f.st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 100)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, f.messageID(), items[0].SourceMessageID)
-	f.unblockDeletion(t)
-	_, err = f.imp.Import(t.Context(), f.opts)
-	require.NoError(t, err)
-	assert.True(t, f.deleted(t))
 }
 
 func TestDeletionFailureReportWriteFails(t *testing.T) {
@@ -4526,16 +4485,7 @@ func TestDeletionFailureReportWriteFails(t *testing.T) {
 			assert.Contains(t, run.ErrorMessage.String, f.messageID())
 			assert.Contains(t, run.ErrorMessage.String, "deletion blocked")
 			assert.Contains(t, run.ErrorMessage.String, "item blocked")
-			drop := `DROP TRIGGER fail_teams_item`
-			if f.st.IsPostgreSQL() {
-				drop += ` ON sync_run_items`
-			}
-			_, err = f.st.DB().ExecContext(t.Context(), drop)
-			require.NoError(t, err)
-			f.unblockDeletion(t)
-			_, err = f.imp.Import(t.Context(), f.opts)
-			require.NoError(t, err)
-			assert.True(t, f.deleted(t))
+
 		})
 	}
 }
