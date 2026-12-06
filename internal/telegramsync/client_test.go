@@ -77,14 +77,14 @@ func TestGuardAllowsLoginMethodsOnLoginClient(t *testing.T) {
 func TestClientWaitsOutShortFloodWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mock := tgmock.New(t)
-		mock.Expect().ThenFlood(1)
+		mock.Expect().ThenFlood(3)
 		mock.Expect().ThenResult(&tg.MessagesMessages{})
 		api := tg.NewClient(chain(mock, middlewares(false)...))
 
 		start := time.Now()
 		_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
 		require.NoError(t, err)
-		assert.GreaterOrEqual(t, time.Since(start), time.Second)
+		assert.GreaterOrEqual(t, time.Since(start), 3*time.Second)
 		assert.True(t, mock.AllWereMet())
 	})
 }
