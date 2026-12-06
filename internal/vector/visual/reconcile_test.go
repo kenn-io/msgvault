@@ -863,3 +863,62 @@ func TestFullReconcileRestartsScanWhenBaselineMoves(t *testing.T) {
 	}
 	assert.True(claimedAdded, "the reopened scan must revisit messages before the old cursor")
 }
+
+// An eligible attachment journaled first without a content hash and then
+// with one must not wedge replay: the first page leaves the owner to the
+// later change instead of claiming work that prepare refuses on every pass.
+func TestReplayClaimRacingLaterChangeDoesNotWedge(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	consumerKey := "visual-test/late-hash-eligible"
+	reconciler, err := NewReconciler(f.Store, memoryOpener{data: encodedPNG(t, 2, 2)}, ReconcileConfig{
+		GenerationID: generation.ID, ConsumerKey: consumerKey, PageSize: 1,
+		LeaseOwner: "test-worker", LeaseDuration: time.Minute,
+		MediaPolicy: fullyAuthorizedPolicy(), ContextPolicy: ContextPolicy{
+			MaxChars: 4000, InputVersion: "visual-input-v1", EligibilityVersion: "visual-eligibility-v1",
+		},
+	})
+	require.NoError(err)
+	for range 3 {
+		_, err = reconciler.FullReconcile(t.Context())
+		require.NoError(err)
+	}
+
+	messageID := f.CreateMessage("late-hash-eligible")
+	write := store.AttachmentWrite{
+		Filename: "photo.png", MIMEType: "image/png", Size: 10,
+		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+		SourcePartKey: "part:1",
+	}
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	hash := strings.Repeat("d8", 32)
+	write.ContentHash, write.StoragePath = hash, hash[:2]+"/"+hash
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	highWater, err := f.Store.AttachmentChangeHighWater(t.Context())
+	require.NoError(err)
+
+	for range 10 {
+		result, replayErr := reconciler.Replay(t.Context())
+		require.NoError(replayErr)
+		for _, work := range result.Work {
+			// The worker's first step; it refuses a claim whose owner
+			// changed after the claim's fence.
+			token, prepareErr := f.Store.PrepareVisualPublication(t.Context(), store.PreparedVisualPublication{
+				Claim: work.Claim, RepresentativeAttachmentID: work.Candidate.RepresentativeAttachmentID,
+				Role: work.Candidate.Role, RoleSource: work.Candidate.RoleSource,
+			})
+			if errors.Is(prepareErr, store.ErrVisualSourceChanged) {
+				continue
+			}
+			require.NoError(prepareErr)
+			require.NoError(f.Store.CommitVisualPublication(t.Context(), work.Claim, token))
+		}
+	}
+	consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), consumerKey)
+	require.NoError(err)
+	assert.Equal(highWater, consumer.LastSequence)
+	publication := visualPublicationForMessage(t, f, generation.ID, messageID)
+	assert.Equal(store.VisualPublicationCurrent, publication.State)
+}

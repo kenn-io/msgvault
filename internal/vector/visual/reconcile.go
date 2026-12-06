@@ -532,6 +532,16 @@ func (r *Reconciler) reconcileCandidates(
 		if getErr != nil && !errors.Is(getErr, sql.ErrNoRows) {
 			return getErr
 		}
+		// The journal holds a later change for this owner: that page
+		// reconciles it. A claim fenced here is refused at prepare on every
+		// pass, and the page would never be acknowledged.
+		journaled, err := r.archive.VisualOwnerChangedAfter(ctx, candidate.Owner, sourceFence)
+		if err != nil {
+			return err
+		}
+		if journaled {
+			continue
+		}
 		claim, acquired, err := r.claimWithStamp(ctx, candidate.Owner, document.Revision,
 			sourceFence, contentStamp)
 		if err != nil {
