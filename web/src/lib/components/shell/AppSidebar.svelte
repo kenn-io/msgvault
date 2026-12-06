@@ -164,7 +164,7 @@
     gap: var(--space-3);
     padding: var(--space-3) var(--space-3);
     overflow-y: auto;
-    background: var(--bg-surface);
+    background: var(--bg-sidebar, var(--bg-surface));
     border-right: 1px solid var(--border-default);
   }
 

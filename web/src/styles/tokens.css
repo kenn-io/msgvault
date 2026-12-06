@@ -240,6 +240,9 @@ body :is(.kit-button.kit-button, .kit-menu__trigger.kit-menu__trigger) {
 }
 
 :root:root .kit-button {
+  /* The side padding above already balances the rounded ends. */
+  --kit-button-curve-start: 0px;
+  --kit-button-curve-end: 0px;
   padding-inline: var(--control-pad-x);
 }
 
@@ -342,6 +345,7 @@ body .kit-segmented .kit-segmented__btn.kit-segmented__btn {
 
 /* A toolbar select or picker is a 28 control with Body text. */
 body .kit-select-dropdown__trigger.kit-select-dropdown__trigger {
+  --kit-select-dropdown-curve: 0px;
   height: var(--control-h);
   padding: 0 var(--field-pad-x);
   font-size: var(--type-body-size);

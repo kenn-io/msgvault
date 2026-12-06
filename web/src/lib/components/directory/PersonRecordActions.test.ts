@@ -196,7 +196,7 @@ describe('PersonRecordActions', () => {
       await waitFor(() => expect(controller.mutationPending).toBe(true));
       expect(input).toHaveProperty('disabled', true);
       expect(screen.getByRole('button', { name: 'Cancel' })).toHaveProperty('disabled', true);
-      expect(screen.getByRole('button', { name: 'Saving…' })).toHaveProperty('disabled', true);
+      expect(screen.getByRole('button', { name: 'Saving…' }).getAttribute('aria-disabled')).toBe('true');
 
       resolveRename(Response.json(renamed, { headers: { ETag: '"person-7-r4"' } }));
       await waitFor(() => expect(controller.reloadPending).toBe(true));
@@ -242,7 +242,7 @@ describe('PersonRecordActions', () => {
 
     await waitFor(() => expect(controller.mutationPending).toBe(true));
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveProperty('disabled', true);
-    expect(screen.getByRole('button', { name: 'Delete' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Delete' }).getAttribute('aria-disabled')).toBe('true');
 
     resolveDelete(new Response(null, { status: 204 }));
     await waitFor(() => expect(controller.mutationPending).toBe(false));
