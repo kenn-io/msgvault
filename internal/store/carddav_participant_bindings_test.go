@@ -180,6 +180,9 @@ func TestCardDAVParticipantBindingConflictsNeverSteal(t *testing.T) {
 		require.NoError(err)
 		assert.Equal([]int64{alias}, owner.ParticipantIDs)
 	})
+}
+
+func TestCardDAVParticipantBindingCardJoinsArchivedOwner(t *testing.T) {
 	for _, kind := range []string{"phone", "email aliases"} {
 		t.Run(kind, func(t *testing.T) {
 			assert := Assert.New(t)
@@ -212,14 +215,16 @@ func TestCardDAVParticipantBindingConflictsNeverSteal(t *testing.T) {
 			require.NoError(err)
 			applyParticipantBindingCards(t, st, account, book, card)
 			person := bindingCardPerson(t, st, book, card.Href)
+			assert.Equal(owner.ID, person.ID)
 			result, err := st.ReconcileCardDAVParticipantBindingsContext(t.Context(), store.CardDAVParticipantBindingOptions{})
 			require.NoError(err)
-			require.NotEmpty(result.ConflictDetails)
-			assert.Equal("existing_person", result.ConflictDetails[0].Reason)
-			assert.ElementsMatch([]int64{person.ID, owner.ID}, result.ConflictDetails[0].PersonIDs)
+			assert.Empty(result.ConflictDetails)
+			assert.False(bindingOwned(t, st, ownerID))
 			other, err := st.PersonForParticipantsContext(t.Context(), []int64{otherID})
 			require.NoError(err)
-			assert.Nil(other)
+			require.NotNil(other)
+			assert.Equal(owner.ID, other.ID)
+			assert.True(bindingOwned(t, st, otherID))
 		})
 	}
 }

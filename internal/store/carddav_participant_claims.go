@@ -175,7 +175,7 @@ func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conf
  UNION ALL SELECT id, 'phone', phone_number FROM participants WHERE phone_number IS NOT NULL
  UNION ALL SELECT participant_id, identifier_type, identifier_value FROM participant_identifiers
  WHERE scope_kind IS NULL AND scope_value IS NULL
- AND identifier_type IN ('email','phone','apple_id','whatsapp','imessage','synctech_sms','google_voice','imazing_csv','beeper','chatwoot')`)
+ AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`)
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("read participant addresses for CardDAV binding: %w", err)
 	}
@@ -254,4 +254,44 @@ func cardDAVMatchCandidates(claims map[cardDAVParticipantAddress]cardDAVPersonSe
 		}
 	}
 	return matched, shadowed
+}
+
+// cardDAVParticipantIdentifierTypes are the unscoped identifier types whose
+// values are email addresses or phone numbers a card can name.
+const cardDAVParticipantIdentifierTypes = `'email','phone','apple_id','whatsapp','imessage','synctech_sms','google_voice','imazing_csv','beeper','chatwoot'`
+
+// cardDAVParticipantPeopleTx returns the people bound to a participant that
+// holds address as its primary value or an unscoped identifier. People already
+// mapped to a different card are skipped: an address shared by two cards does
+// not establish that they are one person.
+func cardDAVParticipantPeopleTx(ctx context.Context, tx *loggedTx, address cardDAVParticipantAddress, resourceID int64, remoteUID string) ([]int64, error) {
+	primary := `SELECT id FROM participants WHERE LOWER(email_address) = ?`
+	if address.kind == ContactAddressPhone {
+		primary = `SELECT id FROM participants WHERE phone_number = ?`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT person_id FROM person_participants
+		WHERE participant_id IN (`+primary+`
+		  UNION SELECT participant_id FROM participant_identifiers
+		  WHERE LOWER(identifier_value) = ? AND scope_kind IS NULL AND scope_value IS NULL
+		    AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`))
+		  AND NOT EXISTS (SELECT 1 FROM carddav_resources existing
+		    WHERE existing.person_id = person_participants.person_id AND existing.id <> ?
+		    AND (existing.remote_uid IS NULL OR existing.remote_uid <> ? OR ? = ''))
+		ORDER BY person_id`, address.value, address.value, resourceID, remoteUID, remoteUID)
+	if err != nil {
+		return nil, fmt.Errorf("match CardDAV participant holder: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var people []int64
+	for rows.Next() {
+		var personID int64
+		if err := rows.Scan(&personID); err != nil {
+			return nil, fmt.Errorf("scan CardDAV participant holder: %w", err)
+		}
+		people = append(people, personID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read CardDAV participant holders: %w", err)
+	}
+	return people, nil
 }

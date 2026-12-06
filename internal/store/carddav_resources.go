@@ -1197,6 +1197,24 @@ func (s *Store) resolveCardDAVPersonTx(
 			if err := rows.Close(); err != nil {
 				return nil, nil, fmt.Errorf("close CardDAV contact matches: %w", err)
 			}
+			// People promoted from archived history hold their addresses as
+			// participant identities, not curated contact points.
+			address, ok := cardDAVParticipantAddressValue(candidate.kind, raw)
+			if !ok {
+				continue
+			}
+			holders, err := cardDAVParticipantPeopleTx(ctx, tx, address, resourceID, input.RemoteUID)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, personID := range holders {
+				if _, wasRejected := rejected[personID]; wasRejected {
+					continue
+				}
+				if _, found := matches[personID]; !found {
+					matches[personID] = cardDAVPersonMatch{PersonID: personID, Basis: candidate.basis, NormalizedValue: address.value}
+				}
+			}
 		}
 	}
 	if len(matches) == 1 {
