@@ -6,7 +6,7 @@
   import type { SourceStatus, Setting, SyncRunItemStatus } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
-  import { isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
+  import { isMailSummary, isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
@@ -34,6 +34,7 @@
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
+  const mailSummary = $derived(isMailSummary(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -41,7 +42,9 @@
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
-  const runs = $derived([latest, source.last_successful_sync?.id !== latest?.id ? source.last_successful_sync : undefined].filter((run): run is NonNullable<typeof run> => Boolean(run)));
+  const unresolved = $derived(source.unresolved);
+  const runs = $derived([latest, source.last_successful_sync, mailSummary ? source.unresolved_sync : undefined]
+    .filter((run, index, all): run is NonNullable<typeof run> => Boolean(run) && all.findIndex(other => other?.id === run?.id) === index));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
     return setting ? [{ setting, label }] : [];
@@ -83,10 +86,54 @@
     const cause = code ? ` Discord error code ${code}.` : status ? ` Discord returned HTTP ${status}.` : '';
     return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Some of its content couldn't be fetched this sync. The next sync will try again.${cause}`];
   }
+  function count(n: number, noun: string): string {
+    return `${n.toLocaleString()} ${n === 1 ? noun : `${noun}s`}`;
+  }
+  function causeLine(cause: string, n: number, attachmentPath?: string): string {
+    switch (cause) {
+      case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
+      case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
+      case 'gmail_refused': case 'msmail_refused': return `${cause === 'gmail_refused' ? 'Gmail' : 'Microsoft'} refused access to ${count(n, 'message')}. Check your account permissions or reauthorize ${cause === 'gmail_refused' ? 'Gmail' : 'Microsoft'}.`;
+      case 'imap_access_denied': return `IMAP denied access to ${count(n, 'message')}. Check your mailbox permissions.`;
+      case 'gmail_rate_limited': return `Gmail temporarily limited requests for ${count(n, 'message')}.`;
+      case 'disk_full': return `Couldn't save ${count(n, 'message')} because the disk is full. Free up space.`;
+      case 'permission': return `Couldn't save ${count(n, 'message')} because permission was denied.`;
+      case 'attachment_permission': return `Can't write to ${attachmentPath}. Check that it's a folder you can write to.`;
+      case 'parse_failed': return `Couldn't parse ${count(n, 'message')}.`;
+      case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}.`;
+      case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
+      case 'label_refresh_failed': return `Couldn't refresh labels for ${count(n, 'message')}.`;
+      case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
+      case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
+      case 'image_archiving_disabled': return `Enable remote image archiving to finish downloading images for ${count(n, 'message')}.`;
+      case 'remote_image_limit': return `${count(n, 'message')} ${n === 1 ? 'has' : 'have'} more than 64 remote images. The remaining images cannot be archived.`;
+      case 'remote_image_size_limit': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to images over the 10 MiB limit. Those images can't be archived.`;
+      case 'remote_image_unsupported': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to unsupported image content. SVG images can't be archived.`;
+      case 'remote_image_unsupported_mixed': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to unsupported image content. SVG images can't be archived. Other linked images couldn't be downloaded.`;
+      default: return `Couldn't finish processing ${count(n, 'message')}.`;
+    }
+  }
 </script>
 
 <SidePanel {title} {onclose}>
   <div class="panel">
+    {#if mailSummary && unresolved && unresolved.total > 0}
+      <section class="block" aria-labelledby="unresolved-heading">
+        <h3 id="unresolved-heading">{count(unresolved.total, 'message')} {unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <ul class="causes">
+          {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
+            <li>
+              {causeLine(group.cause, group.count, group.attachment_path)}
+              {#if !['too_large', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported'].includes(group.cause)}
+                <div class="retry">{group.retry === 'sync-full' && source.can_sync ? "Sync now can't retry this. Run the full sync command below." : `${group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.`}</div>
+              {/if}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+    {#if source.can_sync && unresolved?.groups.some(group => group.retry === 'sync-full')}<code>msgvault sync-full --source-id {source.id}</code>{/if}
     <div class="summary">
       {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
       <div class="status">
@@ -98,9 +145,10 @@
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
-      {@const command = syncCommand(source)}
+      {@const command = !mail ? syncCommand(source) : undefined}
       <section class="block" aria-label="Sync">
         <span class="muted">{source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
+        {#if mail && !syncRunning(source)}<code>msgvault {unresolved?.groups.some(group => group.retry === 'sync-full') || source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id {source.id}</code>{/if}
         {#if command}<CommandLine {command} />{/if}
       </section>
     {/if}
@@ -126,11 +174,11 @@
     {#if runs.length > 0}
       <section class="block" aria-label="Runs">
         <h3>Runs</h3>
-        <ul class="runs">
+        <ul class="runs" class:mail-runs={mailSummary}>
           {#each runs as run (run.id)}
-            {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
-            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}</span>
-              {#if run.id === latest?.id && run.item_errors?.length}
+            {@const runChip = operationStateChip((mailSummary && run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
+            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, !mailSummary && run.id === latest?.id && !!run.item_errors?.length)}</span>
+              {#if !mailSummary && run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}
                 <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
               {/if}
@@ -206,13 +254,26 @@
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
   }
-  .runs {
+  .runs,
+  .causes,
+  .examples {
     display: grid;
     width: 100%;
     gap: var(--field-gap);
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+  .causes {
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+  }
+  .examples {
+    gap: var(--label-gap);
+    margin-top: var(--label-gap);
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
   .runs > li {
     display: flex;
@@ -221,5 +282,8 @@
     gap: var(--label-gap) var(--control-gap);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
+  }
+  .mail-runs > li .muted {
+    flex-basis: 100%;
   }
 </style>

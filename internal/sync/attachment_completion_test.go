@@ -169,7 +169,7 @@ func TestAttachmentCommittedMessagesAreCountedAndDiscovered(t *testing.T) {
 			debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
 			require.NoError(err)
 			require.Len(debt, 1)
-			assert.Equal(syncItemKindAttachmentError, debt[0].ErrorKind)
+			assert.Equal(syncItemKindAttachmentError+":attachment_permission", debt[0].ErrorKind)
 			identities, err := e.Store.ListAccountIdentities(source.ID)
 			require.NoError(err)
 			var signals string

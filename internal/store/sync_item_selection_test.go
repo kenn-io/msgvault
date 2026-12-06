@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,6 +36,8 @@ func TestSyncItemSelectionConsumers(t *testing.T) {
 		{"mime", []outcome{mime}, nil, "attachment_error", 4},
 		{"images", []outcome{{"ingest", "error", "remote_image_error"}}, nil, "remote_image_error", 1},
 		{"mime-and-images", []outcome{{"ingest", "error", "attachment_remote_image_error"}}, nil, "attachment_remote_image_error", 4},
+		{"mime-disk-full", []outcome{{"ingest", "error", "attachment_error:disk_full"}}, nil, "attachment_error:disk_full", 4},
+		{"mime-and-images-permission", []outcome{{"ingest", "error", "attachment_remote_image_error:attachment_permission"}}, nil, "attachment_remote_image_error:attachment_permission", 4},
 		{"resolved", []outcome{mime, resolved}, nil, "", 1},
 		{"reopened", []outcome{mime, resolved, mime}, nil, "attachment_error", 4},
 		{"unknown", []outcome{mime, {"ingest", "error", "future_error"}}, nil, "future_error", 1},
@@ -227,4 +230,62 @@ func TestSyncItemSelectionWaitsForMessageLock(t *testing.T) {
 			assertSelectionAttachmentCount(t, f.Store, id, want)
 		})
 	}
+}
+
+func TestSummarizeUnresolvedItems(t *testing.T) {
+	f := storetest.New(t)
+	run := f.StartSync()
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "/mail/two.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "/mail/three.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "/mail/four.eml", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "mbox:1", Phase: "fetch", Status: "error", ErrorKind: "mbox_read", ErrorMessage: "mbox-location:/mail/export.mbox, message 1"},
+		{SourceMessageID: "gone", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
+		{SourceMessageID: "gone", Phase: "fetch", Status: "skipped", ErrorKind: "gmail_not_found"},
+		{SourceMessageID: "recovered", Phase: "ingest", Status: "error", ErrorKind: "ingest_error"},
+		{SourceMessageID: "recovered", Phase: "ingest", Status: "resolved"},
+		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
+		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
+		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
+		{SourceMessageID: "image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error:image_archiving_disabled"},
+		{SourceMessageID: "many-images", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: remote image count exceeds limit"},
+		{SourceMessageID: "large-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
+		{SourceMessageID: "large-image-and-attachment", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit\nRemote content is not a permitted image type\nRemote image host returned status 503"},
+		{SourceMessageID: "other-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: fetch failed"},
+		{SourceMessageID: "svg-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote content is not a permitted image type\nRemote image host returned status 503"},
+		{SourceMessageID: "svg-only", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "attachment write failed\narchive remote images: Remote content is not a permitted image type"},
+		{SourceMessageID: "Work|42", Phase: "fetch", Status: "error", ErrorKind: "label_fetch_error:imap_access_denied"},
+		{SourceMessageID: "readonly", Phase: "ingest", Status: "error", ErrorKind: store.SyncItemErrorKind("attachment_error", fmt.Errorf("save attachment: %w", syscall.EROFS))},
+	} {
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	require.NoError(t, f.Store.FailSync(run, "failed"))
+	run = f.StartSync()
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"}))
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, false)
+	require.NoError(t, err)
+	byCause := map[string]store.UnresolvedItemGroup{}
+	for _, group := range groups {
+		byCause[group.Cause] = group
+	}
+	assert.Equal(t, []int64{4, 2, 1, 2, 0}, []int64{byCause["unreadable"].Count, byCause["download_failed"].Count, byCause["remote_image_size_limit"].Count, byCause["remote_image_unsupported_mixed"].Count, int64(len(byCause["remote_image_size_limit"].Examples))})
+	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
+	for _, cause := range []string{"delete_failed", "image_archiving_disabled", "remote_image_limit", "remote_image_unsupported", "attachments", "attachment_permission"} {
+		assert.Equal(t, int64(1), byCause[cause].Count, cause)
+	}
+	assert.Equal(t, []string{"Work"}, byCause["imap_access_denied"].Examples)
+	has, err := f.Store.HasUnresolvedSyncItems(t.Context(), f.Source.ID, run, false)
+	require.NoError(t, err)
+	assert.True(t, has)
+	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
+	require.NoError(t, err)
+	assert.Empty(t, groups)
+	require.NoError(t, f.Store.CompleteSync(run, ""))
+	run = f.StartSync()
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "purged", Phase: "fetch", Status: "skipped", ErrorKind: "label_fetch_error"}))
+	require.NoError(t, f.Store.UpdateSyncCheckpoint(run, &store.Checkpoint{ErrorsCount: 1}))
+	has, err = f.Store.HasUnresolvedSyncItems(t.Context(), f.Source.ID, run, false)
+	require.NoError(t, err)
+	assert.False(t, has)
 }

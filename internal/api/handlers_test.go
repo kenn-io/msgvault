@@ -9893,3 +9893,37 @@ func TestSemanticEmptyCollectionReadinessAndFilter(t *testing.T) {
 	assert.Equal(http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal([]int64{-1}, backend.searchFilter.ConversationIDs)
 }
+
+func TestSourceStatusMailReportsSyncAndImportFailures(t *testing.T) {
+	for _, kind := range []string{"imap", "hey", "google-groups"} {
+		t.Run(kind, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+			source, err := st.GetOrCreateSource(kind, "mail@example.com")
+			require.NoError(t, err)
+			conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+			require.NoError(t, err)
+			_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "native", Subject: sql.NullString{String: "Mail message", Valid: true}})
+			require.NoError(t, err)
+			importID, err := st.StartSync(source.ID, "import-mbox")
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: importID, SourceMessageID: "imported", Phase: "ingest", Status: "error", ErrorKind: "attachment_error:attachment_permission"}))
+			require.NoError(t, st.CompleteSync(importID, ""))
+			syncID, err := st.StartSync(source.ID, "full")
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "native", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "sync failed"}))
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var result SourceStatusResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+			require.Len(t, result.Sources, 1)
+			status := result.Sources[0]
+			if kind == "imap" {
+				assert.Equal(t, int64(2), status.Unresolved.Total)
+				assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "download_failed", Retry: "sync", Count: 1, Examples: []string{"Mail message"}})
+			}
+			assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "attachment_permission", Retry: "import-mbox", Count: 1, Examples: []string{}, AttachmentPath: srv.cfg.AttachmentsDir()})
+		})
+	}
+}

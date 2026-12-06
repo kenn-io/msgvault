@@ -121,8 +121,25 @@ type SourceStatusResponse struct {
 	Sources []SourceStatus `json:"sources"`
 }
 
+type UnresolvedSummary struct {
+	Total  int64             `json:"total"`
+	Groups []UnresolvedGroup `json:"groups"`
+}
+
+type UnresolvedGroup struct {
+	Cause          string   `json:"cause"`
+	Retry          string   `json:"retry"`
+	RetryPath      string   `json:"retry_path,omitempty"`
+	AttachmentPath string   `json:"attachment_path,omitempty"`
+	Count          int64    `json:"count"`
+	Examples       []string `json:"examples"`
+}
+
 // SourceStatus represents one source and its read-only sync status.
 type SourceStatus struct {
+	Unresolved       UnresolvedSummary `json:"unresolved"`
+	UnresolvedRunIDs []int64           `json:"unresolved_run_ids"`
+
 	ID                    int64          `json:"id"`
 	SourceType            string         `json:"source_type"`
 	Identifier            string         `json:"identifier"`
@@ -131,6 +148,7 @@ type SourceStatus struct {
 	UpdatedAt             string         `json:"updated_at"`
 	ActiveSync            *SyncRunStatus `json:"active_sync"`
 	LatestSync            *SyncRunStatus `json:"latest_sync"`
+	UnresolvedSync        *SyncRunStatus `json:"unresolved_sync"`
 	LastSuccessfulSync    *SyncRunStatus `json:"last_successful_sync"`
 	CanSync               bool           `json:"can_sync"`
 	SyncUnavailableReason string         `json:"sync_unavailable_reason,omitempty"`
@@ -2250,7 +2268,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get active sync: %w", err)
 	}
 	status.ActiveSync = syncRunStatus(active)
-	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.ActiveSync); err != nil {
+	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.ActiveSync, false); err != nil {
 		return SourceStatus{}, err
 	}
 	scheduling := s.sourceScheduling(source.SourceType, source.Identifier, sources)
@@ -2296,7 +2314,8 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
 	status.LatestSync = syncRunStatus(latest)
-	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync); err != nil {
+	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir", "hey", "google-groups"}, source.SourceType)
+	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync, mailSource && (source.SourceType == "gmail" || source.SourceType == "msmail" || latest != nil && strings.HasPrefix(latest.SyncType, "import-"))); err != nil {
 		return SourceStatus{}, err
 	}
 
@@ -2309,10 +2328,67 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get last successful sync: %w", err)
 	}
 	status.LastSuccessfulSync = syncRunStatus(lastSuccessful)
-	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LastSuccessfulSync); err != nil {
+	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LastSuccessfulSync, false); err != nil {
 		return SourceStatus{}, err
 	}
 
+	status.Unresolved.Groups = []UnresolvedGroup{}
+	status.UnresolvedRunIDs = []int64{}
+	if !mailSource {
+		for _, run := range []*SyncRunStatus{status.LatestSync, status.LastSuccessfulSync} {
+			if run != nil && run.ErrorsCount > 0 {
+				status.UnresolvedRunIDs = append(status.UnresolvedRunIDs, run.ID)
+			}
+		}
+		return status, nil
+	}
+	importOnly := source.SourceType != "gmail" && source.SourceType != "msmail" && source.SourceType != "imap"
+	groups, err := statusStore.SummarizeUnresolvedItems(ctx, source.ID, importOnly)
+	if err != nil {
+		return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
+	}
+	if len(groups) > 0 {
+		run, err := statusStore.GetSyncRunContext(ctx, source.ID, groups[0].LatestRunID)
+		if err != nil {
+			return SourceStatus{}, fmt.Errorf("get unresolved sync: %w", err)
+		}
+		status.UnresolvedSync = syncRunStatus(run)
+		if err := s.hydrateSyncRunStatus(ctx, statusStore, status.UnresolvedSync, true); err != nil {
+			return SourceStatus{}, err
+		}
+		status.UnresolvedRunIDs = append(status.UnresolvedRunIDs, run.ID)
+	}
+	for _, entry := range []struct {
+		status *SyncRunStatus
+		run    *store.SyncRun
+	}{{status.LatestSync, latest}, {status.LastSuccessfulSync, lastSuccessful}} {
+		displayed := entry.status
+		if displayed == nil || slices.Contains(status.UnresolvedRunIDs, displayed.ID) {
+			continue
+		}
+		found, err := statusStore.HasUnresolvedSyncItems(ctx, source.ID, displayed.ID, importOnly)
+		if err != nil {
+			return SourceStatus{}, fmt.Errorf("check unresolved sync: %w", err)
+		}
+		included := !importOnly || strings.HasPrefix(entry.run.SyncType, "import-")
+		otherErrors := slices.ContainsFunc(displayed.ItemErrors, func(item SyncRunItemStatus) bool {
+			return !included || (item.Phase != "fetch" && item.Phase != "ingest")
+		})
+		if found || otherErrors {
+			status.UnresolvedRunIDs = append(status.UnresolvedRunIDs, displayed.ID)
+		}
+	}
+	for _, group := range groups {
+		if group.Retry == "sync" && source.SourceType == "gmail" && (!source.SyncCursor.Valid || source.SyncCursor.String == "") {
+			group.Retry = "sync-full"
+		}
+		entry := UnresolvedGroup{Cause: group.Cause, Retry: group.Retry, RetryPath: group.RetryPath, Count: group.Count, Examples: group.Examples}
+		if group.Cause == "attachment_permission" {
+			entry.AttachmentPath = s.cfg.AttachmentsDir()
+		}
+		status.Unresolved.Groups = append(status.Unresolved.Groups, entry)
+		status.Unresolved.Total += group.Count
+	}
 	return status, nil
 }
 
@@ -2360,7 +2436,7 @@ func applySchedulerQueueState(status *SourceStatus, queued, pending bool, starte
 	}
 }
 
-func (s *Server) hydrateSyncRunStatus(ctx context.Context, statusStore SourceStatusStore, status *SyncRunStatus) error {
+func (s *Server) hydrateSyncRunStatus(ctx context.Context, statusStore SourceStatusStore, status *SyncRunStatus, acquisitionSummary bool) error {
 	if status == nil {
 		return nil
 	}
@@ -2371,7 +2447,7 @@ func (s *Server) hydrateSyncRunStatus(ctx context.Context, statusStore SourceSta
 	}
 	status.SkippedCount = skippedCount
 
-	items, err := statusStore.ListSyncRunItemsContext(ctx, status.ID, store.SyncRunItemStatusError, sourceStatusItemErrorLimit)
+	items, err := statusStore.ListSourceStatusItemErrorsContext(ctx, status.ID, sourceStatusItemErrorLimit, acquisitionSummary)
 	if err != nil {
 		return fmt.Errorf("list sync item errors: %w", err)
 	}

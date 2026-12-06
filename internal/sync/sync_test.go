@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
+	"golang.org/x/oauth2"
 )
 
 // panicOnBatchAPI wraps a MockAPI and panics when GetMessagesRawBatch is called.
@@ -1712,6 +1713,43 @@ func TestIncrementalSyncFiltersFetchReplayCandidates(t *testing.T) {
 	assert.Equal(1, presentResolutions, "present row settles debt without adding or fetching it")
 }
 
+type failingIMAPClient struct{ *imapclient.Client }
+
+func (c *failingIMAPClient) GetMessagesRawBatchWithErrors(_ context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	results := make([]gmail.RawMessageBatchResult, len(ids))
+	for i, id := range ids {
+		results[i] = gmail.RawMessageBatchResult{ID: id, Err: errors.New("fetch failed")}
+	}
+	return results, nil
+}
+func (c *failingIMAPClient) GetMessagesRawBatchWithIdentityValidation(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	return c.GetMessagesRawBatchWithErrors(ctx, ids)
+}
+func TestIMAPFullSyncResolvesOnlyAbsentAcquisitions(t *testing.T) {
+	env := newTestEnv(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Archive": 0})
+	testutil.AppendIMAPMessageWithMessageID(t, user, "INBOX", "present@example.com")
+	opts := &Options{BatchSize: 10, SourceType: sourceTypeIMAP}
+	client := newSyncTestIMAPClient(t, addr)
+	env.Syncer = New(client, env.Store, opts)
+	runFullSync(t, env)
+	saved := client.ObservedFolderStates()
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	recordIncrementalSyncRunItems(t, env, source.ID,
+		store.SyncRunItem{SourceMessageID: "INBOX|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+		store.SyncRunItem{SourceMessageID: "INBOX|98", Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindAttachmentError},
+		store.SyncRunItem{SourceMessageID: "INBOX|1", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+		store.SyncRunItem{SourceMessageID: "Archive|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+	)
+	require.NoError(t, client.Close())
+	env.Syncer = New(&failingIMAPClient{newSyncTestIMAPClient(t, addr, imapclient.WithFolderStates(saved), imapclient.WithSavedFolderExclusions([]string{"Archive"})).Client}, env.Store, opts)
+	runFullSync(t, env)
+	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 3)
+	assert.ElementsMatch(t, []string{"INBOX|98", "INBOX|1", "Archive|99"}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID})
+}
 func TestIncrementalSyncFetchReplayPreservesCursorAndFence(t *testing.T) {
 	t.Parallel()
 	t.Run("cancellation", func(t *testing.T) {
@@ -1963,12 +2001,19 @@ func TestFullSyncAllErrors(t *testing.T) {
 	env := newTestEnv(t)
 	seedMessages(env, 3, 12345, "msg1", "msg2", "msg3")
 
-	env.Mock.GetMessageError["msg1"] = errors.New("temporary fetch failure 1")
-	env.Mock.GetMessageError["msg2"] = errors.New("temporary fetch failure 2")
-	env.Mock.GetMessageError["msg3"] = errors.New("temporary fetch failure 3")
+	env.Mock.GetMessageError["msg1"] = &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
+	env.Mock.GetMessageError["msg2"] = &gmail.ThrottledError{Summary: "rate limited"}
+	env.Mock.GetMessageError["msg3"] = &gmail.StatusError{StatusCode: 401}
 
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(0)), Errors: new(int64(3))})
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	assert.Contains(t, []string{groups[0].Cause, groups[1].Cause}, "gmail_refused")
+	assert.Contains(t, []string{groups[0].Cause, groups[1].Cause}, "gmail_rate_limited")
 }
 
 func TestFullSyncWithQuery(t *testing.T) {
@@ -2877,6 +2922,12 @@ func TestGmailFullSyncReconcilesMarkedMessages(t *testing.T) {
 			}
 			if tc.attachmentFailure || tc.rawFailure {
 				assert.Equal(int64(1), summary.Errors)
+			}
+			if tc.attachmentFailure {
+				groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+				require.NoError(err)
+				require.Len(groups, 1)
+				assert.Equal("attachment_permission", groups[0].Cause)
 			}
 			if tc.rawMissing {
 				assert.Empty(api.labelCalls, "a row without raw MIME follows normal raw acquisition")
@@ -4832,6 +4883,9 @@ func TestIMAPUIDValidityReusePreservesOldAndArchivesNewMessage(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(err)
+	recordIncrementalSyncRunItems(t, env, source.ID, store.SyncRunItem{SourceMessageID: "Archive|1", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError})
 	require.NoError(firstClient.Close())
 
 	require.NoError(user.Delete("Archive"))
@@ -4848,6 +4902,9 @@ func TestIMAPUIDValidityReusePreservesOldAndArchivesNewMessage(t *testing.T) {
 		Updated: new(int64(0)),
 		Skipped: new(int64(0)),
 	})
+	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(err)
+	assert.Empty(items)
 	saved = secondClient.ObservedFolderStates()
 	require.NotEmpty(saved)
 	require.NoError(secondClient.Close())
@@ -5962,17 +6019,17 @@ func TestIMAPCompleteLimitedRescanReconcilesProcessedExistingLabels(t *testing.T
 	env.Mock.Labels = []*gmail.Label{
 		{ID: "[Gmail]/All Mail", Name: "All Mail", Type: labelTypeSystem},
 		{ID: "Archive", Name: "Archive", Type: "user"},
+		{ID: "UNREAD", Name: "UNREAD", Type: labelTypeSystem},
 	}
 
 	const processedID = "[Gmail]/All Mail|41"
 	const truncatedID = "[Gmail]/All Mail|42"
 	env.Mock.Profile.MessagesTotal = 2
 	env.Mock.MessagePages = [][]string{{processedID, truncatedID}}
-	env.Mock.AddMessage(processedID, testMIME(), []string{"[Gmail]/All Mail", "Archive"})
+	env.Mock.AddMessage(processedID, testMIME(), []string{"[Gmail]/All Mail", "UNREAD"})
 	env.Mock.AddMessage(truncatedID, testMIME(), []string{"[Gmail]/All Mail", "Archive"})
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(2))})
-	assertMessageHasLabel(t, env.Store, processedID, "Archive")
 
 	env.Mock.Messages[processedID].LabelIDs = []string{"[Gmail]/All Mail"}
 	limitedOpts := DefaultOptions()
@@ -5982,16 +6039,22 @@ func TestIMAPCompleteLimitedRescanReconcilesProcessedExistingLabels(t *testing.T
 		MockAPI:     env.Mock,
 		complete:    true,
 		deferLabels: true,
+		labelErrors: map[string]error{processedID: errors.New("temporary label failure")},
 	}
 	env.Syncer = New(completeAPI, env.Store, limitedOpts)
 
+	summary = runFullSync(t, env)
+	assertSummary(t, summary, WantSummary{Found: new(int64(1)), Errors: new(int64(1))})
+	assertMessageHasLabel(t, env.Store, processedID, "UNREAD")
+	delete(completeAPI.labelErrors, processedID)
+	completeAPI.labelCalls = nil
 	summary = runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{
 		Found:   new(int64(1)),
 		Updated: new(int64(1)),
 	})
 	assert.Equal(t, [][]string{{processedID}}, completeAPI.labelCalls)
-	assertMessageNotHasLabel(t, env.Store, processedID, "Archive")
+	assertMessageNotHasLabel(t, env.Store, processedID, "UNREAD")
 	assertMessageHasLabel(t, env.Store, truncatedID, "Archive")
 }
 
@@ -6019,7 +6082,7 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 		MockAPI:  env.Mock,
 		filtered: true,
 		labelErrors: map[string]error{
-			vanishedID: errors.New("UID vanished before metadata fetch"),
+			vanishedID: fmt.Errorf("SELECT mailbox: %w", &imapv2.Error{Type: imapv2.StatusResponseTypeNo, Text: "permission denied"}),
 		},
 	}
 	env.Syncer = New(filteredAPI, env.Store, opts)
@@ -6033,6 +6096,17 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 	assertMessageNotHasLabel(t, env.Store, vanishedID, "Archive")
 	assert.Equal(t, [][2]string{{firstID, ""}}, filteredAPI.seedCalls,
 		"failed label metadata must not seed dedup state")
+	source, err := env.Store.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeIMAP, testEmail)
+	require.NoError(t, err)
+	groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.Equal(t, "imap_access_denied", groups[0].Cause)
+	delete(filteredAPI.labelErrors, vanishedID)
+	runFullSync(t, env)
+	groups, err = env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	assert.Empty(t, groups)
 }
 
 // TestIncrementalSyncLabelRemovedWithMissingRaw verifies that removing a label

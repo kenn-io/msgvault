@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
+	"strings"
 
+	imapv2 "github.com/emersion/go-imap/v2"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
+	"golang.org/x/oauth2"
 )
 
 const (
@@ -17,6 +21,7 @@ const (
 
 	syncItemKindBatchFetchError               = "batch_fetch_error"
 	syncItemKindFetchError                    = "fetch_error"
+	syncItemKindLabelFetchError               = "label_fetch_error"
 	syncItemKindGmailNotFound                 = "gmail_not_found"
 	syncItemKindMessageGone                   = "message_gone"
 	syncItemKindIngestError                   = "ingest_error"
@@ -30,9 +35,12 @@ const (
 
 // AcquisitionFailureDescription describes an acquisition error kind for users.
 func AcquisitionFailureDescription(kind string) string {
+	kind, _, _ = strings.Cut(kind, ":")
 	switch kind {
 	case syncItemKindFetchError, syncItemKindBatchFetchError:
 		return "message download failed"
+	case syncItemKindLabelFetchError:
+		return "label refresh failed"
 	case syncItemKindIngestError:
 		return "message processing failed"
 	case syncItemKindAttachmentError:
@@ -49,17 +57,20 @@ func AcquisitionFailureDescription(kind string) string {
 // isAcquisitionReplayCandidate reports whether a failed fetch or ingest names
 // a usable Gmail message ID.
 func isAcquisitionReplayCandidate(item store.SyncRunItem) bool {
+	item.ErrorKind, _, _ = strings.Cut(item.ErrorKind, ":")
 	return ((item.Phase == syncItemPhaseFetch &&
-		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError)) ||
+		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError || item.ErrorKind == syncItemKindLabelFetchError)) ||
 		(item.Phase == syncItemPhaseIngest && (item.ErrorKind == syncItemKindIngestError || materializationFromKind(item.ErrorKind) != 0))) &&
 		item.SourceMessageID != "" && item.SourceMessageID != "(unknown)"
 }
 
 var (
 	errRawBatchMissing           = errors.New("missing raw message in batch result")
+	errMessageParse              = errors.New("message parse failed")
 	errAcquisitionFailureRecord  = errors.New("record acquisition failure")
 	errAttachmentMaterialization = errors.New("save attachments")
 	errRemoteImageArchival       = errors.New("archive remote images")
+	errRemoteImageDisabled       = errors.New("remote image archiving must be enabled to finish pending work")
 )
 
 type rawBatchWithErrors interface {
@@ -106,14 +117,16 @@ func (s *Syncer) getMessagesRawBatchWithIdentityValidation(
 	validationIDs map[string]inconclusiveLabelRefresh,
 ) ([]gmail.RawMessageBatchResult, error) {
 	client, ok := s.client.(rawBatchWithIdentityValidation)
-	if !ok || len(validationIDs) == 0 {
+	if !ok || len(validationIDs) == 0 && len(s.pendingAcquisitions) == 0 {
 		return s.getMessagesRawBatchWithDiagnostics(ctx, messageIDs)
 	}
 
 	var requiredIDs, ordinaryIDs []string
 	var requiredIdx, ordinaryIdx []int
 	for i, id := range messageIDs {
-		if _, needsValidation := validationIDs[id]; needsValidation {
+		_, needsValidation := validationIDs[id]
+		_, pending := s.pendingAcquisitions[id]
+		if needsValidation || pending {
 			requiredIDs = append(requiredIDs, id)
 			requiredIdx = append(requiredIdx, i)
 		} else {
@@ -121,7 +134,6 @@ func (s *Syncer) getMessagesRawBatchWithIdentityValidation(
 			ordinaryIdx = append(ordinaryIdx, i)
 		}
 	}
-
 	results := make([]gmail.RawMessageBatchResult, len(messageIDs))
 	required, err := client.GetMessagesRawBatchWithIdentityValidation(ctx, requiredIDs)
 	if err != nil {
@@ -290,6 +302,25 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		sourceMessageID = "(unknown)"
 	}
 	errMsg := syncItemErrorMessage(err, kind)
+	if status == store.SyncRunItemStatusError {
+		kind = store.SyncItemErrorKind(kind, err)
+		var throttled *gmail.ThrottledError
+		var statusErr *gmail.StatusError
+		var oauthErr *oauth2.RetrieveError
+		var imapErr *imapv2.Error
+		switch {
+		case s.opts.SourceType == sourceTypeIMAP && errors.As(err, &imapErr) && imapErr.Type == imapv2.StatusResponseTypeNo && (imapErr.Code == imapv2.ResponseCodeNoPerm || imapErr.Code == imapv2.ResponseCodeAuthorizationFailed || imapErr.Code == "" && strings.Contains(strings.ToLower(imapErr.Text), "permission denied")):
+			kind += ":imap_access_denied"
+		case errors.Is(err, errRemoteImageDisabled):
+			kind += ":image_archiving_disabled"
+		case errors.As(err, &throttled):
+			kind += ":gmail_rate_limited"
+		case errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusUnauthorized), errors.As(err, &oauthErr) && oauthErr.ErrorCode == "invalid_grant":
+			kind += ":gmail_refused"
+		case errors.Is(err, errMessageParse):
+			kind += ":parse_failed"
+		}
+	}
 	return s.store.RecordSyncRunItem(store.SyncRunItem{
 		SyncRunID:       syncID,
 		SourceMessageID: sourceMessageID,

@@ -235,7 +235,7 @@ func TestAttachmentRevisionRepeatedLabelDoesNotEraseDebt(t *testing.T) {
 	debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(debt, 1)
-	assert.Equal(syncItemKindAttachmentError, debt[0].ErrorKind)
+	assert.Equal(syncItemKindAttachmentError+":attachment_permission", debt[0].ErrorKind)
 	require.NoError(os.Remove(dir))
 	e.Mock.GetMessageCalls = nil
 	e.SetHistory(1001)
@@ -426,7 +426,7 @@ func TestAttachmentRevisionExistingMIMEDebtAlsoArchivesImages(t *testing.T) {
 	debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(debt, 1)
-	require.Equal(syncItemKindAttachmentError, debt[0].ErrorKind)
+	require.Equal(syncItemKindAttachmentError+":attachment_permission", debt[0].ErrorKind)
 	require.NoError(os.Remove(dir))
 	fetcher, requests := revisionImageServer(t)
 	e.Mock.GetMessageCalls = nil

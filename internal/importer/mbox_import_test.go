@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestImportMbox_IngestsMessagesThreadsAndAttachments(t *testing.T) {
@@ -898,4 +899,109 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	assert.Equal(t, int64(1), importFile().MessagesAdded)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 3, count)
+}
+
+func TestImportMboxReadFailureRecovers(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	header := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\n"
+	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 120}
+	require.NoError(t, os.WriteFile(path, []byte(header+strings.Repeat("x", 200)+"\n"+header+strings.Repeat("y", 200)+"\n"), 0600))
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved := func() []store.UnresolvedItemGroup {
+		t.Helper()
+		groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID, true)
+		require.NoError(t, err)
+		return groups
+	}
+	require.NoError(t, os.WriteFile(path, []byte(header+"Body\n"+header+strings.Repeat("y", 200)+"\n"), 0600))
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), unresolved()[0].Count, "partial rereads retain prior failures")
+	ctx, cancel := context.WithCancel(t.Context())
+	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		cancel()
+		return nil
+	}
+	var partial strings.Builder
+	for i := range 201 {
+		fmt.Fprintf(&partial, "%sBody %d\n", header, i)
+	}
+	require.NoError(t, os.WriteFile(path, []byte(partial.String()), 0600))
+	_, _ = ImportMbox(ctx, st, path, opts)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	assert.Equal(t, int64(2), unresolved()[0].Count, "an interrupted reread keeps the previous failures")
+	opts.IngestFunc = nil
+	require.NoError(t, os.WriteFile(path, []byte(header+"Body\n"), 0600))
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved())
+}
+
+func TestImportMboxCrossFileRecovery(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	original := filepath.Join(dir, "original.mbox")
+	other := filepath.Join(dir, "other.mbox")
+	message := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nMessage-ID: <one@example.com>\nSubject: One\n\nBody\n"
+	sameFile := strings.Replace(message, "Subject: One", "Subject: Same file", 1)
+	oversized := "From user@example.com Mon Jan 1 12:00:00 2024\nSubject: Large\n\n" + strings.Repeat("x", 1024)
+	require.NoError(t, os.WriteFile(original, []byte(message+sameFile+oversized), 0600))
+	require.NoError(t, os.WriteFile(other, []byte(strings.Replace(message, "Subject: One", "Subject: Two", 1)+oversized), 0600))
+	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 512}
+	failSameFile := true
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
+		if strings.Contains(string(msg.Raw), "Subject: One") || failSameFile && strings.Contains(string(msg.Raw), "Subject: Same file") {
+			return errors.New("failed")
+		}
+		return nil
+	}
+	summary, err := ImportMbox(t.Context(), st, original, opts)
+	require.NoError(t, err)
+	ingest := opts.IngestFunc
+	check := func(path string, want int) []store.SyncRunItem {
+		t.Helper()
+		_, err := ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
+		require.NoError(t, err)
+		require.Len(t, items, want)
+		return items
+	}
+	before := check(other, 4)
+	require.NoError(t, os.WriteFile(original, []byte(sameFile+message+oversized), 0600))
+	failSameFile, opts.IngestFunc = false, ingest
+	assert.Equal(t, before[1].SourceMessageID, check(original, 3)[2].SourceMessageID)
+	opts.IngestFunc = nil
+	require.NoError(t, os.WriteFile(other, []byte(message+oversized), 0600))
+	items := check(other, 2)
+	assert.Equal(t, []string{before[0].SourceMessageID, before[3].SourceMessageID}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+}
+
+func TestGCRetiresOnlyPurgedMboxErrors(t *testing.T) {
+	testutil.SkipIfPostgres(t, "garbage collection is SQLite-only")
+	f := storetest.New(t)
+	st := f.Store
+	run, err := st.StartSync(f.Source.ID, "import-mbox")
+	require.NoError(t, err)
+	hashes := []string{strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)}
+	for i, hash := range hashes {
+		id := "mbox-" + hash + "-1"
+		f.NewMessage().WithSourceMessageID(id).Create(t, st)
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "mbox-read-file-" + hash, Phase: "ingest", Status: "error", ErrorKind: "mbox_ingest"}))
+		if i != 1 {
+			require.NoError(t, st.MarkMessageDeleted(f.Source.ID, id))
+		}
+	}
+	f.NewMessage().WithSourceMessageID("mbox-" + hashes[2] + "-2").Create(t, st)
+	plan, err := st.PlanGCContext(t.Context(), store.GCFilter{})
+	require.NoError(t, err)
+	_, err = st.ExecuteGCContext(t.Context(), plan)
+	require.NoError(t, err)
+	after, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), f.Source.ID, "import-mbox")
+	require.NoError(t, err)
+	require.Len(t, after, 2)
+	assert.ElementsMatch(t, []string{"mbox-read-file-" + hashes[1], "mbox-read-file-" + hashes[2]}, []string{after[0].SourceMessageID, after[1].SourceMessageID})
 }

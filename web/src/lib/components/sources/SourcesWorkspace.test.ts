@@ -150,8 +150,33 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('msgvault sync-full --source-id 1')).toBeDefined();
     await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
+  });
+  it('summarizes mail failures and sync guidance', async () => {
+    const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, sync_unavailable_reason: 'sync_not_configured', latest_sync: run('completed', 1), last_successful_sync: run('completed', 1),
+      unresolved: { total: 11, groups: [{ cause: 'remote_image_unsupported_mixed', retry: 'sync', count: 1, examples: [] }, { cause: 'remote_image_unsupported', retry: 'sync', count: 1, examples: [] }, { cause: 'remote_image_limit', retry: 'sync', count: 1, examples: [] }, { cause: 'remote_image_size_limit', retry: 'sync', count: 1, examples: [] }, { cause: 'msmail_refused', retry: 'sync', count: 1, examples: [] }, { cause: 'gmail_refused', retry: 'sync-full', count: 1, examples: [] }, { cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }, { cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } }), source({ id: 2, display_name: 'Mailbox', source_type: 'gmail', can_sync: true, unresolved: { total: 4, groups: [{ cause: 'imap_access_denied', retry: 'sync', count: 1, examples: [] }, { cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '11 messages need attention' });
+    for (const text of ['Microsoft refused access to 1 message. Check your account permissions or reauthorize Microsoft.', 'Gmail refused access to 1 message. Check your account permissions or reauthorize Gmail.', 'Enable remote image archiving to finish downloading images for 1 message.']) expect(within(summary).getByText(text)).toBeDefined();
+    expect(within(within(summary).getByText('Gmail refused access to 1 message. Check your account permissions or reauthorize Gmail.').closest('li')!).getByText('Sync again to retry.')).toBeDefined();
+    expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
+    expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
+    expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
+    for (const text of ['1 message has more than 64 remote images. The remaining images cannot be archived.', "1 message links to unsupported image content. SVG images can't be archived.", "1 message links to images over the 10 MiB limit. Those images can't be archived."]) expect(within(summary).getByText(text).closest('li')!.textContent).not.toContain('retry');
+    expect(within(summary).getByText("1 message links to unsupported image content. SVG images can't be archived. Other linked images couldn't be downloaded.").closest('li')!.textContent).toContain('Sync again to retry.');
+    expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
+    expect(screen.getByText('msgvault sync-full --source-id 1').closest('section')?.getAttribute('aria-label')).toBe('Sync');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Mailbox' }));
+    expect(within(await screen.findByRole('region', { name: '4 messages need attention' })).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();
+    expect(screen.getByText('msgvault sync-full --source-id 2').compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
+    expect(screen.getAllByText("Sync now can't retry this. Run the full sync command below.")).toHaveLength(2);
+    expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
@@ -458,7 +483,7 @@ describe('SourcesWorkspace', () => {
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Alex' }));
     expect(await screen.findByText('oauth2: token expired and refresh token is invalid (invalid_grant)')).toBeDefined();
-    expect(screen.getByRole('button', { name: /^Copy / })).toBeDefined();
+    expect(screen.queryByRole('button', { name: /^Copy / })).toBeNull();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Alex' }));
     await waitFor(() => expect(screen.queryByText(/invalid_grant/)).toBeNull());

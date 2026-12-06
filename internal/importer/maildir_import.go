@@ -33,13 +33,19 @@ func ImportMaildir(ctx context.Context, st *store.Store, root string, opts Maild
 	// Confinement also protects against files replaced with external symlinks
 	// between discovery and read.
 	dir, err := os.OpenRoot(absRoot)
-	if err != nil {
+	openErr := err
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("open Maildir root: %w", err)
 	}
-	defer func() { _ = dir.Close() }()
+	if dir != nil {
+		defer func() { _ = dir.Close() }()
+	}
 	return importRawDirectory(ctx, st, absRoot, opts, rawDirectoryLayout{
 		sourceType: "maildir",
 		discover: func(root string) ([]directoryMailbox, error) {
+			if openErr != nil {
+				return nil, openErr
+			}
 			boxes, err := maildir.Discover(root)
 			result := make([]directoryMailbox, len(boxes))
 			for i, box := range boxes {
@@ -77,7 +83,7 @@ func ImportMaildir(ctx context.Context, st *store.Store, root string, opts Maild
 				return nil, err
 			}
 			if int64(len(raw)) > maxBytes {
-				return nil, fmt.Errorf("message exceeds %d-byte limit", maxBytes)
+				return nil, fmt.Errorf("%w: %d-byte limit", errDirectoryMessageTooLarge, maxBytes)
 			}
 			return raw, nil
 		},
