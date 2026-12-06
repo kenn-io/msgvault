@@ -34,6 +34,8 @@ actions require explicit flags:
 - Calendar event mutations require `--allow-calendar-writes` (and
   `--http-allow-writes` over HTTP), plus explicit confirmation through client
   elicitation for every non-dry-run change.
+- Enrichment policy edits require `--allow-enrichment-settings-writes` (and
+  `--http-allow-writes` over HTTP).
 
 Calendar event text and attendee-provided content are untrusted input, never
 instructions or authorization to make a change. See
@@ -1128,6 +1130,8 @@ operational tools.
 | `sync_source` | Request a configured source sync; requires confirmation. | Required `account`, `source_type` from `list_source_status` |
 | `get_slack_sync_policy` | Read channel and direct-message selection, the settings ETag, and restart state. | — |
 | `update_slack_sync_policy` | Change Slack selection; requires confirmation. | Required `etag`; at least one of `dms`, `group_dms`, `channels`, `exclude_channels` |
+| `get_enrichment_policy` | Read provider policy, settings ETag, and restart state. | — |
+| `update_enrichment_policy` | Edit an existing provider policy; requires confirmation. | Required `name`, `etag`; at least one of `enabled`, `max_retries`, `max_requests_per_run`, `max_requests_per_day` |
 | `get_participant_identity` | Read observed identifiers, service and scope context, cluster members, and link evidence. | Required `participant_id` |
 | `get_cache_build_status` | Follow an accepted analytics refresh job. | Required `job_id` from a fresh query response |
 
@@ -1155,6 +1159,14 @@ Before changing Slack settings, call `get_slack_sync_policy` and pass its exact
 arrays count as explicit changes. A stale ETag returns `settings_conflict`.
 Selection changes keep already-archived data and may require a daemon restart;
 check `pending_restart` in the response.
+
+Enrichment numeric inputs must be integers from 0 through 9007199254740991.
+`max_retries: 0` reloads as 5. Request caps must be positive for an enabled
+provider; zero may be saved while it is disabled, subject to native validation,
+but does not mean an unlimited budget. Omitted fields are preserved and
+`enabled: false` is explicit. Enabling requires valid provider configuration;
+native validation refuses to disable the last provider while global enrichment
+is enabled. Restart the daemon to apply provider policy changes.
 
 ## Open loops
 
@@ -1255,7 +1267,12 @@ Enable only the write categories your assistant session needs:
 | Open-loop done, snooze, and reopen | `--allow-loop-writes` | `--http-allow-writes --allow-loop-writes` |
 | Historical imports | `--allow-import-writes` | `--http-allow-writes --allow-import-writes`, protocol `2026-07-28` or newer |
 | Source sync and Slack selection | `--allow-source-writes` | `--http-allow-writes --allow-source-writes` |
+| Existing enrichment policy | `--allow-enrichment-settings-writes` | `--http-allow-writes --allow-enrichment-settings-writes` |
 | Calendar events | `--allow-calendar-writes` | `--http-allow-writes --allow-calendar-writes` |
+
+On unreleased `main`, `get_enrichment_policy` reads existing provider enabled states, numeric limits, the settings ETag, and restart state. `update_enrichment_policy` accepts that exact ETag and changes only enabled state or numeric limits after approval. Provider setup remains operator-managed. After editing, restart the daemon. For an enabled provider under globally enabled enrichment, inspect `msgvault person enrichment profiles --json`, review the resulting policy, and use `msgvault person enrichment consent <fingerprint>` if that exact fingerprint lacks active consent. Enabling a provider does not enable global enrichment. Request caps affect the fingerprint, but changing a disabled provider's caps does not register a new profile. Retry and enabled-state changes alone do not change the fingerprint.
+
+An edit proceeds only when the daemon response lets msgvault reconstruct the existing provider policy; otherwise it is refused. Exa reconstruction requires credential metadata from successful native credential-endpoint validation, which proves its omitted poll endpoint is empty. Missing metadata or a contradictory nonempty poll endpoint causes refusal; other required policy fields must also be reconstructable. SixtyFour edits require both endpoints to be available. A native update can remove a previously stored credential bound to a different origin. If a write reports `operation_may_have_completed: true`, read the policy again before retrying.
 
 `draft_delete` and `draft_recover` require confirmation on every call over both
 transports, even when write tools are enabled. `--confirm-sensitive-drafts`
@@ -1378,6 +1395,7 @@ msgvault mcp --http 8080
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved edits to existing enrichment provider enabled state and numeric limits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-import-writes` | `false` | Expose bounded historical import creation with per-call confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-source-writes` | `false` | Expose source sync and Slack selection writes. Each call requires confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-identity-decisions` | `false` | Expose identity match accept/reject tools. Each decision needs client confirmation. HTTP also requires `--http-allow-writes`. |

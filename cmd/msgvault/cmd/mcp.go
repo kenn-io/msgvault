@@ -38,6 +38,7 @@ var mcpAllowKataWrites bool
 var mcpAllowCalendarWrites bool
 var serveMCPStdioWithOptions = mcpserver.ServeWithOptions
 var mcpAllowSourceWrites bool
+var mcpAllowEnrichmentSettingsWrites bool
 var mcpAllowLoopWrites bool
 var mcpAllowImportWrites bool
 var mcpAllowAttributeWrites bool
@@ -575,6 +576,8 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 	flags.BoolVar(bind(&mcpAllowBriefWrites), prefix+"allow-brief-writes", false, "Allow approved person brief enrollment changes")
 	flags.BoolVar(bind(&mcpAllowLoopWrites), prefix+"allow-loop-writes", false,
 		"Allow approved open-loop done, snooze, and reopen decisions")
+	flags.BoolVar(bind(&mcpAllowEnrichmentSettingsWrites), prefix+"allow-enrichment-settings-writes", false,
+		"Expose approved edits to existing enrichment provider policy. HTTP also requires the general write opt-in.")
 	flags.BoolVar(bind(&mcpAllowImportWrites), prefix+"allow-import-writes", false,
 		"Expose bounded historical import jobs. Each call requires confirmation; HTTP also requires the general write opt-in.")
 	flags.BoolVar(bind(&mcpAllowCuratedWrites), prefix+"allow-curated-writes", false,
@@ -603,6 +606,9 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-loop-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyLoops)
+	}
+	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-enrichment-settings-writes"); enabled {
+		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyEnrichmentSettings)
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-import-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyImports)

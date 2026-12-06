@@ -39,6 +39,14 @@ func TestOperationalCatalogUsesFixedNamesAndWriteGates(t *testing.T) {
 	readOnly := toolsByName(t, rawListTools(t, opts, false))
 	assertions.Contains(readOnly, "get_import_job")
 	assertions.NotContains(readOnly, "create_import_job")
+	opts = ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: []string{"get_enrichment_policy", "update_enrichment_policy"}}
+	assertions.Contains(toolsByName(t, rawListTools(t, opts, true)), "get_enrichment_policy")
+	assertions.NotContains(toolsByName(t, rawListTools(t, opts, true)), "update_enrichment_policy")
+	opts.OperationWriteFamilies = []OperationFamily{OperationFamilySources}
+	assertions.NotContains(toolsByName(t, rawListTools(t, opts, true)), "update_enrichment_policy")
+	opts.OperationWriteFamilies = []OperationFamily{OperationFamilyEnrichmentSettings}
+	assertions.Contains(toolsByName(t, rawListTools(t, opts, true)), "update_enrichment_policy")
+	assertions.NotContains(toolsByName(t, rawListTools(t, opts, false)), "update_enrichment_policy")
 	opts.DelegatedOnly = true
 	delegatedTools := toolsByName(t, rawListTools(t, opts, true))
 	assertions.Len(delegatedTools, 2)
