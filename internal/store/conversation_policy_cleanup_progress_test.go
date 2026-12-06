@@ -258,9 +258,10 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 		_, beforeOtherDay := readStamp(otherDay)
 		_, beforeSibling := readStamp(sibling)
 
-		// Moving between two search-enabled rooms leaves eligibility unchanged,
-		// so cleanup is not scheduled, yet former same-group neighbors drop
-		// their stale context immediately while unrelated groups stay stamped.
+		// Moving between two search-enabled rooms revokes former same-group
+		// neighbors and schedules discovery-progress reset so scan-and-fill
+		// workers rediscover them below the watermark, while unrelated groups
+		// stay stamped.
 		_, err = st.UpsertMessage(&store.Message{
 			SourceID: source.ID, ConversationID: destRoom, SourceMessageID: "moved",
 			MessageType: "beeper", SentAt: sql.NullTime{Time: day2.Add(time.Minute), Valid: true},
@@ -268,7 +269,7 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 		requirements.NoError(err)
 		_, pending, err = st.ConversationPolicyCleanupPending(ctx)
 		requirements.NoError(err)
-		assertions.False(pending, "a move between search-enabled rooms does not schedule cleanup")
+		assertions.True(pending, "revoking former Beeper group siblings schedules discovery-progress reset")
 
 		earlierGen, afterEarlier := readStamp(earlierBlock)
 		assertions.Equal(int64(73), earlierGen.Int64, "unrelated earlier block stays stamped")
@@ -354,9 +355,12 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 			MessageType: "beeper", SentAt: sql.NullTime{Time: day2, Valid: true},
 		})
 		requirements.NoError(err)
-		_, pending, err = st.ConversationPolicyCleanupPending(ctx)
+		target, pending, err = st.ConversationPolicyCleanupPending(ctx)
 		requirements.NoError(err)
-		assertions.False(pending, "a same-room timestamp correction does not schedule cleanup")
+		assertions.True(pending, "revoking day1 context rows schedules discovery-progress reset")
+		acknowledged, err := st.AcknowledgeConversationPolicyCleanup(ctx, target)
+		requirements.NoError(err)
+		requirements.True(acknowledged)
 
 		siblingGen, afterSibling := readStamp(sibling)
 		assertions.False(siblingGen.Valid, "day1 sibling must drop its stale vector when moved leaves day1")

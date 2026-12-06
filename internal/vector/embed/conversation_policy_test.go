@@ -792,3 +792,137 @@ func TestContextWorkerDayCorrectionThenColdMoveHidesFormerSiblingUntilRebuild(t 
 	require.NoError(t, err)
 	assert.Equal(t, []int64{sibling}, record.Members)
 }
+
+// Scan-and-fill (OpenAI/Kit) workers advance embed_watermark past embedded IDs.
+// When a Beeper message moves between two Full rooms or shifts across UTC days,
+// its invalidated former siblings must be rediscovered on the very next
+// ordinary Worker.RunOnce pass (and after PruneIneligibleEmbeddings resets
+// watermarks) without waiting for RunBackstop.
+func TestWorkerFullToFullMoveAndDayCorrectionRediscoverInvalidatedSiblings(t *testing.T) {
+	cases := []struct {
+		name     string
+		dayShift bool
+		runPrune bool
+	}{
+		{name: "full to full move before cleanup", dayShift: false, runPrune: false},
+		{name: "full to full move after cleanup", dayShift: false, runPrune: true},
+		{name: "same room UTC day correction before cleanup", dayShift: true, runPrune: false},
+		{name: "same room UTC day correction after cleanup", dayShift: true, runPrune: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewSQLiteTestStore(t)
+			src, err := st.GetOrCreateSource("beeper", "worker-rediscover-"+tc.name)
+			require.NoError(t, err)
+			origin, err := st.EnsureConversation(ctx, src.ID, "origin", "Origin room")
+			require.NoError(t, err)
+			destination, err := st.EnsureConversation(ctx, src.ID, "destination", "Destination room")
+			require.NoError(t, err)
+			require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "origin", conversationpolicy.Full))
+			require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "destination", conversationpolicy.Full))
+			target, pending, err := st.ConversationPolicyCleanupPending(ctx)
+			require.NoError(t, err)
+			if pending {
+				ack, err := st.AcknowledgeConversationPolicyCleanup(ctx, target)
+				require.NoError(t, err)
+				require.True(t, ack)
+			}
+
+			day1 := time.Date(2026, 8, 7, 23, 50, 0, 0, time.UTC)
+			day2 := time.Date(2026, 8, 8, 0, 10, 0, 0, time.UTC)
+			seed := func(key string, at time.Time, body string) int64 {
+				t.Helper()
+				id, err := st.UpsertMessage(&store.Message{
+					SourceID: src.ID, ConversationID: origin, SourceMessageID: key,
+					MessageType: "beeper", SentAt: sql.NullTime{Time: at, Valid: true},
+				})
+				require.NoError(t, err)
+				require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: body, Valid: true}, sql.NullString{}))
+				return id
+			}
+			earlierBlock := seed("earlier-block", day1, "earlier block history")
+			for i := range chatScopeMaxMessages {
+				seed(fmt.Sprintf("pad-%02d", i), day1.Add(-time.Hour-time.Duration(i)*time.Minute), "padding")
+			}
+			sibling := seed("sibling", day1, "former neighbor text")
+			moved := seed("moved", day1.Add(time.Minute), "moved message text")
+
+			var mainPath string
+			require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&mainPath))
+			b, err := sqlitevec.Open(ctx, sqlitevec.Options{
+				Path: filepath.Join(t.TempDir(), "vectors.db"), MainPath: mainPath, MainDB: st.DB(), PolicyStore: st, Dimension: 4,
+			})
+			require.NoError(t, err)
+			defer func() { require.NoError(t, b.Close()) }()
+			gen, err := b.CreateGeneration(ctx, "worker-rediscover", 4, "")
+			require.NoError(t, err)
+			require.NoError(t, b.ActivateGeneration(ctx, gen, true))
+
+			w := NewWorker(WorkerDeps{
+				Store: st, MainDB: st.DB(), Backend: b, VectorsDB: b.DB(),
+				Client: &fakeEmbeddingClient{dim: 4}, BatchSize: 64, Recorder: newTestOperationRecorder(),
+			})
+			_, err = w.RunOnce(ctx, gen, testEmbeddingPassScope())
+			require.NoError(t, err)
+
+			wm, err := w.wm.GetWatermark(ctx, gen)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, wm, moved, "watermark must advance past sibling and moved")
+
+			searchableIDs := func() map[int64]bool {
+				t.Helper()
+				hits, err := b.Search(ctx, gen, []float32{1, 0, 0, 0}, 200, vector.Filter{})
+				require.NoError(t, err)
+				got := make(map[int64]bool, len(hits))
+				for _, hit := range hits {
+					got[hit.MessageID] = true
+				}
+				return got
+			}
+			before := searchableIDs()
+			require.True(t, before[earlierBlock])
+			require.True(t, before[sibling])
+			require.True(t, before[moved])
+
+			if tc.dayShift {
+				_, err = st.UpsertMessage(&store.Message{
+					SourceID: src.ID, ConversationID: origin, SourceMessageID: "moved",
+					MessageType: "beeper", SentAt: sql.NullTime{Time: day2, Valid: true},
+				})
+			} else {
+				_, err = st.UpsertMessage(&store.Message{
+					SourceID: src.ID, ConversationID: destination, SourceMessageID: "moved",
+					MessageType: "beeper", SentAt: sql.NullTime{Time: day1.Add(time.Minute), Valid: true},
+				})
+			}
+			require.NoError(t, err)
+
+			afterChange := searchableIDs()
+			assert.True(t, afterChange[earlierBlock], "unrelated earlier block stays searchable")
+			assert.False(t, afterChange[sibling], "invalidated sibling stops matching before re-embedding")
+
+			if tc.runPrune {
+				target, pending, err := st.ConversationPolicyCleanupPending(ctx)
+				require.NoError(t, err)
+				require.True(t, pending)
+				_, err = b.PruneIneligibleEmbeddings(ctx)
+				require.NoError(t, err)
+				ack, err := st.AcknowledgeConversationPolicyCleanup(ctx, target)
+				require.NoError(t, err)
+				require.True(t, ack)
+				wmAfterPrune, err := w.wm.GetWatermark(ctx, gen)
+				require.NoError(t, err)
+				assert.Zero(t, wmAfterPrune, "cleanup must reset embed_watermark")
+			}
+
+			_, err = w.RunOnce(ctx, gen, testEmbeddingPassScope())
+			require.NoError(t, err)
+
+			afterRebuild := searchableIDs()
+			assert.True(t, afterRebuild[earlierBlock], "unrelated earlier block stays searchable")
+			assert.True(t, afterRebuild[sibling], "ordinary Worker.RunOnce pass must rediscover sub-watermark sibling")
+			assert.True(t, afterRebuild[moved], "ordinary Worker.RunOnce pass must rediscover moved message")
+		})
+	}
+}

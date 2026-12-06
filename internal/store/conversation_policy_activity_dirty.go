@@ -520,6 +520,7 @@ func scheduleConversationPolicyMoveCleanupWith(
 	// message leaves its day within the same room, also revoke the message's
 	// own row because its pre-correction vector carried its former day's
 	// siblings, which could move to a Cold room before rebuilding.
+	var invalidated int64
 	if leftChatGroup && prior.messageType.Valid && prior.messageType.String == sourceTypeBeeper && prior.hasBody && !prior.deleted {
 		blockStart := int64(1)
 		if id > 0 {
@@ -549,25 +550,30 @@ func scheduleConversationPolicyMoveCleanupWith(
 			args = append(args, id)
 		}
 		where += ` AND ` + FullMessageWhere("messages")
-		if _, err := q.Exec(`UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1 WHERE `+where, args...); err != nil {
+		res, err := q.Exec(`UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1 WHERE `+where, args...)
+		if err != nil {
 			return fmt.Errorf("invalidate moved message context: %w", err)
 		}
+		invalidated, err = res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count invalidated moved message context: %w", err)
+		}
 	}
-	if !movedConversation {
-		return nil
-	}
-	full := `EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND ` + FullConversationWhere("c") + `)`
 	var leftFull bool
-	if err := q.QueryRow(`SELECT `+full+` AND NOT `+full, from, to).Scan(&leftFull); err != nil {
-		return fmt.Errorf("check moved message eligibility: %w", err)
+	if movedConversation {
+		full := `EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND ` + FullConversationWhere("c") + `)`
+		if err := q.QueryRow(`SELECT `+full+` AND NOT `+full, from, to).Scan(&leftFull); err != nil {
+			return fmt.Errorf("check moved message eligibility: %w", err)
+		}
 	}
-	if !leftFull {
+	if !leftFull && invalidated == 0 {
 		return nil
 	}
 	// Advance the policy revision too. Cleanup resets discovery watermarks and
-	// cursors; without a new revision, an in-flight worker could overwrite
-	// that reset with progress from before the move and skip the siblings
-	// revoked above until the daily backstop.
+	// cursors so scan-and-fill workers rediscover sub-watermark rows cleared
+	// above on the next pass; without a new revision, an in-flight worker could
+	// overwrite that reset with progress from before the change and skip the
+	// revoked rows until the daily backstop.
 	if _, err := q.Exec(`INSERT INTO archive_metadata(key,value) VALUES (?,'1')
  ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationPolicyRevisionKey); err != nil {
 		return fmt.Errorf("advance policy revision for moved message: %w", err)

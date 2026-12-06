@@ -399,22 +399,34 @@ func (w *Worker) run(
 		w.finalizeEmbedRun(fctx, runID, res, retErr, time.Now().Unix())
 	}()
 
-	// Seed the forward-scan cursor. The backstop ignores the watermark and
-	// scans from the beginning so it catches sub-watermark stragglers.
+	// Seed the forward-scan cursor. The backstop — and any pass running while
+	// conversation-policy cleanup has not yet reset watermarks — scans from 0
+	// so sub-watermark rows whose embed_gen was cleared are rediscovered on the
+	// next pass rather than waiting for the daily backstop.
 	var afterID int64
 	if !backstop {
-		wm, err := w.wm.GetWatermark(ctx, gen)
-		if err != nil {
-			if w.stopIfYielded(ctx, gen) {
-				return res, nil
+		cleanupPending := false
+		if checker, ok := w.deps.Store.(interface {
+			ConversationPolicyCleanupPending(ctx context.Context) (int64, bool, error)
+		}); ok {
+			if _, pending, err := checker.ConversationPolicyCleanupPending(ctx); err == nil && pending {
+				cleanupPending = true
 			}
-			// Non-fatal: a missing/unreadable watermark just restarts the
-			// scan from 0 (the scan predicate + idempotent upsert make this
-			// harmless). Log and continue.
-			w.deps.Log.Warn("embed: read watermark failed; scanning from start",
-				"gen", gen, "error", err)
-		} else {
-			afterID = wm
+		}
+		if !cleanupPending {
+			wm, err := w.wm.GetWatermark(ctx, gen)
+			if err != nil {
+				if w.stopIfYielded(ctx, gen) {
+					return res, nil
+				}
+				// Non-fatal: a missing/unreadable watermark just restarts the
+				// scan from 0 (the scan predicate + idempotent upsert make this
+				// harmless). Log and continue.
+				w.deps.Log.Warn("embed: read watermark failed; scanning from start",
+					"gen", gen, "error", err)
+			} else {
+				afterID = wm
+			}
 		}
 	}
 
