@@ -466,3 +466,120 @@ func (s *Store) setConversationPolicyFutureActivityTx(ctx context.Context, tx *l
 	}
 	return s.setConversationPolicyMetadataTx(ctx, tx, key, at.UTC().Format(time.RFC3339Nano))
 }
+
+// ChatContextBlockMessages is the global-ID block size used by Beeper
+// contextual chat embedding scopes.
+const ChatContextBlockMessages = 32
+
+func firstValidNullTime(times ...sql.NullTime) (time.Time, bool) {
+	for _, ts := range times {
+		if ts.Valid {
+			return ts.Time, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func sameChatContextDay(a, b time.Time, aValid, bValid bool) bool {
+	if aValid != bValid {
+		return false
+	}
+	if !aValid {
+		return true
+	}
+	ay, am, ad := a.UTC().Date()
+	by, bm, bd := b.UTC().Date()
+	return ay == by && am == bm && ad == bd
+}
+
+// scheduleConversationPolicyMoveCleanupWith revokes contextual vectors in a
+// live body-bearing Beeper message's former context group whenever the message
+// leaves that group (room move, UTC day change, or type change), and starts
+// derived-data cleanup when any message leaves a full room for one that is not
+// full. Neither room's tier changes on a move, so no transition schedules
+// cleanup; revoking on every group-membership change ensures that a timestamp
+// correction followed by a move before rebuild cannot leave pre-move vectors
+// carrying Cold text while keeping unrelated historical groups searchable.
+func scheduleConversationPolicyMoveCleanupWith(
+	q querier, d Dialect, id int64, prior bodylessMessageJournalState, msg *Message,
+) error {
+	if !prior.found || !prior.conversationID.Valid {
+		return nil
+	}
+	from := prior.conversationID.Int64
+	to := msg.ConversationID
+	movedConversation := from != to
+	priorTime, hasPriorTime := firstValidNullTime(prior.sentAt, prior.receivedAt, prior.internalDate)
+	newTime, hasNewTime := firstValidNullTime(msg.SentAt, msg.ReceivedAt, msg.InternalDate)
+	leftChatGroup := movedConversation ||
+		!sameChatContextDay(priorTime, newTime, hasPriorTime, hasNewTime) ||
+		msg.MessageType != sourceTypeBeeper
+	// Contextual vectors of the old group's messages can carry the changed
+	// message's text only when the prior row was a live Beeper message with a
+	// body in that global-ID block and UTC day (or undated) scope. When the
+	// message leaves its day within the same room, also revoke the message's
+	// own row because its pre-correction vector carried its former day's
+	// siblings, which could move to a Cold room before rebuilding.
+	var invalidated int64
+	if leftChatGroup && prior.messageType.Valid && prior.messageType.String == sourceTypeBeeper && prior.hasBody && !prior.deleted {
+		blockStart := int64(1)
+		if id > 0 {
+			blockStart = ((id - 1) / ChatContextBlockMessages * ChatContextBlockMessages) + 1
+		}
+		blockEnd := blockStart + ChatContextBlockMessages
+		groupWhere := `conversation_id=? AND message_type='beeper' AND id>=? AND id<?`
+		args := []any{from, blockStart, blockEnd}
+		rawCanonicalTime := `COALESCE(sent_at, received_at, internal_date)`
+		if hasPriorTime {
+			day := priorTime.UTC()
+			dayStart := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+			dayEnd := dayStart.Add(24 * time.Hour)
+			if d.DriverName() == postgresDriverName {
+				groupWhere += ` AND ` + rawCanonicalTime + ` >= ? AND ` + rawCanonicalTime + ` < ?`
+				args = append(args, dayStart, dayEnd)
+			} else {
+				groupWhere += ` AND julianday(` + rawCanonicalTime + `) >= julianday(?) AND julianday(` + rawCanonicalTime + `) < julianday(?)`
+				args = append(args, dayStart.Format("2006-01-02 15:04:05.999999999"), dayEnd.Format("2006-01-02 15:04:05.999999999"))
+			}
+		} else {
+			groupWhere += ` AND ` + rawCanonicalTime + ` IS NULL`
+		}
+		where := `(` + groupWhere + `)`
+		if !movedConversation && msg.MessageType == sourceTypeBeeper {
+			where = `(` + groupWhere + ` OR (id=? AND message_type='beeper'))`
+			args = append(args, id)
+		}
+		where += ` AND ` + FullMessageWhere("messages")
+		res, err := q.Exec(`UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1 WHERE `+where, args...)
+		if err != nil {
+			return fmt.Errorf("invalidate moved message context: %w", err)
+		}
+		invalidated, err = res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count invalidated moved message context: %w", err)
+		}
+	}
+	var leftFull bool
+	if movedConversation {
+		full := `EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND ` + FullConversationWhere("c") + `)`
+		if err := q.QueryRow(`SELECT `+full+` AND NOT `+full, from, to).Scan(&leftFull); err != nil {
+			return fmt.Errorf("check moved message eligibility: %w", err)
+		}
+	}
+	if !leftFull && invalidated == 0 {
+		return nil
+	}
+	// Advance the policy revision too. Cleanup resets discovery watermarks and
+	// cursors so scan-and-fill workers rediscover sub-watermark rows cleared
+	// above on the next pass; without a new revision, an in-flight worker could
+	// overwrite that reset with progress from before the change and skip the
+	// revoked rows until the daily backstop.
+	if _, err := q.Exec(`INSERT INTO archive_metadata(key,value) VALUES (?,'1')
+ ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationPolicyRevisionKey); err != nil {
+		return fmt.Errorf("advance policy revision for moved message: %w", err)
+	}
+	if _, err := q.Exec(advanceConversationPolicyCleanupSQL); err != nil {
+		return fmt.Errorf("schedule cleanup for moved message: %w", err)
+	}
+	return nil
+}

@@ -28,10 +28,22 @@ func NewKitProvider(api, endpoint, model string, dimension int, key string, clie
 	if strings.HasPrefix(model, "gemini-embedding-2") {
 		roles.QueryPrefix = vector.GeminiQueryPrefix
 	}
+	httpClient := &http.Client{}
+	if client != nil {
+		copied := *client
+		httpClient = &copied
+	}
+	base := httpClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	// Kit retries inside EmbedInputs, so the room policy is checked before
+	// every upload, as the Voyage provider does.
+	httpClient.Transport = visualPolicyTransport{base: base}
 	c, err := embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: model, Dimensions: dimension, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, RequestDimensions: true}, Roles: roles,
 		Deployment: embedconfig.Deployment{API: embedconfig.API(api), BaseURL: endpoint, TrustPrivateNetwork: true},
-		Batch:      embedconfig.Batch{Items: 1}, Transport: embedconfig.Transport{Timeout: 45 * time.Second}, APIKey: key, HTTP: client,
+		Batch:      embedconfig.Batch{Items: 1}, Transport: embedconfig.Transport{Timeout: 45 * time.Second}, APIKey: key, HTTP: httpClient,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create visual embedding client: %w", err)

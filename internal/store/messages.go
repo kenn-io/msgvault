@@ -1612,8 +1612,15 @@ func upsertMessageSQL(now string) string {
 		last_modified = excluded.last_modified,
 		embed_gen = CASE
 			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
-				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '') THEN NULL
+				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
+				OR messages.conversation_id <> excluded.conversation_id THEN NULL
 			ELSE messages.embed_gen
+		END,
+		embedding_revision = messages.embedding_revision + CASE
+			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
+				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
+				OR messages.conversation_id <> excluded.conversation_id THEN 1
+			ELSE 0
 		END,
 		message_type = excluded.message_type,
 		conversation_id = excluded.conversation_id,
@@ -1718,10 +1725,14 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 	}
 	if !journalCandidate {
 		err := q.QueryRow(`
-			SELECT conversation_id, sent_at, received_at, internal_date, sender_id, COALESCE(source_is_from_me, FALSE)
-			FROM messages WHERE source_id=? AND source_message_id=?`,
+			SELECT m.id, m.message_type, m.conversation_id, m.sent_at, m.received_at, m.internal_date,
+			       m.sender_id, COALESCE(m.source_is_from_me, FALSE),
+			       EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id = m.id),
+			       (m.deleted_at IS NOT NULL OR m.deleted_from_source_at IS NOT NULL)
+			FROM messages m WHERE m.source_id=? AND m.source_message_id=?`,
 			msg.SourceID, msg.SourceMessageID).Scan(
-			&prior.conversationID, &prior.sentAt, &prior.receivedAt, &prior.internalDate, &prior.senderID, &prior.sourceIsFromMe)
+			&prior.id, &prior.messageType, &prior.conversationID, &prior.sentAt, &prior.receivedAt,
+			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.hasBody, &prior.deleted)
 		switch {
 		case err == nil:
 			prior.found = true
@@ -1800,6 +1811,9 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 		if err := markConversationPolicyActivitiesDirtyWith(q, []int64{prior.conversationID.Int64, msg.ConversationID}); err != nil {
 			return 0, false, err
 		}
+	}
+	if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
+		return 0, false, err
 	}
 	return id, !prior.found, nil
 }
@@ -1993,7 +2007,7 @@ func upsertMessageBody(
 	if !embeddingChanged {
 		return nil
 	}
-	if _, err = q.Exec(`UPDATE messages SET embed_gen = NULL WHERE id = ? AND embed_gen IS NOT NULL`, messageID); err != nil {
+	if _, err = q.Exec(`UPDATE messages SET embed_gen = NULL, embedding_revision = embedding_revision + 1 WHERE id = ?`, messageID); err != nil {
 		return err
 	}
 	return coalesceLatestMessageChanges(q, dialect, messageID)
@@ -2009,14 +2023,29 @@ func messageBodyChanges(
 		SELECT body_text, body_html FROM message_bodies WHERE message_id = ?
 	`, messageID).Scan(&oldText, &oldHTML)
 	if errors.Is(err, sql.ErrNoRows) {
-		return embeddingBodyValue(bodyText, bodyHTML) != "",
+		// A missing row embeds like an empty body, so compare against the
+		// empty body's encoding rather than an empty string.
+		return embeddingRevisionBodyValue(bodyText, bodyHTML) != embeddingRevisionBodyValue(sql.NullString{}, sql.NullString{}),
 			nullStringValue(bodyText) != "", nil
 	}
 	if err != nil {
 		return false, false, err
 	}
-	return embeddingBodyValue(oldText, oldHTML) != embeddingBodyValue(bodyText, bodyHTML),
+	return embeddingRevisionBodyValue(oldText, oldHTML) != embeddingRevisionBodyValue(bodyText, bodyHTML),
 		nullStringValue(oldText) != nullStringValue(bodyText), nil
+}
+
+// embeddingRevisionBodyValue includes both the ordinary body selection and
+// the contextual chat fallback used when body_text contains only ASCII
+// whitespace. A change to either representation must invalidate old vectors.
+func embeddingRevisionBodyValue(bodyText, bodyHTML sql.NullString) string {
+	text := nullStringValue(bodyText)
+	ordinary := embeddingBodyValue(bodyText, bodyHTML)
+	contextual := ordinary
+	if strings.Trim(text, " \t\n\r") == "" {
+		contextual = mime.StripHTML(nullStringValue(bodyHTML))
+	}
+	return fmt.Sprintf("%d:%s%d:%s", len(ordinary), ordinary, len(contextual), contextual)
 }
 
 func embeddingBodyValue(bodyText, bodyHTML sql.NullString) string {

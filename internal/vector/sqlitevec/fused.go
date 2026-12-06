@@ -29,6 +29,12 @@ var _ vector.FusingBackend = (*Backend)(nil)
 // FusedSearch uses the bounded accelerator path when a ready Vec1 index is
 // available, otherwise it retains the exact fused query.
 func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]vector.FusedHit, vector.SearchMetadata, error) {
+	release, err := b.acquirePolicyPublication(ctx, nil)
+	if err != nil {
+		return nil, vector.SearchMetadata{}, err
+	}
+	defer release()
+
 	metadata := vector.SearchMetadata{}
 	if len(req.QueryVec) > 0 {
 		vectorHits, searchMeta, err := b.searchAccelerator(
@@ -408,7 +414,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
               WHERE m.subject IS NULL OR m.subject NOT LIKE sp.value ESCAPE '\'))
 	   %s
 	   %s`,
-		store.LiveMessagesWhere("m", true), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
+		b.liveMessageWhere("m"), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
 		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
 	var senderArgs []any
 	var senderSQL strings.Builder
@@ -425,6 +431,14 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	if req.Filter.SenderDomain != "" {
 		filterWhere += " AND " + search.SenderDomainCondition(":sender_domain")
 		senderArgs = append(senderArgs, sql.Named("sender_domain", req.Filter.SenderDomain))
+	}
+	embeddingFreshSQL := ""
+	if b.policyStore != nil {
+		embeddingFreshSQL = `AND EXISTS (
+			SELECT 1 FROM messages m
+			 WHERE m.id = ve.message_id
+			   AND ve.embedding_revision = m.embedding_revision
+		)`
 	}
 	var accountArgs []any
 	if clauses := search.AccountScopeConditionsBound(req.Filter.AccountScopes, "m", func(v any) string {
@@ -448,13 +462,14 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
      WHERE :query_vec IS NOT NULL
        AND v.generation_id = :gen
        AND v.embedding_id IN (
-            SELECT embedding_id FROM vec.embeddings
-             WHERE generation_id = :gen
-               AND message_id IN (SELECT id FROM filtered)
+            SELECT ve.embedding_id FROM vec.embeddings ve
+             WHERE ve.generation_id = :gen
+               AND ve.message_id IN (SELECT id FROM filtered)
+               %s
        )
        AND v.embedding MATCH :query_vec
        AND k = %d
-     GROUP BY ve.message_id`, vecTable, currentChunkK)
+     GROUP BY ve.message_id`, vecTable, embeddingFreshSQL, currentChunkK)
 		if directDistance {
 			annChunksCTE = fmt.Sprintf(`
     SELECT ve.message_id, MIN(vec_distance_L2(v.embedding, :query_vec)) AS vec_dist
@@ -464,9 +479,10 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
        AND ve.generation_id = :gen
        AND v.generation_id = :gen
        AND ve.message_id IN (SELECT id FROM filtered)
+       %s
      GROUP BY ve.message_id
      ORDER BY vec_dist ASC, ve.message_id ASC
-     LIMIT %d`, vecTable, kPlus1)
+     LIMIT %d`, vecTable, embeddingFreshSQL, kPlus1)
 		}
 		return fmt.Sprintf(`
 WITH

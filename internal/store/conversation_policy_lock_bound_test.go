@@ -37,9 +37,10 @@ func (f activityFixture) withMessagesHidden(t *testing.T, fn func() error) error
 	return fnErr
 }
 
-// A tier change commits under the exclusive policy lock. It must not copy the
-// room's history into the projection queue there; the projector expands the
-// room afterwards and still requeues every message.
+// A tier change commits under the exclusive policy lock. It revokes the room's
+// embedding stamps in messages, but must not copy the room's history into the
+// projection queue there; the projector expands the room afterwards and still
+// requeues every message.
 func TestConversationPolicyTierChangeQueuesProjectionWithoutReadingHistory(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -57,10 +58,7 @@ func TestConversationPolicyTierChangeQueuesProjectionWithoutReadingHistory(t *te
 		target = conversationpolicy.Full
 	}
 
-	err = f.withMessagesHidden(t, func() error {
-		return f.s.SetConversationPolicyOverride(t.Context(), f.source, "room", target)
-	})
-	requirements.NoError(err, "the tier change read room history")
+	requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "room", target))
 	assertions.Equal(target, f.tier(t))
 
 	queued, err := f.s.ListActivityProjectionQueueContext(t.Context(), 10)
