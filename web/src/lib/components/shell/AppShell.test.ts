@@ -102,6 +102,134 @@ describe('AppShell', () => {
     }
   });
 
+  it('shows the new source instead of a blank setup form after leaving Messages mid-sync', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let registered = false;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: registered ? [sourceStatus()] : [] });
+      if (path === '/api/v1/cli/run') {
+        registered = true;
+        return new Response('{"type":"stdout","data":"{\\"source_id\\":1,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n');
+      }
+      if (path.startsWith('/api/v1/imports')) {
+        return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 1, added: 1, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, status: 'running' });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+      await screen.findByText('First sync running · 1 processed · 1 added');
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(false));
+      state.commitWorkspace('sources');
+      await tick();
+      state.commitWorkspace('everything');
+      await screen.findByRole('button', { name: 'Save view…' });
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps a registration error in view after the failed account appears in Sources', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let registered = false;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: registered ? [sourceStatus()] : [] });
+      if (path === '/api/v1/cli/run') {
+        registered = true;
+        return Response.json({ message: 'could not save the password' }, { status: 502 });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+      await screen.findByText('could not save the password');
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(false));
+      await tick();
+      expect(screen.getByText('could not save the password')).toBeDefined();
+      expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps the setup form through reloads while the cache builds', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let exploreCalls = 0;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path === '/api/v1/explore') {
+        exploreCalls += 1;
+        // The retry stays in flight, as a slow cache build would hold it.
+        if (exploreCalls > 1) return new Promise<Response>(() => {});
+        return Response.json({ error: 'analytical_cache_unavailable', message: 'The analytical cache is being prepared', readiness: 'building', recovery_action: '' }, { status: 503 });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await waitFor(() => expect(exploreCalls).toBe(2), { timeout: 3000 });
+      await tick();
+      expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('opens contacts settings from first-run setup', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path.endsWith('/carddav/connections')) return Response.json({ connections: [] });
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'Other sources' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
+      expect(state.current.workspace).toBe('settings');
+      expect(state.current.settingsCategory).toBe('carddav');
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
   it('keeps a search on its results while the archive has no sources', async () => {
     const start = vi.spyOn(ShellData.prototype, 'start');
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', query: 'needle' }))}`);

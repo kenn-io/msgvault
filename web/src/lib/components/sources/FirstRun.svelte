@@ -17,9 +17,10 @@
     ondone: () => void;
     onimport: () => void;
     onOpenContacts: () => void;
+    onAnnounce?: (message: string) => void;
   }
 
-  let { client, onadded, onpartial, ondone, onimport, onOpenContacts }: Props = $props();
+  let { client, onadded, onpartial, ondone, onimport, onOpenContacts, onAnnounce }: Props = $props();
 
   const DOCS = 'https://msgvault.io/docs';
   const OTHER_SOURCES = [
@@ -43,7 +44,8 @@
   const mailKinds = ADD_SOURCE_KINDS.filter((kind): kind is CommandSourceKind => 'docs' in kind);
   const tabs = [...mailKinds.map(kind => ({ id: kind.id, label: kind.id === 'imap' ? 'IMAP' : kind.name })), { id: 'other', label: 'Other sources' }];
   let tab = $state('gmail');
-  let added = $state(false);
+  // Other tabs lock from registration on: leaving the tab would not stop the account being added.
+  let added = $state(false), adding = $state(false);
   let primaryLabel = $state(''), primaryDisabled = $state(true), onprimary = $state<() => void>(() => {});
   const kind = $derived(mailKinds.find(item => item.id === tab));
   const registered = () => { if (!added) { added = true; onadded(); } };
@@ -60,6 +62,7 @@
   let copyReset: ReturnType<typeof setTimeout> | undefined;
   async function copyPrompt(): Promise<void> {
     copyOutcome = await copyToClipboard(AGENT_SETUP_PROMPT) ? 'Copied' : "Couldn't copy";
+    onAnnounce?.(copyOutcome);
     clearTimeout(copyReset);
     copyReset = setTimeout(() => (copyOutcome = undefined), 2000);
   }
@@ -73,11 +76,11 @@
   </header>
 
   <Card level="default" padding="none">
-    <Tabs tabs={tabs.map(item => ({ ...item, disabled: added && item.id !== tab }))} bind:value={tab} ariaLabel="Source kinds">
+    <Tabs tabs={tabs.map(item => ({ ...item, disabled: (added || adding) && item.id !== tab }))} bind:value={tab} ariaLabel="Source kinds">
       {#snippet children(id)}
         <div class="panel">
           {#if kind}
-            {#key id}<AddSourceSteps {kind} {client} {ondone} autofocus={false} onadded={registered} {onpartial} bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
+            {#key id}<AddSourceSteps {kind} {client} {ondone} autofocus={false} onadded={registered} {onpartial} bind:adding bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
             {#if primaryLabel}<div><Button tone="info" surface="solid" label={primaryLabel} disabled={primaryDisabled} onclick={onprimary} /></div>{/if}
           {:else}
             <ImportMailFile {client} onstart={onimport} />

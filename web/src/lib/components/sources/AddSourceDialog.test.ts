@@ -264,7 +264,7 @@ it.each(['registration', 'first sync'])('notifies the owner when closed during %
     finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n'));
     await waitFor(() => expect(refreshed).toBe(1));
   } else {
-    await screen.findByText('You can close this; Sources keeps showing its progress');
+    await screen.findByText('The sync continues if you leave; Sources shows its progress');
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect({ closed, done }).toEqual({ closed: 0, done: 1 });
   }
