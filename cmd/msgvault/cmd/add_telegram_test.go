@@ -178,6 +178,45 @@ func TestAddTelegramKeepsExistingLoginAndStagesPendingWhenLogoutFails(t *testing
 	assert.JSONEq(t, `{"session":"new"}`, string(pending.Session))
 }
 
+func TestAddTelegramStopsReplacementWhenPendingLogoutFails(t *testing.T) {
+	cfg, _ := newAddTelegramTestConfig(t)
+	require.NoError(t, telegramsync.SaveCredentials(cfg.TokensDir(), telegramsync.Credentials{
+		UserID: 42, APIID: 1001, APIHash: "hash", Session: []byte(`{"session":"old"}`),
+	}))
+
+	// First failed replacement: logout of "old" fails, leaving "pending1" staged.
+	first := newFakeTelegram(`{"session":"pending1"}`)
+	first.logOutErr = errors.New("network down")
+	err := runAddTelegram(t, cfg, first, "--api-id", "1001", "--no-default-identity")
+	require.Error(t, err)
+
+	// Second failed replacement: logout of "pending1" fails, so replacement must stop
+	// without overwriting "pending1" (and log out the unsaved "pending2").
+	second := newFakeTelegram(`{"session":"pending2"}`)
+	second.deps.logOut = func(_ context.Context, creds telegramsync.Credentials, _ string) error {
+		second.loggedOut = append(second.loggedOut, append([]byte(nil), creds.Session...))
+		if string(creds.Session) == `{"session":"pending1"}` {
+			return errors.New("still unreachable")
+		}
+		return nil
+	}
+	err = runAddTelegram(t, cfg, second, "--api-id", "1001", "--no-default-identity")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "prior unfinished Telegram session")
+	require.Len(t, second.loggedOut, 2)
+	assert.JSONEq(t, `{"session":"pending1"}`, string(second.loggedOut[0]))
+	assert.JSONEq(t, `{"session":"pending2"}`, string(second.loggedOut[1]))
+
+	// Both active "old" and staged "pending1" remain preserved on disk.
+	active, err := telegramsync.LoadCredentials(cfg.TokensDir(), 42)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"session":"old"}`, string(active.Session))
+	pending, ok, err := telegramsync.LoadPendingCredentials(cfg.TokensDir(), 42)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"session":"pending1"}`, string(pending.Session))
+}
+
 func TestAddTelegramSameHandoffDeliveryIsIdempotent(t *testing.T) {
 	cfg, _ := newAddTelegramTestConfig(t)
 	fake := newFakeTelegram(`{"session":"same"}`)

@@ -191,13 +191,17 @@ func addTelegramAccount(cmd *cobra.Command, payload string, noDefaultIdentity bo
 
 		stalePending, hasPending, pendingErr := telegramsync.LoadPendingCredentials(tokensDir, creds.UserID)
 		if pendingErr != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not read a previous pending Telegram session; check Telegram under Settings > Devices: %v\n", pendingErr)
-		} else if hasPending && !sameTelegramCredentials(stalePending, creds) && (previousErr != nil || !sameTelegramCredentials(stalePending, previous)) {
+			return fmt.Errorf("%w (fix or remove that file, then retry)", pendingErr)
+		}
+		if hasPending && !sameTelegramCredentials(stalePending, creds) && (previousErr != nil || !sameTelegramCredentials(stalePending, previous)) {
 			logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			err := deps.logOut(logoutCtx, stalePending, Version)
 			cancel()
 			if err != nil {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not log out a prior unfinished msgvault session; end it in Telegram under Settings > Devices: %v\n", err)
+				return fmt.Errorf("log out prior unfinished Telegram session (existing login unchanged, retry add-telegram): %w", err)
+			}
+			if err := telegramsync.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
+				return fmt.Errorf("remove prior pending Telegram login: %w", err)
 			}
 		}
 
