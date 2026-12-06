@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	internalmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const sourceTypeTeams = "teams"
@@ -277,7 +278,17 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		msgs, pageTruncated, err := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
 		if err != nil {
 			sum.Errors++
-			continue
+			chatComplete = false
+			if opts.Progress != nil {
+				name := ch.Topic
+				if name == "" {
+					name = ch.ID
+				}
+				opts.Progress(fmt.Sprintf("chat %d/%d (%s): stopped after %s, a page failed to load", idx+1, total, textutil.SanitizeTerminal(name), messageCount(len(msgs))))
+			}
+			if len(msgs) == 0 {
+				continue
+			}
 		}
 		var maxTime time.Time
 		if since != "" {
@@ -368,24 +379,38 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 // cache key that sender and mention resolution read. If the probe finds no
 // user, chatMembers leaves the roster unresolved so a later sync can retry it.
 func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error) {
-	msgs, _, err := imp.client.ListChatMessages(ctx, SelfChatID, "", 50)
+	var page msgraph.ListResponse[ChatMessage]
+	err := imp.client.GetJSON(ctx, "/me/chats/"+SelfChatID+"/messages?$top=50", &page)
 	if errors.Is(err, msgraph.ErrNotFound) {
 		return nil, nil, nil
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(msgs) == 0 {
+	if len(page.Value) == 0 && page.NextLink == "" {
 		return nil, nil, nil
 	}
-	var members []ChatMember
-	for _, msg := range msgs {
-		if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
-			members = []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}
-			break
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, imp.selfChatRoster(ctx, page, email), nil
+}
+
+// selfChatRoster finds the self chat's sole member in the first user-authored
+// message of page, following @odata.nextLink only until one is found or 50
+// messages are read. A page that cannot be read ends the search with no
+// roster, which chatMembers reports and the message import retries.
+func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListResponse[ChatMessage], email string) []ChatMember {
+	for seen := 0; ; {
+		for _, msg := range page.Value {
+			if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
+				return []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}
+			}
+		}
+		seen += len(page.Value)
+		next := page.NextLink
+		page = msgraph.ListResponse[ChatMessage]{}
+		if seen >= 50 || next == "" || imp.client.GetJSON(ctx, next, &page) != nil {
+			return nil
 		}
 	}
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, nil
 }
 
 // chatMembers reads a chat's roster, using the roster selfChat already resolved
@@ -1305,4 +1330,12 @@ func identityOf(set *IdentitySet) *Identity {
 		return set.User
 	}
 	return set.Application
+}
+
+// messageCount formats n with a singular or plural noun for progress lines.
+func messageCount(n int) string {
+	if n == 1 {
+		return "1 message"
+	}
+	return fmt.Sprintf("%d messages", n)
 }
