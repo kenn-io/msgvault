@@ -4232,18 +4232,18 @@ func (s *Store) MarkMessagesDeletedBatch(ctx context.Context, sourceID int64, so
 func (s *Store) ReconcileSourceMessageSnapshot(
 	ctx context.Context, sourceID int64, present map[string]struct{},
 ) (int64, error) {
-	return s.reconcileMessageSnapshot(ctx, sourceID, present, "")
+	return s.reconcileMessageSnapshot(ctx, sourceID, nil, present)
 }
 
 // ReconcileConversationMessageSnapshot marks missing messages in one conversation.
 func (s *Store) ReconcileConversationMessageSnapshot(
 	ctx context.Context, sourceID, conversationID int64, present map[string]struct{},
 ) (int64, error) {
-	return s.reconcileMessageSnapshot(ctx, sourceID, present, " AND conversation_id = ?", conversationID)
+	return s.reconcileMessageSnapshot(ctx, sourceID, &conversationID, present)
 }
 
 func (s *Store) reconcileMessageSnapshot(
-	ctx context.Context, sourceID int64, present map[string]struct{}, scope string, args ...any,
+	ctx context.Context, sourceID int64, conversationID *int64, present map[string]struct{},
 ) (int64, error) {
 	if present == nil {
 		return 0, errors.New("reconcile source message snapshot: nil snapshot")
@@ -4254,7 +4254,7 @@ func (s *Store) reconcileMessageSnapshot(
 
 	var missing []string
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		rows, err := tx.QueryContext(ctx, `
+		query := `
 			SELECT source_message_id
 			FROM messages
 			WHERE source_id = ?
@@ -4264,7 +4264,13 @@ func (s *Store) reconcileMessageSnapshot(
 			    SELECT 1 FROM source_merge_archive_only_messages am
 			    WHERE am.message_id = messages.id
 			  )
-		`+scope, append([]any{sourceID}, args...)...)
+		`
+		args := []any{sourceID}
+		if conversationID != nil {
+			query += ` AND conversation_id = ?`
+			args = append(args, *conversationID)
+		}
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("reconcile source message snapshot: list live messages: %w", err)
 		}

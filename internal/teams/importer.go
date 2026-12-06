@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"go.kenn.io/msgvault/internal/msgraph"
 	"net/url"
 	"regexp"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -496,6 +496,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			var newDelta string
 			channelComplete := true
 			channelTruncated := false
+			snapshotComplete := false
 
 			// Phase 0: collect all messages for this channel into a single slice,
 			// deduped by ID. This ensures that when we link replies in phase 2,
@@ -544,12 +545,12 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if fullRead {
 				roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
 				if lerr != nil {
-					if err := imp.recordChannelError(ctx, syncID, key, title, "read messages", lerr, opts.Progress, sum); err != nil {
+					if err := imp.recordChannelError(ctx, syncID, key, title, "read messages", graphErrorReason(lerr), opts.Progress, sum); err != nil {
 						return err
 					}
 					continue
 				}
-				channelTruncated = rootsTruncated
+				channelTruncated = channelTruncated || rootsTruncated
 				readReplies := func(root ChatMessage) error {
 					replyLimit := remainingLimit()
 					if opts.Limit > 0 && replyLimit == 0 {
@@ -559,11 +560,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, root.ID, replyLimit)
 					if rerr != nil {
 						channelComplete = false
-						return imp.recordChannelError(ctx, syncID, key, title, "read replies", rerr, opts.Progress, sum)
+						return imp.recordChannelError(ctx, syncID, key, title, "read replies", graphErrorReason(rerr), opts.Progress, sum)
 					}
-					if repliesTruncated {
-						channelTruncated = true
-					}
+					channelTruncated = channelTruncated || repliesTruncated
 					for i := range replies {
 						addMsg(replies[i])
 					}
@@ -578,11 +577,11 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				if channelComplete && !channelTruncated {
 					primeMessages, dl, primeTruncated, perr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
 					if perr != nil {
-						if err := imp.recordChannelError(ctx, syncID, key, title, "prime delta", perr, opts.Progress, sum); err != nil {
+						if err := imp.recordChannelError(ctx, syncID, key, title, "prime delta", graphErrorReason(perr), opts.Progress, sum); err != nil {
 							return err
 						}
 					} else {
-						channelTruncated = primeTruncated
+						channelTruncated = channelTruncated || primeTruncated
 						for i := range primeMessages {
 							gm := primeMessages[i]
 							_, hadRoot := seen[gm.ID]
@@ -593,8 +592,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 								}
 							}
 						}
-						if channelComplete && !channelTruncated {
+						if channelComplete && !channelTruncated && dl != "" {
 							newDelta = dl
+							snapshotComplete = true
 						}
 					}
 				}
@@ -615,9 +615,6 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					break
 				}
 				gm := &collected[i]
-				if fullRead && (!channelComplete || channelTruncated) && gm.DeletedDateTime != nil {
-					continue
-				}
 				messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, channelSourceMessageID(team.ID, ch.ID, gm.ID), gm, channelOpts, sum, nil)
 				if added {
 					sum.MessagesAdded++
@@ -655,7 +652,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if newDelta != "" && fullRead {
+			if snapshotComplete {
 				present := make(map[string]struct{}, len(collected))
 				for _, gm := range collected {
 					if gm.DeletedDateTime == nil {
@@ -692,6 +689,29 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 		}
 	}
 	return nil
+}
+
+// graphErrorReason keeps only Graph's fixed error text; the raw error carries
+// the request URL (including paging or delta tokens) and response body.
+func graphErrorReason(err error) error {
+	for _, known := range []error{
+		msgraph.ErrUnauthorized,
+		msgraph.ErrForbidden,
+		msgraph.ErrNotFound,
+		msgraph.ErrGone,
+		msgraph.ErrTooLarge,
+	} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	if status, ok := errors.AsType[*msgraph.StatusError](err); ok {
+		return status
+	}
+	if throttled, ok := errors.AsType[*msgraph.ThrottledError](err); ok {
+		return throttled
+	}
+	return errors.New("graph request failed")
 }
 
 func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, title, phase string, cause error, progress func(string), sum *ImportSummary) error {
@@ -942,6 +962,11 @@ func (imp *Importer) refreshMembership(
 
 // persistMessage returns the internal ID and whether the message is new.
 func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64, sourceMessageID string, gm *ChatMessage, opts ImportOptions, sum *ImportSummary, toRecips []recipientRef) (int64, bool, error) {
+	if gm.DeletedDateTime == nil {
+		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID); err != nil {
+			return 0, false, err
+		}
+	}
 	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
 	if err != nil {
 		return 0, false, err
