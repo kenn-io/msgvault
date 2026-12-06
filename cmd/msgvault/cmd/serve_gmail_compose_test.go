@@ -412,14 +412,14 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 			assert.Equal("image", refs[0].MediaType)
 			assert.Equal(int64(640), refs[0].Width)
 			assert.Equal(int64(480), refs[0].Height)
-			assert.Equal(`{"camera":"test"}`, refs[0].Metadata)
+			assert.JSONEq(`{"camera":"test"}`, refs[0].Metadata)
 			assert.Equal(attachmentpolicy.StateStored, refs[0].State)
 			assert.Empty(refs[0].SkipReason)
 			entries, err := os.ReadDir(f.adapter.config.AttachmentsDir())
 			if err == nil {
 				assert.Empty(entries, "recovery should reuse the retained catalog row instead of writing a duplicate file")
 			} else {
-				assert.ErrorIs(err, os.ErrNotExist)
+				require.ErrorIs(err, os.ErrNotExist)
 			}
 
 			// A subsequent edit after recovery must succeed and preserve the catalog row.
@@ -438,7 +438,7 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 			assert.Equal("image", editedRefs[0].MediaType)
 			assert.Equal(int64(640), editedRefs[0].Width)
 			assert.Equal(int64(480), editedRefs[0].Height)
-			assert.Equal(`{"camera":"test"}`, editedRefs[0].Metadata)
+			assert.JSONEq(`{"camera":"test"}`, editedRefs[0].Metadata)
 			editedRaw, err := f.store.GetMessageRaw(edited.CurrentMessageID)
 			require.NoError(err)
 			editedParsed, err := msgmime.Parse(editedRaw)
