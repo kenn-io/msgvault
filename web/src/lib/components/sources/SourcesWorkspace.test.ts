@@ -199,14 +199,28 @@ describe('SourcesWorkspace', () => {
     const budget = screen.getByText('1 attachment exceeded the per-message limit of 128 MiB.').closest('li')!;
     const detail = within(budget).getByText('“Trip photos” in Inbox: photos.zip (130 MiB).');
     expect(detail.textContent).toContain('130\u00a0MiB');
+    expect(within(budget).getByText('/exports/mail.pst')).toBeDefined();
     expect(within(budget).queryByText(/to retry/)).toBeNull();
     expect(screen.getByText("1 attachment couldn't be read because it was damaged.")).toBeDefined();
     expect(screen.getByText('“Project notes” in Inbox: notes.pdf (2 MiB).')).toBeDefined();
-    expect(screen.getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
+    expect(screen.getAllByText('/exports/mail.pst').find(path => path.closest('.retry'))?.closest('.retry')?.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
     expect(screen.queryByText('Warning')).toBeNull();
     expect(screen.queryByRole('note')).toBeNull();
     expect(screen.queryByText('To resume an interrupted import, omit --no-resume.')).toBeNull();
     expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: '2 import warnings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+  it('identifies each PST when size warnings have different files', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [
+      { cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/first.pst', count: 1, examples: ['Message "Photos" in Inbox: attachment "a.zip" (130 MiB) left out (attachment budget of 128 MiB exhausted)'] },
+      { cause: 'too_large', retry: 'import-pst', retry_path: '/exports/second.pst', count: 1, examples: [] }
+    ] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const first = screen.getByText('1 attachment exceeded the per-message limit of 128 MiB.').closest('li')!;
+    const second = screen.getByText("1 message exceeds the 128 MiB import limit and can't be imported.").closest('li')!;
+    expect(within(first).getByText('/exports/first.pst')).toBeDefined();
+    expect(within(second).getByText('/exports/second.pst')).toBeDefined();
+    expect(within(first).queryByText(/to retry/)).toBeNull();
+    expect(within(second).queryByText(/to retry/)).toBeNull();
   });
   it.each([
     ['pst_folder', 'import-pst', '/exports/mail.pst', "Couldn't read 1 folder from the PST file.", 'Inbox', 'Import /exports/mail.pst again with --no-resume to retry.'],
