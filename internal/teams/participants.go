@@ -11,30 +11,68 @@ type userLookup interface {
 	GetUser(ctx context.Context, id string) (*GraphUser, error)
 }
 
+type resolvedParticipant struct {
+	id             int64
+	email          string
+	phone          string
+	contactChecked bool
+}
+
 type participantResolver struct {
 	store  *store.Store
 	lookup userLookup
-	cache  map[string]int64
+	cache  map[string]resolvedParticipant
 }
 
 func newParticipantResolver(s *store.Store, lookup userLookup) *participantResolver {
-	return &participantResolver{store: s, lookup: lookup, cache: map[string]int64{}}
+	return &participantResolver{store: s, lookup: lookup, cache: map[string]resolvedParticipant{}}
 }
 
 func (r *participantResolver) resolve(ctx context.Context, id *Identity) (int64, error) {
-	if id == nil || id.ID == "" {
-		return 0, nil
+	resolved, err := r.resolveEntry(ctx, id)
+	return resolved.id, err
+}
+
+// resolveContact resolves id and fills any known email or phone stored on the
+// participant so meeting-note search indexing and recipient envelopes carry the
+// attendee's address alongside the participant link.
+func (r *participantResolver) resolveContact(ctx context.Context, id *Identity) (resolvedParticipant, error) {
+	resolved, err := r.resolveEntry(ctx, id)
+	if err != nil || resolved.id == 0 || resolved.contactChecked || resolved.email != "" || resolved.phone != "" {
+		return resolved, err
 	}
-	if pid, ok := r.cache[id.ID]; ok {
-		return pid, nil
+	info, err := r.store.GetParticipantIdentityContext(ctx, []int64{resolved.id})
+	if err != nil {
+		return resolvedParticipant{}, err
+	}
+	for _, member := range info.Members {
+		if member.ParticipantID == resolved.id {
+			resolved.email = member.Email
+			resolved.phone = member.Phone
+			break
+		}
+	}
+	resolved.contactChecked = true
+	r.cache[id.ID] = resolved
+	return resolved, nil
+}
+
+func (r *participantResolver) resolveEntry(ctx context.Context, id *Identity) (resolvedParticipant, error) {
+	if id == nil || id.ID == "" {
+		return resolvedParticipant{}, nil
+	}
+	if cached, ok := r.cache[id.ID]; ok {
+		return cached, nil
 	}
 	var pid int64
+	var email string
 	var err error
 	switch id.UserIdentityType {
 	case "emailUser":
+		email = strings.ToLower(id.ID)
 		pid, err = r.byEmail(ctx, id.ID, id.DisplayName)
 	case "aadUser", "onPremiseAadUser":
-		email := r.lookupMail(ctx, id.ID)
+		email = strings.ToLower(r.lookupMail(ctx, id.ID))
 		if email != "" {
 			pid, err = r.resolveEmail(ctx, id.ID, email, id.DisplayName)
 		} else {
@@ -44,10 +82,11 @@ func (r *participantResolver) resolve(ctx context.Context, id *Identity) (int64,
 		pid, err = r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id.ID, id.DisplayName)
 	}
 	if err != nil {
-		return 0, err
+		return resolvedParticipant{}, err
 	}
-	r.cache[id.ID] = pid
-	return pid, nil
+	resolved := resolvedParticipant{id: pid, email: email}
+	r.cache[id.ID] = resolved
+	return resolved, nil
 }
 
 func (r *participantResolver) resolveEmail(ctx context.Context, objectID, email, displayName string) (int64, error) {
@@ -93,21 +132,22 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember) (
 	if id == "" {
 		return 0, nil
 	}
-	if pid, ok := r.cache[id]; ok {
-		return pid, nil
+	if cached, ok := r.cache[id]; ok {
+		return cached.id, nil
 	}
-	var pid int64
+	var resolved resolvedParticipant
 	var err error
 	if m.Email != "" {
-		pid, err = r.resolveEmail(ctx, m.UserID, m.Email, m.DisplayName)
+		resolved.email = strings.ToLower(m.Email)
+		resolved.id, err = r.resolveEmail(ctx, m.UserID, m.Email, m.DisplayName)
 	} else {
-		pid, err = r.resolve(ctx, &Identity{ID: id, DisplayName: m.DisplayName, UserIdentityType: "aadUser"})
+		resolved, err = r.resolveEntry(ctx, &Identity{ID: id, DisplayName: m.DisplayName, UserIdentityType: "aadUser"})
 	}
 	if err != nil {
 		return 0, err
 	}
-	if pid != 0 {
-		r.cache[id] = pid
+	if resolved.id != 0 {
+		r.cache[id] = resolved
 	}
-	return pid, nil
+	return resolved.id, nil
 }

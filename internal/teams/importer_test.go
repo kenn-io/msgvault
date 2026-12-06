@@ -147,6 +147,188 @@ func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 	assert.Equal(2, linkedParticipants)
 }
 
+// A meeting chat keeps its join link, which a calendar event carries too.
+func TestImportChatsKeepsTheMeetingJoinURL(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	const joinURL = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[
+				{"id":"19:meeting@thread.v2","chatType":"meeting","topic":"Review","onlineMeetingInfo":{"joinWebUrl":"` + joinURL + `"}},
+				{"id":"19:group@thread.v2","chatType":"group","topic":"Team"}
+			]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"), strings.Contains(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(err)
+
+	joinURLOf := func(chatID string) string {
+		var conversationID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT id FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&conversationID))
+		metadata, err := st.GetConversationMetadataContext(t.Context(), conversationID)
+		require.NoError(err)
+		var decoded struct {
+			JoinURL string `json:"join_url"`
+		}
+		if metadata.Valid {
+			require.NoError(json.Unmarshal([]byte(metadata.String), &decoded))
+		}
+		return decoded.JoinURL
+	}
+	assert.Equal(joinURL, joinURLOf("19:meeting@thread.v2"))
+	assert.Empty(joinURLOf("19:group@thread.v2"))
+}
+
+func TestImportChatsArchivesAMeetingCallAsANote(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	const tombstone = `{"id":"m1","deletedDateTime":"2026-11-22T00:00:00Z",
+		"createdDateTime":"2026-11-20T15:30:00Z","lastModifiedDateTime":"2026-11-22T00:00:00Z","body":{"contentType":"html","content":""}}`
+	const connected = `{"id":"m1","messageType":"systemEventMessage",
+		"createdDateTime":"2026-11-20T15:30:00Z","lastModifiedDateTime":"2026-11-20T15:30:00Z",
+		"body":{"contentType":"html","content":"<systemEventMessage/>"},
+		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M",
+			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},
+			"callParticipants":[
+				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
+				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
+	const missed = `{"id":"m2","messageType":"systemEventMessage",
+		"createdDateTime":"2026-11-21T15:00:00Z","lastModifiedDateTime":"2026-11-21T15:00:00Z",
+		"body":{"contentType":"html","content":"<systemEventMessage/>"},
+		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-2","callDuration":"PT0S",
+			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},"callParticipants":[]}}`
+	var deleted atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[
+				{"id":"19:meeting@thread.v2","chatType":"meeting","topic":"Review","onlineMeetingInfo":{"joinWebUrl":"https://teams.microsoft.com/l/meetup-join/x"}},
+				{"id":"19:nolink@thread.v2","chatType":"meeting","topic":"Sync"},
+				{"id":"19:group@thread.v2","chatType":"group","topic":"Team","onlineMeetingInfo":{"joinWebUrl":"https://teams.microsoft.com/l/meetup-join/y"}}
+			]}`))
+		case r.URL.Path == "/users/u1":
+			_, _ = w.Write([]byte(`{"id":"u1","mail":"alice@example.com"}`))
+		case r.URL.Path == "/users/u2":
+			_, _ = w.Write([]byte(`{"id":"u2","mail":"bob@example.com"}`))
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			first := connected
+			if deleted.Load() && strings.Contains(r.URL.Path, "meeting@") {
+				first = tombstone
+			}
+			_, _ = w.Write([]byte(`{"value":[` + first + `,` + missed + `]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+
+	type note struct {
+		id       int64
+		subject  string
+		sentAt   time.Time
+		duration float64
+		deleted  bool
+	}
+	notes := func() []note {
+		_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+		require.NoError(err)
+		var out []note
+		rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, m.subject, m.sent_at, d.duration_seconds, m.deleted_from_source_at IS NOT NULL
+			FROM messages m JOIN meeting_details d ON d.message_id = m.id WHERE m.message_type = 'meeting_transcript' ORDER BY m.subject`)
+		require.NoError(err)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var n note
+			require.NoError(rows.Scan(&n.id, &n.subject, &n.sentAt, &n.duration, &n.deleted))
+			out = append(out, n)
+		}
+		require.NoError(rows.Err())
+		return out
+	}
+
+	got := notes()
+	// Both meeting chats keep their connected call, with or without a join
+	// link. The group chat and the call that never connected add no note.
+	require.Len(got, 2)
+	assert.Equal([]string{"Review", "Sync"}, []string{got[0].subject, got[1].subject})
+	assert.Equal(time.Date(2026, 11, 20, 15, 0, 0, 0, time.UTC), got[0].sentAt.UTC())
+	assert.InDelta(1800.0, got[0].duration, 1e-9)
+	assert.False(got[0].deleted)
+
+	var people []string
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT mr.recipient_type || ':' || p.email_address || ':' || COALESCE(mr.email_address, '')
+		FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = ? ORDER BY 1`), got[0].id)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var p string
+		require.NoError(rows.Scan(&p))
+		people = append(people, p)
+	}
+	require.NoError(rows.Err())
+	assert.Equal([]string{"from:alice@example.com:alice@example.com", "to:bob@example.com:bob@example.com"}, people)
+
+	for _, addr := range []string{"alice@example.com", "bob@example.com"} {
+		matches, _, err := st.SearchMessagesContext(t.Context(), addr, 0, 50)
+		require.NoError(err)
+		var matchedNotes []string
+		for _, m := range matches {
+			if m.MessageType == "meeting_transcript" {
+				matchedNotes = append(matchedNotes, m.Subject)
+			}
+		}
+		assert.ElementsMatch([]string{"Review", "Sync"}, matchedNotes, "searching %s must find imported Teams call notes", addr)
+	}
+
+	deleted.Store(true)
+	got = notes()
+	require.Len(got, 2)
+	assert.True(got[0].deleted, "a deleted call event deletes its note")
+	assert.False(got[1].deleted)
+
+	deleted.Store(false)
+	got = notes()
+	require.Len(got, 2)
+	assert.False(got[0].deleted, "a call event that comes back restores its note")
+}
+
+func TestISODurationSeconds(t *testing.T) {
+	for in, want := range map[string]float64{"PT30M": 1800, "PT1H5M21.5S": 3921.5, "P1DT1H": 90000, "P2D": 172800, "PT0S": 0} {
+		got, ok := isoDurationSeconds(in)
+		assert.True(t, ok, in)
+		assert.InDelta(t, want, got, 1e-9, in)
+	}
+	for _, in := range []string{"", "P", "PT", "1H", "P1W", "PT-5S"} {
+		_, ok := isoDurationSeconds(in)
+		assert.False(t, ok, in)
+	}
+}
+
 func fakeChannelGraph(t *testing.T, addReply *atomic.Bool) *httptest.Server {
 	t.Helper()
 

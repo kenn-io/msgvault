@@ -611,6 +611,54 @@ func (s *Store) SetConversationMemberCountContext(ctx context.Context, conversat
 	})
 }
 
+// SetConversationJoinURLContext records the online meeting link of a chat as
+// the join_url key of the conversation's metadata. A calendar event carries the
+// same link, so a call in the chat can be matched to its event.
+func (s *Store) SetConversationJoinURLContext(ctx context.Context, conversationID int64, joinURL string) error {
+	encoded, err := json.Marshal(joinURL)
+	if err != nil {
+		return fmt.Errorf("encode conversation join url: %w", err)
+	}
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		if existing, ok := metadata["join_url"]; ok && sameJSONValue(existing, encoded) {
+			return false, nil
+		}
+		metadata["join_url"] = encoded
+		return true, nil
+	})
+}
+
+// SetConversationParentConversationIDContext records the parent chat's
+// source_conversation_id as the parent_conversation_id metadata key so a
+// derived conversation (such as a Teams meeting call note) inherits explicit
+// conversation policy overrides applied to its parent chat.
+func (s *Store) SetConversationParentConversationIDContext(ctx context.Context, conversationID int64, parentProviderID string) error {
+	encoded, err := json.Marshal(parentProviderID)
+	if err != nil {
+		return fmt.Errorf("encode conversation parent id: %w", err)
+	}
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		if existing, ok := metadata["parent_conversation_id"]; ok && sameJSONValue(existing, encoded) {
+			return false, nil
+		}
+		metadata["parent_conversation_id"] = encoded
+		return true, nil
+	})
+}
+
+func decodeParentConversationID(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var payload struct {
+		ParentConversationID string `json:"parent_conversation_id"`
+	}
+	if json.Unmarshal([]byte(raw), &payload) != nil {
+		return ""
+	}
+	return payload.ParentConversationID
+}
+
 // MarkConversationMemberCountUnknown records that a provider could not read a
 // conversation's roster, so later policy evaluation can tell an unresolved
 // roster from a conversation with no members. A count the provider did read

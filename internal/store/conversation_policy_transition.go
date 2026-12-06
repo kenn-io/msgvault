@@ -1307,12 +1307,14 @@ type conversationPolicyRefreshPlan struct {
 }
 
 type conversationPolicyCandidate struct {
-	row              ConversationPolicy
-	old              string
-	conversationType string
-	metadata         string
-	routeFailure     string
-	savedActivity    nullableTimestamp
+	row               ConversationPolicy
+	old               string
+	conversationType  string
+	metadata          string
+	routeFailure      string
+	savedActivity     nullableTimestamp
+	parentProviderID  string
+	inheritedOverride conversationpolicy.Tier
 }
 
 // policySavedActivity is the part of a room's policy row that a concurrent
@@ -1437,18 +1439,78 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 		if err := queryCandidates(nil); err != nil {
 			return nil, err
 		}
-		return candidates, nil
-	}
-	roomIDs := slices.Clone(ids)
-	slices.Sort(roomIDs)
-	roomIDs = slices.Compact(roomIDs)
-	for start := 0; start < len(roomIDs); start += conversationPolicyRoomBatchSize {
-		end := min(start+conversationPolicyRoomBatchSize, len(roomIDs))
-		if err := queryCandidates(roomIDs[start:end]); err != nil {
-			return nil, err
+	} else {
+		roomIDs := slices.Clone(ids)
+		slices.Sort(roomIDs)
+		roomIDs = slices.Compact(roomIDs)
+		for start := 0; start < len(roomIDs); start += conversationPolicyRoomBatchSize {
+			end := min(start+conversationPolicyRoomBatchSize, len(roomIDs))
+			if err := queryCandidates(roomIDs[start:end]); err != nil {
+				return nil, err
+			}
 		}
 	}
+	if err := s.populateInheritedPolicyOverridesWith(ctx, q, candidates); err != nil {
+		return nil, err
+	}
 	return candidates, nil
+}
+
+func (s *Store) populateInheritedPolicyOverridesWith(
+	ctx context.Context,
+	q accountIdentityQuerier,
+	candidates []conversationPolicyCandidate,
+) error {
+	type parentKey struct {
+		sourceID   int64
+		providerID string
+	}
+	parentKeys := make(map[parentKey]struct{})
+	for i := range candidates {
+		candidates[i].parentProviderID = decodeParentConversationID(candidates[i].metadata)
+		if candidates[i].parentProviderID != "" && candidates[i].row.Override == "" {
+			parentKeys[parentKey{
+				sourceID:   candidates[i].row.SourceID,
+				providerID: candidates[i].parentProviderID,
+			}] = struct{}{}
+		}
+	}
+	if len(parentKeys) == 0 {
+		return nil
+	}
+	bySource := make(map[int64][]string)
+	for k := range parentKeys {
+		bySource[k.sourceID] = append(bySource[k.sourceID], k.providerID)
+	}
+	parentOverrides := make(map[parentKey]conversationpolicy.Tier, len(parentKeys))
+	for sourceID, providerIDs := range bySource {
+		slices.Sort(providerIDs)
+		if err := queryInChunksContext(ctx, q, providerIDs, []any{sourceID},
+			`SELECT c.source_conversation_id, COALESCE(p.override_tier, '')
+			 FROM conversations c
+			 JOIN conversation_policy p ON p.conversation_id = c.id
+			 WHERE c.source_id = ? AND c.source_conversation_id IN (%s) AND COALESCE(p.override_tier, '') <> ''`,
+			func(rows *loggedRows) error {
+				var providerID, override string
+				if err := rows.Scan(&providerID, &override); err != nil {
+					return err
+				}
+				parentOverrides[parentKey{sourceID: sourceID, providerID: providerID}] = conversationpolicy.Tier(override)
+				return nil
+			},
+		); err != nil {
+			return err
+		}
+	}
+	for i := range candidates {
+		if candidates[i].parentProviderID != "" && candidates[i].row.Override == "" {
+			candidates[i].inheritedOverride = parentOverrides[parentKey{
+				sourceID:   candidates[i].row.SourceID,
+				providerID: candidates[i].parentProviderID,
+			}]
+		}
+	}
+	return nil
 }
 
 func evaluateConversationPolicyCandidate(
@@ -1463,6 +1525,17 @@ func evaluateConversationPolicyCandidate(
 			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.row.ProviderID {
 				override = o.Tier
 				break
+			}
+		}
+	}
+	if override == "" && c.parentProviderID != "" {
+		override = c.inheritedOverride
+		if override == "" {
+			for _, o := range settings.Overrides {
+				if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.parentProviderID {
+					override = o.Tier
+					break
+				}
 			}
 		}
 	}

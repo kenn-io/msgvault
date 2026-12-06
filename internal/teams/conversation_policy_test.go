@@ -276,3 +276,296 @@ func TestImporterIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
 	assertions.Zero(dirtyCount)
 }
+
+func TestImportMeetingCallNoteIsPolicyEligibleImmediately(t *testing.T) {
+	const callMsg = `{"id":"m1","messageType":"systemEventMessage",
+		"createdDateTime":"2026-11-20T15:30:00Z","lastModifiedDateTime":"2026-11-20T15:30:00Z",
+		"body":{"contentType":"html","content":"<systemEventMessage/>"},
+		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M",
+			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},
+			"callParticipants":[
+				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
+				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
+
+	for _, tc := range []struct {
+		name      string
+		configure bool
+		settings  conversationpolicy.Settings
+	}{
+		{name: "unconfigured"},
+		{name: "default", configure: true, settings: conversationpolicy.DefaultSettings()},
+		{name: "recommended", configure: true, settings: conversationpolicy.RecommendedSettings()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if selfChatAbsent(w, r) {
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/me/chats":
+					_, _ = w.Write([]byte(`{"value":[{"id":"19:meeting@thread.v2","chatType":"meeting","topic":"Review"}]}`))
+				case r.URL.Path == "/users/u1":
+					_, _ = w.Write([]byte(`{"id":"u1","mail":"alice@example.com"}`))
+				case r.URL.Path == "/users/u2":
+					_, _ = w.Write([]byte(`{"id":"u2","mail":"bob@example.com"}`))
+				case strings.HasSuffix(r.URL.Path, "/messages"):
+					_, _ = w.Write([]byte(`{"value":[` + callMsg + `]}`))
+				case strings.HasSuffix(r.URL.Path, "/members"):
+					_, _ = w.Write([]byte(`{"value":[]}`))
+				default:
+					http.Error(w, "404", http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			st := testutil.NewTestStore(t)
+			if tc.configure {
+				_, err := st.ConfigureConversationPolicy(t.Context(), tc.settings, time.Now())
+				requirements.NoError(err)
+			}
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+			requirements.NoError(err)
+
+			noteProviderID := "call:" + escapeSourceIDPart("19:meeting@thread.v2") + ":" + escapeSourceIDPart("m1")
+			policies, err := st.ListConversationPolicies(t.Context())
+			requirements.NoError(err)
+			var notePolicy *store.ConversationPolicy
+			for i := range policies {
+				if policies[i].ProviderID == noteProviderID {
+					notePolicy = &policies[i]
+					break
+				}
+			}
+			requirements.NotNil(notePolicy, "meeting note conversation must have a policy row")
+			assertions.Equal(conversationpolicy.Full, notePolicy.EffectiveTier)
+			assertions.True(notePolicy.KnownSize)
+			assertions.Equal(2, notePolicy.Participants)
+
+			msgs, _, err := st.ListMessagesContext(t.Context(), 0, 50, []int64{sum.SourceID})
+			requirements.NoError(err)
+			var foundNote bool
+			for _, m := range msgs {
+				if m.MessageType == "meeting_transcript" && m.Subject == "Review" {
+					foundNote = true
+					break
+				}
+			}
+			assertions.True(foundNote, "meeting note must be visible through policy-gated ListMessagesContext")
+
+			if tc.configure {
+				due, err := st.ConversationPolicyRefreshDue(t.Context(), tc.settings, time.Now())
+				requirements.NoError(err)
+				assertions.False(due, "import must leave no pending archive-wide policy refresh")
+			}
+		})
+	}
+}
+
+func TestImportMeetingCallRepeatSyncSkipsExclusivePolicyFence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	const callMsg = `{"id":"m1","messageType":"systemEventMessage",
+		"createdDateTime":"2026-11-20T15:30:00Z","lastModifiedDateTime":"2026-11-20T15:30:00Z",
+		"body":{"contentType":"html","content":"<systemEventMessage/>"},
+		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M",
+			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},
+			"callParticipants":[
+				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
+				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"19:meeting@thread.v2","chatType":"meeting","topic":"Review"}]}`))
+		case r.URL.Path == "/users/u1":
+			_, _ = w.Write([]byte(`{"id":"u1","mail":"alice@example.com"}`))
+		case r.URL.Path == "/users/u2":
+			_, _ = w.Write([]byte(`{"id":"u2","mail":"bob@example.com"}`))
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[` + callMsg + `]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	requirements.NoError(err)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	requirements.NoError(err)
+
+	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+	requirements.NoError(err)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = imp.Import(ctx, ImportOptions{Email: "me@example.com", Full: true})
+	requirements.NoError(err)
+
+	var dirtyCount int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount)
+}
+
+func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
+	const chatID = "19:meeting@thread.v2"
+	const callMsg = `{"id":"m1","messageType":"systemEventMessage",
+		"createdDateTime":"2026-11-20T15:30:00Z","lastModifiedDateTime":"2026-11-20T15:30:00Z",
+		"body":{"contentType":"html","content":"<systemEventMessage/>"},
+		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M",
+			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},
+			"callParticipants":[
+				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
+				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
+
+	noteProviderID := "call:" + escapeSourceIDPart(chatID) + ":" + escapeSourceIDPart("m1")
+	newServer := func(t *testing.T, chatMemberCount int) *httptest.Server {
+		t.Helper()
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if selfChatAbsent(w, r) {
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/me/chats":
+				_, _ = w.Write([]byte(`{"value":[{"id":"` + chatID + `","chatType":"meeting","topic":"Review"}]}`))
+			case r.URL.Path == "/users/u1":
+				_, _ = w.Write([]byte(`{"id":"u1","mail":"alice@example.com"}`))
+			case r.URL.Path == "/users/u2":
+				_, _ = w.Write([]byte(`{"id":"u2","mail":"bob@example.com"}`))
+			case strings.HasSuffix(r.URL.Path, "/messages"):
+				_, _ = w.Write([]byte(`{"value":[` + callMsg + `]}`))
+			case strings.HasSuffix(r.URL.Path, "/members"):
+				members := make([]map[string]any, 0, chatMemberCount)
+				for i := range chatMemberCount {
+					members = append(members, map[string]any{
+						"id":     strconv.Itoa(i),
+						"userId": fmt.Sprintf("member-%d", i),
+						"email":  fmt.Sprintf("member-%d@example.com", i),
+					})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
+			default:
+				http.Error(w, "404", http.StatusNotFound)
+			}
+		}))
+	}
+	hasVisibleNote := func(t *testing.T, st *store.Store, sourceID int64) bool {
+		t.Helper()
+		msgs, _, err := st.ListMessagesContext(t.Context(), 0, 50, []int64{sourceID})
+		require.NoError(t, err)
+		for _, m := range msgs {
+			if m.MessageType == "meeting_transcript" && m.Subject == "Review" {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("config override on parent chat applies on import", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		srv := newServer(t, 2)
+		defer srv.Close()
+		st := testutil.NewTestStore(t)
+		settings := conversationpolicy.RecommendedSettings()
+		settings.Overrides = []conversationpolicy.Override{{
+			SourceType: "teams", SourceIdentifier: "me@example.com", ConversationID: chatID, Tier: conversationpolicy.Cold,
+		}}
+		_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+		requirements.NoError(err)
+
+		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+		requirements.NoError(err)
+
+		assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, chatID))
+		assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, noteProviderID))
+		assertions.False(hasVisibleNote(t, st, sum.SourceID))
+
+		matches, _, err := st.SearchMessagesContext(t.Context(), "bob@example.com", 0, 50)
+		requirements.NoError(err)
+		for _, m := range matches {
+			assertions.NotEqual("meeting_transcript", m.MessageType)
+		}
+
+		due, err := st.ConversationPolicyRefreshDue(t.Context(), settings, time.Now())
+		requirements.NoError(err)
+		assertions.False(due)
+	})
+
+	t.Run("later parent CLI override cascades and reset restores roster tier", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		srv := newServer(t, 2)
+		defer srv.Close()
+		st := testutil.NewTestStore(t)
+		_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+		requirements.NoError(err)
+
+		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+		requirements.NoError(err)
+
+		assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, noteProviderID))
+		assertions.True(hasVisibleNote(t, st, sum.SourceID))
+
+		requirements.NoError(st.SetConversationPolicyOverride(t.Context(), sum.SourceID, chatID, conversationpolicy.Cold))
+		assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, chatID))
+		assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, noteProviderID))
+		assertions.False(hasVisibleNote(t, st, sum.SourceID))
+
+		// A direct override on the note itself still wins over the parent chat's.
+		requirements.NoError(st.SetConversationPolicyOverride(t.Context(), sum.SourceID, noteProviderID, conversationpolicy.Full))
+		assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, noteProviderID))
+		assertions.True(hasVisibleNote(t, st, sum.SourceID))
+
+		// Clearing the direct override returns the note to the parent's override.
+		requirements.NoError(st.SetConversationPolicyOverride(t.Context(), sum.SourceID, noteProviderID, ""))
+		assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, noteProviderID))
+		assertions.False(hasVisibleNote(t, st, sum.SourceID))
+
+		// Resetting the parent override restores the note's participant-count tier.
+		requirements.NoError(st.SetConversationPolicyOverride(t.Context(), sum.SourceID, chatID, ""))
+		assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, chatID))
+		assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, noteProviderID))
+		assertions.True(hasVisibleNote(t, st, sum.SourceID))
+	})
+
+	t.Run("automatic cold parent chat without override keeps small call full", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		srv := newServer(t, 25)
+		defer srv.Close()
+		st := testutil.NewTestStore(t)
+		_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+		requirements.NoError(err)
+
+		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+		requirements.NoError(err)
+
+		assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, chatID))
+		assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, noteProviderID))
+		assertions.True(hasVisibleNote(t, st, sum.SourceID))
+	})
+}
