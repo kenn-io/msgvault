@@ -149,17 +149,23 @@ func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
 	for {
 		// The first batch has no lower bound, since zero and negative IDs are legal.
 		query := `SELECT b.message_id, b.body_html FROM message_bodies b
-			WHERE b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+			JOIN messages m ON m.id = b.message_id
+			WHERE b.body_html <> ''
 			ORDER BY b.message_id LIMIT ?`
 		args := []any{batchSize}
 		if haveCursor {
 			query = `SELECT b.message_id, b.body_html FROM message_bodies b
-				WHERE b.message_id > ? AND b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+				JOIN messages m ON m.id = b.message_id
+				WHERE b.message_id > ? AND b.body_html <> ''
 				ORDER BY b.message_id LIMIT ?`
 			args = []any{afterID, batchSize}
 		}
+		if s.IsPostgreSQL() {
+			query += ` FOR UPDATE OF m`
+		}
 		var ids []int64
 		var hiddenIDs []int64
+
 		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 			rows, err := tx.QueryContext(ctx, query, args...)
 			if err != nil {
@@ -195,6 +201,7 @@ func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
 					return fmt.Errorf("backfill hidden text flag %d: %w", id, err)
 				}
 			}
+
 			if len(ids) < batchSize {
 				// Record completion with the cursor's removal, so a crash between them
 				// can't lose both and restart the walk from the first message.
