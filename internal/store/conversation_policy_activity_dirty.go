@@ -467,13 +467,23 @@ func (s *Store) setConversationPolicyFutureActivityTx(ctx context.Context, tx *l
 	return s.setConversationPolicyMetadataTx(ctx, tx, key, at.UTC().Format(time.RFC3339Nano))
 }
 
-// scheduleConversationPolicyMoveCleanupWith starts derived-data cleanup when a
-// message leaves a full room for one that is not full. Neither room's tier
-// changes, so no transition schedules it, and the moved text would otherwise
-// stay in the vectors of its old contextual window.
+// scheduleConversationPolicyMoveCleanupWith revokes contextual vectors in the
+// old room whenever a message moves rooms, and starts derived-data cleanup when
+// it leaves a full room for one that is not full. Neither room's tier changes
+// on a move, so no transition schedules cleanup, and moving between two full
+// rooms would otherwise leave the old room's vectors carrying moved text if the
+// destination later turned cold before rebuilding.
 func scheduleConversationPolicyMoveCleanupWith(q querier, from sql.NullInt64, to int64) error {
 	if !from.Valid || from.Int64 == to {
 		return nil
+	}
+	// Contextual vectors of the old room's messages can carry the moved text.
+	// Revoke their stamps now so search stops accepting them before rebuilding
+	// or cleanup runs. Windows are day-scoped, but the whole room is cheap to
+	// cover and a room move is rare.
+	if _, err := q.Exec(`UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1
+ WHERE conversation_id=? AND message_type='beeper' AND `+FullMessageWhere("messages"), from.Int64); err != nil {
+		return fmt.Errorf("invalidate moved message context: %w", err)
 	}
 	full := `EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND ` + FullConversationWhere("c") + `)`
 	var leftFull bool
@@ -482,14 +492,6 @@ func scheduleConversationPolicyMoveCleanupWith(q querier, from sql.NullInt64, to
 	}
 	if !leftFull {
 		return nil
-	}
-	// Contextual vectors of the old room's messages can carry the moved text.
-	// Revoke their stamps now so search stops accepting them before cleanup
-	// runs. Windows are day-scoped, but the whole room is cheap to cover and
-	// a move out of a full room is rare.
-	if _, err := q.Exec(`UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1
- WHERE conversation_id=? AND message_type='beeper' AND `+FullMessageWhere("messages"), from.Int64); err != nil {
-		return fmt.Errorf("invalidate moved message context: %w", err)
 	}
 	// Advance the policy revision too. Cleanup resets discovery watermarks and
 	// cursors; without a new revision, an in-flight worker could overwrite

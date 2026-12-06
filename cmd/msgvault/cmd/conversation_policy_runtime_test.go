@@ -775,7 +775,7 @@ func TestConversationPolicyBackgroundTracksIdleMaintenanceWork(t *testing.T) {
 
 		synctest.Test(t, func(t *testing.T) {
 			requirements := require.New(t)
-			ctx, cancel := context.WithCancel(t.Context())
+			ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 			defer cancel()
 
 			tickStarted := make(chan struct{})
@@ -834,7 +834,7 @@ func TestConversationPolicyBackgroundStartsTickerAfterInitialPass(t *testing.T) 
 	synctest.Test(t, func(t *testing.T) {
 		requirements := require.New(t)
 		assertions := assert.New(t)
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 		defer cancel()
 
 		// Seed a message whose 1-day activity window expires 90 seconds into

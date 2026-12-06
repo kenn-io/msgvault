@@ -1585,6 +1585,7 @@ func (b *Backend) filterCurrentRevisionHits(ctx context.Context, candidates []re
 	}
 	return hits, nil
 }
+
 // deletedOverfetchFactor is the starting multiplier applied to k on
 // the empty-filter fast path to absorb soft-deleted rows that would
 // otherwise shrink the returned set below the caller's requested
