@@ -234,7 +234,8 @@ describe('SourcesWorkspace', () => {
     ['pst_folder', 'import-pst', '/exports/mail.pst', "Couldn't read 1 folder from the PST file.", 'Inbox', 'Import /exports/mail.pst again with --no-resume to retry.'],
     ['too_large', 'import-mbox', '/exports/mail.mbox', "1 message exceeds the 128 MiB import limit and can't be imported.", '/exports/mail.mbox', 'Import /exports/mail.mbox again to retry.'],
   ])('shows %s warnings on a custom source', async (cause, retry, retry_path, reason, example, advice) => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-mail', unresolved: { total: 1, groups: [{ cause, retry, retry_path, count: 1, examples: [example] }] } })])) });
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-mail', latest_sync: run('completed', 1), unresolved: { total: 1, groups: [{ cause, retry, retry_path, count: 1, examples: [example] }] } })])) });
+    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const summary = screen.getByRole('region', { name: cause === 'pst_folder' ? '1 item not imported' : '1 message not imported' });
     expect(within(summary).getByText(reason)).toBeDefined();
