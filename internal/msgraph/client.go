@@ -252,7 +252,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		case resp.StatusCode == http.StatusForbidden:
 			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrForbidden)
 		case resp.StatusCode >= 500 && once:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode})
+			return nil, fmt.Errorf("graph %s %s: status %d: %s", method, reqURL, resp.StatusCode, string(body))
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("graph %s %s: status %d", method, reqURL, resp.StatusCode)
 			retryAfter = resp.Header.Get("Retry-After")
