@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -1129,19 +1130,6 @@ func (s *Store) CountSyncRunItemsContext(ctx context.Context, syncRunID int64, s
 	return count, nil
 }
 
-func (s *Store) CountTrackedSyncErrorsContext(ctx context.Context, syncRunID int64) (int64, error) {
-	var count int64
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = ? AND
-		(status = 'error' OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND error_kind IN (
-		'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error', 'remote_image_error',
-		'attachment_remote_image_error', 'msmail_download', 'msmail_attachment', 'mbox_read', 'mbox_too_large',
-		'mbox_ingest', 'directory_read_error', 'directory_too_large', 'directory_ingest_error') OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND (`+classifiedSyncItemKind+`))))`, syncRunID).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("count tracked sync errors: %w", err)
-	}
-	return count, nil
-}
-
 // ListSyncRunItems returns the newest recorded per-item sync outcomes for a
 // run. If status is non-empty, only items with that status are returned.
 func (s *Store) ListSyncRunItems(syncRunID int64, status string, limit int) ([]SyncRunItem, error) {
@@ -1277,13 +1265,27 @@ type UnresolvedItemGroup struct {
 	RetryPath   string
 }
 
-func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]UnresolvedItemGroup, error) {
+// unresolvedItemsFrom selects a source's unresolved items; its arguments are the source ID twice.
+func unresolvedItemsFrom(importOnly bool) string {
 	runFilter := ""
 	if importOnly {
 		runFilter = " AND r.sync_type LIKE 'import-%'"
 	}
+	return `
+ FROM sync_runs r CROSS JOIN sync_run_items i
+ WHERE i.sync_run_id = r.id AND r.source_id = ?` + runFilter + ` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+ AND i.status IN ('error', 'skipped')
+ AND (i.status = 'error' OR (i.status = 'skipped' AND COALESCE(i.error_kind, '') NOT IN (` + unresolvedSkippedKinds + `) AND NOT (` + classifiedSyncItemKind + `)))
+ AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id) AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id WHERE lr.source_id = r.source_id AND later.phase = 'delete' AND later.source_message_id = i.source_message_id AND later.id > i.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
+   SELECT 1 FROM sync_run_items later JOIN sync_runs r ON r.id = later.sync_run_id
+   WHERE r.source_id = ?` + runFilter + ` AND later.source_message_id = i.source_message_id
+   AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
+ ))))`
+}
+
+func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]UnresolvedItemGroup, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
- SELECT i.*, r.cursor_before, (SELECT source_type FROM sources WHERE id = r.source_id) AS source_type, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
+ SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
   WHEN i.error_kind LIKE '%:imap_access_denied' THEN 'imap_access_denied'
   WHEN i.error_kind = 'label_fetch_error' OR i.error_kind LIKE 'label_fetch_error:%' THEN 'label_refresh_failed'
@@ -1300,21 +1302,12 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error') THEN 'not_stored'
   WHEN i.error_kind IN ('fetch_error', 'batch_fetch_error', 'msmail_download') THEN 'download_failed'
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
-  ELSE 'unknown' END AS cause
- FROM sync_runs r CROSS JOIN sync_run_items i
- WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
- AND i.status IN ('error', 'skipped')
- AND (i.status = 'error' OR (i.status = 'skipped' AND COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
- AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id) AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id WHERE lr.source_id = r.source_id AND later.phase = 'delete' AND later.source_message_id = i.source_message_id AND later.id > i.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
-   SELECT 1 FROM sync_run_items later JOIN sync_runs r ON r.id = later.sync_run_id
-   WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
-   AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
- ))))
+  ELSE 'unknown' END AS cause`+unresolvedItemsFrom(importOnly)+`
 ), unresolved AS (
  SELECT selected.*, MAX(sync_run_id) OVER () AS latest_run_id, COUNT(*) OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END) AS cause_count,
  ROW_NUMBER() OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END ORDER BY id DESC) AS rank FROM selected
 )
- SELECT COALESCE(i.error_kind, ''), i.cause, i.retry, i.cause_count, i.latest_run_id, i.source_message_id, COALESCE(i.error_message, ''), i.cursor_before, i.source_type,
+ SELECT COALESCE(i.error_kind, ''), i.cause, i.retry, i.cause_count, i.latest_run_id, i.source_message_id, COALESCE(i.error_message, ''), i.cursor_before,
   COALESCE(m.subject, ''), COALESCE(NULLIF(p.display_name, ''), p.email_address, ''), m.sent_at
  FROM unresolved i
  LEFT JOIN messages m ON m.id = (SELECT candidate.id FROM messages candidate
@@ -1331,25 +1324,23 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	indexes := make(map[[3]string]int)
 	partitions := make(map[[4]string]bool)
 	for rows.Next() {
-		var kind, cause, retry, id, location, sourceType, subject, sender string
+		var kind, cause, retry, id, location, subject, sender string
 		var count, latestRunID int64
 		var sent sql.NullTime
 		var cursor sql.NullString
-		if err := rows.Scan(&kind, &cause, &retry, &count, &latestRunID, &id, &location, &cursor, &sourceType, &subject, &sender, &sent); err != nil {
+		if err := rows.Scan(&kind, &cause, &retry, &count, &latestRunID, &id, &location, &cursor, &subject, &sender, &sent); err != nil {
 			return nil, fmt.Errorf("scan unresolved item: %w", err)
 		}
-		var retryPath string
+		var retryPath, partitionCursor string
 		if strings.HasPrefix(retry, "import-") {
+			partitionCursor = cursor.String
 			var checkpoint struct {
 				RootDir string `json:"root_dir"`
 				File    string `json:"file"`
 				Export  string `json:"export"`
 			}
 			if json.Unmarshal([]byte(cursor.String), &checkpoint) == nil {
-				retryPath = checkpoint.RootDir
-				if retry == "import-mbox" {
-					retryPath = cmp.Or(checkpoint.Export, checkpoint.File)
-				}
+				retryPath = cmp.Or(checkpoint.Export, checkpoint.File, checkpoint.RootDir)
 			}
 		}
 		key := [3]string{cause, retry, retryPath}
@@ -1359,27 +1350,17 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			indexes[key] = index
 			groups = append(groups, UnresolvedItemGroup{Cause: cause, Retry: retry, LatestRunID: latestRunID, RetryPath: retryPath, Examples: []string{}})
 		}
-		partitionCursor := ""
-		if strings.HasPrefix(retry, "import-") {
-			partitionCursor = cursor.String
-		}
 		partition := [4]string{cause, retry, retryPath, partitionCursor}
 		if !partitions[partition] {
 			groups[index].Count += count
 			partitions[partition] = true
 		}
-		parts := make([]string, 0, 3)
-		if subject != "" {
-			parts = append(parts, subject)
-		}
-		if sender != "" {
-			parts = append(parts, sender)
-		}
+		date := ""
 		if sent.Valid {
-			parts = append(parts, sent.Time.UTC().Format("2006-01-02"))
+			date = sent.Time.UTC().Format("2006-01-02")
 		}
-		example := strings.Join(parts, " · ")
-		if sourceType == "imap" && cause == "imap_access_denied" {
+		example := strings.Join(slices.DeleteFunc([]string{subject, sender, date}, func(part string) bool { return part == "" }), " · ")
+		if cause == "imap_access_denied" {
 			if mailbox, _, ok := strings.CutLast(id, "|"); ok && mailbox != "" {
 				example = strings.TrimSuffix(mailbox+" · "+example, " · ")
 			}
@@ -1390,11 +1371,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 		case "mbox_read", "mbox_too_large", "mbox_ingest":
 			if path, ok := strings.CutPrefix(location, "mbox-location:"); ok && path != "" {
 				path, _, _ = strings.Cut(path, " · ")
-				if example != "" {
-					example = path + " · " + example
-				} else {
-					example = path
-				}
+				example = strings.TrimSuffix(path+" · "+example, " · ")
 			}
 		}
 		if example != "" && len(groups[index].Examples) < 3 {
@@ -1407,23 +1384,16 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	return groups, nil
 }
 
+// HasUnresolvedSyncItems reports whether a run owns an unresolved item or counts errors it did not record as items.
 func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int64, importOnly bool) (bool, error) {
-	runFilter := ""
-	if importOnly {
-		runFilter = " AND r.sync_type LIKE 'import-%'"
-	}
 	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
- SELECT 1 FROM sync_runs r CROSS JOIN sync_run_items i
- WHERE i.sync_run_id = r.id AND r.source_id = ? AND r.id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
- AND i.status IN ('error', 'skipped')
- AND (i.status = 'error' OR (COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
- AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
-  SELECT 1 FROM sync_run_items later JOIN sync_runs r ON r.id = later.sync_run_id
-  WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
-  AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
- ))))
- )`, sourceID, runID, sourceID).Scan(&found)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+unresolvedItemsFrom(importOnly)+` AND r.id = ?)
+ OR (SELECT errors_count FROM sync_runs WHERE id = ?) > (SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = ? AND
+		(status = 'error' OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND error_kind IN (
+		'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error', 'remote_image_error',
+		'attachment_remote_image_error', 'msmail_download', 'msmail_attachment', 'mbox_read', 'mbox_too_large',
+		'mbox_ingest', 'directory_read_error', 'directory_too_large', 'directory_ingest_error') OR (status = 'skipped' AND phase IN ('fetch', 'ingest') AND (`+classifiedSyncItemKind+`)))))`,
+		sourceID, sourceID, runID, runID, runID).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("check unresolved sync items: %w", err)
 	}

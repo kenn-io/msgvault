@@ -229,17 +229,11 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			log.Warn("failed to record sync failure", "error", fsErr)
 		}
 	}
-	recordItem := func(filename, phase, status, kind, message string) error {
-		return st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{
-			SyncRunID: syncID, SourceMessageID: filename, Phase: phase,
-			Status: status, ErrorKind: kind, ErrorMessage: message,
-		})
-	}
 	resolveFailure := func(filename, kind string) error {
 		if _, ok := pending[filename]; !ok {
 			return nil
 		}
-		if err := recordItem(filename, "fetch", store.SyncRunItemStatusResolved, kind, kind); err != nil {
+		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: filename, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: kind, ErrorMessage: kind}); err != nil {
 			return err
 		}
 		delete(pending, filename)
@@ -247,7 +241,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	rememberFailure := func(filename, phase, kind, failure string) error {
 		pending[filename] = kind
-		return recordItem(filename, phase, store.SyncRunItemStatusError, kind, failure)
+		return st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: filename, Phase: phase, Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: failure})
 	}
 	lookupFailure := func(filename, operation string, cause error) error {
 		failure := fmt.Errorf("%s %q: %w", operation, filename, cause)

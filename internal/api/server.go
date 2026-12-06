@@ -207,7 +207,6 @@ type SourceStatusStore interface {
 	GetLastSuccessfulSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*store.SyncRun, error)
 	GetLastErrorFreeSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*store.SyncRun, error)
 	CountSyncRunItemsContext(ctx context.Context, syncRunID int64, status string) (int64, error)
-	CountTrackedSyncErrorsContext(ctx context.Context, syncRunID int64) (int64, error)
 	ListSourceStatusItemErrorsContext(ctx context.Context, syncRunID int64, limit int, acquisitionSummary bool) ([]store.SyncRunItem, error)
 }
 

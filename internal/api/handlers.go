@@ -137,24 +137,25 @@ type UnresolvedGroup struct {
 
 // SourceStatus represents one source and its read-only sync status.
 type SourceStatus struct {
-	Unresolved            UnresolvedSummary `json:"unresolved"`
-	UnresolvedRunIDs      []int64           `json:"unresolved_run_ids"`
-	ID                    int64             `json:"id"`
-	SourceType            string            `json:"source_type"`
-	Identifier            string            `json:"identifier"`
-	DisplayName           *string           `json:"display_name"`
-	LastSyncAt            *string           `json:"last_sync_at"`
-	UpdatedAt             string            `json:"updated_at"`
-	ActiveSync            *SyncRunStatus    `json:"active_sync"`
-	LatestSync            *SyncRunStatus    `json:"latest_sync"`
-	UnresolvedSync        *SyncRunStatus    `json:"unresolved_sync"`
-	LastSuccessfulSync    *SyncRunStatus    `json:"last_successful_sync"`
-	CanSync               bool              `json:"can_sync"`
-	SyncUnavailableReason string            `json:"sync_unavailable_reason,omitempty"`
-	Scheduled             bool              `json:"scheduled"`
-	Schedule              string            `json:"schedule,omitempty"`
-	NextSyncAt            *string           `json:"next_sync_at"`
-	SchedulerLastError    string            `json:"scheduler_last_error,omitempty"`
+	Unresolved       UnresolvedSummary `json:"unresolved"`
+	UnresolvedRunIDs []int64           `json:"unresolved_run_ids"`
+
+	ID                    int64          `json:"id"`
+	SourceType            string         `json:"source_type"`
+	Identifier            string         `json:"identifier"`
+	DisplayName           *string        `json:"display_name"`
+	LastSyncAt            *string        `json:"last_sync_at"`
+	UpdatedAt             string         `json:"updated_at"`
+	ActiveSync            *SyncRunStatus `json:"active_sync"`
+	LatestSync            *SyncRunStatus `json:"latest_sync"`
+	UnresolvedSync        *SyncRunStatus `json:"unresolved_sync"`
+	LastSuccessfulSync    *SyncRunStatus `json:"last_successful_sync"`
+	CanSync               bool           `json:"can_sync"`
+	SyncUnavailableReason string         `json:"sync_unavailable_reason,omitempty"`
+	Scheduled             bool           `json:"scheduled"`
+	Schedule              string         `json:"schedule,omitempty"`
+	NextSyncAt            *string        `json:"next_sync_at"`
+	SchedulerLastError    string         `json:"scheduler_last_error,omitempty"`
 	// SchedulerQueued reports a scheduled run waiting for another job to
 	// finish; SchedulerQueuedAt gives when the wait began.
 	// SchedulerPending reports a follow-up run requested while one executes;
@@ -2369,15 +2370,11 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		if err != nil {
 			return SourceStatus{}, fmt.Errorf("check unresolved sync: %w", err)
 		}
-		tracked, err := statusStore.CountTrackedSyncErrorsContext(ctx, displayed.ID)
-		if err != nil {
-			return SourceStatus{}, fmt.Errorf("count sync errors: %w", err)
-		}
 		included := !importOnly || strings.HasPrefix(entry.run.SyncType, "import-")
 		otherErrors := slices.ContainsFunc(displayed.ItemErrors, func(item SyncRunItemStatus) bool {
 			return !included || (item.Phase != "fetch" && item.Phase != "ingest")
 		})
-		if found || otherErrors || displayed.ErrorsCount > tracked {
+		if found || otherErrors {
 			status.UnresolvedRunIDs = append(status.UnresolvedRunIDs, displayed.ID)
 		}
 	}

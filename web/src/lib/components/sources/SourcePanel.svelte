@@ -109,12 +109,6 @@
       default: return `Couldn't finish processing ${count(n, 'message')}.`;
     }
   }
-  function importPath(group: { retry: string; retry_path?: string; examples: string[] }): string | undefined {
-    if (group.retry_path) return group.retry_path;
-    if (group.retry !== 'import-mbox') return undefined;
-    const exportPath = /^((?:\/|[A-Za-z]:[\\/]|\\\\).*?)(?:, member .+?)?, message \d+(?: · |$)/;
-    return group.examples.map(example => exportPath.exec(example)?.[1]).find(Boolean);
-  }
 </script>
 
 <SidePanel {title} {onclose}>
@@ -127,7 +121,7 @@
             <li>
               {causeLine(group.cause, group.count, group.attachment_path)}
               {#if group.cause !== 'too_large'}
-                <div class="retry">{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.</div>
+                <div class="retry">{group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
@@ -259,17 +253,11 @@
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
   }
-  .runs {
-    display: grid;
-    width: 100%;
-    gap: var(--field-gap);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
+  .runs,
   .causes,
   .examples {
     display: grid;
+    width: 100%;
     gap: var(--field-gap);
     margin: 0;
     padding: 0;

@@ -1790,7 +1790,7 @@ func (s *Syncer) full(
 	}
 
 	if absentAcquisitions != nil {
-		enumerated, _ := s.client.(interface{ EnumeratedMessageMailbox(string) bool })
+		enumerated, _ := s.client.(interface{ EnumeratedMessageMailbox(id string) bool })
 		for id := range absentAcquisitions {
 			if s.pendingAttachmentRepairs[id] == 0 && (s.labelsSnapshotComplete() || enumerated != nil && enumerated.EnumeratedMessageMailbox(id)) {
 				if err := s.resolveAcquisition(id); err != nil {

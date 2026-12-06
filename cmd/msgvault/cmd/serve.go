@@ -4344,10 +4344,6 @@ func (a *storeAPIAdapter) CountSyncRunItemsContext(ctx context.Context, syncRunI
 	return a.store.CountSyncRunItemsContext(ctx, syncRunID, status)
 }
 
-func (a *storeAPIAdapter) CountTrackedSyncErrorsContext(ctx context.Context, syncRunID int64) (int64, error) {
-	return a.store.CountTrackedSyncErrorsContext(ctx, syncRunID)
-}
-
 func (a *storeAPIAdapter) ListSourceStatusItemErrorsContext(ctx context.Context, syncRunID int64, limit int, acquisitionSummary bool) ([]store.SyncRunItem, error) {
 	return a.store.ListSourceStatusItemErrorsContext(ctx, syncRunID, limit, acquisitionSummary)
 }
