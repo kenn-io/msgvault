@@ -144,7 +144,10 @@ var operationPolicies = map[string]OperationPolicy{
 	"linkKataEvidence":    {},
 	"prepareKataEvidence": {},
 
-	"importMeeting": {},
+	"importMeeting":         {},
+	"importCallObservation": {},
+	"listCallObservations":  {},
+	"summarizeCalls":        {},
 
 	"decideMeetingLink":      {},
 	"getMeetingContext":      {},
