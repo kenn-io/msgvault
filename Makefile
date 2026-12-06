@@ -183,6 +183,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/query \
 	./internal/query/querytest \
 	./internal/recordingref \
+	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
 	./internal/savedview \
@@ -194,6 +195,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/synctechsms \
 	./internal/teams \
 	./internal/telegram \
+	./internal/telegramsync \
 	./internal/telemetry \
 	./internal/testutil \
 	./internal/testutil/storetest \

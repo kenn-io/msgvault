@@ -147,7 +147,8 @@ func TestConversationPolicyCleanupScheduledWhenMessageLeavesFullRoom(t *testing.
 }
 
 // Search accepts a vector while its message revision matches. A moved
-// message's former window siblings must stop matching before cleanup runs.
+// message's former window siblings must stop matching before cleanup runs,
+// while unrelated groups in the same room stay valid.
 func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -162,17 +163,29 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 		requirements.NoError(err)
 		requirements.NoError(st.SetConversationPolicyOverride(ctx, source.ID, name, tier))
 	}
-	sibling, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: rooms["full"], SourceMessageID: "sibling", MessageType: "beeper"})
+	day := time.Date(2026, 8, 8, 9, 0, 0, 0, time.UTC)
+	sibling, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: rooms["full"], SourceMessageID: "sibling",
+		MessageType: "beeper", SentAt: sql.NullTime{Time: day, Valid: true},
+	})
 	requirements.NoError(err)
-	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: rooms["full"], SourceMessageID: "moved", MessageType: "beeper"})
+	requirements.NoError(st.UpsertMessageBody(sibling, sql.NullString{String: "sibling text", Valid: true}, sql.NullString{}))
+	moved, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: rooms["full"], SourceMessageID: "moved",
+		MessageType: "beeper", SentAt: sql.NullTime{Time: day.Add(time.Minute), Valid: true},
+	})
 	requirements.NoError(err)
+	requirements.NoError(st.UpsertMessageBody(moved, sql.NullString{String: "moved text", Valid: true}, sql.NullString{}))
 	requirements.NoError(st.SetEmbedGen(ctx, []int64{sibling}, 73))
 	var before int64
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), sibling).Scan(&before))
 	inFlight, err := st.CaptureConversationPolicyWork(ctx)
 	requirements.NoError(err)
 
-	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: rooms["cold"], SourceMessageID: "moved", MessageType: "beeper"})
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: rooms["cold"], SourceMessageID: "moved",
+		MessageType: "beeper", SentAt: sql.NullTime{Time: day.Add(time.Minute), Valid: true},
+	})
 	requirements.NoError(err)
 	// Work started before the move cannot publish progress over cleanup's
 	// discovery reset.
@@ -183,7 +196,7 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 	assertions.False(gen.Valid, "the sibling's context included the moved message")
 	assertions.Greater(revision, before, "its existing vectors must stop matching")
 
-	t.Run("full to full then destination excluded before rebuild", func(t *testing.T) {
+	t.Run("full to full revokes only moved group and survives cold destination", func(t *testing.T) {
 		requirements := require.New(t)
 		assertions := assert.New(t)
 
@@ -206,22 +219,63 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 			requirements.True(acknowledged)
 		}
 
-		sibling, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: originRoom, SourceMessageID: "sibling", MessageType: "beeper"})
-		requirements.NoError(err)
-		moved, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: originRoom, SourceMessageID: "moved", MessageType: "beeper"})
-		requirements.NoError(err)
-		requirements.NoError(st.SetEmbedGen(ctx, []int64{sibling, moved}, 73))
-		var beforeSibling int64
-		requirements.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), sibling).Scan(&beforeSibling))
+		day1 := time.Date(2026, 8, 7, 9, 0, 0, 0, time.UTC)
+		day2 := time.Date(2026, 8, 8, 9, 0, 0, 0, time.UTC)
+		seed := func(key string, at time.Time, body string) int64 {
+			t.Helper()
+			id, err := st.UpsertMessage(&store.Message{
+				SourceID: source.ID, ConversationID: originRoom, SourceMessageID: key,
+				MessageType: "beeper", SentAt: sql.NullTime{Time: at, Valid: true},
+			})
+			requirements.NoError(err)
+			requirements.NoError(st.UpsertMessageBody(id, sql.NullString{String: body, Valid: true}, sql.NullString{}))
+			return id
+		}
+		earlierBlock := seed("earlier-block", day2, "earlier block text")
+		for i := range store.ChatContextBlockMessages {
+			seed(fmt.Sprintf("pad-%02d", i), day1.Add(time.Duration(i)*time.Minute), "padding")
+		}
+		otherDay := seed("other-day", day1.Add(time.Hour), "other day same block text")
+		sibling := seed("sibling", day2, "sibling text")
+		moved := seed("moved", day2.Add(time.Minute), "moved text")
+		requirements.Greater(sibling, earlierBlock+store.ChatContextBlockMessages-1,
+			"sibling and moved must sit in a later block than earlierBlock")
+		requirements.Equal((otherDay-1)/store.ChatContextBlockMessages, (moved-1)/store.ChatContextBlockMessages,
+			"otherDay and moved must share a block on different UTC days")
+		requirements.Equal((sibling-1)/store.ChatContextBlockMessages, (moved-1)/store.ChatContextBlockMessages,
+			"sibling and moved must share a block on the same UTC day")
+
+		stampedIDs := []int64{earlierBlock, otherDay, sibling, moved}
+		requirements.NoError(st.SetEmbedGen(ctx, stampedIDs, 73))
+		readStamp := func(id int64) (sql.NullInt64, int64) {
+			t.Helper()
+			var g sql.NullInt64
+			var rev int64
+			requirements.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT embed_gen,embedding_revision FROM messages WHERE id=?`), id).Scan(&g, &rev))
+			return g, rev
+		}
+		_, beforeEarlier := readStamp(earlierBlock)
+		_, beforeOtherDay := readStamp(otherDay)
+		_, beforeSibling := readStamp(sibling)
 
 		// Moving between two search-enabled rooms leaves eligibility unchanged,
-		// so cleanup is not scheduled, yet former neighbors must drop their
-		// stale context immediately.
-		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: destRoom, SourceMessageID: "moved", MessageType: "beeper"})
+		// so cleanup is not scheduled, yet former same-group neighbors drop
+		// their stale context immediately while unrelated groups stay stamped.
+		_, err = st.UpsertMessage(&store.Message{
+			SourceID: source.ID, ConversationID: destRoom, SourceMessageID: "moved",
+			MessageType: "beeper", SentAt: sql.NullTime{Time: day2.Add(time.Minute), Valid: true},
+		})
 		requirements.NoError(err)
 		_, pending, err = st.ConversationPolicyCleanupPending(ctx)
 		requirements.NoError(err)
 		assertions.False(pending, "a move between search-enabled rooms does not schedule cleanup")
+
+		earlierGen, afterEarlier := readStamp(earlierBlock)
+		assertions.Equal(int64(73), earlierGen.Int64, "unrelated earlier block stays stamped")
+		assertions.Equal(beforeEarlier, afterEarlier)
+		otherDayGen, afterOtherDay := readStamp(otherDay)
+		assertions.Equal(int64(73), otherDayGen.Int64, "different-day message in same block stays stamped")
+		assertions.Equal(beforeOtherDay, afterOtherDay)
 
 		// Excluding the destination before any rebuild or cleanup must not let
 		// the former neighbor's pre-move vector stay current.
@@ -230,9 +284,7 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 		requirements.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND `+store.FullMessageWhere("m")+`)`), moved).Scan(&movedEligible))
 		assertions.False(movedEligible, "the excluded destination message is ineligible")
 
-		var siblingGen sql.NullInt64
-		var afterSibling int64
-		requirements.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT embed_gen,embedding_revision FROM messages WHERE id=?`), sibling).Scan(&siblingGen, &afterSibling))
+		siblingGen, afterSibling := readStamp(sibling)
 		assertions.False(siblingGen.Valid, "former neighbor must wait for a fresh context rebuild")
 		assertions.Greater(afterSibling, beforeSibling, "former neighbor's pre-move vector revision must be rejected")
 	})

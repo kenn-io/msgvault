@@ -1660,8 +1660,14 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err != nil {
 			return result, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1 WHERE conversation_id=?`, id); err != nil {
-			return result, err
+		// Only invalidate stored message vectors when an existing policy tier
+		// changes or an implicitly-Full non-chat room is overridden. Initial
+		// classification of a chat room without a policy row (c.old == "")
+		// must not touch messages under the exclusive policy lock.
+		if c.old != "" || !conversationpolicy.Supported(c.row.SourceType) {
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1 WHERE conversation_id=?`, id); err != nil {
+				return result, err
+			}
 		}
 		if err := s.enqueueConversationActivityProjectionTx(ctx, tx, id); err != nil {
 			return result, fmt.Errorf("queue activity for policy conversation %d: %w", id, err)

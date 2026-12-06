@@ -1725,10 +1725,14 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 	}
 	if !journalCandidate {
 		err := q.QueryRow(`
-			SELECT conversation_id, sent_at, received_at, internal_date, sender_id, COALESCE(source_is_from_me, FALSE)
-			FROM messages WHERE source_id=? AND source_message_id=?`,
+			SELECT m.id, m.message_type, m.conversation_id, m.sent_at, m.received_at, m.internal_date,
+			       m.sender_id, COALESCE(m.source_is_from_me, FALSE),
+			       EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id = m.id),
+			       (m.deleted_at IS NOT NULL OR m.deleted_from_source_at IS NOT NULL)
+			FROM messages m WHERE m.source_id=? AND m.source_message_id=?`,
 			msg.SourceID, msg.SourceMessageID).Scan(
-			&prior.conversationID, &prior.sentAt, &prior.receivedAt, &prior.internalDate, &prior.senderID, &prior.sourceIsFromMe)
+			&prior.id, &prior.messageType, &prior.conversationID, &prior.sentAt, &prior.receivedAt,
+			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.hasBody, &prior.deleted)
 		switch {
 		case err == nil:
 			prior.found = true
@@ -1808,7 +1812,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 			return 0, false, err
 		}
 	}
-	if err := scheduleConversationPolicyMoveCleanupWith(q, prior.conversationID, msg.ConversationID); err != nil {
+	if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg.ConversationID); err != nil {
 		return 0, false, err
 	}
 	return id, !prior.found, nil

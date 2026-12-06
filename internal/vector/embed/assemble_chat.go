@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -19,7 +20,7 @@ const (
 	defaultChatGap            = 30 * time.Minute
 	// Stable global-ID blocks make updates, deletes, and moves repairable from
 	// the durable journal without retaining an unbounded chat day.
-	chatScopeMaxMessages = 32
+	chatScopeMaxMessages = store.ChatContextBlockMessages
 	// Bounds one chat message's body: body_text is truncated to this many
 	// characters in SQL (prefix-stable), and the preprocessed canonical text
 	// is capped to this many runes in chatMembers — which is what actually
