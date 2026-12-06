@@ -1,0 +1,146 @@
+package telegramsync
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/gotd/td/telegram/query/dialogs"
+	"github.com/gotd/td/tg"
+)
+
+const (
+	DialogPrivate = "private"
+	DialogBot     = "bot"
+	DialogSaved   = "saved"
+	DialogGroup   = "group"
+	DialogChannel = "channel"
+)
+
+type Dialog struct {
+	Key   string
+	Type  string
+	Title string
+
+	id         int64
+	top        int
+	exportType string
+	input      tg.InputPeerClass
+}
+
+func WithSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
+	return WithSessionLock(ctx, tokensDir, userID, func() error {
+		creds, err := LoadCredentials(tokensDir, userID)
+		if err != nil {
+			return err
+		}
+		client := NewClient(ClientOptions{
+			APIID: creds.APIID, APIHash: creds.APIHash, AppVersion: appVersion,
+			Storage: &credentialStorage{tokensDir: tokensDir, creds: creds},
+		})
+		err = client.Run(ctx, func(ctx context.Context) error {
+			return fn(ctx, client.API())
+		})
+		if IsSessionRevoked(err) {
+			return fmt.Errorf("telegram no longer accepts the session of %s; run add-telegram again: %w", Identifier(userID), err)
+		}
+		return asFloodWait(err)
+	})
+}
+
+func ListDialogs(ctx context.Context, api *tg.Client) ([]Dialog, error) {
+	var out []Dialog
+	err := dialogs.NewQueryBuilder(api).GetDialogs().BatchSize(100).ForEach(ctx, func(_ context.Context, elem dialogs.Elem) error {
+		if d, ok := describeDialog(elem); ok {
+			out = append(out, d)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list Telegram dialogs: %w", asFloodWait(err))
+	}
+	return out, nil
+}
+
+func describeDialog(elem dialogs.Elem) (Dialog, bool) {
+	dialog, ok := elem.Dialog.(*tg.Dialog)
+	if !ok {
+		return Dialog{}, false
+	}
+	d := Dialog{input: elem.Peer, top: dialog.TopMessage}
+	switch p := dialog.Peer.(type) {
+	case *tg.PeerUser:
+		d.id, d.Key, d.Type, d.exportType = p.UserID, "user"+strconv.FormatInt(p.UserID, 10), DialogPrivate, "personal_chat"
+		if u, ok := elem.Entities.Users()[p.UserID]; ok {
+			d.Title = userTitle(u)
+			switch {
+			case u.Self:
+				d.Type, d.exportType = DialogSaved, "saved_messages"
+			case u.Bot:
+				d.Type, d.exportType = DialogBot, "bot_chat"
+			}
+		}
+	case *tg.PeerChat:
+		d.id, d.Key, d.Type, d.exportType = p.ChatID, "chat"+strconv.FormatInt(p.ChatID, 10), DialogGroup, "private_group"
+		if c, ok := elem.Entities.Chats()[p.ChatID]; ok {
+			d.Title = c.Title
+		}
+	case *tg.PeerChannel:
+		d.id, d.Key, d.Type, d.exportType = p.ChannelID, "channel"+strconv.FormatInt(p.ChannelID, 10), DialogGroup, "private_supergroup"
+		if c, ok := elem.Entities.Channels()[p.ChannelID]; ok {
+			d.Title = c.Title
+			if c.Broadcast {
+				d.Type, d.exportType = DialogChannel, "private_channel"
+			}
+		}
+	default:
+		return Dialog{}, false
+	}
+	return d, true
+}
+
+func userTitle(u *tg.User) string {
+	switch name := personName(u); {
+	case u.Self:
+		return "Saved Messages"
+	case name != "":
+		return name
+	case u.Deleted:
+		return "Deleted Account"
+	default:
+		return ""
+	}
+}
+
+func personName(u *tg.User) string {
+	if name := strings.TrimSpace(u.FirstName + " " + u.LastName); name != "" {
+		return name
+	}
+	if u.Username != "" {
+		return "@" + u.Username
+	}
+	return ""
+}
+
+func selectDialogs(all []Dialog, chats, exclude []string, channels bool) []Dialog {
+	include := make(map[string]bool, len(chats))
+	for _, key := range chats {
+		include[key] = true
+	}
+	skip := make(map[string]bool, len(exclude))
+	for _, key := range exclude {
+		skip[key] = true
+	}
+	var out []Dialog
+	for _, d := range all {
+		switch {
+		case skip[d.Key]:
+		case len(include) > 0 && !include[d.Key]:
+		case d.Type == DialogChannel && !channels:
+		default:
+			out = append(out, d)
+		}
+	}
+	return out
+}

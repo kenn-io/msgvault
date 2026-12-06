@@ -1469,6 +1469,9 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvInlineOAuth {
 		return len(args) > 0 && args[0] == "add-inline"
 	}
+	if name == clirun.EnvTelegramLogin {
+		return len(args) > 0 && args[0] == "add-telegram"
+	}
 	if IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
 		return false
 	}
@@ -1778,6 +1781,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"activity",
 		"add-beeper",
 		"add-matrix",
+		"add-telegram",
 		"add-calendar",
 		"add-circleback",
 		"add-chatwoot",
@@ -1834,6 +1838,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-whatsapp",
 		"list-deletions",
 		"list-folders",
+		"list-telegram-chats",
 		"logs",
 		"pack-attachments",
 		"purge-excluded-media",
@@ -1850,6 +1855,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"show-deletion",
 		"sync-beeper",
 		"sync-matrix",
+		"sync-telegram",
 		"sync-calendar",
 		"sync-circleback",
 		"sync-chatwoot",

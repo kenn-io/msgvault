@@ -44,3 +44,15 @@ func TestInlineOAuthHandoffIsOnlyAcceptedForAccountSetup(t *testing.T) {
 	assertions.False(srv.cliRunEnvAllowedForCommand([]string{"export-messages"}, clirun.EnvInlineOAuth))
 	assertions.False(srv.cliRunEnvAllowedForCommand(nil, clirun.EnvInlineOAuth))
 }
+
+func TestTelegramLoginHandoffIsOnlyAcceptedForAccountSetup(t *testing.T) {
+	assertions := assert.New(t)
+
+	t.Parallel()
+	srv := &Server{}
+	assertions.True(srv.cliRunEnvAllowedForCommand([]string{"add-telegram"}, clirun.EnvTelegramLogin))
+	assertions.False(srv.cliRunEnvAllowedForCommand([]string{"sync-telegram"}, clirun.EnvTelegramLogin))
+	assertions.False(srv.cliRunEnvAllowedForCommand([]string{"list-telegram-chats"}, clirun.EnvTelegramLogin))
+	assertions.False(srv.cliRunEnvAllowedForCommand([]string{"export-messages"}, clirun.EnvTelegramLogin))
+	assertions.False(srv.cliRunEnvAllowedForCommand(nil, clirun.EnvTelegramLogin))
+}

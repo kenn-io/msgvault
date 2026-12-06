@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/telegramsync"
 )
 
 const (
@@ -149,10 +150,10 @@ func confirmRemoveAccount(r io.Reader, w io.Writer) (bool, error) {
 }
 
 func runRemoveAccountLocal(cmd *cobra.Command, args []string) error {
-	return runRemoveAccountLocalWithMatrixLock(cmd, args, false)
+	return runRemoveAccountLocalWithCredentialLock(cmd, args, false)
 }
 
-func runRemoveAccountLocalWithMatrixLock(cmd *cobra.Command, args []string, matrixLockHeld bool) (retErr error) {
+func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, credentialLockHeld bool) (retErr error) {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -202,10 +203,20 @@ func runRemoveAccountLocalWithMatrixLock(cmd *cobra.Command, args []string, matr
 		}
 		return nil
 	}
-	if source.SourceType == sourceTypeMatrix && !matrixLockHeld {
+	if source.SourceType == sourceTypeMatrix && !credentialLockHeld {
 		cleanup()
 		return matrixsource.WithCredentialLifecycleLock(cfg.TokensDir(), func() error {
-			return runRemoveAccountLocalWithMatrixLock(cmd, args, true)
+			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
+		})
+	}
+	if source.SourceType == telegramsync.SourceType && !credentialLockHeld {
+		userID, err := telegramsync.ParseIdentifier(source.Identifier)
+		cleanup()
+		if err != nil {
+			return err
+		}
+		return telegramsync.WithSessionLock(cmd.Context(), cfg.TokensDir(), userID, func() error {
+			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
 		})
 	}
 	defer cleanup()
@@ -262,6 +273,17 @@ func runRemoveAccountLocalWithMatrixLock(cmd *cobra.Command, args []string, matr
 		defer func() { retErr = errors.Join(retErr, release()) }()
 		if err := revokeMatrixCredentials(cmd.Context(), cfg.TokensDir(), source.Identifier); err != nil {
 			return fmt.Errorf("revoke Matrix device (account was not removed): %w", err)
+		}
+	}
+
+	if source.SourceType == telegramsync.SourceType {
+		release, err := s.AcquireSourceRemovalLockContext(cmd.Context(), source.ID)
+		if err != nil {
+			return fmt.Errorf("prepare Telegram account removal: %w", err)
+		}
+		defer func() { retErr = errors.Join(retErr, release()) }()
+		if err := revokeTelegramSession(cmd.Context(), cfg.TokensDir(), source.Identifier); err != nil {
+			return fmt.Errorf("log out Telegram session (account was not removed): %w", err)
 		}
 	}
 
@@ -622,6 +644,48 @@ func revokeMatrixCredentials(ctx context.Context, tokensDir, userID string) erro
 	}
 	if err := matrixsource.DeleteCredentials(tokensDir, userID); err != nil {
 		return fmt.Errorf("remove Matrix credentials: %w", err)
+	}
+	return nil
+}
+
+var telegramLogOut = telegramsync.LogOut
+
+func revokeTelegramSession(ctx context.Context, tokensDir, identifier string) error {
+	userID, err := telegramsync.ParseIdentifier(identifier)
+	if err != nil {
+		return err
+	}
+	// An unfinished add-telegram replacement may hold a second live session.
+	pending, hasPending, err := telegramsync.LoadPendingCredentials(tokensDir, userID)
+	if err != nil {
+		return err
+	}
+	if hasPending {
+		logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		err := telegramLogOut(logoutCtx, pending, Version)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if err := telegramsync.DeletePendingCredentials(tokensDir, userID); err != nil {
+			return fmt.Errorf("remove pending Telegram credentials: %w", err)
+		}
+	}
+	creds, err := telegramsync.LoadCredentials(tokensDir, userID)
+	if errors.Is(err, telegramsync.ErrNoCredentials) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Removal must not stop between the remote logout and the local delete.
+	logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := telegramLogOut(logoutCtx, creds, Version); err != nil {
+		return err
+	}
+	if err := telegramsync.DeleteCredentials(tokensDir, userID); err != nil {
+		return fmt.Errorf("remove Telegram credentials: %w", err)
 	}
 	return nil
 }

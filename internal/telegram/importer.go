@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -134,28 +133,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 			retErr = errors.Join(retErr, st.CompleteSyncContext(cleanup, syncID, ""))
 		}
 	}()
-	participants := map[string]int64{}
-	named := map[string]bool{}
-	resolve := func(id, name string) (int64, error) {
-		if id == "" {
-			return 0, nil
-		}
-		if pid, ok := participants[id]; ok && (name == "" || named[id]) {
-			return pid, nil
-		}
-		pid, err := st.EnsureParticipantByIdentifierContext(ctx, SourceType, id, name)
-		if err != nil {
-			return 0, err
-		}
-		if _, seen := participants[id]; !seen && strings.HasPrefix(id, "user") {
-			if err := beeper.LinkTelegramUser(ctx, st, source.ID, pid, strings.TrimPrefix(id, "user")); err != nil {
-				return 0, err
-			}
-		}
-		participants[id] = pid
-		named[id] = name != ""
-		return pid, nil
-	}
+	resolve, participants := newParticipantResolver(ctx, st, source.ID)
 	defer func() { summary.ParticipantsResolved = len(participants) }()
 	ownerName := ""
 	if ownerID == reader.OwnerID() {
@@ -204,16 +182,22 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 var errLimitReached = errors.New("telegram: import limit reached")
 
 func importChat(ctx context.Context, st *store.Store, resolve func(string, string) (int64, error), sourceID, ownerPID int64, ownerName string, chat *Chat, opts ImportOptions, summary *ImportSummary) error {
+	_, err := importChatProgress(ctx, st, resolve, sourceID, ownerPID, ownerName, chat, opts, summary)
+	return err
+}
+
+func importChatProgress(ctx context.Context, st *store.Store, resolve func(string, string) (int64, error), sourceID, ownerPID int64, ownerName string, chat *Chat, opts ImportOptions, summary *ImportSummary) (int64, error) {
 	peer := chat.PeerKey()
 	summary.ChatsProcessed++
 	direct := chat.Type == "personal_chat" || chat.Type == "bot_chat"
 	var peerPID int64
 	existing, err := prepareChat(ctx, st, sourceID, peer, chat)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	pending := make([]*store.MessagePersistData, 0, batchSize)
 	queued := make(map[string]bool)
+	var lastFlushedID, lastQueuedID int64
 	flush := func() error {
 		if len(pending) == 0 {
 			return nil
@@ -226,56 +210,74 @@ func importChat(ctx context.Context, st *store.Store, resolve func(string, strin
 			existing[pending[i].Message.SourceMessageID] = id
 		}
 		summary.MessagesAdded += int64(len(ids))
+		if lastQueuedID > lastFlushedID {
+			lastFlushedID = lastQueuedID
+		}
 		pending = pending[:0]
 		clear(queued)
 		return nil
 	}
 	for i := range chat.Messages {
 		if err := ctx.Err(); err != nil {
-			return err
+			return lastFlushedID, err
 		}
 		m := &chat.Messages[i]
 		if m.Type == "service" {
 			summary.ServiceMessagesSkipped++
+			if len(pending) == 0 && m.ID > lastFlushedID {
+				lastFlushedID = m.ID
+			} else if m.ID > lastQueuedID {
+				lastQueuedID = m.ID
+			}
 			continue
 		}
 		if !m.supported() {
 			summary.UnsupportedEntriesSkipped++
+			if len(pending) == 0 && m.ID > lastFlushedID {
+				lastFlushedID = m.ID
+			} else if m.ID > lastQueuedID {
+				lastQueuedID = m.ID
+			}
 			continue
 		}
 		if opts.Limit > 0 && summary.MessagesAdded+int64(len(pending)) >= int64(opts.Limit) {
 			if err := flush(); err != nil {
-				return err
+				return lastFlushedID, err
 			}
-			return errLimitReached
+			return lastFlushedID, errLimitReached
 		}
 		sender, err := resolve(m.FromID, m.FromName)
 		if err != nil {
-			return err
+			return lastFlushedID, err
 		}
 		if direct && peerPID == 0 {
 			peerPID, err = resolve(peer, chat.Name)
 			if err != nil {
-				return err
+				return lastFlushedID, err
 			}
 		}
 		key := fmt.Sprintf("%s:%d", peer, m.ID)
 		if queued[key] {
 			if err := flush(); err != nil {
-				return err
+				return lastFlushedID, err
 			}
 		}
 		if id, ok := existing[key]; ok {
 			writes, err := mediaWrites(ctx, st, id, m, opts, summary)
 			if err != nil {
-				return err
+				return lastFlushedID, err
 			}
 			for _, write := range writes {
 				if err := st.UpsertAttachmentRecordWithStats(ctx, id, write, true); err != nil {
-					return err
+					return lastFlushedID, err
 				}
 			}
 			summary.MessagesSkipped++
+			if len(pending) == 0 && m.ID > lastFlushedID {
+				lastFlushedID = m.ID
+			} else if m.ID > lastQueuedID {
+				lastQueuedID = m.ID
+			}
 			continue
 		}
 		fromMe := sender != 0 && sender == ownerPID
@@ -310,27 +312,33 @@ func importChat(ctx context.Context, st *store.Store, resolve func(string, strin
 		}
 		encoded, err := json.Marshal(metadata)
 		if err != nil {
-			return err
+			return lastFlushedID, err
 		}
 		writes, err := mediaWrites(ctx, st, 0, m, opts, summary)
 		if err != nil {
-			return err
+			return lastFlushedID, err
 		}
 		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
 		pending = append(pending, &store.MessagePersistData{
 			Message:      &store.Message{SourceID: sourceID, SourceMessageID: key, MessageType: MessageType, SentAt: sql.NullTime{Time: m.SentAt, Valid: !m.SentAt.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(m.Text))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: peer, ConversationType: chat.ConvType(), Title: chat.Name, Participants: members, PreserveExistingParticipants: true},
 			Edited:       m.Edited != "" || m.EditedUnixtime != "",
-			BodyText:     sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(encoded), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement(writes), FTS: &store.FTSDoc{Body: m.Text},
+			BodyText:     sql.NullString{String: m.Text, Valid: m.Text != ""}, RawMIME: m.RawPayload, RawFormat: m.RawFormat, Metadata: &sql.NullString{String: string(encoded), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement(writes), FTS: &store.FTSDoc{Body: m.Text},
 		})
 		queued[key] = true
+		if m.ID > lastQueuedID {
+			lastQueuedID = m.ID
+		}
 		if len(pending) == batchSize {
 			if err := flush(); err != nil {
-				return err
+				return lastFlushedID, err
 			}
 		}
 	}
-	return flush()
+	if err := flush(); err != nil {
+		return lastFlushedID, err
+	}
+	return lastFlushedID, nil
 }
 
 // prepareChat keeps a conversation for every exported chat, even one with no
