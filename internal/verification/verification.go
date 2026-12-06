@@ -3,6 +3,7 @@ package verification
 
 import (
 	"html"
+	"maps"
 	"net/url"
 	"regexp"
 	"sort"
@@ -47,30 +48,132 @@ var (
 	textAngle   = regexp.MustCompile(`<([^a-zA-Z/!?])`)
 )
 
+// FieldChecker holds compact verification findings extracted from a complete
+// message so callers can mask individual fields without retaining message
+// bodies.
+type FieldChecker struct {
+	failClosed  bool
+	codes       map[string]bool
+	trailingCue bool
+	linkContext bool
+}
+
 // Is fails closed for oversized fields. Cue distance is at most 60 runes.
 // A bounded window includes each complete cue, independently of cue count.
 func Is(c Content) bool {
+	matched, _ := scanContent(c, true)
+	return matched
+}
+
+// Analyze extracts verification codes and cues from complete message content c.
+func Analyze(c Content) FieldChecker {
+	_, checker := scanContent(c, false)
+	return checker
+}
+
+// Merge combines two checkers so a field is withheld if either checker withholds it.
+func (f FieldChecker) Merge(other FieldChecker) FieldChecker {
+	out := FieldChecker{
+		failClosed:  f.failClosed || other.failClosed,
+		trailingCue: f.trailingCue || other.trailingCue,
+		linkContext: f.linkContext || other.linkContext,
+	}
+	if len(f.codes) > 0 || len(other.codes) > 0 {
+		out.codes = make(map[string]bool, len(f.codes)+len(other.codes))
+		maps.Copy(out.codes, f.codes)
+		maps.Copy(out.codes, other.codes)
+	}
+	return out
+}
+
+// Withholds reports whether target contains verification content on its own or
+// carries a verification code or credential link identified in the analyzed
+// message context.
+func (f FieldChecker) Withholds(target string) bool {
+	if target == "" {
+		return false
+	}
+	if f.failClosed || Is(Content{Subject: target}) {
+		return true
+	}
+	if len(f.codes) == 0 && !f.trailingCue && !f.linkContext {
+		return false
+	}
+	normalized := normalizeField(target)
+	if len(f.codes) > 0 || f.trailingCue {
+		for offset := 0; offset < len(normalized); {
+			loc := codeToken.FindStringIndex(normalized[offset:])
+			if loc == nil {
+				break
+			}
+			start, end := offset+loc[0], offset+loc[1]
+			offset = end
+			if start > 0 && asciiAlnum(normalized[start-1]) || end < len(normalized) && asciiAlnum(normalized[end]) {
+				continue
+			}
+			value, digits, ok := candidateCodeToken(normalized[start:end])
+			if !ok {
+				continue
+			}
+			if f.codes[strings.ToLower(value)] {
+				return true
+			}
+			if f.trailingCue && (len(value) != 4 || value < "1900" || value > "2099") && (digits == len(value) || len(value) >= 6 && digits >= 3) {
+				return true
+			}
+		}
+	}
+	if f.linkContext {
+		unescaped := html.UnescapeString(normalized)
+		for _, loc := range link.FindAllStringIndex(unescaped, -1) {
+			if credentialLink(strings.TrimRight(unescaped[loc[0]:loc[1]], ").,;:!?]}”’"), true) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeField(field string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad':
+			return -1
+		}
+		if r >= '０' && r <= '９' {
+			return '0' + r - '０'
+		}
+		return r
+	}, strings.ReplaceAll(field, "\r\n", "\n"))
+}
+
+func candidateCodeToken(raw string) (string, int, bool) {
+	value := compactCode.Replace(raw)
+	digits := 0
+	for _, r := range value {
+		if r >= '0' && r <= '9' {
+			digits++
+		}
+	}
+	if len(value) < 4 || len(value) > 10 || digits == 0 && (len(value) < 6 || value == "INVALID" || value == "DISABLED") || (digits != len(value) && len(value) < 5) {
+		return "", 0, false
+	}
+	return value, digits, true
+}
+
+func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 	fields := []string{c.Subject, c.Snippet, c.Text, c.HTML, c.Title}
 	fields = append(fields, c.Filenames...)
 	for _, field := range fields {
 		if len(field) >= MaxFieldBytes {
-			return true
+			return true, FieldChecker{failClosed: true}
 		}
 	}
 	// Keep block separators so a code cannot merge with a neighboring number.
 	// Single-digit cells remain recognizable through codeToken's whitespace run.
 	fields[3] = mime.StripHTML(textAngle.ReplaceAllString(c.HTML, "&lt;$1")) // browsers render these as text
 	for i, field := range fields {
-		fields[i] = strings.Map(func(r rune) rune {
-			switch r {
-			case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad':
-				return -1
-			}
-			if r >= '０' && r <= '９' {
-				return '0' + r - '０'
-			}
-			return r
-		}, strings.ReplaceAll(field, "\r\n", "\n"))
+		fields[i] = normalizeField(field)
 	}
 	cueFields := make([]bool, len(fields))
 	codeFields := make([]bool, len(fields))
@@ -101,6 +204,8 @@ func Is(c Content) bool {
 		}
 		linkContext = linkContext || containsAny(lower, "sign", "log", "magic", "reset", "password", "verif", "confirm", "activate") && linkCue.MatchString(field)
 	}
+	checker := FieldChecker{trailingCue: cueCount > 0, linkContext: linkContext}
+	matched := false
 	for i, field := range fields {
 		separateCue := cueCount > 1 || cueCount == 1 && !cueFields[i]
 		if !separateCue && !codeFields[i] && !useFields[i] {
@@ -136,14 +241,8 @@ func Is(c Content) bool {
 					continue
 				}
 			}
-			value := compactCode.Replace(field[start:end])
-			digits := 0
-			for _, r := range value {
-				if r >= '0' && r <= '9' {
-					digits++
-				}
-			}
-			if len(value) < 4 || len(value) > 10 || digits == 0 && (len(value) < 6 || value == "INVALID" || value == "DISABLED") || (digits != len(value) && len(value) < 5) {
+			value, digits, ok := candidateCodeToken(field[start:end])
+			if !ok {
 				continue
 			}
 			if digits != len(value) && !credentialsScanned {
@@ -159,14 +258,26 @@ func Is(c Content) bool {
 				_, n := utf8.DecodeRuneInString(field[right:])
 				right += n
 			}
+			tokenMatched := false
 			if len(value) == 4 && value >= "1900" && value <= "2099" {
-				if codeFields[i] && nearCue(field, left, start, true, cueMatches) {
-					return true
-				}
+				tokenMatched = codeFields[i] && nearCue(field, left, start, true, cueMatches)
 			} else if digits != len(value) && nearCue(field, left, start, true, credentialMatches) || (digits == len(value) || len(value) >= 6 && digits >= 3) && (separateCue || codeFields[i] && (nearCue(field, left, start, true, cueMatches) || nearCue(field, end, right, false, cueMatches)) || useFields[i] && useBefore.MatchString(field[left:start]) && signInAfter.MatchString(field[end:right])) {
-				return true
+				tokenMatched = true
+			}
+			if tokenMatched {
+				matched = true
+				if stopOnFirst {
+					return true, checker
+				}
+				if checker.codes == nil {
+					checker.codes = map[string]bool{}
+				}
+				checker.codes[strings.ToLower(value)] = true
 			}
 		}
+	}
+	if !stopOnFirst {
+		return matched, checker
 	}
 	// Raw HTML retains href targets; unescaping exposes query separators.
 	fields = append(fields, c.HTML)
@@ -174,11 +285,11 @@ func Is(c Content) bool {
 		field = html.UnescapeString(field)
 		for _, loc := range link.FindAllStringIndex(field, -1) {
 			if credentialLink(strings.TrimRight(field[loc[0]:loc[1]], ").,;:!?]}”’"), linkContext) {
-				return true
+				return true, checker
 			}
 		}
 	}
-	return false
+	return false, checker
 }
 
 func containsAny(s string, words ...string) bool {
