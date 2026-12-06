@@ -3103,7 +3103,7 @@ behavior.
 ## import-messages
 
 Import many messages from a JSON Lines file. Each line is one request body of
-`POST /api/v1/import/message`, optionally with local files to attach:
+`POST /api/v1/import/message`:
 
 ```bash
 msgvault import-messages <file.jsonl>

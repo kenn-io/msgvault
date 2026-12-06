@@ -20,16 +20,8 @@ validated and stored as that request would be, so re-running a file is safe
 and unchanged messages are not rewritten. Source setup and the sync run
 happen once per source instead of once per message.
 
-A line may also list local files to store with its message:
-  "attachments": [{"path": "files/photo.jpg", "filename": "photo.jpg",
-                   "mime_type": "image/jpeg", "id": "F0123"}]
-Only "path" is required. The type defaults from the file name. "id" names
-the file within its message so that a re-import replaces it; without one, a
-changed file is added beside the old one. Attachments are never removed.
-
 A line that is malformed or invalid is reported and skipped, and the command
-fails after importing the rest. A file that cannot be read is reported and
-its message is still stored. Run on the daemon host.
+fails after importing the rest. Run on the daemon host.
 
 Examples:
   msgvault import-messages irc-lines.jsonl
@@ -71,7 +63,6 @@ func runImportMessages(cmd *cobra.Command, path string) error {
 		},
 	}).WithLogger(state.logger)
 	total, importErr := importer.ImportFile(ctx, f, messageimport.FileOptions{
-		AttachmentsDir: state.cfg.AttachmentsDir(),
 		Skipped: func(line int, err error) {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "line %d: %v\n", line, err)
 		},
@@ -82,9 +73,6 @@ func runImportMessages(cmd *cobra.Command, path string) error {
 	})
 	_, _ = fmt.Fprintf(out, "Messages: %d created, %d updated, %d unchanged, %d lines skipped\n",
 		total.Created, total.Updated, total.Unchanged, total.Invalid)
-	if total.AttachmentsStored+total.AttachmentsSkipped > 0 {
-		_, _ = fmt.Fprintf(out, "Attachments: %d stored, %d not stored\n", total.AttachmentsStored, total.AttachmentsSkipped)
-	}
 	if importErr == nil && total.Invalid > 0 {
 		importErr = fmt.Errorf("%d lines were not imported", total.Invalid)
 	}

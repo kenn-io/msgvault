@@ -70,24 +70,6 @@ run for it, instead of one per message. A malformed or invalid line is
 reported with its line number and skipped. The other lines are imported, and
 the command exits with an error.
 
-A line can also list local files to store with its message:
-
-```text
-{"source": {...}, "message": {...}, "attachments": [{"path": "files/photo.jpg", "id": "F0123"}]}
-```
-
-| Field | Meaning |
-|---|---|
-| `path` | The file, absolute or relative to the directory you run the command in |
-| `filename` | Attachment name; defaults to the file's name |
-| `mime_type` | Defaults to the type of the name's extension |
-| `id` | A stable name for the file within its message, such as the source's file ID |
-
-Importing a file again with the same `id` replaces that attachment. Without an
-`id`, a changed file is added beside the earlier one. Attachments are never
-removed. A file that cannot be read is reported, and its message is still
-stored.
-
 ## Group messages into conversations
 
 Use `message.conversation.external_id` to group related messages, such as items
@@ -144,6 +126,6 @@ the same `id` from two sources creates two different senders.
 
 ## Limitations
 
-- Each HTTP request carries one message.
-- The HTTP API does not import attachments. Use `import-messages`, or link to
-  them from the body or `url`.
+- Each HTTP request carries one message. Use `import-messages` for a file of
+  them.
+- Attachments are not imported. Link to them from the body or `url` instead.

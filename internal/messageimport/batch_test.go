@@ -1,12 +1,8 @@
 package messageimport
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,7 +13,7 @@ import (
 )
 
 // batchLine is one import-messages line for source, with extra top-level
-// members (such as attachments) appended verbatim.
+// members appended verbatim.
 func batchLine(source, externalID, body, extra string) string {
 	return fmt.Sprintf(`{"source": {"identifier": %q, "account_email": "user@example.com"}, `+
 		`"message": {"external_id": %q, "message_type": "chat_line", `+
@@ -31,12 +27,11 @@ type skippedLine struct {
 	err  error
 }
 
-func importLines(t *testing.T, st *store.Store, attachmentsDir string, lines ...string) (BatchResult, []skippedLine, error) {
+func importLines(t *testing.T, st *store.Store, lines ...string) (BatchResult, []skippedLine, error) {
 	t.Helper()
 	var skipped []skippedLine
 	result, err := NewImporter(st, Hooks{}).ImportFile(t.Context(), strings.NewReader(strings.Join(lines, "\n")+"\n"), FileOptions{
-		AttachmentsDir: attachmentsDir,
-		Skipped:        func(line int, err error) { skipped = append(skipped, skippedLine{line, err}) },
+		Skipped: func(line int, err error) { skipped = append(skipped, skippedLine{line, err}) },
 	})
 	return result, skipped, err
 }
@@ -76,13 +71,13 @@ func TestImportFileGroupsSourcesAndSkipsUnchangedOnRerun(t *testing.T) {
 	assert.Equal(2, countRows(t, st, `
 		SELECT messages_added FROM sync_runs r JOIN sources s ON s.id = r.source_id WHERE s.identifier = ?`, "chat-a"))
 
-	result, skipped, err := importLines(t, st, "", lines...)
+	result, skipped, err := importLines(t, st, lines...)
 	require.NoError(err)
 	assert.Empty(skipped)
 	assert.Equal(BatchResult{Unchanged: 3}, result)
 
 	lines[3] = batchLine("chat-a", "a-2", "second line, edited", "")
-	result, _, err = importLines(t, st, "", lines...)
+	result, _, err = importLines(t, st, lines...)
 	require.NoError(err)
 	assert.Equal(BatchResult{Updated: 1, Unchanged: 2}, result)
 	assert.Equal(3, countRows(t, st, `SELECT COUNT(*) FROM messages`))
@@ -111,7 +106,7 @@ func TestImportFileSkipsBadLinesAndImportsTheRest(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 
-	result, skipped, err := importLines(t, st, "",
+	result, skipped, err := importLines(t, st,
 		batchLine("chat-a", "a-1", "good", ""),
 		`{"source": `,
 		batchLine("chat-a", "a-2", "unknown member", `, "extra": 1`),
@@ -131,96 +126,6 @@ func TestImportFileSkipsBadLinesAndImportsTheRest(t *testing.T) {
 	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM sync_runs WHERE status = ?`, store.SyncStatusCompleted))
 }
 
-func TestImportFileStoresAttachments(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	attachmentsDir := t.TempDir()
-	files := t.TempDir()
-	photo := filepath.Join(files, "photo.jpg")
-	content := []byte("synthetic jpeg bytes")
-	require.NoError(os.WriteFile(photo, content, 0o600))
-	digest := sha256.Sum256(content)
-	hash := hex.EncodeToString(digest[:])
-	attachments := func(entries ...string) string {
-		return `, "attachments": [` + strings.Join(entries, ", ") + `]`
-	}
-	photoEntry := fmt.Sprintf(`{"path": %q, "id": "F1"}`, photo)
-
-	// The message is stored first without files; a later run adds them.
-	_, _, err := importLines(t, st, attachmentsDir, batchLine("chat-a", "a-1", "see photo", ""))
-	require.NoError(err)
-	line := batchLine("chat-a", "a-1", "see photo", attachments(
-		photoEntry, fmt.Sprintf(`{"path": %q}`, filepath.Join(files, "missing.pdf"))))
-	result, skipped, err := importLines(t, st, attachmentsDir, line)
-	require.NoError(err)
-	assert.Equal(BatchResult{Unchanged: 1, AttachmentsStored: 1, AttachmentsSkipped: 1}, result)
-	require.Len(skipped, 1)
-	assert.Equal(1, skipped[0].line)
-	require.ErrorIs(skipped[0].err, ErrAttachmentUnreadable)
-
-	var filename, mimeType, mediaType, storagePath, contentHash string
-	var attachmentCount int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT a.filename, a.mime_type, a.media_type, a.storage_path, a.content_hash, m.attachment_count
-		FROM attachments a JOIN messages m ON m.id = a.message_id`).Scan(
-		&filename, &mimeType, &mediaType, &storagePath, &contentHash, &attachmentCount))
-	assert.Equal("photo.jpg", filename)
-	assert.Equal("image/jpeg", mimeType)
-	assert.Equal("image", mediaType)
-	assert.Equal(hash, contentHash)
-	assert.Equal(hash[:2]+"/"+hash, storagePath)
-	assert.Equal(1, attachmentCount)
-	stored, err := os.ReadFile(filepath.Join(attachmentsDir, filepath.FromSlash(storagePath)))
-	require.NoError(err)
-	assert.Equal(content, stored)
-
-	// A rerun and an edited message keep the one attachment.
-	_, _, err = importLines(t, st, attachmentsDir, batchLine("chat-a", "a-1", "see photo", attachments(photoEntry)))
-	require.NoError(err)
-	result, _, err = importLines(t, st, attachmentsDir, batchLine("chat-a", "a-1", "see photo, edited", ""))
-	require.NoError(err)
-	assert.Equal(BatchResult{Updated: 1}, result)
-	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM attachments`))
-	assert.Equal(1, countRows(t, st, `SELECT attachment_count FROM messages`))
-
-	// The same id with new bytes replaces the file; no id adds one.
-	require.NoError(os.WriteFile(photo, []byte("replacement bytes"), 0o600))
-	_, _, err = importLines(t, st, attachmentsDir, batchLine("chat-a", "a-1", "see photo, edited", attachments(photoEntry)))
-	require.NoError(err)
-	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM attachments`))
-	assert.Equal(0, countRows(t, st, `SELECT COUNT(*) FROM attachments WHERE content_hash = ?`, hash))
-	note := filepath.Join(files, "note.txt")
-	require.NoError(os.WriteFile(note, []byte("a note"), 0o600))
-	_, _, err = importLines(t, st, attachmentsDir, batchLine("chat-a", "a-1", "see photo, edited",
-		attachments(fmt.Sprintf(`{"path": %q, "filename": "renamed.bin", "mime_type": "Application/X-Example; v=1"}`, note))))
-	require.NoError(err)
-	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM attachments`))
-	assert.Equal(1, countRows(t, st, `
-		SELECT COUNT(*) FROM attachments WHERE filename = ? AND mime_type = ? AND media_type = ?`,
-		"renamed.bin", "application/x-example", "document"))
-}
-
-func TestAttachFileAddsToAnArchivedMessage(t *testing.T) {
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	imported, err := NewImporter(st, Hooks{}).Import(t.Context(), validRequest(t))
-	require.NoError(err)
-	attachmentsDir := t.TempDir()
-	path := filepath.Join(t.TempDir(), "clip.mp4")
-	require.NoError(os.WriteFile(path, []byte("synthetic video"), 0o600))
-
-	for range 2 {
-		require.NoError(attachFile(t.Context(), st, attachmentsDir, imported.MessageID, Attachment{Path: path}))
-	}
-	assert.Equal(t, 1, countRows(t, st, `SELECT COUNT(*) FROM attachments WHERE message_id = ? AND media_type = ?`,
-		imported.MessageID, "video"))
-
-	err = attachFile(t.Context(), st, attachmentsDir, imported.MessageID, Attachment{Path: filepath.Dir(path)})
-	require.ErrorIs(err, ErrAttachmentUnreadable)
-	require.Error(attachFile(t.Context(), st, attachmentsDir, imported.MessageID+100, Attachment{Path: path}))
-}
-
 func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -238,7 +143,7 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 		strings.Replace(batchLine("chat-a", "mail-1", "an email body", ""), `"chat_line"`, `"email"`, 1),
 	)
 
-	result, skipped, err := importLines(t, st, "", lines...)
+	result, skipped, err := importLines(t, st, lines...)
 	require.NoError(err)
 	assert.Empty(skipped)
 	assert.Equal(BatchResult{Created: batchSize + 3, Updated: 1}, result)
@@ -249,7 +154,7 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 		"the later copy of a repeated ID wins")
 	assert.Equal(batchSize+3, countRows(t, st, `SELECT message_count FROM conversations`))
 
-	result, _, err = importLines(t, st, "", lines...)
+	result, _, err = importLines(t, st, lines...)
 	require.NoError(err)
 	// The repeated ID is written twice again, as replaying both requests would.
 	assert.Equal(BatchResult{Updated: 2, Unchanged: batchSize + 2}, result)
@@ -270,7 +175,7 @@ func TestImportFileKeepsFileOrderWhenSourceDetailsVary(t *testing.T) {
 		batchLine("chat-a", "a-1", "second version", ""),
 	}
 
-	result, skipped, err := importLines(t, st, "", lines...)
+	result, skipped, err := importLines(t, st, lines...)
 	require.NoError(err)
 	assert.Empty(skipped)
 	assert.Equal(BatchResult{Created: 2, Updated: 1}, result)
@@ -286,49 +191,13 @@ func TestImportFileKeepsFileOrderWhenSourceDetailsVary(t *testing.T) {
 	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM sources WHERE display_name = ?`, "Renamed chat"))
 }
 
-func TestImportFileSkipsAnAttachmentWithoutAPath(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-
-	result, skipped, err := importLines(t, st, t.TempDir(),
-		batchLine("chat-a", "a-1", "kept", ""),
-		batchLine("chat-a", "a-2", "has a broken attachment", `, "attachments": [{"path": " "}]`),
-		batchLine("chat-b", "b-1", "a later source still imports", ""),
-	)
-	require.NoError(err)
-	assert.Equal(BatchResult{Created: 2, Invalid: 1}, result)
-	require.Len(skipped, 1)
-	assert.Equal(2, skipped[0].line)
-	require.ErrorIs(skipped[0].err, ErrValidation)
-	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
-}
-
-func TestImportFileCountsStoredMessagesWhenAnAttachmentFails(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	photo := filepath.Join(t.TempDir(), "photo.jpg")
-	require.NoError(os.WriteFile(photo, []byte("synthetic jpeg bytes"), 0o600))
-
-	// No attachment store: storing the file fails after its batch committed.
-	result, _, err := importLines(t, st, "",
-		batchLine("chat-a", "a-1", "with a file", fmt.Sprintf(`, "attachments": [{"path": %q}]`, photo)),
-		batchLine("chat-a", "a-2", "same batch", ""),
-	)
-	require.ErrorContains(err, "attachment store directory")
-	assert.Equal(2, result.Created, "messages stored before the failure are counted")
-	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
-	assert.Equal(2, countRows(t, st, `SELECT messages_added FROM sync_runs`))
-}
-
 func TestImportFileSkipsALineTooLongToRead(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	huge := batchLine("chat-a", "a-2", strings.Repeat("x", int(MaxRequestBytes)), "")
 
-	result, skipped, err := importLines(t, st, "",
+	result, skipped, err := importLines(t, st,
 		batchLine("chat-a", "a-1", "before the long line", ""),
 		huge,
 		batchLine("chat-a", "a-3", "after the long line", ""),
@@ -341,22 +210,18 @@ func TestImportFileSkipsALineTooLongToRead(t *testing.T) {
 	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
 }
 
-func TestImportFileSkipsAttachmentTextTheArchiveCannotStore(t *testing.T) {
+func TestImportFileRejectsMembersTheAPIDoesNotAccept(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	photo := filepath.Join(t.TempDir(), "photo.jpg")
-	require.NoError(os.WriteFile(photo, []byte("synthetic jpeg bytes"), 0o600))
 
-	result, skipped, err := importLines(t, st, t.TempDir(),
-		batchLine("chat-a", "a-1", "bad attachment name",
-			fmt.Sprintf(`, "attachments": [{"path": %q, "filename": "bad\u0000name.jpg"}]`, photo)),
+	result, skipped, err := importLines(t, st,
+		batchLine("chat-a", "a-1", "has an unknown member", `, "attachments": [{"path": "/etc/hostname"}]`),
 		batchLine("chat-a", "a-2", "still imported", ""),
 	)
 	require.NoError(err)
 	assert.Equal(BatchResult{Created: 1, Invalid: 1}, result)
 	require.Len(skipped, 1)
 	assert.Equal(1, skipped[0].line)
-	require.ErrorIs(skipped[0].err, ErrValidation)
 	assert.Zero(countRows(t, st, `SELECT COUNT(*) FROM attachments`))
 }

@@ -473,7 +473,6 @@ func attachmentProducingCommand(args []string) bool {
 		"import-imazing-csv",
 		"import-imessage",
 		importMboxCommand,
-		"import-messages",
 		"import-messenger",
 		"import-pst",
 		"import-slackdump",

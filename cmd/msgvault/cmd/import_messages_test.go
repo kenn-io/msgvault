@@ -20,8 +20,6 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
 	ctx := withStoreResolverConfig(t, cfg)
 	dir := t.TempDir()
-	photo := filepath.Join(dir, "photo.jpg")
-	require.NoError(os.WriteFile(photo, []byte("synthetic jpeg bytes"), 0o600))
 	line := func(externalID, extra string) string {
 		return `{"source": {"identifier": "chat-log", "account_email": "user@example.com"}, ` +
 			`"message": {"external_id": "` + externalID + `", "message_type": "chat_line", ` +
@@ -30,7 +28,7 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	}
 	path := filepath.Join(dir, "messages.jsonl")
 	require.NoError(os.WriteFile(path, []byte(
-		line("m-1", `, "attachments": [{"path": `+strconv.Quote(photo)+`}]`)+line("m-2", "")), 0o600))
+		line("m-1", "")+line("m-2", "")), 0o600))
 
 	run := func(args ...string) (string, error) {
 		cmd := newImportMessagesCmd()
@@ -46,8 +44,7 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	out, err := run("import-messages", path)
 	require.NoError(err)
 	assert.Equal("chat-log: 2 created, 0 updated, 0 unchanged\n"+
-		"Messages: 2 created, 0 updated, 0 unchanged, 0 lines skipped\n"+
-		"Attachments: 1 stored, 0 not stored\n", out)
+		"Messages: 2 created, 0 updated, 0 unchanged, 0 lines skipped\n", out)
 
 	require.NoError(os.WriteFile(path, []byte(line("m-1", "")+"not json\n"+line("m-3", "")), 0o600))
 	out, err = run("import-messages", path)
@@ -58,9 +55,7 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	st, err := store.Open(cfg.DatabaseDSN())
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	var attachments, messages int
-	require.NoError(st.DB().QueryRowContext(t.Context(),
-		`SELECT COUNT(*), COUNT(DISTINCT message_id) FROM attachments`).Scan(&attachments, &messages))
-	assert.Equal(1, attachments)
-	assert.Equal(1, messages)
+	var messages int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
+	assert.Equal(3, messages)
 }

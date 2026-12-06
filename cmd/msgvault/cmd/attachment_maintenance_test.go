@@ -634,7 +634,6 @@ func TestAttachmentProducingCommandExactAllowlist(t *testing.T) {
 		"import-imazing-csv",
 		"import-imessage",
 		importMboxCommand,
-		"import-messages",
 		"import-messenger",
 		"import-pst",
 		"import-slackdump",
