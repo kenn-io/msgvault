@@ -101,6 +101,7 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 
 	tests := []struct {
 		name      string
+		directory bool
 		entries   []windows.EXPLICIT_ACCESS
 		protected bool
 		wantErr   bool
@@ -182,12 +183,39 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 				require.Equal(uint16(1), dacl.AceCount)
 			},
 		},
+		{
+			name:      "inherit-only entry",
+			directory: true,
+			entries: func() []windows.EXPLICIT_ACCESS {
+				entry := providerCredentialTestAccess(user, fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
+				entry.Inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE | windows.INHERIT_ONLY_ACE
+				return []windows.EXPLICIT_ACCESS{entry}
+			}(),
+			protected: true,
+			wantErr:   true,
+			check: func(t *testing.T, dacl *windows.ACL, _ windows.SECURITY_DESCRIPTOR_CONTROL) {
+				t.Helper()
+				require := require.New(t)
+				require.NotNil(dacl)
+				require.Equal(uint16(1), dacl.AceCount)
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := writeProviderCredentialTestFile(t)
+			var path string
+			if tt.directory {
+				path = filepath.Join(t.TempDir(), "tokens")
+				require.NoError(t, os.Mkdir(path, 0o700))
+			} else {
+				path = writeProviderCredentialTestFile(t)
+			}
 			handle := setProviderCredentialTestACL(t, path, tt.entries, tt.protected)
+			if tt.directory {
+				// Restore owner access before handle close and TempDir cleanup.
+				t.Cleanup(func() { assert.NoError(t, secureOwnerOnlyHandle(handle)) })
+			}
 			dacl, control := readProviderCredentialTestACL(t, handle)
 			tt.check(t, dacl, control)
 			if tt.wantErr {
@@ -479,21 +507,41 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 			h, err := openSecurityHandle(path, true, windows.READ_CONTROL)
 			require.NoError(err)
 			require.NoError(verifyOwnerOnlyHandle(h, false))
+			assertInheritableOwnerDirectoryACL(t, h)
 			require.NoError(windows.CloseHandle(h))
 		}
 		require.NoError(verifyOwnerOnlyHandle(root, false))
+		assertInheritableOwnerDirectoryACL(t, root)
 	})
-	t.Run("omitted without inherited access", func(t *testing.T) {
+	t.Run("omitted with protected DACL", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "tokens")
-		require.NoError(t, (nativePermissions{}).secureDirectory(dir))
+		require.NoError(t, os.Mkdir(dir, 0700))
 		path := filepath.Join(dir, "omitted")
 		require.NoError(t, os.WriteFile(path, []byte("fixture"), 0600))
+		require.NoError(t, secureFileACL(path))
 		before := restoredTestDescriptor(t, path, false)
-		root := shareRestoredTestDirectory(t, dir, windows.NO_INHERITANCE)
+		root := shareRestoredTestDirectory(t, dir, windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "selected"), []byte("selected"), 0600))
 		require.NoError(t, SecureRestored(dir, []string{"selected"}))
 		require.NoError(t, verifyOwnerOnlyHandle(root, false))
 		assert.Equal(t, before, restoredTestDescriptor(t, path, false))
+	})
+	t.Run("omitted unprotected file under non-inheritable directory conflicts", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		dir := filepath.Join(t.TempDir(), "tokens")
+		requirements.NoError(os.Mkdir(dir, 0700))
+		shareRestoredTestDirectory(t, dir, windows.NO_INHERITANCE)
+		omitted := filepath.Join(dir, "omitted")
+		requirements.NoError(os.WriteFile(omitted, []byte("omitted"), 0600))
+		setProviderCredentialTestACL(t, omitted, []windows.EXPLICIT_ACCESS{
+			providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
+		}, false)
+		requirements.NoError(os.WriteFile(filepath.Join(dir, "selected"), []byte("selected"), 0600))
+		beforeDir, beforeOmitted := restoredTestDescriptor(t, dir, true), restoredTestDescriptor(t, omitted, false)
+		requirements.ErrorIs(SecureRestored(dir, []string{"selected"}), ErrRestorePermissionsConflict)
+		assertions.Equal(beforeDir, restoredTestDescriptor(t, dir, true))
+		assertions.Equal(beforeOmitted, restoredTestDescriptor(t, omitted, false))
 	})
 	t.Run("omitted with inherited access", func(t *testing.T) {
 		requirements := require.New(t)
@@ -549,45 +597,26 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(nested, "selected"), []byte("selected"), 0600))
 		omitted := filepath.Join(nested, "omitted")
 		require.NoError(t, os.WriteFile(omitted, []byte("omitted"), 0600))
-		h, err := openSecurityHandle(omitted, false, windows.READ_CONTROL)
-		require.NoError(t, err)
-		defer windows.CloseHandle(h) //nolint:errcheck
-		sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-		require.NoError(t, err)
-		inherited, err := inheritedAccess(sd)
-		require.NoError(t, err)
-		require.True(t, inherited)
+		require.True(t, testPathHasInheritedACE(t, omitted, false))
 		before := restoredTestDescriptor(t, omitted, false)
 		require.NoError(t, SecureRestored(dir, []string{filepath.Join("nested", "selected")}))
 		require.NoError(t, verifyOwnerOnlyHandle(root, false))
 		assert.Equal(t, before, restoredTestDescriptor(t, omitted, false))
 	})
-	t.Run("selected directory repair preserves inherited access under unselected sibling", func(t *testing.T) {
+	t.Run("selected directory repair preserves inherited access under protected unselected sibling", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "tokens")
 		require.NoError(t, os.Mkdir(dir, 0700))
 		root := shareRestoredTestDirectory(t, dir, windows.NO_INHERITANCE)
 		otherDir := filepath.Join(dir, "other")
 		require.NoError(t, os.Mkdir(otherDir, 0700))
-		owner := providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), windows.GENERIC_ALL, windows.TRUSTEE_IS_USER)
+		owner := providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
 		owner.Inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
-		other := setProviderCredentialTestACL(t, otherDir, []windows.EXPLICIT_ACCESS{owner}, false)
+		other := setProviderCredentialTestACL(t, otherDir, []windows.EXPLICIT_ACCESS{owner}, true)
 		_, control := readProviderCredentialTestACL(t, other)
-		require.Zero(t, control&windows.SE_DACL_PROTECTED)
-		sd, err := windows.GetSecurityInfo(other, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-		require.NoError(t, err)
-		inherited, err := inheritedAccess(sd)
-		require.NoError(t, err)
-		require.False(t, inherited)
+		require.NotZero(t, control&windows.SE_DACL_PROTECTED)
 		omitted := filepath.Join(otherDir, "omitted")
 		require.NoError(t, os.WriteFile(omitted, []byte("omitted"), 0600))
-		h, err := openSecurityHandle(omitted, false, windows.READ_CONTROL)
-		require.NoError(t, err)
-		defer windows.CloseHandle(h) //nolint:errcheck
-		sd, err = windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-		require.NoError(t, err)
-		inherited, err = inheritedAccess(sd)
-		require.NoError(t, err)
-		require.True(t, inherited)
+		require.True(t, testPathHasInheritedACE(t, omitted, false))
 		before := restoredTestDescriptor(t, omitted, false)
 		selectedDir := filepath.Join(dir, "selected")
 		require.NoError(t, os.Mkdir(selectedDir, 0700))
@@ -597,6 +626,33 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 		require.NoError(t, verifyOwnerOnlyHandle(root, false))
 		require.NoError(t, verifyOwnerOnlyHandle(selected, false))
 		assert.Equal(t, before, restoredTestDescriptor(t, omitted, false))
+	})
+	t.Run("unprotected unselected sibling conflicts", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		dir := filepath.Join(t.TempDir(), "tokens")
+		requirements.NoError(os.Mkdir(dir, 0700))
+		shareRestoredTestDirectory(t, dir, windows.NO_INHERITANCE)
+		otherDir := filepath.Join(dir, "other")
+		requirements.NoError(os.Mkdir(otherDir, 0700))
+		owner := providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
+		owner.Inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+		other := setProviderCredentialTestACL(t, otherDir, []windows.EXPLICIT_ACCESS{owner}, false)
+		_, control := readProviderCredentialTestACL(t, other)
+		requirements.Zero(control & windows.SE_DACL_PROTECTED)
+		omitted := filepath.Join(otherDir, "omitted")
+		requirements.NoError(os.WriteFile(omitted, []byte("omitted"), 0600))
+		selectedDir := filepath.Join(dir, "selected")
+		requirements.NoError(os.Mkdir(selectedDir, 0700))
+		shareRestoredTestDirectory(t, selectedDir, windows.NO_INHERITANCE)
+		requirements.NoError(os.WriteFile(filepath.Join(selectedDir, "token"), []byte("selected"), 0600))
+		beforeDir := restoredTestDescriptor(t, dir, true)
+		beforeOther := restoredTestDescriptor(t, otherDir, true)
+		beforeOmitted := restoredTestDescriptor(t, omitted, false)
+		requirements.ErrorIs(SecureRestored(dir, []string{filepath.Join("selected", "token")}), ErrRestorePermissionsConflict)
+		assertions.Equal(beforeDir, restoredTestDescriptor(t, dir, true))
+		assertions.Equal(beforeOther, restoredTestDescriptor(t, otherDir, true))
+		assertions.Equal(beforeOmitted, restoredTestDescriptor(t, omitted, false))
 	})
 	t.Run("kelvin sign does not match k", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "tokens")
@@ -611,4 +667,35 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 		require.NoError(t, omitted.Close())
 		require.ErrorIs(t, SecureRestored(dir, []string{"K.json"}), ErrRestorePermissionsConflict)
 	})
+}
+
+func assertInheritableOwnerDirectoryACL(t *testing.T, handle windows.Handle) {
+	t.Helper()
+	dacl, control := readProviderCredentialTestACL(t, handle)
+	require.NotZero(t, control&windows.SE_DACL_PROTECTED)
+	require.NotNil(t, dacl)
+	require.Equal(t, uint16(1), dacl.AceCount)
+	var ace *windows.ACCESS_ALLOWED_ACE
+	require.NoError(t, windows.GetAce(dacl, 0, &ace))
+	assert.Equal(t, uint32(fileutil.FileAllAccess), uint32(ace.Mask))
+	assert.Equal(t, uint8(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE), ace.Header.AceFlags)
+}
+
+func testPathHasInheritedACE(t *testing.T, path string, directory bool) bool {
+	t.Helper()
+	handle, err := openSecurityHandle(path, directory, windows.READ_CONTROL)
+	require.NoError(t, err)
+	defer windows.CloseHandle(handle) //nolint:errcheck // test handle
+	dacl, _ := readProviderCredentialTestACL(t, handle)
+	if dacl == nil {
+		return true
+	}
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		require.NoError(t, windows.GetAce(dacl, i, &ace))
+		if ace.Header.AceFlags&windows.INHERITED_ACE != 0 {
+			return true
+		}
+	}
+	return false
 }

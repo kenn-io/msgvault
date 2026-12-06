@@ -74,10 +74,24 @@ func secureCardDAVHandle(handle windows.Handle) error {
 	if err != nil {
 		return fmt.Errorf("get current user SID: %w", err)
 	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return fmt.Errorf("inspect CardDAV credential handle: %w", err)
+	}
+	access := windows.ACCESS_MASK(windows.GENERIC_ALL)
+	inheritance := uint32(windows.NO_INHERITANCE)
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+		// The default CardDAV connection shares the token directory with other
+		// stores whose lock files rely on inheriting owner-only access.
+		// FileAllAccess avoids Windows splitting an inheritable GENERIC_ALL ACE
+		// into two entries.
+		access = fileutil.FileAllAccess
+		inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	}
 	entries := []windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.GENERIC_ALL,
+		AccessPermissions: access,
 		AccessMode:        windows.SET_ACCESS,
-		Inheritance:       windows.NO_INHERITANCE,
+		Inheritance:       inheritance,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_USER,
 			TrusteeValue: windows.TrusteeValueFromSID(user.User.Sid),
@@ -130,8 +144,8 @@ func verifyCardDAVHandleOwnerOnly(handle windows.Handle, user *windows.SID) erro
 		(ace.Mask != windows.GENERIC_ALL && ace.Mask != fileutil.FileAllAccess) {
 		return errors.New("CardDAV DACL does not grant exactly full control")
 	}
-	if ace.Header.AceFlags&windows.INHERITED_ACE != 0 {
-		return errors.New("CardDAV DACL contains inherited access")
+	if ace.Header.AceFlags&(windows.INHERITED_ACE|windows.INHERIT_ONLY_ACE) != 0 {
+		return errors.New("CardDAV DACL contains inherited or inherit-only access")
 	}
 	// #nosec G103 -- GetAce supplies an access-allowed ACE whose SidStart is the first word of its contiguous SID.
 	aceSID := (*windows.SID)(unsafe.Pointer(&ace.SidStart))

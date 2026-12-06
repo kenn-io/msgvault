@@ -120,10 +120,23 @@ func secureOwnerOnlyHandle(handle windows.Handle) error {
 	if err != nil {
 		return fmt.Errorf("get current user SID: %w", err)
 	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return fmt.Errorf("inspect provider credential handle: %w", err)
+	}
+	access := windows.ACCESS_MASK(windows.GENERIC_ALL)
+	inheritance := uint32(windows.NO_INHERITANCE)
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+		// Other stores share the token directory, and their lock files rely on
+		// inheriting owner-only access from the directory. FileAllAccess avoids
+		// Windows splitting an inheritable GENERIC_ALL ACE into two entries.
+		access = fileutil.FileAllAccess
+		inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	}
 	entries := []windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.GENERIC_ALL,
+		AccessPermissions: access,
 		AccessMode:        windows.SET_ACCESS,
-		Inheritance:       windows.NO_INHERITANCE,
+		Inheritance:       inheritance,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_USER,
 			TrusteeValue: windows.TrusteeValueFromSID(user.User.Sid),
@@ -183,7 +196,7 @@ func verifyOwnerOnlyHandleForUser(handle windows.Handle, user *windows.SID, allo
 	fullControl := ace.Mask == windows.GENERIC_ALL || ace.Mask == fileutil.FileAllAccess
 	readOnly := allowReadOnly && (ace.Mask == windows.GENERIC_READ || ace.Mask == windows.FILE_GENERIC_READ)
 	if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || (!fullControl && !readOnly) ||
-		ace.Header.AceFlags&windows.INHERITED_ACE != 0 {
+		ace.Header.AceFlags&(windows.INHERITED_ACE|windows.INHERIT_ONLY_ACE) != 0 {
 		return errors.New("provider credential DACL does not grant the required owner access")
 	}
 	// #nosec G103 -- GetAce supplies an access-allowed ACE whose SidStart is the first word of its contiguous SID.

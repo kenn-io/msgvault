@@ -105,20 +105,15 @@ func restorePreflight(dir, changedDir string, selected, ancestors, changed []str
 			}
 			return nil
 		}
-		if entry.IsDir() && control&windows.SE_DACL_PROTECTED != 0 {
-			return fs.SkipDir
+		if control&windows.SE_DACL_PROTECTED != 0 {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
-		inherited, err := inheritedAccess(sd)
-		if err != nil {
-			return fmt.Errorf("inspect tokens/%s: %w", rel, err)
-		}
-		if inherited {
-			return fmt.Errorf("%w: tokens/%s", ErrRestorePermissionsConflict, rel)
-		}
-		if entry.IsDir() {
-			return fs.SkipDir
-		}
-		return nil
+		// Securing a parent directory writes an inheritable owner-only ACE, so
+		// any unprotected omitted entry below it would have its DACL rewritten.
+		return fmt.Errorf("%w: tokens/%s", ErrRestorePermissionsConflict, rel)
 	})
 }
 
@@ -143,23 +138,3 @@ func containsPath(names []string, name string) bool {
 }
 
 var compareStringOrdinal = windows.NewLazySystemDLL("kernel32.dll").NewProc("CompareStringOrdinal")
-
-func inheritedAccess(sd *windows.SECURITY_DESCRIPTOR) (bool, error) {
-	acl, _, err := sd.DACL()
-	if err != nil {
-		return false, fmt.Errorf("read omitted token access: %w", err)
-	}
-	if acl == nil {
-		return true, nil
-	}
-	for i := range uint32(acl.AceCount) {
-		var ace *windows.ACCESS_ALLOWED_ACE
-		if err := windows.GetAce(acl, i, &ace); err != nil {
-			return false, fmt.Errorf("read omitted token access entry: %w", err)
-		}
-		if ace.Header.AceFlags&windows.INHERITED_ACE != 0 {
-			return true, nil
-		}
-	}
-	return false, nil
-}
