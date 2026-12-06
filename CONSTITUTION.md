@@ -47,6 +47,16 @@ more specific repository instructions override these defaults.
 
 ## 5. Verify reality
 - Test behavior and contracts, not source text, configuration tautologies, or mocked versions of the same logic.
+- Never put benchmarks, wall-clock duration or speedup assertions,
+  process-global allocation or memory gates, or production-scale fixtures in
+  unit tests or any other test that default CI runs. In Go, keep
+  `testing.AllocsPerRun`, `runtime.ReadMemStats`, and `debug.SetMemoryLimit`
+  out of `Test*` functions. Prove performance improvements with benchmarks,
+  such as Go's `func Benchmark*` with `-benchmem` or a dedicated benchmark
+  suite. Run them during verification and report the results in the pull
+  request description. Prove correctness and query behavior in unit tests using
+  small fixtures, injectable page or batch sizes, virtual time, or structural
+  assertions such as `EXPLAIN QUERY PLAN` or query counts on small inputs.
 - Run focused checks relevant to the change.
 - Review the resulting diff for unintended scope and unnecessary complexity.
 - Never claim success without fresh evidence. Distinguish verified facts, inferences, and unverified assumptions.
@@ -59,7 +69,7 @@ more specific repository instructions override these defaults.
 - Describe pull requests as they exist now, not as a history of discarded approaches. Avoid walls of text.
 
 ## 7. Learn in the right place
-- Put durable project guidance in `AGENTS.md`; have `CLAUDE.md` import or symlink it when both agents are used.
+- Keep project guidance in `AGENTS.md` alone: repo-wide rules, plus links to subsystem guides.
 - Do not create agent-private memories instead of updating shared instructions.
 - Use skills for specialized repeatable workflows, not baseline behavior.
 - Before you start a task, load every installed skill whose description matches it.
