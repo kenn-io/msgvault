@@ -77,8 +77,10 @@ CREATE TABLE IF NOT EXISTS communication_service_discoveries (
     PRIMARY KEY (service_id, provider, discovery_kind)
 );
 
--- =====================================================================-- SOURCES & IDENTITY
--- =====================================================================
+-- ============================================================================
+-- SOURCES & IDENTITY
+-- ============================================================================
+
 -- Message sources (accounts from different platforms)
 CREATE TABLE IF NOT EXISTS sources (
     id INTEGER PRIMARY KEY,
@@ -1314,8 +1316,10 @@ CREATE INDEX IF NOT EXISTS idx_person_uid_aliases_survivor
     ON person_uid_aliases(surviving_person_id)
     WHERE surviving_person_id IS NOT NULL;
 
--- =====================================================================-- CONVERSATIONS & MESSAGES
--- =====================================================================
+-- ============================================================================
+-- CONVERSATIONS & MESSAGES
+-- ============================================================================
+
 -- Conversations (threads for email, chats for messaging)
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY,
@@ -1517,8 +1521,10 @@ CREATE TABLE IF NOT EXISTS message_recipients (
     -- rebuilt away first.
 );
 
--- =====================================================================-- REACTIONS & INTERACTIONS
--- =====================================================================
+-- ============================================================================
+-- REACTIONS & INTERACTIONS
+-- ============================================================================
+
 -- Reactions (tapbacks, emoji reactions)
 CREATE TABLE IF NOT EXISTS reactions (
     id INTEGER PRIMARY KEY,
@@ -1585,8 +1591,10 @@ CREATE TABLE IF NOT EXISTS matrix_pending_edits (
 CREATE INDEX IF NOT EXISTS idx_matrix_pending_edits_event
     ON matrix_pending_edits(event_id);
 
--- =====================================================================-- ATTACHMENTS & MEDIA
--- =====================================================================
+-- ============================================================================
+-- ATTACHMENTS & MEDIA
+-- ============================================================================
+
 -- Attachments (content-addressed storage)
 CREATE TABLE IF NOT EXISTS attachments (
     id INTEGER PRIMARY KEY,
@@ -1634,8 +1642,10 @@ CREATE TABLE IF NOT EXISTS attachments (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- =====================================================================-- LABELS & ORGANIZATION
--- =====================================================================
+-- ============================================================================
+-- LABELS & ORGANIZATION
+-- ============================================================================
+
 -- Labels (Gmail labels, user tags)
 CREATE TABLE IF NOT EXISTS labels (
     id INTEGER PRIMARY KEY,
@@ -1729,8 +1739,10 @@ AFTER DELETE ON attachments FOR EACH ROW BEGIN
     VALUES ('attachments', OLD.message_id);
 END;
 
--- =====================================================================-- RAW DATA STORAGE
--- =====================================================================
+-- ============================================================================
+-- RAW DATA STORAGE
+-- ============================================================================
+
 -- Message bodies (separated from messages to keep messages B-tree small)
 CREATE TABLE IF NOT EXISTS message_bodies (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -1738,8 +1750,10 @@ CREATE TABLE IF NOT EXISTS message_bodies (
     body_html TEXT
 );
 
--- =====================================================================-- LAST-MODIFIED TRIGGERS
--- =====================================================================-- messages.last_modified is bumped to CURRENT_TIMESTAMP on ANY change to a
+-- ============================================================================
+-- LAST-MODIFIED TRIGGERS
+-- ============================================================================
+-- messages.last_modified is bumped to CURRENT_TIMESTAMP on ANY change to a
 -- message row OR any insert/update of its body row. This is a TRUE row-level
 -- last-modified (blanket, not column-specific): the embed worker uses it as an
 -- optimistic-CAS token, so it must move whenever any embeddable content could
@@ -2004,8 +2018,10 @@ CREATE TABLE IF NOT EXISTS visual_work_claims (
     PRIMARY KEY (generation_id, message_id, blob_hash, media_input_key, proposed_revision)
 );
 
--- =====================================================================-- SYNC STATE
--- =====================================================================
+-- ============================================================================
+-- SYNC STATE
+-- ============================================================================
+
 -- Durable lifecycle for higher-level sync invocations. One operation can own
 -- multiple sync runs, such as full enumeration followed by history catch-up.
 CREATE TABLE IF NOT EXISTS sync_operations (
@@ -2292,7 +2308,8 @@ CREATE TABLE IF NOT EXISTS source_import_items (
 
 -- ============================================================================
 -- INDEXES
--- =====================================================================
+-- ============================================================================
+
 -- Sources
 CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(source_type);
 
@@ -2462,8 +2479,10 @@ CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider
     ON source_import_items(source_id, provider, status);
 
--- =====================================================================-- COLLECTIONS
--- =====================================================================
+-- ============================================================================
+-- COLLECTIONS
+-- ============================================================================
+
 -- Collections (named groupings of sources treated as a single logical archive)
 CREATE TABLE IF NOT EXISTS collections (
     id          INTEGER PRIMARY KEY,
@@ -2496,8 +2515,10 @@ CREATE TABLE IF NOT EXISTS saved_views (
     updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- =====================================================================-- ACCOUNT IDENTITIES
--- =====================================================================
+-- ============================================================================
+-- ACCOUNT IDENTITIES
+-- ============================================================================
+
 -- Confirmed per-account "me" identities used by sent-message detection
 -- in dedup. Identity is account-scoped: an address confirmed for one
 -- source does not imply it is "me" in any other source.
@@ -2542,8 +2563,10 @@ CREATE TABLE IF NOT EXISTS participant_links (
 CREATE INDEX IF NOT EXISTS idx_participant_links_b
     ON participant_links(participant_b);
 
--- =====================================================================-- PERSON RELATIONSHIPS
--- =====================================================================
+-- ============================================================================
+-- PERSON RELATIONSHIPS
+-- ============================================================================
+
 -- Relationship type metadata. A type is presentation and interchange
 -- metadata, never a second copy of an edge: forward_label and reverse_label
 -- let ONE person_relationships row render correctly from both endpoints, so
@@ -2737,8 +2760,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_person_relationship_reviews_occurrence_uni
 CREATE INDEX IF NOT EXISTS idx_person_relationship_reviews_status
     ON person_relationship_reviews(status, person_id, id);
 
--- =====================================================================-- PORTABLE FIELD METADATA AND TYPED ATTRIBUTES
--- =====================================================================
+-- ============================================================================
+-- PORTABLE FIELD METADATA AND TYPED ATTRIBUTES
+-- ============================================================================
+
 -- Definitions are metadata rows: adding one never issues DDL. universal_id is
 -- the stable external identity, slug is the immutable machine name, and label
 -- is mutable human-facing text. There is deliberately no is_unique column:
@@ -3043,8 +3068,10 @@ CREATE INDEX IF NOT EXISTS idx_organization_attribute_values_current_text
     WHERE value_text IS NOT NULL
       AND active_until IS NULL AND superseded_at IS NULL;
 
--- =====================================================================-- PEOPLE PROFILE PRIMITIVES
--- =====================================================================
+-- ============================================================================
+-- PEOPLE PROFILE PRIMITIVES
+-- ============================================================================
+
 -- Structured, ordered person-name forms with the shared provenance and
 -- two-axis history envelope.
 CREATE TABLE IF NOT EXISTS person_names (
@@ -3527,8 +3554,10 @@ CREATE TABLE IF NOT EXISTS identity_match_evidence_sources (
 CREATE INDEX IF NOT EXISTS idx_identity_match_evidence_sources_source
     ON identity_match_evidence_sources(source_id, evidence_id);
 
--- =====================================================================-- APPLIED MIGRATIONS
--- =====================================================================
+-- ============================================================================
+-- APPLIED MIGRATIONS
+-- ============================================================================
+
 -- Marks one-time data migrations that have already run. Schema DDL is
 -- idempotent via IF NOT EXISTS; this table is for *data* migrations
 -- (e.g. moving legacy config into per-account records) that must run
@@ -3568,8 +3597,10 @@ CREATE TABLE IF NOT EXISTS attachment_packs (
     created_at   TEXT NOT NULL
 );
 
--- =====================================================================-- ORGANIZATIONS & EMPLOYMENT
--- =====================================================================-- Durable curated organizations. Name and domain are deliberately not unique:
+-- ============================================================================
+-- ORGANIZATIONS & EMPLOYMENT
+-- ============================================================================
+-- Durable curated organizations. Name and domain are deliberately not unique:
 -- distinct organizations can legitimately share either. Employment history
 -- later supplies the hard-delete guard.
 CREATE TABLE IF NOT EXISTS organizations (
@@ -3846,7 +3877,8 @@ CREATE INDEX IF NOT EXISTS idx_employments_address ON employments(address_id) WH
 
 -- ============================================================================
 -- DATED ACTIVITY SPINE
--- =====================================================================
+-- ============================================================================
+
 -- One row per archived communication projected into the date-indexed spine.
 -- The native stable reference is derived as "<ref_kind>:<message_id>".
 CREATE TABLE IF NOT EXISTS activity_events (
@@ -3957,7 +3989,8 @@ CREATE INDEX IF NOT EXISTS idx_person_contact_state_last_contact
 
 -- ============================================================================
 -- AUTHORED DAILY NOTES
--- =====================================================================
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS daily_note_day_sequences (
     local_date TEXT NOT NULL PRIMARY KEY CHECK (
         LENGTH(local_date) = 10
@@ -4129,16 +4162,6 @@ CREATE TABLE IF NOT EXISTS voice_transcripts (
     transcript_text TEXT NOT NULL,
     PRIMARY KEY (message_id, attachment_id, vault_uid, source_id, source_version_id, content_version_id)
 );
-
--- Current normalized source evidence, rebuilt from authoritative meeting raw.
--- Call claims are message-backed observations, never inferred attendance.
-CREATE TABLE IF NOT EXISTS call_details (
-    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-    outcome TEXT NOT NULL,
-    owner_participation TEXT NOT NULL,
-    occurred_at DATETIME NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_call_details_time ON call_details(occurred_at, message_id);
 
 -- Current normalized source evidence, rebuilt from authoritative meeting raw.
 CREATE TABLE IF NOT EXISTS meeting_details (

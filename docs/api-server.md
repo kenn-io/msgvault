@@ -218,7 +218,9 @@ describes every response field.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.74.0**.
+it is separate from the binary release version. The current schema is **5.82.0**.
+
+Schema 5.82.0 adds owner-only call evidence import, inspection, and person summaries.
 
 Schema 5.74.0 adds `sender_class`, `sender_class_basis`, and
 `sender_relationship` to message details and `GET /api/v1/cli/message`; see
@@ -230,8 +232,6 @@ Schema 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 Schema 5.61.0 adds PST import omissions to source status: the `folders` and `attachments_too_large` causes, a `total` of 0 when only folders are left out, `from_pst`, and `imports_need_attachments`.
 
 Schema 5.60.0 adds unresolved mail by cause to source status.
-
-Schema 5.58.0 adds owner-only call evidence import, inspection, and person summaries.
 
 Schema 5.59.0 adds optional approval state fencing to CardDAV writes (`expected` on `PATCH /api/v1/carddav/books/{id}` returning `409 carddav_roles_changed`, `review_revision` on conflict detail and `expected_review_revision` on `POST /api/v1/carddav/conflicts/{id}/resolve` returning `409 carddav_conflict_stale`, and `expected_address_book_id` on `DELETE /api/v1/carddav/publications/{person_id}` returning `409 carddav_publication_changed`; see [CardDAV Contacts](usage/people-carddav.md#resolve-competing-edits)). It also keeps saved CardDAV books and sync runs readable after a connection is removed from configuration and returns empty lists for configured connections before initial discovery.
 

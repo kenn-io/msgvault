@@ -19,11 +19,12 @@ type fakeCallCommandClient struct {
 	lists, summaries []store.CallQuery
 }
 
-func (c *fakeCallCommandClient) APISchemaVersion(context.Context) (string, error) {
+func (c *fakeCallCommandClient) Health(context.Context) (*generated.HealthResponse, error) {
 	if c.version != "" {
-		return c.version, nil
+		return &generated.HealthResponse{APISchemaVersion: &c.version}, nil
 	}
-	return callsMinAPIVersion, nil
+	version := callsMinAPIVersion
+	return &generated.HealthResponse{APISchemaVersion: &version}, nil
 }
 
 func (c *fakeCallCommandClient) ImportCallObservation(_ context.Context, data []byte) (*generated.CallImportResponse, error) {
@@ -80,14 +81,14 @@ func TestCallsCommandThroughDaemon(t *testing.T) {
 }
 
 func TestCallsRejectDaemonWithoutCallRoutes(t *testing.T) {
-	client := &fakeCallCommandClient{version: "5.1.0"}
+	client := &fakeCallCommandClient{version: "5.58.0"}
 	cleanups := 0
 	command := newCallsCommand(callCommandDeps{open: func(context.Context) (callCommandClient, func(), error) {
 		return client, func() { cleanups++ }, nil
 	}})
 	command.SetArgs([]string{"list"})
 	err := command.ExecuteContext(t.Context())
-	require.ErrorContains(t, err, "calls require daemon API 5.2.0 or newer")
+	require.ErrorContains(t, err, "calls require daemon API 5.82.0 or newer")
 	assert.Empty(t, client.lists)
 	assert.Equal(t, 1, cleanups)
 }

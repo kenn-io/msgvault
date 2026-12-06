@@ -128,6 +128,8 @@ type RunPersonMatchScoringBody = PersonMatchScoringRequest
 
 type UnlinkIdentityParticipantsBody = IdentityLinkRequest
 
+type ImportCallObservationBody = CallImportRequest
+
 type ImportHexBody = HexRemoteRequest
 
 type ImportHexRecordingBody = runtime.File
