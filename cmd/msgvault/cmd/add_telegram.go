@@ -147,9 +147,11 @@ func addTelegramAccount(cmd *cobra.Command, payload string, noDefaultIdentity bo
 	tokensDir := state.cfg.TokensDir()
 	return telegramsync.WithSessionLock(ctx, tokensDir, creds.UserID, func() error {
 		previous, previousErr := telegramsync.LoadCredentials(tokensDir, creds.UserID)
+		stalePending, hasPending, pendingErr := telegramsync.LoadPendingCredentials(tokensDir, creds.UserID)
 		sameSession := previousErr == nil && sameTelegramCredentials(previous, creds)
-		keepSession := sameSession
-		staged := false
+		samePending := pendingErr == nil && hasPending && sameTelegramCredentials(stalePending, creds)
+		keepSession := sameSession || samePending
+		staged := samePending
 		defer func() {
 			if keepSession {
 				return
@@ -181,19 +183,20 @@ func addTelegramAccount(cmd *cobra.Command, payload string, noDefaultIdentity bo
 		}
 
 		if sameSession {
-			if err := telegramsync.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Telegram login file: %v\n", err)
+			if samePending {
+				if err := telegramsync.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Telegram login file: %v\n", err)
+				}
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added Telegram account %s (%s)\n", identifier, login.DisplayName)
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run: msgvault sync-telegram")
 			return nil
 		}
 
-		stalePending, hasPending, pendingErr := telegramsync.LoadPendingCredentials(tokensDir, creds.UserID)
 		if pendingErr != nil {
 			return fmt.Errorf("%w (fix or remove that file, then retry)", pendingErr)
 		}
-		if hasPending && !sameTelegramCredentials(stalePending, creds) && (previousErr != nil || !sameTelegramCredentials(stalePending, previous)) {
+		if hasPending && !samePending && (previousErr != nil || !sameTelegramCredentials(stalePending, previous)) {
 			logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			err := deps.logOut(logoutCtx, stalePending, Version)
 			cancel()
@@ -230,8 +233,10 @@ func addTelegramAccount(cmd *cobra.Command, payload string, noDefaultIdentity bo
 			return err
 		}
 		keepSession = true
-		if err := telegramsync.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Telegram login file: %v\n", err)
+		if staged {
+			if err := telegramsync.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Telegram login file: %v\n", err)
+			}
 		}
 		if previousErr != nil && !errors.Is(previousErr, telegramsync.ErrNoCredentials) {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not read the previous msgvault session to log it out; check Telegram under Settings > Devices: %v\n", previousErr)

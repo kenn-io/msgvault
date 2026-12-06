@@ -231,6 +231,26 @@ func TestAddTelegramSameHandoffDeliveryIsIdempotent(t *testing.T) {
 	assert.JSONEq(t, `{"session":"same"}`, string(creds.Session))
 }
 
+func TestAddTelegramReplayPreservesUnrelatedPendingSession(t *testing.T) {
+	cfg, _ := newAddTelegramTestConfig(t)
+	first := newFakeTelegram(`{"session":"accepted"}`)
+	acceptedPayload := makeTelegramHandoff(t, first)
+	require.NoError(t, runAddTelegramWithPayload(t, cfg, first.deps, acceptedPayload, io.Discard, "--api-id", "1001", "--no-default-identity"))
+
+	// A failed replacement stages a different pending session while leaving "accepted" active.
+	replacement := newFakeTelegram(`{"session":"pending-replacement"}`)
+	replacement.logOutErr = errors.New("network down")
+	require.Error(t, runAddTelegram(t, cfg, replacement, "--api-id", "1001", "--no-default-identity"))
+
+	// Replaying the accepted handoff must not delete the unrelated pending replacement file.
+	require.NoError(t, runAddTelegramWithPayload(t, cfg, first.deps, acceptedPayload, io.Discard, "--api-id", "1001", "--no-default-identity"))
+	assert.Empty(t, first.loggedOut)
+	pending, ok, err := telegramsync.LoadPendingCredentials(cfg.TokensDir(), 42)
+	require.NoError(t, err)
+	require.True(t, ok, "unrelated pending replacement session must remain on disk for retry or removal")
+	assert.JSONEq(t, `{"session":"pending-replacement"}`, string(pending.Session))
+}
+
 func TestAddTelegramChecksDaemonBeforeLogin(t *testing.T) {
 	cfg, _ := newAddTelegramTestConfig(t)
 	fake := newFakeTelegram(`{}`)
