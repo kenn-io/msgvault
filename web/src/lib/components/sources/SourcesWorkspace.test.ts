@@ -209,12 +209,15 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: '2 import warnings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it.each([
-    ['pst_folder', 'import-pst', '/exports/mail.pst', 'Import /exports/mail.pst again with --no-resume to retry.'],
-    ['attachment_permission', 'import-mbox', '/exports/mail.mbox', 'Import /exports/mail.mbox again to retry.'],
-  ])('shows %s warnings on a custom source', async (cause, retry, retry_path, advice) => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-mail', unresolved: { total: 1, groups: [{ cause, retry, retry_path, count: 1, examples: [] }] } })])) });
+    ['pst_folder', 'import-pst', '/exports/mail.pst', "Couldn't read 1 folder from the PST file.", 'Inbox', 'Import /exports/mail.pst again with --no-resume to retry.'],
+    ['too_large', 'import-mbox', '/exports/mail.mbox', "1 message exceeds the 128 MiB import limit and can't be imported.", '/exports/mail.mbox', 'Import /exports/mail.mbox again to retry.'],
+  ])('shows %s warnings on a custom source', async (cause, retry, retry_path, reason, example, advice) => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-mail', unresolved: { total: 1, groups: [{ cause, retry, retry_path, count: 1, examples: [example] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByRole('dialog', { name: 'Archive' }).textContent).toContain(advice);
+    const summary = screen.getByRole('region', { name: cause === 'pst_folder' ? '1 import warning' : '1 message not imported' });
+    expect(within(summary).getByText(reason)).toBeDefined();
+    expect(within(summary).getByText(example)).toBeDefined();
+    expect(summary.textContent).toContain(advice);
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [

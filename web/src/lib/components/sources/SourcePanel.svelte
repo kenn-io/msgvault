@@ -139,7 +139,7 @@
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
               {causeLine(group.cause, group.count, group.attachment_path, group.examples)}
-              {#if !['too_large', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'pst_attachment_budget'].includes(group.cause)}
+              {#if (group.cause !== 'too_large' || group.retry === 'import-mbox') && !['remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'pst_attachment_budget'].includes(group.cause)}
                 <div class="retry">{#if group.retry === 'import-pst'}Import {#if group.retry_path}<code>{group.retry_path}</code>{' '}{/if}again with <code class="flag">--no-resume</code> to retry.{:else if group.retry === 'sync-full' && source.can_sync}Sync now can't retry this. Run the full sync command below.{:else}{group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.{/if}</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{itemExample(example, group.cause).replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}</li>{/each}</ul>{/if}
