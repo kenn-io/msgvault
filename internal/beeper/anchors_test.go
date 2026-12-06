@@ -52,7 +52,9 @@ func TestImportAnchorMismatchFailsFast(t *testing.T) {
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.Error(err)
 	assert.Contains(err.Error(), "re-assigned")
-	assert.Contains(err.Error(), "re-add")
+	assert.Contains(err.Error(), "sync-beeper reanchor")
+	assert.NotContains(err.Error(), "remove and re-add")
+	assert.NotContains(err.Error(), "remove-account")
 	markerKey := fmt.Sprintf("beeper.reanchor_required:%d", src.ID)
 	marker, marked, err := st.GetArchiveMarker(t.Context(), markerKey)
 	require.NoError(err)
@@ -203,7 +205,8 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	f.mu.Unlock()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.Error(err)
-	require.Contains(err.Error(), "re-add")
+	require.Contains(err.Error(), "sync-beeper reanchor")
+	require.NotContains(err.Error(), "remove and re-add")
 }
 
 func TestVerifyAnchorsZeroAnchorsFallsBackToArchivedSample(t *testing.T) {
@@ -256,7 +259,8 @@ func TestVerifyAnchorsZeroAnchorsFallsBackToArchivedSample(t *testing.T) {
 	}
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.Error(err)
-	require.Contains(err.Error(), "re-add")
+	require.Contains(err.Error(), "sync-beeper reanchor")
+	require.NotContains(err.Error(), "remove and re-add")
 }
 
 // reassignFirstAnchor imports the e2e chat and then shifts the first anchor

@@ -12,7 +12,7 @@
   import { CardDAVController } from '../../carddav/controller.svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { contactCanSync, contactLabel, contactLastGood, contactRunState } from '../../sources/contacts';
-  import { isOnDemandSourceType, sourceDetails, sourceRunState, sourceTypeLabel, syncRunning, syncUnavailableLabel } from '../../sources/labels';
+  import { isOnDemandSourceType, needsReanchor, sourceDetails, sourceRunState, sourceTypeLabel, syncRunning, syncUnavailableLabel } from '../../sources/labels';
   import { formatDateTime } from '../../util/format';
   import InlineNotice from '../common/InlineNotice.svelte';
   import { operationStateChip } from '../../operations/labels';
@@ -473,7 +473,7 @@
           </div></td>
           <td>{@render lastGood(source.last_successful_sync?.completed_at)}</td>
           <td class="action">
-            {#if source.can_sync || syncing(source)}
+            {#if !needsReanchor(source) && (source.can_sync || syncing(source))}
               <Button
                 size="sm"
                 tone="info"
@@ -487,7 +487,7 @@
                 }}
               />
             {:else}
-              <span class="muted" title={isOnDemandSource(source) ? undefined : source.sync_unavailable_reason}>{source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : isOnDemandSource(source) ? 'On demand' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
+              <span class="muted" title={isOnDemandSource(source) ? undefined : source.sync_unavailable_reason}>{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : isOnDemandSource(source) ? 'On demand' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
             {/if}
           </td>
         </tr>

@@ -212,10 +212,12 @@ type SearchChatsOutput struct {
 type ImportOptions struct {
 	// Route proof is obtained from the exact account endpoint during this run.
 	// Neither a display label nor a user/account identifier can replace it.
-	routeAccount        *Account
-	rosterState         *rosterWork
-	rosterDetailFetched bool
-	skipRoster          bool
+	routeAccount              *Account
+	rosterState               *rosterWork
+	rosterDetailFetched       bool
+	skipRoster                bool
+	hasInvalidatedMessages    bool
+	hasAnyInvalidatedMessages bool
 	// AccountID is the Beeper account to sync (e.g. "whatsapp", "signal").
 	// It doubles as the msgvault source identifier.
 	AccountID string
@@ -265,7 +267,10 @@ type ImportSummary struct {
 	Duration time.Duration
 	// Stopped reports that ShouldStop ended the run before every chat was
 	// visited; the remaining work resumes on the next run.
-	Stopped           bool
+	Stopped bool
+	// ReanchorRequired reports that the source is paused awaiting explicit
+	// re-anchor recovery and no sync work was retried.
+	ReanchorRequired  bool
 	SourceID          int64
 	ChatsProcessed    int64
 	MessagesProcessed int64
@@ -329,6 +334,19 @@ type ImportSummary struct {
 	Errors                 int64
 	mediaErrorsWithMarkers int64
 	FailedChats            map[string]*ChatFailure
+	// SkippedRetiredMatches lists live messages skipped during post-reanchor
+	// retired-row reconnection because they matched retired archived row(s)
+	// ambiguously or with changed/incomplete metadata.
+	SkippedRetiredMatches []SkippedRetiredMatch
+}
+
+// SkippedRetiredMatch records one live message skipped during post-reanchor
+// retired-row reconnection so CLI callers can warn the operator without
+// failing the sync run.
+type SkippedRetiredMatch struct {
+	ChatID             string
+	LiveMessageID      string
+	ArchivedMessageIDs []int64
 }
 
 // ChatFailure counts a chat's fetch and attachment errors during one run.

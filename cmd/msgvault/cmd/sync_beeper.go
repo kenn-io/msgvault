@@ -69,7 +69,7 @@ Examples:
 			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
 			defer stop()
 
-			syncErrors := runBeeperSyncAccounts(ctx, cmd.OutOrStdout(), s, accountIDs,
+			syncErrors := runBeeperSyncAccounts(ctx, cmd.OutOrStdout(), s, accountIDs, len(syncBeeperAccounts) > 0,
 				func(ctx context.Context, accountID string) (*beeper.ImportSummary, error) {
 					opts := beeperImportOptions(accountID, cfg)
 					opts.Limit = syncBeeperLimit
@@ -103,10 +103,11 @@ Examples:
 	cmd.Flags().BoolVar(&syncBeeperFull, "full", false, "ignore stored cursors and re-fetch every message (repairs/backfills existing rows in place)")
 	cmd.Flags().StringArrayVar(&syncBeeperAccounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&syncBeeperNoMedia, "no-media", false, "skip attachment downloads for this run")
+	cmd.AddCommand(newSyncBeeperReanchorCmd())
 	return cmd
 }
 
-func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string,
+func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string, explicitSelection bool,
 	importAccount func(context.Context, string) (*beeper.ImportSummary, error),
 ) []string {
 	var syncErrors []string
@@ -118,6 +119,15 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 		sum, err := importAccount(ctx, accountID)
 		if ctx.Err() != nil {
 			break
+		}
+		if _, ok := errors.AsType[*beeper.ReanchorPausedError](err); ok {
+			safeAccount := textutil.SanitizeTerminal(accountID)
+			_, _ = fmt.Fprintf(out, "  %s paused: re-anchor required; run 'msgvault sync-beeper reanchor --account %s' to preview candidate anchors without deleting archived history (keep any --local, --remote, --home, or --config flags used above)\n",
+				safeAccount, safeAccount)
+			if explicitSelection {
+				syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+			}
+			continue
 		}
 		var partial *beeper.PartialSyncError
 		if sum != nil && (err == nil || errors.As(err, &partial)) {
@@ -133,66 +143,112 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 
 func writeBeeperRunFailures(ctx context.Context, out io.Writer, s *store.Store, sum *beeper.ImportSummary, accountID, fetchCmd string) {
 	const mediaCmd = "backfill-beeper-media"
-	if sum == nil || sum.Errors == 0 {
+	if sum == nil || (sum.Errors == 0 && len(sum.SkippedRetiredMatches) == 0) {
 		return
 	}
-	ids := make([]string, 0, len(sum.FailedChats))
-	var total, fetch, media int64
-	for id, cf := range sum.FailedChats {
-		ids = append(ids, id)
-		fetch += cf.FetchErrors
-		media += cf.MediaErrors
-	}
-	total = fetch + media
-	slices.SortFunc(ids, func(a, b string) int {
-		ac, bc := sum.FailedChats[a], sum.FailedChats[b]
-		if diff := ac.FetchErrors + ac.MediaErrors - bc.FetchErrors - bc.MediaErrors; diff != 0 {
-			if diff > 0 {
-				return -1
-			}
-			return 1
+	if sum.Errors > 0 {
+		ids := make([]string, 0, len(sum.FailedChats))
+		var total, fetch, media int64
+		for id, cf := range sum.FailedChats {
+			ids = append(ids, id)
+			fetch += cf.FetchErrors
+			media += cf.MediaErrors
 		}
-		return strings.Compare(a, b)
-	})
-	titles, _ := s.ConversationTitlesBatchContext(ctx, sum.SourceID, ids[:min(len(ids), 20)])
-	if len(ids) > 0 {
-		_, _ = fmt.Fprintf(out, "  Failed chats (%d errors in %d chats):\n", total, len(ids))
+		total = fetch + media
+		slices.SortFunc(ids, func(a, b string) int {
+			ac, bc := sum.FailedChats[a], sum.FailedChats[b]
+			if diff := ac.FetchErrors + ac.MediaErrors - bc.FetchErrors - bc.MediaErrors; diff != 0 {
+				if diff > 0 {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a, b)
+		})
+		titles, _ := s.ConversationTitlesBatchContext(ctx, sum.SourceID, ids[:min(len(ids), 20)])
+		if len(ids) > 0 {
+			_, _ = fmt.Fprintf(out, "  Failed chats (%d errors in %d chats):\n", total, len(ids))
+		}
+		for i, id := range ids {
+			if i == 20 {
+				_, _ = fmt.Fprintf(out, "    ...and %d more chats\n", len(ids)-i)
+				break
+			}
+			cf := sum.FailedChats[id]
+			label := textutil.SanitizeTerminal(id)
+			if title := textutil.SanitizeTerminal(titles[id]); title != "" {
+				label = fmt.Sprintf("%s (%s)", title, label)
+			}
+			var phases []string
+			if cf.MediaErrors > 0 {
+				phases = append(phases, fmt.Sprintf("%d attachment", cf.MediaErrors))
+			}
+			if cf.FetchErrors > 0 {
+				phases = append(phases, fmt.Sprintf("%d fetch", cf.FetchErrors))
+			}
+			_, _ = fmt.Fprintf(out, "    %s: %s %s; last: %s\n", label, strings.Join(phases, ", "), plural(cf.MediaErrors+cf.FetchErrors, "error", "errors"), textutil.TruncateRunes(textutil.SanitizeTerminal(cf.LastError), 160))
+		}
+		if remaining := sum.Errors - total; remaining > 0 {
+			_, _ = fmt.Fprintf(out, "  %d other %s listed by chat; re-run to retry.\n", remaining, plural(remaining, "error isn't", "errors aren't"))
+		}
+		if total > 0 {
+			_, _ = fmt.Fprintln(out, "  Retry with the same global options (such as --local):")
+			if fetch > 0 && media > 0 && fetchCmd == mediaCmd {
+				_, _ = fmt.Fprintf(out, "    msgvault %s --account %s\n", fetchCmd, textutil.SanitizeTerminal(accountID))
+			} else {
+				if fetch > 0 {
+					_, _ = fmt.Fprintf(out, "    fetch errors: msgvault %s --account %s\n", fetchCmd, textutil.SanitizeTerminal(accountID))
+				}
+				if media > 0 {
+					_, _ = fmt.Fprintf(out, "    attachment errors: msgvault %s --account %s\n", mediaCmd, textutil.SanitizeTerminal(accountID))
+				}
+			}
+		}
 	}
-	for i, id := range ids {
+	if len(sum.SkippedRetiredMatches) > 0 {
+		writeBeeperSkippedRetiredMatches(ctx, out, s, sum, accountID)
+	}
+}
+
+func writeBeeperSkippedRetiredMatches(ctx context.Context, out io.Writer, s *store.Store, sum *beeper.ImportSummary, accountID string) {
+	chatSet := make(map[string]struct{}, len(sum.SkippedRetiredMatches))
+	var chatIDs []string
+	for _, sk := range sum.SkippedRetiredMatches {
+		if _, ok := chatSet[sk.ChatID]; !ok {
+			chatSet[sk.ChatID] = struct{}{}
+			chatIDs = append(chatIDs, sk.ChatID)
+		}
+	}
+	slices.Sort(chatIDs)
+	titles, _ := s.ConversationTitlesBatchContext(ctx, sum.SourceID, chatIDs[:min(len(chatIDs), 20)])
+	_, _ = fmt.Fprintf(out, "  Warning: skipped %d live %s matching retired archived history ambiguously across %d %s:\n",
+		len(sum.SkippedRetiredMatches),
+		plural(int64(len(sum.SkippedRetiredMatches)), "message", "messages"),
+		len(chatIDs),
+		plural(int64(len(chatIDs)), "chat", "chats"))
+	for i, sk := range sum.SkippedRetiredMatches {
 		if i == 20 {
-			_, _ = fmt.Fprintf(out, "    ...and %d more chats\n", len(ids)-i)
+			_, _ = fmt.Fprintf(out, "    ...and %d more skipped messages\n", len(sum.SkippedRetiredMatches)-i)
 			break
 		}
-		cf := sum.FailedChats[id]
-		label := textutil.SanitizeTerminal(id)
-		if title := textutil.SanitizeTerminal(titles[id]); title != "" {
+		label := textutil.SanitizeTerminal(sk.ChatID)
+		if title := textutil.SanitizeTerminal(titles[sk.ChatID]); title != "" {
 			label = fmt.Sprintf("%s (%s)", title, label)
 		}
-		var phases []string
-		if cf.MediaErrors > 0 {
-			phases = append(phases, fmt.Sprintf("%d attachment", cf.MediaErrors))
+		var archIDs []string
+		for _, id := range sk.ArchivedMessageIDs {
+			archIDs = append(archIDs, fmt.Sprintf("#%d", id))
 		}
-		if cf.FetchErrors > 0 {
-			phases = append(phases, fmt.Sprintf("%d fetch", cf.FetchErrors))
-		}
-		_, _ = fmt.Fprintf(out, "    %s: %s %s; last: %s\n", label, strings.Join(phases, ", "), plural(cf.MediaErrors+cf.FetchErrors, "error", "errors"), textutil.TruncateRunes(textutil.SanitizeTerminal(cf.LastError), 160))
-	}
-	if remaining := sum.Errors - total; remaining > 0 {
-		_, _ = fmt.Fprintf(out, "  %d other %s listed by chat; re-run to retry.\n", remaining, plural(remaining, "error isn't", "errors aren't"))
-	}
-	if total > 0 {
-		_, _ = fmt.Fprintln(out, "  Retry with the same global options (such as --local):")
-		if fetch > 0 && media > 0 && fetchCmd == mediaCmd {
-			_, _ = fmt.Fprintf(out, "    msgvault %s --account %s\n", fetchCmd, textutil.SanitizeTerminal(accountID))
-			return
-		}
-		if fetch > 0 {
-			_, _ = fmt.Fprintf(out, "    fetch errors: msgvault %s --account %s\n", fetchCmd, textutil.SanitizeTerminal(accountID))
-		}
-		if media > 0 {
-			_, _ = fmt.Fprintf(out, "    attachment errors: msgvault %s --account %s\n", mediaCmd, textutil.SanitizeTerminal(accountID))
+		if len(archIDs) > 0 {
+			_, _ = fmt.Fprintf(out, "    %s: live %s matched retired archived %s\n",
+				label, textutil.SanitizeTerminal(sk.LiveMessageID), strings.Join(archIDs, ", "))
+		} else {
+			_, _ = fmt.Fprintf(out, "    %s: live %s (overlap neighborhood scan truncated)\n",
+				label, textutil.SanitizeTerminal(sk.LiveMessageID))
 		}
 	}
+	_, _ = fmt.Fprintf(out, "    To preview and import skipped live messages alongside archived originals for a chat, run: msgvault sync-beeper reanchor --account %s --anchor '<chatID>=backfill' (add --yes to apply; keep any --local, --remote, --home, or --config flags used above)\n",
+		textutil.SanitizeTerminal(accountID))
 }
 
 func plural(n int64, one, many string) string {
@@ -351,7 +407,9 @@ func filterBeeperReanchorMarkedAccounts(
 		}
 		if marked {
 			slog.Warn("skipping scheduled Beeper sync until manual anchor verification",
-				"account", accountID, "reason", reason)
+				"account", accountID,
+				"hint", "msgvault sync-beeper reanchor --account "+accountID,
+				"reason", reason)
 			continue
 		}
 		eligible = append(eligible, accountID)
@@ -375,11 +433,19 @@ func beeperImportOptions(accountID string, cfg *config.Config) beeper.ImportOpti
 // store, load the token, resolve the target accounts, and build the importer.
 // The returned cleanup closes the store.
 func openBeeperImporter(ctx context.Context, flagAccounts []string, state *invocation, allowHistoryOnly bool) (imp *beeper.Importer, s *store.Store, accountIDs []string, dbPath string, cleanup func(), err error) {
+	return openBeeperImporterWithMode(ctx, flagAccounts, state, allowHistoryOnly, true)
+}
+
+func openBeeperImporterWithMode(ctx context.Context, flagAccounts []string, state *invocation, allowHistoryOnly, writable bool) (imp *beeper.Importer, s *store.Store, accountIDs []string, dbPath string, cleanup func(), err error) {
 	if state == nil {
 		return nil, nil, nil, "", nil, errors.New("configuration is unavailable")
 	}
 	cfg := state.cfg
-	s, cleanup, err = openWritableStoreAndInitForIngestInvocation(ctx, state)
+	if writable {
+		s, cleanup, err = openWritableStoreAndInitForIngestInvocation(ctx, state)
+	} else {
+		s, cleanup, err = openInitializedStoreForInvocation(ctx, state)
+	}
 	if err != nil {
 		return nil, nil, nil, "", nil, err
 	}

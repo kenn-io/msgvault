@@ -48,6 +48,7 @@ var (
 	errBeeperMediaSourceUnavailable  = errors.New("source_unavailable")
 	errBeeperMediaNoLiveOccurrence   = errors.New("no_live_occurrence")
 	errBeeperMediaGateBusy           = errors.New("operation gate busy")
+	errBeeperMediaCandidateChanged   = errors.New("beeper media candidate changed during discovery")
 )
 
 // MediaDescriptor contains immutable claims for one verified stored-media
@@ -296,16 +297,44 @@ func (w *MediaSubmitter) discover(ctx context.Context, archiveUID string) (Media
 	return result, err
 }
 
-// reconcileCandidate reads and parses outside the daemon's write gate.
+// reconcileCandidate reads and parses outside the daemon's write gate, then
+// re-checks the attachment's message identity under the write gate so
+// concurrent re-anchor updates cannot be overwritten with stale message IDs.
 func (w *MediaSubmitter) reconcileCandidate(
 	ctx context.Context, archiveUID string, candidate store.BeeperMediaCandidate,
 ) (store.BeeperMediaMapping, error) {
-	mapping, err := w.mappingForCandidate(ctx, archiveUID, candidate)
-	if err != nil || mapping.OccurrenceRef == "" {
-		return store.BeeperMediaMapping{}, err
+	for range 2 {
+		mapping, err := w.mappingForCandidate(ctx, archiveUID, candidate)
+		if err != nil || mapping.OccurrenceRef == "" {
+			return store.BeeperMediaMapping{}, err
+		}
+		var refreshed *store.BeeperMediaCandidate
+		err = w.gated(ctx, func() error {
+			current, gerr := w.store.GetBeeperMediaCandidate(ctx, candidate.AttachmentID)
+			if errors.Is(gerr, sql.ErrNoRows) {
+				mapping = store.BeeperMediaMapping{}
+				return nil
+			}
+			if gerr != nil {
+				return gerr
+			}
+			if current.MessageID != candidate.MessageID ||
+				current.SourceMessageID != candidate.SourceMessageID ||
+				current.OriginalSourceMessageID != candidate.OriginalSourceMessageID {
+				refreshed = &current
+				return nil
+			}
+			return w.store.ReconcileBeeperMediaMapping(ctx, mapping)
+		})
+		if err != nil {
+			return store.BeeperMediaMapping{}, err
+		}
+		if refreshed == nil {
+			return mapping, nil
+		}
+		candidate = *refreshed
 	}
-	err = w.gated(ctx, func() error { return w.store.ReconcileBeeperMediaMapping(ctx, mapping) })
-	return mapping, err
+	return store.BeeperMediaMapping{}, errBeeperMediaCandidateChanged
 }
 
 // replayJournal resolves journaled row IDs to current attachments, commits
@@ -721,7 +750,7 @@ func fallbackMediaMappingCode(
 	descriptor := MediaDescriptor{
 		Occurrence: docbankmedia.Occurrence{Filename: filename, Ref: mediaOccurrenceRef(archiveUID,
 			candidate.SourceType, candidate.SourceIdentifier, candidate.SourceConversationID,
-			candidate.SourceMessageID, part)},
+			mediaOccurrenceMessageID(candidate), part)},
 		SourceType: candidate.SourceType, SourceIdentifier: candidate.SourceIdentifier,
 		SourceConversationID: candidate.SourceConversationID, SourceMessageID: candidate.SourceMessageID,
 		SourceAttachmentID: candidate.SourceAttachmentID, SourcePartKey: part,
@@ -1305,6 +1334,9 @@ func describeMediaEnvelope(envelope mediaEnvelope, candidate store.BeeperMediaCa
 	if !messageIDMatches && candidate.OriginalSourceMessageID != "" {
 		messageIDMatches = envelope.ID == candidate.OriginalSourceMessageID
 	}
+	if !messageIDMatches && candidate.RawSourceMessageID != "" {
+		messageIDMatches = envelope.ID == candidate.RawSourceMessageID
+	}
 	if candidate.SourceMessageID != "" && !messageIDMatches {
 		return MediaDescriptor{}, "", errBeeperMediaSourceChanged
 	}
@@ -1354,7 +1386,7 @@ func describeMediaEnvelope(envelope mediaEnvelope, candidate store.BeeperMediaCa
 	timestamp := MediaTimestamp(envelope.Timestamp)
 	occurrence := docbankmedia.Occurrence{
 		Ref: mediaOccurrenceRef(archiveUID, candidate.SourceType, candidate.SourceIdentifier,
-			candidate.SourceConversationID, candidate.SourceMessageID, part),
+			candidate.SourceConversationID, mediaOccurrenceMessageID(candidate), part),
 		Filename: filename, Message: timestamp,
 	}
 	descriptor := MediaDescriptor{
@@ -1394,6 +1426,13 @@ func mediaProcessingKey(descriptor MediaDescriptor) string {
 
 func mediaASRProcessingKey(descriptor MediaDescriptor, profile string) string {
 	return hashDelimited("msgvault-media/v1", "asr", descriptor.SourceSHA256, profile)
+}
+
+func mediaOccurrenceMessageID(candidate store.BeeperMediaCandidate) string {
+	if candidate.OriginalSourceMessageID != "" && !strings.HasPrefix(candidate.SourceMessageID, "msgvault-archive:") {
+		return candidate.OriginalSourceMessageID
+	}
+	return candidate.SourceMessageID
 }
 
 func mediaOccurrenceRef(
