@@ -114,7 +114,8 @@ func TestFindDuplicatesByRFC822ID_PGCreatesAndUsesCanonicalExpressionIndex(t *te
 	}
 
 	for _, sourceIDs := range [][]int64{{1}, {1, 2}} {
-		query, args := s.findDuplicatesByRFC822IDQuery(sourceIDs)
+		query, args, err := s.findDuplicatesByRFC822IDQuery(t.Context(), sourceIDs)
+		require.NoError(err)
 		plan := func() string {
 			rows, err := tx.QueryContext(t.Context(), "EXPLAIN "+s.Rebind(query), args...)
 			require.NoError(err, "explain duplicate discovery plan")

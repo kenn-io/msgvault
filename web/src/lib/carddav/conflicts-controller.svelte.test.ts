@@ -648,4 +648,38 @@ describe('CardDAVConflictsController', () => {
     expect(controller.conflicts.map(({ id }) => id)).toEqual([41]);
     expect(controller.selectedDetail?.updated_at).toBe('2026-08-28T10:00:00Z');
   });
+
+  it('treats carddav_paused_for_upgrade as a definite error without reconciling', async () => {
+    let listReads = 0;
+    let detailReads = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = requestOf(input);
+      const path = new URL(request.url).pathname;
+      if (request.method === 'POST') {
+        return Response.json(
+          { error: 'carddav_paused_for_upgrade', message: 'CardDAV changes are paused until the archive upgrade finishes.' },
+          { status: 503 }
+        );
+      }
+      if (path === '/api/v1/carddav/conflicts') {
+        listReads += 1;
+        return Response.json({ conflicts: [listItem(41)] });
+      }
+      detailReads += 1;
+      return Response.json(detail(41));
+    });
+    const controller = new CardDAVConflictsController(createAPIClient(fetchFn));
+    await controller.load();
+    await controller.select(41);
+
+    expect(await controller.resolve(41, 'keep_local')).toEqual({ kind: 'error' });
+    expect([listReads, detailReads]).toEqual([1, 1]);
+    expect(controller.unavailable).toBe(false);
+    expect(controller.resolutionUnknown).toBe(false);
+    expect(controller.announcement).toBeNull();
+    expect(controller.resolutionError).toBe(
+      'CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.'
+    );
+    controller.destroy();
+  });
 });

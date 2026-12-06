@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -388,4 +389,94 @@ func TestInitSchemaBackfillsLegacyCalendarAttributionProvenance(t *testing.T) {
 	nativeIsFromMe, err := st.GetMessageIsFromMe(t.Context(), nativeMessageID)
 	require.NoError(err, "read Organizer.Self attribution after identity removal")
 	assert.True(nativeIsFromMe, "identity removal must preserve Organizer.Self attribution")
+}
+
+func TestPrepareSchemaForDaemonKeepsWritesBlockedUntilAttributionProvenance(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	st := f.Store
+	if st.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade retry test")
+	}
+	ctx := t.Context()
+	senderID := f.EnsureParticipant("owner@example.com", "Owner", "example.com")
+
+	granolaSrc, err := st.GetOrCreateSource("granola", "granola-account")
+	require.NoError(err)
+	granolaConv, err := st.EnsureConversationWithType(granolaSrc.ID, "granola-conv", "meeting", "Legacy meeting")
+	require.NoError(err)
+	granolaMsgID, err := st.UpsertMessage(&store.Message{
+		SourceID:        granolaSrc.ID,
+		ConversationID:  granolaConv,
+		SourceMessageID: "granola-legacy-msg",
+		MessageType:     "meeting",
+		SenderID:        sql.NullInt64{Int64: senderID, Valid: true},
+		IsFromMe:        true,
+	})
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentity(granolaSrc.ID, "owner@example.com", "account-identifier"))
+
+	nativeMsg := f.NewMessage().WithSourceMessageID("native-legacy-msg").WithIsFromMe(true).Build()
+	nativeMsg.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
+	nativeMsgID, err := st.UpsertMessage(nativeMsg)
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentity(nativeMsg.SourceID, "owner@example.com", "account-identifier"))
+
+	_, err = st.DB().ExecContext(ctx, `
+		UPDATE messages
+		SET source_is_from_me = NULL, identity_is_from_me = FALSE, is_from_me = TRUE
+		WHERE id IN (?, ?);
+		DELETE FROM applied_migrations WHERE name = 'message_attribution_provenance_v3';
+		CREATE TRIGGER block_provenance_once BEFORE INSERT ON applied_migrations
+		WHEN NEW.name = 'message_attribution_provenance_v3'
+		BEGIN
+			SELECT RAISE(ABORT, 'injected provenance failure');
+		END;
+		DROP INDEX IF EXISTS idx_attachments_storage_path;
+		CREATE TABLE idx_attachments_storage_path (id INTEGER PRIMARY KEY);
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, granolaMsgID, nativeMsgID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := st.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+	assert.False(st.SchemaWriteReady(), "writes must stay blocked before deferred provenance migration runs")
+
+	// First pass fails inside migrationMessageAttributionProvenance; writes must
+	// remain blocked across retries so account address edits cannot corrupt provenance.
+	require.ErrorContains(finish(ctx), "injected provenance failure")
+	assert.False(st.SchemaWriteReady(), "writes must stay blocked after failure before provenance completes")
+
+	// Clear the provenance failure; second pass completes provenance and flips
+	// SchemaWriteReady true before failing later in deferredSchemaIndexes.
+	_, err = st.DB().ExecContext(ctx, `DROP TRIGGER block_provenance_once`)
+	require.NoError(err)
+	require.ErrorContains(finish(ctx), "idx_attachments_storage_path")
+	assert.True(st.SchemaWriteReady(), "writes may resume once provenance and address-key migrations complete")
+
+	// Removing account addresses between retries must clear identity-derived
+	// ownership and preserve provider-native ownership.
+	removedGranola, err := st.RemoveAccountIdentity(granolaSrc.ID, "owner@example.com")
+	require.NoError(err)
+	require.Equal(int64(1), removedGranola)
+	removedNative, err := st.RemoveAccountIdentity(nativeMsg.SourceID, "owner@example.com")
+	require.NoError(err)
+	require.Equal(int64(1), removedNative)
+
+	granolaIsFromMe, err := st.GetMessageIsFromMe(ctx, granolaMsgID)
+	require.NoError(err)
+	assert.False(granolaIsFromMe, "account-derived ownership must remain removable after provenance completes")
+	nativeIsFromMe, err := st.GetMessageIsFromMe(ctx, nativeMsgID)
+	require.NoError(err)
+	assert.True(nativeIsFromMe, "provider-native ownership must survive account address removal")
+
+	// Clearing the late index blocker lets the final retry finish and stamp SchemaVersion.
+	_, err = st.DB().ExecContext(ctx, `DROP TABLE idx_attachments_storage_path`)
+	require.NoError(err)
+	require.NoError(finish(ctx))
+	version, err := st.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
 }

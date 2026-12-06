@@ -818,8 +818,16 @@ func (s *Store) captureUntrackedIMAPMessageIDs(
 	}
 	// Imports and cleared tombstones move content_changed_at. After the first
 	// full capture, only those changed rows can have become live and untracked.
+	useSourceContentChangedIndex := false
+	if sqlite && incremental {
+		var err error
+		useSourceContentChangedIndex, err = s.sqliteIndexExists(ctx, tx, "idx_messages_source_content_changed")
+		if err != nil {
+			return fmt.Errorf("check source content_changed_at index: %w", err)
+		}
+	}
 	if err := captureIMAPMembershipMessageIDs(ctx, tx, affected,
-		untrackedIMAPMessagesQuery(sqlite, incremental), args...); err != nil {
+		untrackedIMAPMessagesQuery(useSourceContentChangedIndex, incremental), args...); err != nil {
 		return fmt.Errorf("capture live messages without IMAP membership: %w", err)
 	}
 
@@ -1546,7 +1554,15 @@ func imapMembershipMailboxesQuery(sqlite bool) string {
 func (s *Store) imapMembershipMailboxes(
 	ctx context.Context, tx *loggedTx, sourceID, messageID int64,
 ) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, imapMembershipMailboxesQuery(!s.IsPostgreSQL()), sourceID, messageID)
+	useIndex := false
+	if !s.IsPostgreSQL() {
+		var err error
+		useIndex, err = s.sqliteIndexExists(ctx, tx, "idx_imap_message_memberships_source_message")
+		if err != nil {
+			return nil, fmt.Errorf("check IMAP membership source index: %w", err)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, imapMembershipMailboxesQuery(useIndex), sourceID, messageID)
 	if err != nil {
 		return nil, fmt.Errorf("query memberships for IMAP message %d: %w", messageID, err)
 	}

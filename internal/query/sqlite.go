@@ -26,9 +26,10 @@ type SQLiteEngine struct {
 
 	// FTS availability cache - thread-safe with mutex.
 	// Only caches successful checks; errors cause retries on next call.
-	ftsMu      sync.Mutex
-	ftsResult  bool
-	ftsChecked bool
+	ftsMu          sync.Mutex
+	ftsResult      bool
+	ftsChecked     bool
+	ftsSearchReady func() bool
 
 	metadataFTSMu     sync.Mutex
 	metadataFTSProbed bool
@@ -56,12 +57,40 @@ func NewEngineWithDialect(db *sql.DB, d Dialect) *SQLiteEngine {
 	return &SQLiteEngine{db: db, dialect: d}
 }
 
+// SetFTSSearchReady configures an optional store-backed readiness check for FTS
+// search queries. While fn returns false (for example during deferred FTS
+// backfill), hasFTSTable returns false without caching it so search uses the
+// subject/snippet fallback and switches to FTS5 as soon as backfill completes.
+func (e *SQLiteEngine) SetFTSSearchReady(fn func() bool) {
+	e.ftsMu.Lock()
+	defer e.ftsMu.Unlock()
+	e.ftsSearchReady = fn
+}
+
+func (e *SQLiteEngine) currentFTSSearchReady() (bool, bool) {
+	e.ftsMu.Lock()
+	fn := e.ftsSearchReady
+	e.ftsMu.Unlock()
+	if fn == nil {
+		return false, false
+	}
+	return fn(), true
+}
+
 // hasFTSTable checks if the FTS index is available for this dialect.
 // Result is cached after first successful check. Errors cause retries on next call.
 // Thread-safe via mutex.
 func (e *SQLiteEngine) hasFTSTable(ctx context.Context) bool {
+	if ready, ok := store.FTSSearchReadyFromSnapshot(ctx, e.db); ok && !ready {
+		return false
+	}
+
 	e.ftsMu.Lock()
 	defer e.ftsMu.Unlock()
+
+	if e.ftsSearchReady != nil && !e.ftsSearchReady() {
+		return false
+	}
 
 	// Fast path: already successfully checked
 	if e.ftsChecked {
@@ -2294,6 +2323,13 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	// Exclude cutoff ties to keep the prefix within the window bound.
 	// The policy condition binds no arguments, so the cutoff argument still
 	// precedes the FTS match argument.
+	var sentAtIndexExists bool
+	if err := e.queryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_sent_at')`).Scan(&sentAtIndexExists); err != nil {
+		return nil, false, fmt.Errorf("check sent_at index for newest-first search: %w", err)
+	}
+	if !sentAtIndexExists {
+		return nil, false, nil
+	}
 	conditions = []string{
 		conditions[0],
 		conditions[1],

@@ -361,7 +361,7 @@ func (s *Store) RemoveSourceSerialized(
 		return hadActiveSync, 0, err
 	}
 
-	if s.fts5Available {
+	if s.FTS5Available() {
 		if _, err := conn.ExecContext(
 			ctx, s.dialect.FTSDeleteSQL(), sourceID,
 		); err != nil {
@@ -486,7 +486,7 @@ func (s *Store) removeSourceExec(
 	); err != nil {
 		return err
 	}
-	if s.fts5Available {
+	if s.FTS5Available() {
 		if _, err := tx.ExecContext(ctx, s.dialect.FTSDeleteSQL(), sourceID); err != nil {
 			return fmt.Errorf("delete FTS rows: %w", err)
 		}

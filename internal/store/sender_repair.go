@@ -343,7 +343,7 @@ func (s *Store) ApplySenderRepairContext(
 		if _, err := s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{}); err != nil {
 			return err
 		}
-		if s.fts5Available {
+		if s.FTS5Available() {
 			if s.IsPostgreSQL() {
 				if err := s.dialect.InvalidateFTSForMessage(q, messageID); err != nil {
 					return fmt.Errorf("invalidate message %d FTS after sender repair: %w", messageID, err)

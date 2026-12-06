@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -32,7 +33,9 @@ func currentConversationPolicySettingsSource(state *invocation) func() (conversa
 	}
 }
 
-// Configuration/expiry failures block consumers.
+// Direct callers block on configuration/expiry failures; the daemon runs the
+// initial pass in runConversationPolicyBackground after HTTP starts and gates
+// background derived consumers on policyReady.
 func initializeConversationPolicy(ctx context.Context, st *store.Store, cfg *config.Config, now time.Time) error {
 	if cfg == nil {
 		return errors.New("conversation policy configuration is unavailable")
@@ -110,21 +113,39 @@ func refreshConversationPolicyForSync(ctx context.Context, st *store.Store, sour
 	return initializeConversationPolicySettings(ctx, st, settings, now)
 }
 
-func runConversationPolicyRuntime(ctx context.Context, st *store.Store, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, afterRefresh func(error)) {
+func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) bool {
+	done, ok := idle.BeginMaintenanceWorkContext(ctx)
+	if !ok {
+		return false
+	}
+	defer done()
+	fn()
+	return true
+}
+
+func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now, ok := <-ticks:
+		case tickTime, ok := <-ticks:
 			if !ok {
 				return
 			}
-			// Refresh first so due hints, revisits and expiries are applied
-			// before the check; anything it still finds was missed by a writer.
-			afterRefresh(errors.Join(
-				refreshConversationPolicyFromSource(ctx, st, source, now),
-				reconcileConversationPolicyActivity(ctx, st, now),
-			))
+			now := tickTime
+			if nowFunc != nil {
+				now = nowFunc()
+			}
+			if !withMaintenanceWork(ctx, idle, func() {
+				// Refresh first so due hints, revisits and expiries are applied
+				// before the check; anything it still finds was missed by a writer.
+				afterRefresh(errors.Join(
+					refreshConversationPolicyFromSource(ctx, st, source, now),
+					reconcileConversationPolicyActivity(ctx, st, now),
+				))
+			}) {
+				return
+			}
 		}
 	}
 }
@@ -145,4 +166,103 @@ func reconcileConversationPolicyActivity(ctx context.Context, st *store.Store, n
 		loggerFromContext(ctx).Warn("conversation policy activity was stale; scheduled a full rescan", "conversation_ids", drifted)
 	}
 	return nil
+}
+
+var initializeServeConversationPolicy = initializeConversationPolicy
+
+// runConversationPolicyBackground runs the initial conversation policy refresh
+// after archive upgrades finish, closes policyReady once a pass succeeds, and
+// continues refreshing on each tick. Consumers that derive analytics or
+// embeddings wait on policyReady while HTTP readiness answers immediately.
+// Each active refresh acquires maintenance work on idle so autostarted daemons
+// do not idle out mid-refresh while allowing idle shutdown between ticks.
+// When ticks is nil, a one-minute ticker starts after the initial pass finishes
+// and refreshes evaluate against time.Now() so queued ticks cannot mimic a
+// clock rollback.
+func runConversationPolicyBackground(
+	ctx context.Context,
+	st *store.Store,
+	cfg *config.Config,
+	idle *api.IdleTracker,
+	upgradeReady <-chan struct{},
+	policyReady chan<- struct{},
+	source func() (conversationpolicy.Settings, error),
+	ticks <-chan time.Time,
+	afterRefresh func(error),
+) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-upgradeReady:
+	}
+
+	var initialized bool
+	if !withMaintenanceWork(ctx, idle, func() {
+		err := initializeServeConversationPolicy(ctx, st, cfg, time.Now())
+		afterRefresh(err)
+		if err == nil {
+			close(policyReady)
+			initialized = true
+		}
+	}) {
+		return
+	}
+
+	var nowFunc func() time.Time
+	if ticks == nil {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		ticks = ticker.C
+		nowFunc = time.Now
+	}
+
+	if initialized {
+		runConversationPolicyRuntime(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
+		return
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case tickTime, ok := <-ticks:
+			if !ok {
+				return
+			}
+			now := tickTime
+			if nowFunc != nil {
+				now = nowFunc()
+			}
+			if !withMaintenanceWork(ctx, idle, func() {
+				settings, reloadErr := source()
+				if reloadErr == nil {
+					err := initializeConversationPolicySettings(ctx, st, settings, now)
+					afterRefresh(err)
+					if err == nil {
+						close(policyReady)
+						initialized = true
+					}
+					return
+				}
+				// If config.toml is missing or unreadable on retry, apply the
+				// validated startup settings so policyReady can still open once
+				// archive writes succeed.
+				err := initializeServeConversationPolicy(ctx, st, cfg, now)
+				if err != nil {
+					afterRefresh(errors.Join(fmt.Errorf("reload conversation policy: %w", reloadErr), err))
+					return
+				}
+				loggerFromContext(ctx).Warn("could not reload config.toml; applied conversation policy settings loaded at startup", "error", reloadErr)
+				afterRefresh(nil)
+				close(policyReady)
+				initialized = true
+			}) {
+				return
+			}
+			if initialized {
+				runConversationPolicyRuntime(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
+				return
+			}
+		}
+	}
 }

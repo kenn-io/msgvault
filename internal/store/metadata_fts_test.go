@@ -173,10 +173,10 @@ func TestPrepareSchemaKeepsVersionUntilFinishSucceeds(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NotNil(finish)
 	var count int
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_messages_source_content_changed', 'idx_messages_rfc822_message_id_canonical')`).Scan(&count))
-	assert.Equal(t, 2, count)
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
-	assert.Zero(t, count)
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_messages_source_content_changed', 'idx_messages_rfc822_message_id_canonical', 'idx_messages_source_sent_at')`).Scan(&count))
+	assert.Zero(t, count, "heavy message indexes must stay deferred until finish runs")
+	_, err = st.FindDuplicatesByRFC822ID(t.Context(), 1)
+	requirements.NoError(err, "dedup query must remain runnable before deferred canonical index builds")
 	requirements.ErrorContains(finish(t.Context()), "injected failure")
 	var metadataVersion string
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metadataVersion))
@@ -193,8 +193,8 @@ func TestPrepareSchemaKeepsVersionUntilFinishSucceeds(t *testing.T) {
 	version, err = st.SchemaVersionContext(t.Context())
 	requirements.NoError(err)
 	assert.Equal(t, SchemaVersion, version)
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
-	assert.Equal(t, 1, count)
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_messages_source_content_changed', 'idx_messages_rfc822_message_id_canonical', 'idx_messages_source_sent_at')`).Scan(&count))
+	assert.Equal(t, 3, count)
 }
 
 func TestMetadataTrigramCapabilityTransition(t *testing.T) {

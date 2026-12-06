@@ -86,6 +86,15 @@ func (s *Store) ensureRecipientEnvelopeUniqueIndex(ctx context.Context) error {
 							"restore activity triggers after rebuilding message_recipients: %w", err,
 						)
 					}
+					var chatMembersExists bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_members_dirty')`).Scan(&chatMembersExists); err != nil {
+						return fmt.Errorf("check chat_members triggers after rebuilding message_recipients: %w", err)
+					}
+					if chatMembersExists {
+						if err := s.installChatMembersSchema(ctx, tx); err != nil {
+							return fmt.Errorf("restore chat member triggers after rebuilding message_recipients: %w", err)
+						}
+					}
 				}
 				return nil
 			}); err != nil {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -21,8 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
-	"go.kenn.io/msgvault/internal/personenrichment"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -77,12 +76,11 @@ func TestServeConversationPolicyBeforeConsumers(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 	waitForServeHealth(t, cfg.Server.APIPort, done)
-	for range 3 {
-		select {
-		case <-starts:
-		case <-time.After(60 * time.Second):
-			requirements.FailNow("consumer did not start")
-		}
+	select {
+	case tier := <-starts:
+		assertions.Equal(conversationpolicy.Cold, tier, "policy-gated consumer must observe refreshed Cold policy")
+	case <-time.After(60 * time.Second):
+		requirements.FailNow("policy-gated consumer did not start")
 	}
 	rows, err := st.ListConversationPolicies(ctx)
 	requirements.NoError(err)
@@ -117,7 +115,7 @@ func TestConversationPolicyRuntimeMalformedReloadStillExpires(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runConversationPolicyRuntime(ctx, st, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
+		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, nil, func(err error) { observed <- err })
 	}()
 	ticks <- now.Add(24*time.Hour + time.Minute)
 	select {
@@ -154,7 +152,7 @@ func TestConversationPolicyRuntimeAgingRoomIsNotReportedStale(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runConversationPolicyRuntime(ctx, st, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
+		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, nil, func(err error) { observed <- err })
 	}()
 	ticks <- now.Add(24*time.Hour + time.Minute)
 	select {
@@ -171,28 +169,72 @@ func TestConversationPolicyRuntimeAgingRoomIsNotReportedStale(t *testing.T) {
 	<-done
 }
 
-func TestServeConversationPolicyBootstrapFailureBlocksConsumers(t *testing.T) {
+func failPolicyMetadataWrites(t *testing.T, st *store.Store, name, message string) func() {
+	t.Helper()
 	requirements := require.New(t)
-	st, _, ctx, _ := policyRuntimeFixture(t)
-	starts := observePolicyConsumers(t)
-	// The configuration is valid; the archive rejects the policy write.
 	if st.IsPostgreSQL() {
-		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_policy_bootstrap() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION 'synthetic policy bootstrap failure'; END IF; RETURN NEW; END $$`)
+		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION `+name+`() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION '`+message+`'; END IF; RETURN NEW; END $$`)
 		requirements.NoError(err)
-		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_policy_bootstrap BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_policy_bootstrap()`)
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER `+name+` BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION `+name+`()`)
 		requirements.NoError(err)
-	} else {
-		for _, event := range []string{"INSERT", "UPDATE"} {
-			_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_policy_bootstrap_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
-				WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, 'synthetic policy bootstrap failure'); END`)
+		return func() {
+			_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER `+name+` ON archive_metadata`)
+			requirements.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DROP FUNCTION `+name+`()`)
 			requirements.NoError(err)
 		}
 	}
+	for _, event := range []string{"INSERT", "UPDATE"} {
+		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER `+name+`_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
+			WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, '`+message+`'); END`)
+		requirements.NoError(err)
+	}
+	return func() {
+		for _, event := range []string{"INSERT", "UPDATE"} {
+			_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER `+name+`_`+strings.ToLower(event))
+			requirements.NoError(err)
+		}
+	}
+}
+func TestServeConversationPolicyBootstrapFailureBlocksConsumers(t *testing.T) {
+	requirements := require.New(t)
+	st, cfg, ctx, _ := policyRuntimeFixture(t)
+	starts := observePolicyConsumers(t)
+	// The configuration is valid; the archive rejects the policy write.
+	failPolicyMetadataWrites(t, st, "fail_policy_bootstrap", "synthetic policy bootstrap failure")
+	attempted := make(chan struct{}, 1)
+	oldInit := initializeServeConversationPolicy
+	t.Cleanup(func() { initializeServeConversationPolicy = oldInit })
+	initializeServeConversationPolicy = func(ctx context.Context, st *store.Store, cfg *config.Config, now time.Time) error {
+		err := oldInit(ctx, st, cfg, now)
+		select {
+		case attempted <- struct{}{}:
+		default:
+		}
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
-	requirements.ErrorContains(runServe(cmd, nil), "configure conversation policy")
-	assert.Empty(t, starts)
+	done := make(chan error, 1)
+	go func() { done <- runServe(cmd, nil) }()
+	// HTTP readiness must still answer while background policy initialization fails.
+	waitForServeHealth(t, cfg.Server.APIPort, done)
+	select {
+	case <-attempted:
+	case <-time.After(20 * time.Second):
+		requirements.FailNow("initial conversation policy pass did not run")
+	}
+	assert.Empty(t, starts, "policy-gated consumers must stay blocked until policy bootstrap succeeds")
+	cancel()
+	select {
+	case err := <-done:
+		requirements.NoError(err)
+	case <-time.After(20 * time.Second):
+		requirements.FailNow("daemon did not stop")
+	}
 }
 
 func TestConversationPolicyRuntimeConfigReloadAndOverrides(t *testing.T) {
@@ -331,37 +373,158 @@ func TestConversationPolicyEndToEndScratchArchive(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
 }
 
-// Wrap the real production consumer factories; assert archive state before each
-// factory performs any reads, then continue through the actual implementation.
-func observePolicyConsumers(t *testing.T) <-chan string {
+// Wrap the real policy-gated background consumer factory; report admission as
+// soon as tracker.BeginWorkContext returns ok along with the tier it observed.
+func observePolicyConsumers(t *testing.T) <-chan conversationpolicy.Tier {
 	t.Helper()
-	starts := make(chan string, 3)
-	check := func(ctx context.Context, st *store.Store, name string) {
-		rows, err := st.ListConversationPolicies(ctx)
-		require.NoError(t, err)
-		require.Len(t, rows, 1)
-		assert.Equal(t, conversationpolicy.Cold, rows[0].EffectiveTier, name)
-		starts <- name
-	}
-	oldAnalytics, oldPeople, oldVector := prepareServeAnalyticsEngine, registerServePersonEnrichmentJob, startServeVectorInit
+	starts := make(chan conversationpolicy.Tier, 1)
+	oldVector := startServeVectorInit
 	t.Cleanup(func() {
-		prepareServeAnalyticsEngine = oldAnalytics
-		registerServePersonEnrichmentJob = oldPeople
 		startServeVectorInit = oldVector
 	})
-	prepareServeAnalyticsEngine = func(ctx context.Context, cfg *config.Config, st *store.Store, intent startupCacheBuildIntent) (query.Engine, string, startupCacheBuildOutcome, bool, error) {
-		check(ctx, st, "analytics")
-		return oldAnalytics(ctx, cfg, st, intent)
-	}
-	registerServePersonEnrichmentJob = func(ctx context.Context, sched *scheduler.Scheduler, st *store.Store, cfg personenrichment.Config, credentials personEnrichmentRuntimeCredentials) error {
-		check(ctx, st, "people")
-		return oldPeople(ctx, sched, st, cfg, credentials)
-	}
 	startServeVectorInit = func(ctx context.Context, st *store.Store, path string, tracker scheduler.WorkTracker, server *api.Server, sched *scheduler.Scheduler, openers ...visual.StreamOpener) *vectorInitHandle {
-		check(ctx, st, "vector")
-		return oldVector(ctx, st, path, tracker, server, sched, openers...)
+		h := oldVector(ctx, st, path, tracker, server, sched, openers...)
+		go func() {
+			if tracker == nil {
+				return
+			}
+			release, ok := tracker.BeginWorkContext(ctx)
+			if !ok {
+				return
+			}
+			defer release()
+			var tier conversationpolicy.Tier
+			rows, err := st.ListConversationPolicies(ctx)
+			if err != nil {
+				assert.NoError(t, err)
+			} else if len(rows) == 1 {
+				tier = rows[0].EffectiveTier
+			}
+			starts <- tier
+		}()
+		return h
 	}
 	return starts
+}
+
+func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
+	t.Run("missing config file falls back to validated startup config", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		st, cfg, baseCtx, room := policyRuntimeFixture(t)
+		_, err := st.DB().ExecContext(t.Context(), `UPDATE conversation_policy SET effective_tier='full'`)
+		requirements.NoError(err)
+		restore := failPolicyMetadataWrites(t, st, "fail_retry_policy", "transient failure")
+
+		ctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+		upgradeReady := make(chan struct{})
+		close(upgradeReady)
+		policyReady := make(chan struct{})
+		ticks := make(chan time.Time)
+		observed := make(chan error, 4)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runConversationPolicyBackground(ctx, st, cfg, nil, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
+				observed <- err
+			})
+		}()
+
+		select {
+		case err := <-observed:
+			requirements.Error(err, "initial pass must report the transient failure")
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("initial policy pass did not run")
+		}
+		select {
+		case <-policyReady:
+			requirements.FailNow("policyReady must stay closed until a pass succeeds")
+		default:
+		}
+
+		// Remove the failure trigger and delete config.toml to simulate a
+		// config-less daemon retrying after a transient DB error.
+		restore()
+		requirements.NoError(os.Remove(cfg.ConfigFilePath()))
+
+		ticks <- time.Now().UTC()
+		select {
+		case err := <-observed:
+			requirements.NoError(err, "successful startup-settings fallback must not report a refresh failure")
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("retry pass did not run")
+		}
+		select {
+		case <-policyReady:
+		case <-time.After(5 * time.Second):
+			requirements.FailNow("policyReady must open once startup settings succeed on retry")
+		}
+		rows, err := st.ListConversationPolicies(ctx)
+		requirements.NoError(err)
+		requirements.Len(rows, 1)
+		assertions.Equal(room, rows[0].ConversationID)
+		assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
+
+		cancel()
+		<-done
+	})
+
+	t.Run("edited config file applies live settings on retry", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		st, cfg, baseCtx, room := policyRuntimeFixture(t)
+		restore := failPolicyMetadataWrites(t, st, "fail_retry_live", "transient failure")
+
+		ctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+		upgradeReady := make(chan struct{})
+		close(upgradeReady)
+		policyReady := make(chan struct{})
+		ticks := make(chan time.Time)
+		observed := make(chan error, 4)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runConversationPolicyBackground(ctx, st, cfg, nil, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
+				observed <- err
+			})
+		}()
+
+		select {
+		case err := <-observed:
+			requirements.Error(err)
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("initial policy pass did not run")
+		}
+
+		restore()
+		updated := "[conversation_policy]\nactivity_window_days = 1\n[beeper]\nmax_participants = 7\n[[conversation_policy.overrides]]\nsource_type = 'beeper'\nsource_identifier = 'quiet-account'\nconversation_id = 'quiet-room'\ntier = 'full'\n"
+		requirements.NoError(os.WriteFile(cfg.ConfigFilePath(), []byte(updated), 0600))
+
+		ticks <- time.Now().UTC()
+		select {
+		case err := <-observed:
+			requirements.NoError(err)
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("retry pass did not run")
+		}
+		select {
+		case <-policyReady:
+		case <-time.After(5 * time.Second):
+			requirements.FailNow("policyReady must open after live retry succeeds")
+		}
+		rows, err := st.ListConversationPolicies(ctx)
+		requirements.NoError(err)
+		requirements.Len(rows, 1)
+		assertions.Equal(room, rows[0].ConversationID)
+		assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier, "retry must apply live edited config directly")
+
+		cancel()
+		<-done
+	})
 }
 
 // A broken config reload must not freeze self attribution. Removing the self
@@ -519,4 +682,197 @@ func TestInitializeConversationPolicyRefreshesAfterClockRollback(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(rows, 1)
 	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
+}
+
+func TestConversationPolicyBackgroundTracksIdleMaintenanceWork(t *testing.T) {
+	t.Run("initial refresh blocks idle shutdown until completion", func(t *testing.T) {
+		prevInit := initializeServeConversationPolicy
+		t.Cleanup(func() { initializeServeConversationPolicy = prevInit })
+
+		synctest.Test(t, func(t *testing.T) {
+			requirements := require.New(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			initializeServeConversationPolicy = func(ctx context.Context, _ *store.Store, _ *config.Config, _ time.Time) error {
+				close(started)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+
+			idleFired := make(chan struct{}, 1)
+			idle := api.NewIdleTracker(50*time.Millisecond, func() { idleFired <- struct{}{} })
+
+			upgradeReady := make(chan struct{})
+			close(upgradeReady)
+			policyReady := make(chan struct{})
+			ticks := make(chan time.Time)
+			bgDone := make(chan struct{})
+			go func() {
+				defer close(bgDone)
+				runConversationPolicyBackground(ctx, nil, config.NewDefaultConfig(), idle, upgradeReady, policyReady, func() (conversationpolicy.Settings, error) {
+					return conversationpolicy.Settings{}, nil
+				}, ticks, func(error) {})
+			}()
+
+			<-started
+			idleDone := make(chan struct{})
+			go func() {
+				defer close(idleDone)
+				idle.Run(ctx)
+			}()
+
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-idleFired:
+				requirements.FailNow("idle shutdown must not fire while initial conversation policy refresh is in flight")
+			default:
+			}
+
+			close(release)
+			<-policyReady
+
+			select {
+			case <-idleFired:
+			case <-time.After(100 * time.Millisecond):
+				requirements.FailNow("idle shutdown must fire once initial conversation policy refresh completes")
+			}
+
+			cancel()
+			<-bgDone
+			<-idleDone
+		})
+	})
+
+	t.Run("periodic refresh holds idle maintenance work only while running", func(t *testing.T) {
+		st, cfg, baseCtx, _ := policyRuntimeFixture(t)
+		settings := cfg.ConversationPolicySettings()
+		require.NoError(t, initializeConversationPolicy(baseCtx, st, cfg, time.Now().UTC()))
+
+		synctest.Test(t, func(t *testing.T) {
+			requirements := require.New(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			tickStarted := make(chan struct{})
+			tickRelease := make(chan struct{})
+			tickFinished := make(chan error, 1)
+			idleFired := make(chan struct{}, 1)
+			idle := api.NewIdleTracker(50*time.Millisecond, func() { idleFired <- struct{}{} })
+
+			ticks := make(chan time.Time)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runConversationPolicyRuntime(ctx, st, idle, func() (conversationpolicy.Settings, error) {
+					close(tickStarted)
+					<-tickRelease
+					return settings, nil
+				}, ticks, nil, func(err error) { tickFinished <- err })
+			}()
+
+			idleDone := make(chan struct{})
+			go func() {
+				defer close(idleDone)
+				idle.Run(ctx)
+			}()
+
+			ticks <- time.Now().UTC()
+			<-tickStarted
+
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-idleFired:
+				requirements.FailNow("idle shutdown must not fire while periodic conversation policy refresh is running")
+			default:
+			}
+
+			close(tickRelease)
+			requirements.NoError(<-tickFinished)
+
+			select {
+			case <-idleFired:
+			case <-time.After(100 * time.Millisecond):
+				requirements.FailNow("idle shutdown must fire after periodic refresh releases maintenance work")
+			}
+
+			cancel()
+			<-done
+			<-idleDone
+		})
+	})
+}
+
+func TestConversationPolicyBackgroundStartsTickerAfterInitialPass(t *testing.T) {
+	st, cfg, _, room := policyRuntimeFixture(t)
+	settings := cfg.ConversationPolicySettings()
+
+	synctest.Test(t, func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		// Seed a message whose 1-day activity window expires 90 seconds into
+		// virtual time (during a >1 minute archive upgrade).
+		start := time.Now().UTC()
+		_, err := st.UpsertMessage(&store.Message{
+			SourceID:        1,
+			ConversationID:  room,
+			SourceMessageID: "expiring-during-upgrade",
+			MessageType:     "beeper",
+			IsFromMe:        true,
+			SentAt:          sql.NullTime{Time: start.Add(-24*time.Hour + 90*time.Second), Valid: true},
+		})
+		requirements.NoError(err)
+		requirements.NoError(initializeConversationPolicy(ctx, st, cfg, start))
+
+		upgradeReady := make(chan struct{})
+		policyReady := make(chan struct{})
+		refreshes := make(chan error, 4)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runConversationPolicyBackground(ctx, st, cfg, nil, upgradeReady, policyReady, func() (conversationpolicy.Settings, error) {
+				return settings, nil
+			}, nil, func(err error) {
+				refreshes <- err
+			})
+		}()
+
+		// Simulate a 2-minute upgrade: the message expires at +90s, before
+		// upgradeReady closes at +120s.
+		time.Sleep(2 * time.Minute)
+		close(upgradeReady)
+
+		requirements.NoError(<-refreshes)
+		<-policyReady
+
+		// Wait 10 seconds after policyReady: no queued startup tick may fire
+		// immediately with a stale pre-expiry timestamp and revert the room to Full.
+		time.Sleep(10 * time.Second)
+		select {
+		case err := <-refreshes:
+			requirements.FailNowf("unexpected immediate refresh after initial pass", "err=%v", err)
+		default:
+		}
+		rows, err := st.ListConversationPolicies(ctx)
+		requirements.NoError(err)
+		requirements.Len(rows, 1)
+		assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier, "expired room must remain Cold after >1m upgrade")
+
+		// Advance past the 1-minute ticker interval from policyReady and verify
+		// that the scheduled periodic refresh runs.
+		time.Sleep(55 * time.Second)
+		requirements.NoError(<-refreshes)
+
+		cancel()
+		<-done
+	})
 }

@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.50.0**.
+it is separate from the binary release version. The current schema is **5.51.0**.
+
+Schema 5.51.0 rejects CardDAV mutations during an active archive upgrade with HTTP 503 and error code `carddav_paused_for_upgrade`.
 
 Schema 5.50.0 lets delegated agent grants with `calendar.event.read` read `GET /api/v1/calendar/events`, scoped to the grant's sources (with optional delegated `account`, `collection`, `source_id`, or `source_ids` narrowing). Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
