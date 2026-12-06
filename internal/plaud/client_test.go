@@ -228,9 +228,9 @@ func TestRecordingHydratesEveryTranscriptPageAndNotes(t *testing.T) {
 		},
 		"get_transcript": func(args map[string]any) string {
 			if args["cursor"] == nil {
-				return wrap(`{"file_id":"file-1","block":"transaction_polish","total":2,"offset":0,"returned":1,"next_cursor":"next","segments":[{"speaker":"Speaker 1","content":"First page","start_time":0,"end_time":1}]}`)
+				return wrap(`{"file_id":"file-1","block":"transaction_polish","total":2,"offset":0,"returned":1,"next_cursor":"next","segments":[{"speaker":"Speaker 1","content":"First page","start_time":0,"end_time":1000}]}`)
 			}
-			return wrap(`{"file_id":"file-1","block":"transaction_polish","total":2,"offset":1,"returned":1,"next_cursor":null,"segments":[{"speaker":"Alex Example","content":"Second page","start_time":61,"end_time":62}]}`)
+			return wrap(`{"file_id":"file-1","block":"transaction_polish","total":2,"offset":1,"returned":1,"next_cursor":null,"segments":[{"speaker":"Alex Example","content":"Second page","start_time":61000,"end_time":62500}]}`)
 		},
 	})
 	rec, err := s.Recording(t.Context(), "file-1")
@@ -239,6 +239,7 @@ func TestRecordingHydratesEveryTranscriptPageAndNotes(t *testing.T) {
 	assert.Equal("Second page", rec.Segments[1].Text)
 	assert.Equal("Alex Example", rec.Segments[1].Speaker)
 	assert.InDelta(61.0, rec.Segments[1].StartSeconds, 1e-9)
+	assert.InDelta(62.5, rec.Segments[1].EndSeconds, 1e-9)
 	require.Len(rec.Notes, 1)
 	assert.Equal("Ship the release.", rec.Notes[0].Content)
 	assert.Equal(time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), rec.File.StartedAt)
