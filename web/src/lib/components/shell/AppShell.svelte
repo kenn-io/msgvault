@@ -581,12 +581,15 @@
   // Setup's progress lives in its component, so once setup leaves the screen
   // it comes back as a blank form; let the new source's results show instead.
   $effect(() => { if (holdFirstRun && !defaultMessagesView) holdFirstRun = false; });
-  // Set only when a default-view load settles: the reload every second while
-  // the cache builds would otherwise remount setup and clear its form.
+  // Set only when a default-view load succeeds or reports cache building: the
+  // reload every second while the cache builds, or a transient failure on one
+  // of those retries, would otherwise remount setup and clear its form.
   let emptyArchive = $state(false);
   $effect(() => {
-    if (!defaultMessagesView || loader.loading) return;
-    emptyArchive = !loader.error && loader.rows.length === 0 && loader.groupRows.length === 0 && (Boolean(loader.result) || Boolean(loader.unavailable));
+    if (!defaultMessagesView || loader.loading || loader.error) return;
+    if (loader.result || loader.unavailable) {
+      emptyArchive = loader.rows.length === 0 && loader.groupRows.length === 0;
+    }
   });
   const showFirstRun = $derived(defaultMessagesView && (holdFirstRun || (shellData.jobs.noSources && emptyArchive)));
   // Owned here (not by EverythingWorkspace) so coverage-poll backoff, the

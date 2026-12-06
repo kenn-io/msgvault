@@ -206,6 +206,88 @@ describe('AppShell', () => {
     }
   });
 
+  it('keeps entered credentials and active sign-in when a cache-build retry fails, then hides setup on a nonempty load', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let exploreCalls = 0;
+    let signInSignal: AbortSignal | undefined;
+    const client = createAPIClient(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path === '/api/v1/mail-sign-in' && request.method === 'GET') {
+        return Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+      }
+      if (path === '/api/v1/mail-sign-in' && request.method === 'POST') {
+        signInSignal = request.signal;
+        return new Response(new ReadableStream({
+          start(controller) {
+            request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+          },
+        }));
+      }
+      if (path === '/api/v1/explore') {
+        exploreCalls += 1;
+        if (exploreCalls === 1) {
+          return Response.json({ error: 'analytical_cache_unavailable', message: 'The analytical cache is being prepared', readiness: 'building', recovery_action: '' }, { status: 503 });
+        }
+        if (exploreCalls === 2) {
+          return Response.json({ error: 'internal', message: 'Temporary failure' }, { status: 500 });
+        }
+        return Response.json(exploreResponse({ rows: [entry(1)], total_count: 1 }));
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+      const signInButton = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+      await waitFor(() => expect(signInButton.disabled).toBe(false));
+      await fireEvent.click(signInButton);
+      await screen.findByText('Finish signing in to Google in your browser');
+      expect(signInSignal?.aborted).toBe(false);
+      // The 1-second cache-build retry fails with HTTP 500; setup and sign-in stay mounted.
+      await waitFor(() => expect(exploreCalls).toBe(2), { timeout: 3000 });
+      await tick();
+      expect(signInSignal?.aborted).toBe(false);
+      expect(screen.getByText('Finish signing in to Google in your browser')).toBeDefined();
+      // Leaving Messages and returning to a successful nonempty load clears the empty state and hides setup.
+      state.commitWorkspace('sources');
+      await tick();
+      state.commitWorkspace('everything');
+      await screen.findByText('Synthetic subject 1');
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps source setup hidden when the initial explore load fails', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    const client = createAPIClient(async input => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path === '/api/v1/explore') return Response.json({ error: 'internal', message: 'Temporary failure' }, { status: 500 });
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData | undefined)?.jobs.noSources).toBe(true));
+      await screen.findByText(/Temporary failure/);
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
   it('opens contacts settings from first-run setup', async () => {
     const start = vi.spyOn(ShellData.prototype, 'start');
     window.history.replaceState(null, '', '/?workspace=everything');
