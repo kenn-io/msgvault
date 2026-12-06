@@ -24,7 +24,7 @@ func TestLiveEligibilityExcludesChangesAfterProjection(t *testing.T) {
 				source, err := f.Store.GetOrCreateSource("gcal", "owner@example.com")
 				requirements.NoError(err)
 				requirements.NoError(f.Store.AddAccountIdentity(source.ID, "owner@example.com", "manual"))
-				requirements.NoError(f.Store.UpdateSourceSyncConfig(source.ID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
+				requirements.NoError(f.Store.UpdateSourceSyncConfig(t.Context(), source.ID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
 				message := f.NewMessage().WithSentAt(now).Build()
 				message.SourceID, message.ConversationID = source.ID, 0
 				message.MessageType = "calendar_event"

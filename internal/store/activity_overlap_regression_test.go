@@ -34,7 +34,7 @@ func TestOverlappingMailboxThreadsKeepMailboxConversations(t *testing.T) {
 					require.NoError(err)
 					require.NoError(f.Store.AddAccountIdentity(other.ID, "owner@example.com", "manual"))
 					source = other.ID
-					conv, err = f.Store.EnsureConversation(source, "overlap", "Overlapping thread")
+					conv, err = f.Store.EnsureConversation(t.Context(), source, "overlap", "Overlapping thread")
 					require.NoError(err)
 					convs = append(convs, conv)
 				}

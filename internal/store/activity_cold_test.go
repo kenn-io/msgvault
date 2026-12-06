@@ -20,7 +20,7 @@ func newColdTimelineActivityFixture(t *testing.T) *timelineActivityFixture {
 	source, err := f.Store.GetOrCreateSource("beeper", "chat-account")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.AddAccountIdentity(source.ID, "owner@example.com", "manual"))
-	room, err := f.Store.EnsureConversation(source.ID, "default-thread", "Default room")
+	room, err := f.Store.EnsureConversation(t.Context(), source.ID, "default-thread", "Default room")
 	require.NoError(t, err)
 	f.Source, f.ConvID = source, room
 	return f
@@ -36,7 +36,7 @@ func projectColdTimeline(t *testing.T, f *timelineActivityFixture, zone string) 
 
 func coldTimelineRoom(t *testing.T, f *timelineActivityFixture, source int64, key string) int64 {
 	t.Helper()
-	room, err := f.Store.EnsureConversation(source, key, "Quiet room")
+	room, err := f.Store.EnsureConversation(t.Context(), source, key, "Quiet room")
 	require.NoError(t, err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE conversations SET conversation_type='group_chat' WHERE id=?`), room)
 	require.NoError(t, err)

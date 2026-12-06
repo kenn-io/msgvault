@@ -27,7 +27,7 @@ func TestScopedTierAndActivityHiddenIdentifier(t *testing.T) {
 	}
 	hidden, err := f.Store.GetOrCreateSource("matrix", "hidden@example.com")
 	requirements.NoError(err)
-	conv, err := f.Store.EnsureConversation(hidden.ID, "hidden", "Hidden")
+	conv, err := f.Store.EnsureConversation(t.Context(), hidden.ID, "hidden", "Hidden")
 	requirements.NoError(err)
 	peer := f.peer
 	f.peer = alias
@@ -200,7 +200,7 @@ func TestActivityInstantWindowReturnsCompleteConversationDays(t *testing.T) {
 	reply := f.add(t, f.ConvID, f.Source.ID, last, true, "")
 	f.add(t, f.ConvID, f.Source.ID, first.AddDate(0, 0, -1), false, "")
 	f.add(t, f.ConvID, f.Source.ID, first.AddDate(0, 0, 1), false, "")
-	other, err := f.Store.EnsureConversation(f.Source.ID, "outside-window", "Other")
+	other, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "outside-window", "Other")
 	requirements.NoError(err)
 	f.add(t, other, f.Source.ID, first, false, "")
 	noise := f.add(t, f.ConvID, f.Source.ID, first.Add(time.Hour), false, "")

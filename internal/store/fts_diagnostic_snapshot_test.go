@@ -54,7 +54,7 @@ func (c *ftsDiagnosticGateConn) QueryContext(ctx context.Context, query string, 
 
 func newFTSDiagnosticGateStore(t *testing.T, marker string) (*Store, *gmailAuditSnapshotGate) {
 	t.Helper()
-	gate := newGmailAuditSnapshotGate(0)
+	gate := newGmailAuditSnapshotGate()
 	var st *Store
 	var connector driver.Connector
 	if IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
@@ -63,7 +63,7 @@ func newFTSDiagnosticGateStore(t *testing.T, marker string) (*Store, *gmailAudit
 		require.NoError(t, err)
 		connector = stdlib.GetConnector(*cfg)
 	} else {
-		st = newGmailAuditSnapshotSQLiteStore(t, newGmailAuditSnapshotGate(0))
+		st = newGmailAuditSnapshotSQLiteStore(t, newGmailAuditSnapshotGate())
 		connector = &gmailAuditSnapshotSQLiteConnector{driver: st.db.Driver(), dsn: st.dbPath}
 	}
 	db := sql.OpenDB(&ftsDiagnosticGateConnector{Connector: connector, gate: gate, marker: marker})

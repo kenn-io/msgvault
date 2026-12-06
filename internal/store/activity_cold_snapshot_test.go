@@ -20,7 +20,7 @@ func TestColdActivityIdentitySnapshot(t *testing.T) {
 		st = newPGStoreInternal(t)
 	} else {
 		var err error
-		st, err = OpenForTest(filepath.Join(t.TempDir(), "cold.db"))
+		st, err = OpenForTest(t.Context(), filepath.Join(t.TempDir(), "cold.db"))
 		requirements.NoError(err)
 		t.Cleanup(func() { requirements.NoError(st.Close()) })
 		requirements.NoError(st.InitSchema())
@@ -32,7 +32,7 @@ func TestColdActivityIdentitySnapshot(t *testing.T) {
 	requirements.NoError(err)
 	peer, err := st.EnsureParticipant("peer@example.com", "Peer", "example.com")
 	requirements.NoError(err)
-	room, err := st.EnsureConversation(source.ID, "room", "Room")
+	room, err := st.EnsureConversation(t.Context(), source.ID, "room", "Room")
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='group_chat' WHERE id=?`), room)
 	requirements.NoError(err)

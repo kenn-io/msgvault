@@ -22,7 +22,7 @@ func TestResolvePersonReferenceKeepsMembershipAcrossPromotion(t *testing.T) {
 	}
 	peer, err := st.EnsureParticipant("peer@example.com", "Peer", "example.com")
 	require.NoError(err)
-	writer, err := OpenForTest(st.dbPath)
+	writer, err := OpenForTest(t.Context(), st.dbPath)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(writer.Close()) })
 	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), gmailAuditSnapshotGateKey{}, gate), 30*time.Second)

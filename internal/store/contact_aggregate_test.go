@@ -98,7 +98,7 @@ func TestContactReadersDiscardFutureCopyBeforeRanking(t *testing.T) {
 	other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
 	require.NoError(err)
 	require.NoError(f.Store.AddAccountIdentity(other.ID, "owner@example.com", "manual"))
-	conv, err := f.Store.EnsureConversation(other.ID, "past-copy", "Past copy")
+	conv, err := f.Store.EnsureConversation(t.Context(), other.ID, "past-copy", "Past copy")
 	require.NoError(err)
 	f.add(t, conv, other.ID, past, false, "<copy@example.com>")
 	projectTierSignals(t, f.Fixture, "UTC", 0)

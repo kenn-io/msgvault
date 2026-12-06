@@ -27,7 +27,7 @@ func BenchmarkActivityBurstsOwnedArchive(b *testing.B) {
 	peer, err := s.EnsureParticipant("peer@example.com", "Peer", "example.com")
 	require.NoError(b, err)
 	require.NoError(b, s.AddAccountIdentity(source.ID, "owner@example.com", "manual"))
-	conv, err := s.EnsureConversation(source.ID, "scale-thread", "Scale thread")
+	conv, err := s.EnsureConversation(b.Context(), source.ID, "scale-thread", "Scale thread")
 	require.NoError(b, err)
 	tx, err := s.DB().BeginTx(b.Context(), nil)
 	require.NoError(b, err)
