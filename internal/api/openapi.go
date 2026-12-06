@@ -464,7 +464,8 @@ import (
 // 5.49.0 adds Gmail and whole-chat Beeper archive actions and incoming sender restrictions.
 // 5.50.0 adds scoped-agent calendar event reads.
 // 5.51.0 rejects CardDAV mutations during archive upgrade with carddav_paused_for_upgrade.
-const APISchemaVersion = "5.51.0"
+// 5.52.0 adds per-source unresolved item details.
+const APISchemaVersion = "5.52.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -745,7 +746,7 @@ func hardenTaskLinkSchemas(doc *huma.OpenAPI) {
 }
 
 func hardenSourceStatusPublicSchemas(doc *huma.OpenAPI) {
-	nullablePublicObjectRefs(doc, "SourceStatus", "active_sync", "latest_sync", "last_successful_sync")
+	nullablePublicObjectRefs(doc, "SourceStatus", "active_sync", "latest_sync", "last_successful_sync", "unresolved_sync")
 }
 
 // nullablePublicObjectRefs publishes nullable object references as a oneOf
@@ -778,7 +779,7 @@ func hardenSourceStatusClientSchemas(doc *huma.OpenAPI) {
 		return
 	}
 	nullableRuns := map[string]struct{}{
-		"active_sync": {}, "latest_sync": {}, "last_successful_sync": {},
+		"active_sync": {}, "latest_sync": {}, "last_successful_sync": {}, "unresolved_sync": {},
 	}
 	required := schema.Required[:0]
 	for _, name := range schema.Required {
