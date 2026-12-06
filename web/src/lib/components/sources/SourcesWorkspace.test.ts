@@ -174,9 +174,7 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Mailbox' }));
     expect(within(await screen.findByRole('region', { name: '4 messages need attention' })).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();
-    const command = await screen.findByText('msgvault sync-full --source-id 2');
-    expect(screen.getAllByText('msgvault sync-full --source-id 2')).toHaveLength(1);
-    expect(command.compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByText('msgvault sync-full --source-id 2').compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
     expect(screen.getAllByText("Sync now can't retry this. Run the full sync command below.")).toHaveLength(2);
     expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
