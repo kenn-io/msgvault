@@ -1021,6 +1021,15 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 		if resource.PersonID != nil && *resource.PersonID != candidate.RightID {
 			return ErrIdentityMatchAlreadyApplied
 		}
+		if resource.PersonID == nil {
+			current, err := cardDAVCandidateEvidenceCurrentTx(ctx, tx, resource, candidate)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return ErrIdentityMatchReviewStale
+			}
+		}
 		var personRevision int64
 		if err := tx.QueryRowContext(ctx, `SELECT revision FROM persons WHERE id = ?`+
 			s.dialect.SelectForUpdate(), candidate.RightID).Scan(&personRevision); err != nil {
@@ -1330,6 +1339,49 @@ func (s *Store) adoptCardDAVNameForUnnamedPersonTx(
 		return vcard.ResourceEnvelope{}, false, err
 	}
 	return incoming, true, nil
+}
+
+// cardDAVCandidateEvidenceCurrentTx reports whether the candidate's person
+// still holds the matched address, as a current contact point or through a
+// bound participant, and is not mapped to a different card. The review
+// fingerprint covers neither participant identifiers nor other cards' bindings,
+// so acceptance rechecks the evidence before binding.
+func cardDAVCandidateEvidenceCurrentTx(
+	ctx context.Context, tx *loggedTx, resource *CardDAVResource, candidate *IdentityMatchCandidate,
+) (bool, error) {
+	var kind ContactAddressKind
+	switch candidate.Basis {
+	case IdentityMatchEmail:
+		kind = ContactAddressEmail
+	case IdentityMatchPhone:
+		kind = ContactAddressPhone
+	default:
+		return true, nil
+	}
+	if candidate.NormalizedValue == nil {
+		return true, nil
+	}
+	value := *candidate.NormalizedValue
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_contact_points
+		WHERE person_id = ? AND address_kind = ? AND service_id IS NULL AND normalized_value = ?
+		  AND active_until IS NULL AND superseded_at IS NULL)
+		AND NOT EXISTS (SELECT 1 FROM carddav_resources existing
+		  WHERE existing.person_id = ? AND existing.id <> ?
+		  AND (existing.remote_uid IS NULL OR existing.remote_uid <> ? OR ? = ''))`,
+		candidate.RightID, kind, value, candidate.RightID, resource.ID,
+		resource.RemoteUID, resource.RemoteUID).Scan(&held); err != nil {
+		return false, fmt.Errorf("recheck CardDAV candidate contact point: %w", err)
+	}
+	if held {
+		return true, nil
+	}
+	people, err := (&cardDAVParticipantHolders{}).peopleTx(ctx, tx,
+		cardDAVParticipantAddress{kind: kind, value: value}, resource.ID, resource.RemoteUID)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(people, candidate.RightID), nil
 }
 
 // adoptCardDAVNameOnAcceptTx applies name adoption when a reviewer accepts a

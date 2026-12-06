@@ -307,8 +307,10 @@ book also gives them its name, emails, and phone numbers, tracked to the card.
 Renaming the person locally takes the name back from the card. If the address
 belongs to several people, the card stays unbound and each person becomes a
 conflict in
-[identity match review](people.md#review-identity-matches); accepting one
-names that person the same way. Cards imported
+[identity match review](people.md#review-identity-matches) (list them with
+`msgvault identity matches list --state conflict`); accepting one names that
+person the same way. Acceptance is refused as stale if that person no longer
+holds the address or has since been attached to another card. Cards imported
 before this rule keep their separate profile; `bind-participants --dry-run`
 lists each one as a participant already bound to another person, which you
 can then [merge](people.md#merge-duplicate-profiles-and-reverse-a-merge).

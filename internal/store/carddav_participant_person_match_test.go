@@ -376,3 +376,90 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 	require.NoError(err)
 	assert.Nil(other.DisplayName)
 }
+
+func TestCardDAVAcceptRejectsCandidateWithStaleParticipantEvidence(t *testing.T) {
+	for _, change := range []string{"identifier removed", "person bound to another card"} {
+		t.Run(change, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st, account, book := newCardDAVResourceStore(t)
+			people := map[string]int64{}
+			for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
+				id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
+				require.NoError(err)
+				require.NoError(st.SetParticipantIdentifier(id, alias, "+12025550199"))
+				person, _, err := st.CreatePersonFromParticipant(id)
+				require.NoError(err)
+				people[alias] = person.ID
+			}
+			card := phoneCard(book, "stale-card", "+12025550199")
+			applyParticipantBindingCards(t, st, account, book, card)
+			candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+			require.NoError(err)
+			require.Len(candidates, 2)
+			var stale, current store.IdentityMatchCandidate
+			for _, candidate := range candidates {
+				if candidate.RightID == people["whatsapp"] {
+					stale = candidate
+				} else {
+					current = candidate
+				}
+			}
+
+			if change == "identifier removed" {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM participant_identifiers
+					WHERE identifier_type = 'whatsapp' AND identifier_value = ?`), "+12025550199")
+				require.NoError(err)
+			} else {
+				applyParticipantBindingCards(t, st, account, book, phoneCard(book, "other-card", "+12025550100"))
+				other := bindingCardPerson(t, st, book, book.CanonicalURL+"other-card.vcf")
+				require.Equal(people["whatsapp"], other.ID)
+			}
+
+			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), stale.ID, "user", nil)
+			require.ErrorIs(err, store.ErrIdentityMatchReviewStale)
+			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+			require.NoError(err)
+			assert.Nil(resource.PersonID)
+
+			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), current.ID, "user", nil)
+			require.NoError(err)
+			resource, err = st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+			require.NoError(err)
+			require.NotNil(resource.PersonID)
+			assert.Equal(current.RightID, *resource.PersonID)
+		})
+	}
+}
+
+func TestCardDAVImportContactPointAndParticipantPeopleAreAmbiguous(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	var curatedID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`INSERT INTO persons (vcard_uid) VALUES (?) RETURNING id`), "curated-uid").Scan(&curatedID))
+	_, err := st.AddPersonContactPointContext(t.Context(), curatedID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "alex@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	archived := archivedPhonePerson(t, st, nil)
+	card := phoneCard(book, "mixed-card", "+12025550100")
+	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:mixed-card\r\nFN:Alex Example\r\nEMAIL:alex@example.test\r\nTEL:+12025550100\r\nEND:VCARD\r\n")
+	card.Emails = []string{"alex@example.test"}
+
+	applyParticipantBindingCards(t, st, account, book, card)
+
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	require.NoError(err)
+	assert.Nil(resource.PersonID)
+	assert.Equal(store.CardDAVMappingAmbiguous, resource.MappingStatus)
+	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), []store.IdentityMatchState{store.IdentityMatchStateConflict}, 10, 0)
+	require.NoError(err)
+	var right []int64
+	for _, candidate := range candidates {
+		right = append(right, candidate.RightID)
+	}
+	assert.ElementsMatch([]int64{curatedID, archived.ID}, right)
+}

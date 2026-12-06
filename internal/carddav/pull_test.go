@@ -965,6 +965,18 @@ func TestParseRemoteResourceDecodesTextContactValues(t *testing.T) {
 	assert.Equal([]string{"+1,202"}, resource.Phones)
 }
 
+func TestParseRemoteResourceDecodesLegacyTransferEncoding(t *testing.T) {
+	t.Parallel()
+	body := []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy\r\nFN:Legacy\r\n" +
+		"EMAIL;ENCODING=QUOTED-PRINTABLE:alex=40example.test\r\n" +
+		"TEL;ENCODING=QUOTED-PRINTABLE:+1=20202=20555=200100\r\nEND:VCARD\r\n")
+
+	resource, err := parseRemoteResource("https://contacts.example/legacy.vcf", `"one"`, body)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alex@example.test"}, resource.Emails)
+	assert.Equal(t, []string{"+1 202 555 0100"}, resource.Phones)
+}
+
 // googleLikeState drives a fake with Google's observed CardDAV behavior:
 // sync-collection rejects an empty token with a JSON 400, addressbook-query
 // answers with an empty multistatus even when the book has members, and
