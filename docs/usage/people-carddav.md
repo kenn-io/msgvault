@@ -302,8 +302,11 @@ are picked up too. Lookup-only books do not create bindings.
 A new card is attached to an existing person when one of its addresses
 belongs to one of that person's participants, under the same matching rules,
 instead of becoming a second profile. People already attached to a different
-card are not considered. If the address belongs to several people, the card
-stays unbound and each person becomes a conflict in
+card are not considered. If that person has no name, a card from a subscribed
+book also gives them its name, emails, and phone numbers, tracked to the card.
+Renaming the person locally takes the name back from the card. If the address
+belongs to several people, the card stays unbound and each person becomes a
+conflict in
 [identity match review](people.md#review-identity-matches). Cards imported
 before this rule keep their separate profile; `bind-participants --dry-run`
 lists each one as a participant already bound to another person, which you

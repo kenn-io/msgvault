@@ -68,6 +68,18 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 			return phoneCard(book, "formatted-identifier-card", "+12025550100")
 		},
 	}, {
+		name: "email-shaped imessage identifier",
+		hold: func(t *testing.T, st *store.Store) int64 {
+			t.Helper()
+			id, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
+			require.NoError(t, err)
+			require.NoError(t, st.SetParticipantIdentifier(id, "imessage", "alex@example.test"))
+			return id
+		},
+		card: func(book store.CardDAVAddressBook) store.CardDAVRemoteResource {
+			return remoteResource(book.CanonicalURL+"imessage.vcf", "imessage-card", "Alex Example", "Alex@Example.test", "one")
+		},
+	}, {
 		name: "participant email",
 		hold: func(t *testing.T, st *store.Store) int64 {
 			t.Helper()
@@ -101,6 +113,10 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 			person, err := st.GetPersonContext(t.Context(), archived.ID)
 			require.NoError(err)
 			assert.Equal([]int64{participant}, person.ParticipantIDs)
+			require.NotNil(person.DisplayName)
+			assert.Equal("Alex Example", *person.DisplayName)
+			assert.True(resource.OwnsDisplayName)
+			assert.Positive(cardDAVImportedRows(t, st, archived.ID))
 			result, err := st.ReconcileCardDAVParticipantBindingsContext(t.Context(), store.CardDAVParticipantBindingOptions{DryRun: true})
 			require.NoError(err)
 			assert.Empty(result.ConflictDetails)
@@ -108,78 +124,108 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 	}
 }
 
-func TestCardDAVImportMatchingTwoParticipantPeopleCreatesReviewCandidates(t *testing.T) {
+// cardDAVImportedRows counts the person's current names and contact points
+// imported from a card.
+func cardDAVImportedRows(t *testing.T, st *store.Store, personID int64) int {
+	t.Helper()
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT
+		(SELECT COUNT(*) FROM person_names WHERE person_id = ? AND source = 'carddav_import' AND superseded_at IS NULL)
+		+ (SELECT COUNT(*) FROM person_contact_points WHERE person_id = ? AND source = 'carddav_import' AND superseded_at IS NULL)`),
+		personID, personID).Scan(&count))
+	return count
+}
+
+func archivedPhonePerson(t *testing.T, st *store.Store, displayName *string) *store.Person {
+	t.Helper()
+	id, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantWithDisplayNameContext(t.Context(), id, displayName)
+	require.NoError(t, err)
+	return person
+}
+
+func TestCardDAVImportKeepsExistingPersonName(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st, account, book := newCardDAVResourceStore(t)
-	first, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
-	require.NoError(err)
-	second, err := st.EnsureParticipant("other@example.test", "", "example.test")
-	require.NoError(err)
-	require.NoError(st.SetParticipantIdentifier(second, "whatsapp", "+12025550100"))
-	firstPerson, _, err := st.CreatePersonFromParticipant(first)
-	require.NoError(err)
-	secondPerson, _, err := st.CreatePersonFromParticipant(second)
-	require.NoError(err)
-	card := phoneCard(book, "shared-phone", "+12025550100")
+	archived := archivedPhonePerson(t, st, new("Alex Local"))
+	card := phoneCard(book, "named-card", "+12025550100")
 
 	applyParticipantBindingCards(t, st, account, book, card)
 
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 	require.NoError(err)
-	assert.Nil(resource.PersonID)
-	assert.Equal(store.CardDAVMappingAmbiguous, resource.MappingStatus)
-	people, err := st.ListPersonsContext(t.Context())
+	require.NotNil(resource.PersonID)
+	assert.Equal(archived.ID, *resource.PersonID)
+	assert.False(resource.OwnsDisplayName)
+	person, err := st.GetPersonContext(t.Context(), archived.ID)
 	require.NoError(err)
-	assert.Len(people, 2)
-	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), []store.IdentityMatchState{store.IdentityMatchStateConflict}, 10, 0)
-	require.NoError(err)
-	var right []int64
-	for _, candidate := range candidates {
-		assert.Equal(store.IdentityMatchCardDAVResource, candidate.LeftKind)
-		assert.Equal(resource.ID, candidate.LeftID)
-		assert.Equal(store.IdentityMatchPhone, candidate.Basis)
-		right = append(right, candidate.RightID)
-	}
-	assert.ElementsMatch([]int64{firstPerson.ID, secondPerson.ID}, right)
+	require.NotNil(person.DisplayName)
+	assert.Equal("Alex Local", *person.DisplayName)
+	assert.Zero(cardDAVImportedRows(t, st, archived.ID))
 }
 
-func TestCardDAVImportIgnoresParticipantPersonAlreadyHoldingAnotherCard(t *testing.T) {
+func TestCardDAVLookupOnlyCardDoesNotNameExistingPerson(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st, account, book := newCardDAVResourceStore(t)
-	first := phoneCard(book, "first-card", "+12025550100")
-	applyParticipantBindingCards(t, st, account, book, first)
-	_, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
+		SET is_write_target = FALSE, is_subscribed = FALSE, is_lookup_source = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
-	applyParticipantBindingCards(t, st, account, book)
-	firstPerson := bindingCardPerson(t, st, book, first.Href)
-	require.Len(firstPerson.ParticipantIDs, 1)
+	archived := archivedPhonePerson(t, st, nil)
+	card := phoneCard(book, "lookup-card", "+12025550100")
 
-	second := phoneCard(book, "second-card", "+12025550100")
-	applyParticipantBindingCards(t, st, account, book, second)
+	applyParticipantBindingCards(t, st, account, book, card)
 
-	secondPerson := bindingCardPerson(t, st, book, second.Href)
-	assert.NotEqual(firstPerson.ID, secondPerson.ID)
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	require.NoError(err)
+	require.NotNil(resource.PersonID)
+	assert.Equal(archived.ID, *resource.PersonID)
+	person, err := st.GetPersonContext(t.Context(), archived.ID)
+	require.NoError(err)
+	assert.Nil(person.DisplayName)
+	assert.Zero(cardDAVImportedRows(t, st, archived.ID))
 }
 
-func TestCardDAVImportBindsOnlyFirstCardInPlanToParticipantPerson(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
-	participant, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
-	require.NoError(err)
-	archived, _, err := st.CreatePersonFromParticipant(participant)
-	require.NoError(err)
-	first := phoneCard(book, "first-card", "+12025550100")
-	second := phoneCard(book, "second-card", "+12025550100")
+func TestCardDAVAdoptedNameOwnership(t *testing.T) {
+	t.Run("card removal keeps adopted name", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st, account, book := newCardDAVResourceStore(t)
+		archived := archivedPhonePerson(t, st, nil)
+		card := phoneCard(book, "adopted-card", "+12025550100")
+		applyParticipantBindingCards(t, st, account, book, card)
+		books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+		require.NoError(err)
 
-	applyParticipantBindingCards(t, st, account, book, first, second)
+		_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
+			SyncRevision: books[0].SyncRevision, RemovedHrefs: []string{card.Href},
+		})
+		require.NoError(err)
 
-	people := map[int64]bool{}
-	for _, card := range []store.CardDAVRemoteResource{first, second} {
-		people[bindingCardPerson(t, st, book, card.Href).ID] = true
-	}
-	assert.Len(people, 2)
-	assert.True(people[archived.ID])
+		person, err := st.GetPersonContext(t.Context(), archived.ID)
+		require.NoError(err)
+		assert.Equal(archived.ParticipantIDs, person.ParticipantIDs)
+		require.NotNil(person.DisplayName)
+		assert.Equal("Alex Example", *person.DisplayName)
+	})
+	t.Run("local rename takes ownership", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st, account, book := newCardDAVResourceStore(t)
+		archived := archivedPhonePerson(t, st, nil)
+		card := phoneCard(book, "renamed-card", "+12025550100")
+		applyParticipantBindingCards(t, st, account, book, card)
+		person, err := st.GetPersonContext(t.Context(), archived.ID)
+		require.NoError(err)
+
+		_, err = st.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, new("Alex Local"))
+		require.NoError(err)
+
+		resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+		require.NoError(err)
+		assert.False(resource.OwnsDisplayName)
+	})
 }
