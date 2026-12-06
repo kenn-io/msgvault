@@ -252,6 +252,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "large-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
 		{SourceMessageID: "large-image-and-attachment", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
 		{SourceMessageID: "other-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: fetch failed"},
+		{SourceMessageID: "svg-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote content is not a permitted image type"},
 		{SourceMessageID: "Work|42", Phase: "fetch", Status: "error", ErrorKind: "label_fetch_error:imap_access_denied"},
 		{SourceMessageID: "readonly", Phase: "ingest", Status: "error", ErrorKind: store.SyncItemErrorKind("attachment_error", fmt.Errorf("save attachment: %w", syscall.EROFS))},
 	} {
@@ -269,7 +270,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	}
 	assert.Equal(t, []int64{4, 2, 2}, []int64{byCause["unreadable"].Count, byCause["download_failed"].Count, byCause["remote_image_size_limit"].Count})
 	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
-	for _, cause := range []string{"delete_failed", "image_archiving_disabled", "remote_image_limit", "attachments", "attachment_permission"} {
+	for _, cause := range []string{"delete_failed", "image_archiving_disabled", "remote_image_limit", "remote_image_unsupported", "attachments", "attachment_permission"} {
 		assert.Equal(t, int64(1), byCause[cause].Count, cause)
 	}
 	assert.Empty(t, byCause["remote_image_size_limit"].Examples)

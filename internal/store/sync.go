@@ -1298,6 +1298,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind LIKE '%:image_archiving_disabled' THEN 'image_archiving_disabled'
   WHEN (i.error_kind LIKE 'remote_image_error%' OR i.error_kind LIKE 'attachment_remote_image_error%') AND i.error_message LIKE '%remote image count exceeds limit%' THEN 'remote_image_limit'
   WHEN (i.error_kind LIKE 'remote_image_error%' OR i.error_kind LIKE 'attachment_remote_image_error%') AND i.error_message LIKE '%Remote image exceeds the proxy size limit%' THEN 'remote_image_size_limit'
+  WHEN (i.error_kind LIKE 'remote_image_error%' OR i.error_kind LIKE 'attachment_remote_image_error%') AND i.error_message LIKE '%Remote content is not a permitted image type%' THEN 'remote_image_unsupported'
   WHEN i.phase = 'delete' THEN 'delete_failed'
   WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
   WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'
