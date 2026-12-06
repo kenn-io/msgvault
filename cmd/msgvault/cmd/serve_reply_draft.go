@@ -331,7 +331,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	sourceIDSet bool,
 	requestedFrom string,
 	grant *agentgrant.Grant,
-	inferReplySender bool,
+	isReply bool,
 ) (draftReplyTarget, string, []string, error) {
 	if grant != nil && parentID != nil {
 		var release func()
@@ -394,7 +394,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	}
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
-	if inferReplySender && parentID != nil && requestedFrom == "" {
+	if isReply && parentID != nil && requestedFrom == "" {
 		for _, role := range []string{"to", "cc", "bcc"} {
 			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
 			if err != nil {
@@ -444,7 +444,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	case sourceTypeGmail:
 		// A reply joins the parent's Gmail thread, so it must stay on the parent's
 		// source. Compose has no parent, and a forward starts a new thread.
-		if inferReplySender && parentSource != nil && parentSource.ID != source.ID {
+		if isReply && parentSource != nil && parentSource.ID != source.ID {
 			return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", errors.New("gmail draft replies must use the parent source"))
 		}
 		if err := authorizeGmailDraft(a.gmailDraftPolicy, source.ID, source.SourceType); err != nil {

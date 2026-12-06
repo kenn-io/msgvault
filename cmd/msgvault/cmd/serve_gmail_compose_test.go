@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"database/sql"
 	"encoding/json"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,7 +15,9 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
+	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
 
@@ -105,9 +110,121 @@ func TestGmailComposeAndForwardDrafts(t *testing.T) {
 				assert.True(strings.HasPrefix(m.Subject, "Fwd:"))
 			} else {
 				assert.Equal("New topic", m.Subject)
+				refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), updated.CurrentMessageID)
+				require.NoError(err)
+				assert.Empty(refs)
 			}
 		})
 	}
+}
+
+func TestGmailForwardOfflineParent(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newGmailDraftTestFixture(t)
+
+	mboxSource, err := f.store.GetOrCreateSource("mbox", "archive@example.test")
+	require.NoError(err)
+	conversationID, err := f.store.EnsureConversation(t.Context(), mboxSource.ID, "mbox-thread-1", "Offline topic")
+	require.NoError(err)
+	senderID, err := f.store.EnsureParticipant("sender@example.test", "Sender", "example.test")
+	require.NoError(err)
+	parentRaw := testemail.NewMessage().
+		From("sender@example.test").
+		To("archive@example.test").
+		Subject("Offline topic").
+		Body("Archived offline body").
+		CRLF().Bytes()
+	offlineID, err := f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: mboxSource.ID, SourceMessageID: "mbox-1",
+			ConversationID: conversationID, MessageType: store.MessageTypeEmail,
+			SenderID: sql.NullInt64{Int64: senderID, Valid: true},
+			Subject:  sql.NullString{String: "Offline topic", Valid: true},
+		},
+		BodyText: sql.NullString{String: "Archived offline body", Valid: true},
+		RawMIME:  parentRaw,
+		Recipients: []store.RecipientSet{
+			{Type: "from", ParticipantIDs: []int64{senderID}, EmailAddresses: []string{"sender@example.test"}},
+		},
+	})
+	require.NoError(err)
+
+	var events []api.CLIRunEvent
+	err = f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+		"draft-forward", strconv.FormatInt(offlineID, 10),
+		"--source-id", strconv.FormatInt(f.source.ID, 10),
+		"--to", "to@example.test", "--body", "from archive", "--json",
+	}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil })
+	require.NoError(err)
+	require.Len(events, 1)
+	var out gmailDraftReplyOutput
+	require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
+	assert.Equal(f.source.ID, out.SourceID)
+	assert.Empty(f.client.createThreadID)
+	assert.Equal("gmail-new-thread", out.ThreadID)
+	raw, err := f.store.GetMessageRaw(out.MessageID)
+	require.NoError(err)
+	assert.Contains(string(raw), "Archived offline body")
+	assert.Contains(string(raw), "Subject: Fwd: Offline topic")
+	assert.NotContains(string(raw), "In-Reply-To:")
+}
+
+func TestGmailComposeIncomingSenderAndDelegatedBoundaries(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newGmailDraftTestFixture(t)
+	grant := &agentgrant.Grant{
+		ID: "g-incoming-restricted",
+		Permissions: []agentgrant.Permission{
+			agentgrant.PermissionDraftCreate,
+			agentgrant.PermissionMessageRead,
+		},
+		Sources: []agentgrant.SourceRef{{
+			ID:                 f.source.ID,
+			Type:               sourceTypeGmail,
+			Identifier:         f.source.Identifier,
+			SenderKeys:         []string{f.source.Identifier},
+			IncomingSenderKeys: []string{"allowed@example.test"},
+		}},
+	}
+
+	var events []api.CLIRunEvent
+	err := f.adapter.runCLIComposeDraft(t.Context(), api.CLIRunRequest{
+		Args: []string{
+			"draft-compose", "--source-id", strconv.FormatInt(f.source.ID, 10),
+			"--from", f.source.Identifier, "--to", "sender@example.test",
+			"--subject", "Hello", "--body", "body", "--json",
+		},
+		Grant: grant,
+	}, func(e api.CLIRunEvent) error { events = append(events, e); return nil })
+	require.NoError(err)
+	require.Len(events, 1)
+	var out gmailDraftReplyOutput
+	require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
+	assert.Equal("unchecked", out.RecipientProvenanceStatus)
+	assert.Empty(out.RecipientProvenance)
+	assert.Empty(out.Warnings)
+
+	// Incoming-sender restricted grants cannot read managed drafts with draft-get.
+	err = f.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
+		Args:  []string{api.CLIRunDraftGetCommand, out.DraftID, "--json"},
+		Grant: grant,
+	}, func(api.CLIRunEvent) error { return nil })
+	require.EqualError(err, "not_permitted")
+
+	// Delegated tokens cannot run draft-forward on Gmail sources.
+	beforeCalls := f.client.createCalls
+	err = f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{
+		Args: []string{
+			"draft-forward", strconv.FormatInt(f.parentID, 10),
+			"--source-id", strconv.FormatInt(f.source.ID, 10),
+			"--to", "to@example.test", "--body", "note", "--json",
+		},
+		Grant: grant,
+	}, func(api.CLIRunEvent) error { return nil })
+	require.EqualError(err, "not_permitted")
+	assert.Equal(beforeCalls, f.client.createCalls)
 }
 
 func TestGmailForwardRetainsAttachmentsThroughEdit(t *testing.T) {
@@ -168,4 +285,73 @@ func TestGmailForwardRetainsAttachmentsThroughEdit(t *testing.T) {
 	assert.Equal([]byte("retained bytes"), edited.Attachments[0].Content)
 	assert.Contains(edited.BodyText, "Original text")
 	assert.Contains(edited.BodyText, "new note")
+}
+
+func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newGmailDraftTestFixture(t)
+	raw := testemail.NewMessage().From("sender@example.test").To(f.source.Identifier).Subject("Source topic").
+		Body("Original text").WithAttachment("photo.png", "image/png", []byte("png-bytes")).CRLF().Bytes()
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(err)
+	require.NoError(f.store.UpsertMessageRaw(f.parentID, raw))
+	writes, err := gmailDraftAttachmentWrites(f.adapter.config, parsed.Attachments)
+	require.NoError(err)
+	require.Len(writes, 1)
+	writes[0].MediaType = "image"
+	writes[0].Width = 640
+	writes[0].Height = 480
+	require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, writes[0]))
+	maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+	require.NoError(err)
+	t.Cleanup(func() { _ = maintenance.close() })
+	f.adapter.attachmentMaintenance = maintenance
+
+	var events []api.CLIRunEvent
+	require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+		"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
+		"--to", "to@example.test", "--body", "note", "--json",
+	}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+	require.Len(events, 1)
+	var out gmailDraftReplyOutput
+	require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
+	draft, err := f.store.GetGmailDraft(out.DraftID)
+	require.NoError(err)
+	currentRaw, err := f.store.GetMessageRaw(draft.CurrentMessageID)
+	require.NoError(err)
+	replacement, err := imaplib.BuildIMAPDraftReplacement(currentRaw, "recovered note", time.Now(), "")
+	require.NoError(err)
+
+	// Simulate an edit whose remote outcome was uncertain, then observed on retry.
+	_, err = f.store.ClaimGmailDraftContext(t.Context(), draft.DraftID, draft.Revision, store.GmailDraftOperationEdit, replacement.Raw)
+	require.NoError(err)
+	require.NoError(f.store.RecordGmailDraftOutcomeContext(t.Context(), draft.DraftID, draft.Revision, "remote_unknown", "recovered-msg"))
+
+	// Point AttachmentsDir at an empty temp dir to prove recovery reuses the
+	// catalog row instead of writing a duplicate loose file.
+	freshDir := t.TempDir()
+	f.adapter.config.Data.DataDir = freshDir
+	f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
+		ID: "recovered-msg", ThreadID: draft.CurrentReceipt.ThreadID, Raw: replacement.Raw,
+	}}
+	_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "recovered note")
+	require.EqualError(err, "revision_mismatch")
+
+	adopted, err := f.store.GetGmailDraft(out.DraftID)
+	require.NoError(err)
+	assert.Equal(int64(2), adopted.Revision)
+	refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), adopted.CurrentMessageID)
+	require.NoError(err)
+	require.Len(refs, 1)
+	assert.Equal(writes[0].StoragePath, refs[0].StoragePath)
+	assert.Equal("image", refs[0].MediaType)
+	assert.Equal(int64(640), refs[0].Width)
+	assert.Equal(int64(480), refs[0].Height)
+	entries, err := os.ReadDir(f.adapter.config.AttachmentsDir())
+	if err == nil {
+		assert.Empty(entries, "recovery should reuse the retained catalog row instead of writing a duplicate file")
+	} else {
+		assert.ErrorIs(err, os.ErrNotExist)
+	}
 }

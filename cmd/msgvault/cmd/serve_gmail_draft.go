@@ -1017,9 +1017,19 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 		participants := gmailDraftParticipants(parsed)
 		var attachmentWrites *[]store.AttachmentWrite
 		if len(parsed.Attachments) > 0 {
-			writes, attachmentErr := gmailDraftAttachmentWrites(a.config, parsed.Attachments)
-			if attachmentErr != nil {
-				return draftReplyError("local_persistence_failed", attachmentErr)
+			var writes []store.AttachmentWrite
+			var attachmentErr error
+			if imaplib.IsGeneratedForward(observed.Message.Raw) {
+				writes, attachmentErr = a.forwardDraftAttachmentWrites(
+					evidenceCtx, draft.CurrentMessageID,
+					imaplib.ReplyDraft{Raw: observed.Message.Raw, Parsed: parsed},
+				)
+			}
+			if writes == nil || attachmentErr != nil {
+				writes, attachmentErr = gmailDraftAttachmentWrites(a.config, parsed.Attachments)
+				if attachmentErr != nil {
+					return draftReplyError("local_persistence_failed", attachmentErr)
+				}
 			}
 			attachmentWrites = &writes
 		}
@@ -1088,6 +1098,10 @@ func (a *storeAPIAdapter) runGmailDraftEdit(
 	if err != nil {
 		return draftReplyError("invalid_draft", err)
 	}
+	var attachmentWrites *[]store.AttachmentWrite
+	if writes != nil {
+		attachmentWrites = &writes
+	}
 	claimed, err := a.store.ClaimGmailDraftContext(ctx, intent.DraftID, intent.Revision, store.GmailDraftOperationEdit, replacement.Raw)
 	if err != nil {
 		return draftReplyError("claim_failed", err)
@@ -1137,7 +1151,7 @@ func (a *storeAPIAdapter) runGmailDraftEdit(
 	published, err := a.store.PublishGmailDraftReplacementContext(
 		evidenceCtx, intent.DraftID, intent.Revision, updated.Message.ID,
 		gmailDraftParticipants(replacement.Parsed),
-		gmailDraftMessagePersistDataWithAttachments(source.ID, replyTo.Int64, replacement.Parsed, replacement.Raw, replacementReceipt, messageRFC822ID(replacement.Parsed), &writes),
+		gmailDraftMessagePersistDataWithAttachments(source.ID, replyTo.Int64, replacement.Parsed, replacement.Raw, replacementReceipt, messageRFC822ID(replacement.Parsed), attachmentWrites),
 	)
 	if err != nil {
 		return a.reportGmailDraftAcceptedLocalFailure(

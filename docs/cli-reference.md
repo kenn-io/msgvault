@@ -606,14 +606,15 @@ msgvault draft-compose --source-id 42 --to recipient@example.com \
 ```
 
 You must pass a source selector. The daemon applies the same host draft policy,
-confirmed identity check, delegated sender grant, UIDPLUS requirement, and
-structured provider outcomes as `draft-reply`. It stores the Bcc envelope in the
-draft so your mail application can use it, and it never sends the message or
-validates provider send-as rights.
+confirmed identity check, delegated sender grant, and structured provider
+outcomes as `draft-reply`. It stores the Bcc envelope in the draft so your mail
+application can use it, and it never sends the message.
 
-On a Gmail source, the draft is created through the Gmail API in a new thread.
-The source needs an enabled `[[gmail.drafts]]` entry, and the From address must
-be a confirmed identity that Gmail lists as an accepted send-as address.
+On an IMAP source, the server must support UIDPLUS, and the daemon does not
+validate provider send-as rights. On a Gmail source, the draft is created
+through the Gmail API in a new thread, the source needs an enabled
+`[[gmail.drafts]]` entry, and the From address must be a confirmed identity that
+Gmail lists as a primary or accepted send-as address.
 
 ### Draft to a person
 
@@ -697,10 +698,10 @@ those catalog references and does not restore skipped or missing files from raw
 MIME. Empty attachment parts need no stored file.
 
 Any pending, skipped, failed, unavailable, missing, unreadable, or unsupported
-occurrence stops the command before `APPEND`, and it never creates a partial
-draft. An IMAP source must have an enabled `[[imap.drafts]]` entry and a Gmail
-source an enabled `[[gmail.drafts]]` entry, and the selected sender must be a
-confirmed identity on that source. A Gmail forward starts a new thread.
+occurrence stops the command before creating the draft, and it never creates a
+partial draft. An IMAP source must have an enabled `[[imap.drafts]]` entry and a
+Gmail source an enabled `[[gmail.drafts]]` entry, and the selected sender must
+be a confirmed identity on that source. A Gmail forward starts a new thread.
 
 The draft contains two inline plain-text parts: your editable note, followed by a
 `---------- Forwarded message ----------` separator with the original headers
@@ -716,9 +717,10 @@ header marks the layout for note editing, and a mail client that preserves
 custom headers may keep it when you send the message. msgvault only creates the
 draft.
 
-When the server supplies a numeric `APPENDLIMIT`, msgvault checks the encoded
-size before uploading. Otherwise, the server's `APPEND` response decides. This
-upload check does not limit the memory used to build the draft.
+On IMAP, when the server supplies a numeric `APPENDLIMIT`, msgvault checks the
+encoded size before uploading; otherwise the server's `APPEND` response decides.
+On Gmail, the Gmail API enforces its own draft size limits. This upload check
+does not limit the memory used to build the draft.
 
 With `--json`, attachment preflight refusals write a JSON object to stderr with
 `status: "attachment_preflight_failed"` and a `problems` array. Each problem
