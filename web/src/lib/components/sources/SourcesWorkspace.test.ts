@@ -163,14 +163,14 @@ describe('SourcesWorkspace', () => {
     const summary = await screen.findByRole('region', { name: '8 messages need attention' });
     expect(within(summary).getByText('Microsoft refused access to 1 message. Check your account permissions or reauthorize Microsoft.')).toBeDefined();
     expect(within(summary).getByText('Gmail refused access to 1 message. Check your account permissions or reauthorize Gmail.')).toBeDefined();
-    expect(within(summary).getByText('Run the full sync command below.')).toBeDefined();
+    expect(within(within(summary).getByText('Gmail refused access to 1 message. Check your account permissions or reauthorize Gmail.').closest('li')!).getByText('Sync again to retry.')).toBeDefined();
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
     expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
     expect(within(summary).getByText('Enable remote image archiving to finish downloading images for 1 message.')).toBeDefined();
     expect(within(summary).getByText('1 message has more than 64 remote images. The remaining images cannot be archived.')).toBeDefined();
     expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
-    expect(within(screen.getByRole('dialog', { name: 'Archive' })).getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
+    expect(screen.getByText('msgvault sync-full --source-id 1').closest('section')?.getAttribute('aria-label')).toBe('Sync');
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Mailbox' }));
     expect(within(await screen.findByRole('region', { name: '4 messages need attention' })).getByText('IMAP denied access to 1 message. Check your mailbox permissions.')).toBeDefined();

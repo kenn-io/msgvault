@@ -122,7 +122,7 @@
             <li>
               {causeLine(group.cause, group.count, group.attachment_path)}
               {#if !['too_large', 'remote_image_limit'].includes(group.cause)}
-                <div class="retry">{group.retry === 'sync-full' ? `${source.can_sync ? "Sync now can't retry this. " : ''}Run the full sync command${source.can_sync || !syncing ? ' below' : ''}.` : `${group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.`}</div>
+                <div class="retry">{group.retry === 'sync-full' && source.can_sync ? "Sync now can't retry this. Run the full sync command below." : `${group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.`}</div>
               {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
