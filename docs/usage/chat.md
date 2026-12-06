@@ -1248,7 +1248,7 @@ before retrying.
 
 ## People sweep
 
-On unreleased `main`, owner sessions can read `get_people_sweep_status` and `list_people_sweep_history` without enabling writes. These tools need daemon API schema 5.31.0 or newer; older daemons hide them. Status reports the configured `provider`, its `provider_fingerprint`, and the `work_batch_size` that caps a run. History accepts an optional configured `provider`, `person_id`, and `limit` from 1 to 200. Maintenance can refuse either read with `operation_in_progress`; retry later.
+On unreleased `main`, owner sessions can read `get_people_sweep_status` and `list_people_sweep_history` without enabling writes. These tools need daemon API schema 5.54.0 or newer; older daemons hide them. Status reports the configured `provider`, its `provider_fingerprint`, and the `work_batch_size` that caps a run. History accepts an optional configured `provider`, `person_id`, and `limit` from 1 to 200. Maintenance can refuse either read with `operation_in_progress`; retry later.
 
 For `run_people_sweep`, standalone `msgvault mcp` needs `--allow-sweep-writes`; standalone HTTP also needs `--http-allow-writes`. For the daemon's `/mcp/writes` endpoint, use `msgvault serve --mcp-allow-sweep-writes --mcp-allow-writes`. Both HTTP paths require protocol `2026-07-28` or newer.
 
