@@ -84,7 +84,7 @@ order `remove-account` uses for a Matrix device.
   holds the old one. Accounts wait for each other, which costs little because
   sync handles them one at a time.
 - **Cursor.** Versioned JSON in the `sync_runs` checkpoint, as Matrix and
-  Discord: `{"version": 1, "peers": {"<peer key>": {"high_water": <id>}}}`.
+  Discord: `{"version": 1, "peers": {"<peer key>": <id>}}`.
   `access_hash` is not stored; the dialog list returns a fresh `InputPeer`.
 - **Rows.** `source_message_id` is `<peer key>:<message id>`. Rows come from
   the same mapping and persistence code as `import-telegram`. The archive

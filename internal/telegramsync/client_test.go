@@ -3,7 +3,10 @@ package telegramsync
 import (
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/cenkalti/backoff/v4"
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram"
@@ -52,16 +55,31 @@ func TestGuardBlocksWriteMethodBeforeSend(t *testing.T) {
 }
 
 func TestClientWaitsOutShortFloodWait(t *testing.T) {
-	mock := tgmock.New(t)
-	mock.Expect().ThenFlood(1)
-	mock.Expect().ThenResult(&tg.MessagesMessages{})
-	api := tg.NewClient(chain(mock, middlewares()...))
+	synctest.Test(t, func(t *testing.T) {
+		mock := tgmock.New(t)
+		mock.Expect().ThenFlood(1)
+		mock.Expect().ThenResult(&tg.MessagesMessages{})
+		api := tg.NewClient(chain(mock, middlewares()...))
 
-	start := time.Now()
-	_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
-	require.NoError(t, err)
-	assert.GreaterOrEqual(t, time.Since(start), time.Second)
-	assert.True(t, mock.AllWereMet())
+		start := time.Now()
+		_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, time.Since(start), time.Second)
+		assert.True(t, mock.AllWereMet())
+	})
+}
+
+func TestReconnectBackoffCapsConsecutiveRetriesAndResets(t *testing.T) {
+	b := reconnectBackoff()
+	for range maxReconnectRetries {
+		d := b.NextBackOff()
+		require.NotEqual(t, backoff.Stop, d)
+		assert.LessOrEqual(t, d, 5*time.Second+5*time.Second/2)
+	}
+	assert.Equal(t, backoff.Stop, b.NextBackOff())
+
+	b.Reset()
+	assert.NotEqual(t, backoff.Stop, b.NextBackOff())
 }
 
 func TestClientReturnsPauseForLongFloodWait(t *testing.T) {

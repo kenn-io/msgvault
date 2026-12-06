@@ -18,8 +18,9 @@ import (
 const (
 	SyncType     = "sync-telegram"
 	stateVersion = 1
-	pageSize     = 100
 )
+
+var pageSize = 100
 
 type syncState struct {
 	Version int            `json:"version"`
@@ -224,6 +225,10 @@ func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dial
 		return nil
 	}
 	for {
+		if opts.Limit > 0 && int(summary.MessagesAdded) >= opts.Limit {
+			summary.LimitReached = true
+			return nil
+		}
 		high := state.Peers[dialog.Key]
 		req := &tg.MessagesGetHistoryRequest{Peer: dialog.input, Limit: pageSize, AddOffset: -pageSize, MinID: high, OffsetID: high + 1}
 		if high == 0 {
@@ -265,11 +270,12 @@ func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dial
 			return nil
 		}
 		slices.SortFunc(messages, func(a, b telegram.Message) int { return int(a.ID - b.ID) })
+		limitHit := false
 		if opts.Limit > 0 {
 			left := opts.Limit - int(summary.MessagesAdded)
 			if len(messages) >= left {
 				messages = messages[:left]
-				summary.LimitReached = true
+				limitHit = true
 				next = high
 				if len(messages) > 0 {
 					next = int(messages[len(messages)-1].ID)
@@ -282,6 +288,9 @@ func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dial
 		summary.MessagesAdded += writer.Summary.MessagesAdded - before
 		if err != nil {
 			return err
+		}
+		if limitHit {
+			summary.LimitReached = true
 		}
 		state.Peers[dialog.Key] = next
 		if err := saveCursor(); err != nil {

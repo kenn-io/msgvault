@@ -89,7 +89,7 @@ The first sync of a chat reads its whole history, or only the messages after
 Later syncs continue from the last stored message of each chat.
 
 - **Interrupted runs.** The next run continues without duplicates.
-- **`--limit N`.** The sync stops after N new messages.
+- **`--limit N`.** The sync stops after N new messages per account.
 - **Long waits.** If Telegram asks to wait more than five minutes, the sync
   stops and keeps its place. Run it again later.
 - **Interrupted first sync.** Run it again with the same `--after`. Without
@@ -104,10 +104,12 @@ Later syncs continue from the last stored message of each chat.
 - Text, sender, time, replies, forwards, and the edited flag.
 - Link targets next to their text, as in exports.
 
-Service messages (joins, calls, pins) are skipped. Media is not synced yet.
-Reactions, later edits, and deletions are not synced. Forum topics are
-stored as one conversation, as in exports. Secret chats are not available to
-any API client.
+Service messages (joins, calls, pins) are skipped. Media files are not synced
+yet: captions are stored as text, while media messages without a caption appear
+as empty messages and count toward `--limit` so a later media sync can fetch
+their files by ID without re-reading every chat. Reactions, later edits, and
+deletions are not synced. Forum topics are stored as one conversation, as in
+exports. Secret chats are not available to any API client.
 
 ## Telegram exports and sync
 

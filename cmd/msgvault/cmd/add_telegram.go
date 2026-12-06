@@ -156,13 +156,16 @@ func addTelegramAccount(cmd *cobra.Command, payload string) error {
 		if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 			return fmt.Errorf("post-source-create migrations: %w", err)
 		}
-		if previousErr == nil {
+		switch {
+		case previousErr == nil:
 			// The old session must still be ended after cancellation.
 			logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
 			if err := telegramLogOut(logoutCtx, previous, Version); err != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not log out the previous msgvault session; end it in Telegram under Settings > Devices: %v\n", err)
 			}
+		case !errors.Is(previousErr, telegramsync.ErrNoCredentials):
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not read the previous msgvault session to log it out; check Telegram under Settings > Devices: %v\n", previousErr)
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added Telegram account %s (%s)\n", identifier, login.DisplayName)
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run: msgvault sync-telegram")

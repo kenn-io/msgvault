@@ -112,7 +112,7 @@ func messageText(text string, entities []tg.MessageEntityClass) string {
 			continue
 		}
 		end := url.Offset + url.Length
-		if url.Offset < 0 || end > len(units) || string(utf16.Decode(units[url.Offset:end])) == url.URL {
+		if url.Offset < 0 || url.Length <= 0 || end > len(units) || string(utf16.Decode(units[url.Offset:end])) == url.URL {
 			continue
 		}
 		links = append(links, link{end: end, url: url.URL})

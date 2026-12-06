@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/gotd/contrib/middleware/floodwait"
 	"github.com/gotd/contrib/middleware/ratelimit"
 	"github.com/gotd/td/bin"
@@ -19,7 +20,17 @@ import (
 
 const DeviceModel = "msgvault"
 
-const maxFloodWait = 5 * time.Minute
+const (
+	maxFloodWait        = 5 * time.Minute
+	maxReconnectRetries = 10
+)
+
+func reconnectBackoff() backoff.BackOff {
+	b := backoff.NewExponentialBackOff()
+	b.MaxElapsedTime = 0
+	b.MaxInterval = 5 * time.Second
+	return backoff.WithMaxRetries(b, maxReconnectRetries)
+}
 
 var readOnlyMethods = map[uint32]string{
 	tg.HelpGetConfigRequestTypeID:           "help.getConfig",
@@ -77,10 +88,11 @@ func NewClient(opts ClientOptions) *telegram.Client {
 		appVersion = "dev"
 	}
 	return telegram.NewClient(opts.APIID, opts.APIHash, telegram.Options{
-		SessionStorage: opts.Storage,
-		UpdateHandler:  opts.UpdateHandler,
-		NoUpdates:      opts.UpdateHandler == nil,
-		Middlewares:    middlewares(),
+		SessionStorage:      opts.Storage,
+		UpdateHandler:       opts.UpdateHandler,
+		NoUpdates:           opts.UpdateHandler == nil,
+		Middlewares:         middlewares(),
+		ReconnectionBackoff: reconnectBackoff,
 		Device: telegram.DeviceConfig{
 			DeviceModel:   DeviceModel,
 			SystemVersion: runtime.GOOS,

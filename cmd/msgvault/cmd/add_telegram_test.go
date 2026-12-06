@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -165,4 +166,39 @@ func TestAddTelegramWarnsWhenHashComesFromStdin(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "synthetic-hash", hash)
 	assert.Contains(t, stderr.String(), envTelegramAPIHash)
+}
+
+func TestAddTelegramWarnsWhenPreviousCredentialsAreUnreadable(t *testing.T) {
+	cfg, _ := newAddTelegramTestConfig(t)
+	require.NoError(t, telegramsync.SaveCredentials(cfg.TokensDir(), telegramsync.Credentials{
+		UserID: 42, APIID: 1001, APIHash: "hash", Session: []byte(`{"session":"old"}`),
+	}))
+	matches, err := filepath.Glob(filepath.Join(cfg.TokensDir(), "telegram_*.json"))
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	require.NoError(t, os.WriteFile(matches[0], []byte("{corrupt"), 0o600))
+
+	fake := stubTelegram(t, `{"session":"new"}`)
+	t.Setenv(envTelegramAPIHash, "hash")
+	addTelegramAPIID = 1001
+	frontend := &cobra.Command{}
+	frontend.SetContext(t.Context())
+	frontend.SetOut(io.Discard)
+	frontend.SetErr(io.Discard)
+	payload, err := loginTelegram(frontend)
+	require.NoError(t, err)
+
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	t.Setenv(clirun.EnvTelegramLogin, payload)
+	var stderr bytes.Buffer
+	root := newTestRootCmd()
+	root.AddCommand(newAddTelegramCmd())
+	root.SetArgs([]string{"add-telegram", "--api-id", "1001", "--no-default-identity"})
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetOut(io.Discard)
+	root.SetErr(&stderr)
+
+	require.NoError(t, root.Execute())
+	assert.Empty(t, fake.loggedOut)
+	assert.Contains(t, stderr.String(), "could not read the previous msgvault session")
 }

@@ -1,6 +1,7 @@
 package telegramsync
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -210,6 +211,251 @@ func TestMessageTextAddsLinkTargets(t *testing.T) {
 	got := messageText(text, []tg.MessageEntityClass{
 		&tg.MessageEntityTextURL{Offset: 7, Length: 4, URL: "https://example.org"},
 		&tg.MessageEntityTextURL{Offset: 16, Length: 4, URL: "docs"},
+		&tg.MessageEntityTextURL{Offset: 2, Length: -1, URL: "https://invalid.example"},
+		&tg.MessageEntityTextURL{Offset: 2, Length: 0, URL: "https://empty.example"},
 	})
 	assert.Equal(t, "👋 see site (https://example.org) and docs", got)
+}
+
+type fakeHistoryServer struct {
+	messages []tg.MessageClass // descending by ID, matching Telegram's history order
+	topID    int
+	onCall   func(call int, req *tg.MessagesGetHistoryRequest) error
+	calls    int
+}
+
+func (f *fakeHistoryServer) invoker(t *testing.T) tg.Invoker {
+	t.Helper()
+	return tgmock.Invoker(func(input bin.Encoder) (bin.Encoder, error) {
+		switch req := input.(type) {
+		case *tg.UsersGetUsersRequest:
+			return &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 42, Self: true, FirstName: "Me"}}}, nil
+		case *tg.MessagesGetDialogsRequest:
+			return &tg.MessagesDialogs{
+				Dialogs:  []tg.DialogClass{&tg.Dialog{Peer: &tg.PeerUser{UserID: 11}, TopMessage: f.topID}},
+				Messages: []tg.MessageClass{&tg.Message{ID: f.topID, PeerID: &tg.PeerUser{UserID: 11}}},
+				Users:    []tg.UserClass{&tg.User{ID: 11, FirstName: "Ada"}},
+			}, nil
+		case *tg.MessagesGetHistoryRequest:
+			f.calls++
+			if f.onCall != nil {
+				if err := f.onCall(f.calls, req); err != nil {
+					return nil, err
+				}
+			}
+			return f.getHistory(req), nil
+		default:
+			t.Fatalf("unexpected Telegram RPC %T", input)
+			return nil, nil
+		}
+	})
+}
+
+func (f *fakeHistoryServer) getHistory(req *tg.MessagesGetHistoryRequest) *tg.MessagesMessages {
+	anchor := len(f.messages)
+	switch {
+	case req.OffsetID > 0:
+		for i, m := range f.messages {
+			if m.GetID() < req.OffsetID {
+				anchor = i
+				break
+			}
+		}
+	case req.OffsetDate > 0:
+		for i, m := range f.messages {
+			if msgDate(m) <= req.OffsetDate {
+				anchor = i
+				break
+			}
+		}
+	default:
+		anchor = 0
+	}
+	start := anchor + req.AddOffset
+	end := start + req.Limit
+	if start < 0 {
+		start = 0
+	}
+	if end < start {
+		end = start
+	}
+	if start > len(f.messages) {
+		start = len(f.messages)
+	}
+	if end > len(f.messages) {
+		end = len(f.messages)
+	}
+	res := &tg.MessagesMessages{Users: []tg.UserClass{&tg.User{ID: 11, FirstName: "Ada"}}}
+	for _, m := range f.messages[start:end] {
+		if req.MinID > 0 && m.GetID() <= req.MinID {
+			continue
+		}
+		if req.MaxID > 0 && m.GetID() >= req.MaxID {
+			continue
+		}
+		res.Messages = append(res.Messages, m)
+	}
+	return res
+}
+
+func msgDate(m tg.MessageClass) int {
+	switch msg := m.(type) {
+	case *tg.Message:
+		return msg.Date
+	case *tg.MessageService:
+		return msg.Date
+	default:
+		return 0
+	}
+}
+
+func makeFakeMessages(total int, serviceIDs map[int]bool) []tg.MessageClass {
+	var desc []tg.MessageClass
+	for id := total; id >= 1; id-- {
+		ts := int(syncStart.Add(time.Duration(id) * time.Minute).Unix())
+		if serviceIDs[id] {
+			desc = append(desc, &tg.MessageService{ID: id, PeerID: &tg.PeerUser{UserID: 11}, Date: ts, Action: &tg.MessageActionHistoryClear{}})
+			continue
+		}
+		desc = append(desc, &tg.Message{ID: id, PeerID: &tg.PeerUser{UserID: 11}, Date: ts, Out: id%2 == 0, Message: "msg"})
+	}
+	return desc
+}
+
+func withPageSize(t *testing.T, n int) {
+	t.Helper()
+	prev := pageSize
+	pageSize = n
+	t.Cleanup(func() { pageSize = prev })
+}
+
+func TestSyncPaginatesMultiplePagesAscending(t *testing.T) {
+	withPageSize(t, 3)
+	st, sourceID := newSyncStore(t)
+	srv := &fakeHistoryServer{
+		messages: makeFakeMessages(9, map[int]bool{3: true, 7: true}),
+		topID:    9,
+	}
+
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), summary.MessagesAdded)
+	assert.Equal(t, 1, summary.Chats)
+	assert.GreaterOrEqual(t, srv.calls, 3)
+	state, err := previousState(t.Context(), st, sourceID)
+	require.NoError(t, err)
+	assert.Equal(t, 9, state.Peers["user11"])
+
+	// Add two newer messages and verify incremental sync reads only them.
+	srv.messages = append([]tg.MessageClass{
+		&tg.Message{ID: 11, PeerID: &tg.PeerUser{UserID: 11}, Date: int(syncStart.Add(11 * time.Minute).Unix()), Message: "new2"},
+		&tg.Message{ID: 10, PeerID: &tg.PeerUser{UserID: 11}, Date: int(syncStart.Add(10 * time.Minute).Unix()), Message: "new1"},
+	}, srv.messages...)
+	srv.topID = 11
+	summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+	count, err := st.CountMessagesForSourceContext(t.Context(), sourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(9), count)
+}
+
+func TestSyncLimitTruncatesMidPageAndResumesWithoutDuplicates(t *testing.T) {
+	withPageSize(t, 3)
+	st, sourceID := newSyncStore(t)
+	// IDs 1..9 with service messages at 2 and 5 -> 7 real messages: 1, 3, 4, 6, 7, 8, 9.
+	srv := &fakeHistoryServer{
+		messages: makeFakeMessages(9, map[int]bool{2: true, 5: true}),
+		topID:    9,
+	}
+
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{Limit: 4})
+	require.NoError(t, err)
+	assert.True(t, summary.LimitReached)
+	assert.Equal(t, int64(4), summary.MessagesAdded)
+	state, err := previousState(t.Context(), st, sourceID)
+	require.NoError(t, err)
+	assert.Equal(t, 6, state.Peers["user11"])
+
+	summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+	require.NoError(t, err)
+	assert.False(t, summary.LimitReached)
+	assert.Equal(t, int64(3), summary.MessagesAdded)
+	count, err := st.CountMessagesForSourceContext(t.Context(), sourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), count)
+}
+
+func TestSyncAfterTransitionsToIDCursorAcrossPages(t *testing.T) {
+	withPageSize(t, 2)
+	st, sourceID := newSyncStore(t)
+	srv := &fakeHistoryServer{
+		messages: makeFakeMessages(6, nil),
+		topID:    6,
+	}
+
+	// After t+2m should skip IDs 1 and 2, then fetch [3, 4] on page 1 (offset_date)
+	// and [5, 6] on page 2 (offset_id=5, min_id=4).
+	summary, err := Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{After: syncStart.Add(2 * time.Minute)})
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), summary.MessagesAdded)
+	state, err := previousState(t.Context(), st, sourceID)
+	require.NoError(t, err)
+	assert.Equal(t, 6, state.Peers["user11"])
+}
+
+func TestSyncRevokedAndCanceledPreserveEarlierPageCheckpoint(t *testing.T) {
+	tests := []struct {
+		name      string
+		failPage2 func(cancel context.CancelFunc) error
+	}{
+		{
+			name: "session revoked",
+			failPage2: func(context.CancelFunc) error {
+				return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+			},
+		},
+		{
+			name: "context canceled",
+			failPage2: func(cancel context.CancelFunc) error {
+				cancel()
+				return context.Canceled
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withPageSize(t, 3)
+			st, sourceID := newSyncStore(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			srv := &fakeHistoryServer{
+				messages: makeFakeMessages(6, nil),
+				topID:    6,
+				onCall: func(call int, _ *tg.MessagesGetHistoryRequest) error {
+					if call == 2 {
+						return tt.failPage2(cancel)
+					}
+					return nil
+				},
+			}
+
+			summary, err := Sync(ctx, tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+			require.Error(t, err)
+			assert.Equal(t, int64(3), summary.MessagesAdded)
+
+			state, err := previousState(t.Context(), st, sourceID)
+			require.NoError(t, err)
+			assert.Equal(t, 3, state.Peers["user11"])
+
+			// Resuming after recovery fetches only the remaining 3 messages.
+			srv.onCall = nil
+			summary, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, int64(3), summary.MessagesAdded)
+			count, err := st.CountMessagesForSourceContext(t.Context(), sourceID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(6), count)
+		})
+	}
 }

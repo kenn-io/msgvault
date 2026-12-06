@@ -657,6 +657,7 @@ var cliRunReadOnlyCommands = map[string]bool{
 	"export-messages":          true,
 	"export-discord":           true,
 	"list-folders":             true,
+	"list-telegram-chats":      true,
 	"policy list":              true,
 	"draft-get":                true,
 	"draft-send-as":            true,

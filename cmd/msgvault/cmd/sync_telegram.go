@@ -108,7 +108,11 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 			return err
 		}
 		summary, err := telegramSyncAccount(ctx, cfg.TokensDir(), userID, s, source.ID, opts)
-		_ = recordSyncAttempt(ctx, telegramsync.SourceType, source.Identifier, err)
+		attemptErr := err
+		if attemptErr == nil && summary != nil && len(summary.Failures) > 0 {
+			attemptErr = errors.New(strings.Join(summary.Failures, "; "))
+		}
+		_ = recordSyncAttempt(ctx, telegramsync.SourceType, source.Identifier, attemptErr)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", source.Identifier, err))
 			continue
