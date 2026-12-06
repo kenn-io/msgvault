@@ -236,7 +236,7 @@ review the candidate's evidence and token before deciding.
 
 The provider receives raw identity data for two participants: display names,
 email addresses, phone numbers, and up to eight identifiers each, including
-email, phone, Beeper, Apple ID, WhatsApp, or iMessage values with service and
+email, phone, Beeper, Apple ID, WhatsApp, Signal, or iMessage values with service and
 scope fields. Evidence includes identity classes, matching values, and source
 counts. Run `status` to see the exact field limits. Message bodies and freeform
 notes stay outside this packet.
