@@ -1722,13 +1722,14 @@ func (c *failingIMAPClient) GetMessagesRawBatchWithErrors(_ context.Context, ids
 	}
 	return results, nil
 }
-
+func (c *failingIMAPClient) GetMessagesRawBatchWithIdentityValidation(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	return c.GetMessagesRawBatchWithErrors(ctx, ids)
+}
 func TestIMAPFullSyncResolvesOnlyAbsentAcquisitions(t *testing.T) {
 	env := newTestEnv(t)
 	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Archive": 0})
 	testutil.AppendIMAPMessageWithMessageID(t, user, "INBOX", "present@example.com")
-	opts := DefaultOptions()
-	opts.SourceType = sourceTypeIMAP
+	opts := &Options{BatchSize: 10, SourceType: sourceTypeIMAP}
 	client := newSyncTestIMAPClient(t, addr)
 	env.Syncer = New(client, env.Store, opts)
 	runFullSync(t, env)
@@ -1749,7 +1750,6 @@ func TestIMAPFullSyncResolvesOnlyAbsentAcquisitions(t *testing.T) {
 	require.Len(t, items, 3)
 	assert.ElementsMatch(t, []string{"INBOX|98", "INBOX|1", "Archive|99"}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID})
 }
-
 func TestIncrementalSyncFetchReplayPreservesCursorAndFence(t *testing.T) {
 	t.Parallel()
 	t.Run("cancellation", func(t *testing.T) {
