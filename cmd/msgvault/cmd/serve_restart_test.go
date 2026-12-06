@@ -2,13 +2,18 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
 )
 
 func TestRestartArgumentsPreserveFlags(t *testing.T) {
@@ -52,4 +57,46 @@ func containsEnvKey(env []string, key string) bool {
 		}
 	}
 	return false
+}
+
+func TestRestartServeConfigAppliesSavedListener(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		bind string
+		port int
+	}{
+		{"ipv4_non_default", "127.0.0.2", 4321},
+		{"ipv6_loopback", "::1", 4322},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			configPath := filepath.Join(home, "config.toml")
+			cfgText := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '127.0.0.1'\napi_port = 8181\n", home)
+			require.NoError(t, os.WriteFile(configPath, []byte(cfgText), 0o600))
+			initial, err := config.LoadWithOverrides(configPath, home, config.RuntimeOverrides{})
+			require.NoError(t, err)
+			saved := net.JoinHostPort(tc.bind, strconv.Itoa(tc.port))
+			require.NoError(t, os.WriteFile(restartPortPath(home), []byte(saved), 0o600))
+
+			cmd := &cobra.Command{Use: "serve"}
+			state := &invocation{
+				cfg: initial,
+				options: invocationOptions{
+					cfgFile: configPath,
+					homeDir: home,
+				},
+			}
+			gotCfg, gotOverrides, err := restartServeConfig(cmd, state)
+			require.NoError(t, err)
+			assert.Equal(t, tc.bind, gotCfg.Server.BindAddr)
+			assert.Equal(t, tc.port, gotCfg.Server.APIPort)
+			assert.Same(t, gotCfg, state.cfg)
+			require.NotNil(t, gotOverrides.BindAddr)
+			require.NotNil(t, gotOverrides.APIPort)
+			assert.Equal(t, tc.bind, *gotOverrides.BindAddr)
+			assert.Equal(t, tc.port, *gotOverrides.APIPort)
+		})
+	}
 }

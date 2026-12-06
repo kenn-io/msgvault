@@ -52,10 +52,22 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 	t.Helper()
 	home := t.TempDir()
 	configPath := filepath.Join(home, "config.toml")
-	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '127.0.0.1'\napi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home)
+	configBindAddr := "127.0.0.1"
+	var configPortLine string
+	var overridePort int
 	if overridden {
-		config = strings.Replace(config, "[analytics]", fmt.Sprintf("api_port = %d\n[analytics]", freeTCPPort(t)), 1)
+		// Configure a different loopback address in config.toml so --bind 127.0.0.1
+		// overrides it while only binding 127.0.0.1, which works on macOS where lo0
+		// only has 127.0.0.1 assigned by default.
+		configBindAddr = "127.0.0.2"
+		configPort := freeTCPPort(t)
+		overridePort = freeTCPPort(t)
+		for overridePort == configPort {
+			overridePort = freeTCPPort(t)
+		}
+		configPortLine = fmt.Sprintf("api_port = %d\n", configPort)
 	}
+	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '%s'\n%sapi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home, configBindAddr, configPortLine)
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 	originalArgs, originalReexec := os.Args, reexecServe
 	t.Cleanup(func() { os.Args, reexecServe = originalArgs, originalReexec })
@@ -66,7 +78,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 	}
 	args := []string{"msgvault", "--home", home, "--config", configPath, "serve"}
 	if overridden {
-		args = append(args, "--bind", "127.0.0.2", "--port", strconv.Itoa(freeTCPPort(t)))
+		args = append(args, "--bind", "127.0.0.1", "--port", strconv.Itoa(overridePort))
 	}
 	var oldPort int
 	for cycle := range 3 {
@@ -95,12 +107,13 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 		if cycle == 0 {
 			oldPort = runtime.Port
 			if overridden {
-				assert.Equal(t, "127.0.0.2", runtime.Host)
+				assert.Equal(t, "127.0.0.1", runtime.Host)
+				assert.Equal(t, overridePort, runtime.Port)
 			}
 		} else {
 			assert.Equal(t, oldPort, runtime.Port)
 			if overridden {
-				assert.Equal(t, "127.0.0.2", runtime.Host)
+				assert.Equal(t, "127.0.0.1", runtime.Host)
 			}
 		}
 		if cycle == 2 {
