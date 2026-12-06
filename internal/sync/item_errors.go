@@ -37,6 +37,8 @@ func AcquisitionFailureDescription(kind string) string {
 		return "message processing failed"
 	case syncItemKindAttachmentError:
 		return "attachment saving failed"
+	case syncItemKindAttachmentInconclusive:
+		return "MIME incomplete; waiting for new RAW or decoder"
 	case syncItemKindRemoteImageError:
 		return "remote image saving failed"
 	case syncItemKindAttachmentAndRemoteImageError:
@@ -143,8 +145,8 @@ func (s *Syncer) getMessagesRawBatchWithIdentityValidation(
 	return results, nil
 }
 
-// pendingAcquisitionReplayIDs returns the Gmail messages whose latest fetch or
-// ingest outcome since the latest completed incremental run is an error.
+// pendingAcquisitionReplayIDs returns Gmail messages with actionable acquisition
+// debt or a change to the input of an inconclusive attachment repair.
 func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64) ([]string, error) {
 	items, err := s.store.ListUnresolvedSyncItemErrors(ctx, sourceID)
 	if err != nil {
@@ -161,6 +163,10 @@ func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64
 		if work := materializationFromKind(item.ErrorKind); work != 0 {
 			s.pendingAttachmentRepairs[item.SourceMessageID] = work
 		}
+	}
+	ids, err = s.queueChangedAttachmentRepairs(ctx, sourceID, ids)
+	if err != nil {
+		return nil, err
 	}
 	sort.Strings(ids)
 	return ids, nil

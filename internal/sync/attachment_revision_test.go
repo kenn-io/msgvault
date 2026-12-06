@@ -301,7 +301,7 @@ func TestAttachmentRevisionUnrelatedOutcomeCannotEraseDebt(t *testing.T) {
 	assert.Equal(syncItemKindAttachmentError, debt[0].ErrorKind)
 }
 
-func TestAttachmentRevisionIncompleteExtractionKeepsDebt(t *testing.T) {
+func TestAttachmentRevisionIncompleteExtractionRetainsRAWAndDefersRepair(t *testing.T) {
 	for name, raw := range map[string][]byte{
 		"invalid transfer": []byte(strings.Replace(string(testMIMEWithAttachment()), "SGVsbG8gV29ybGQh", "S", 1)),
 		"fatal envelope":   []byte("not a MIME message\x00"),
@@ -315,11 +315,17 @@ func TestAttachmentRevisionIncompleteExtractionKeepsDebt(t *testing.T) {
 			dir := filepath.Join(e.TmpDir, "attachments")
 			sum, err := New(e.Mock, e.Store, &Options{AttachmentsDir: dir}).Full(t.Context(), testEmail)
 			require.NoError(err)
-			assert.Equal(int64(1), sum.Errors)
+			assert.Zero(sum.Errors)
 			source := e.CreateSource(t)
 			debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
 			require.NoError(err)
-			assert.Len(debt, 1)
+			assert.Empty(debt)
+			items, err := e.Store.ListSyncRunItemsContext(t.Context(), sum.SyncRunID, store.SyncRunItemStatusSkipped, 10)
+			require.NoError(err)
+			require.Len(items, 1)
+			assert.Equal("incomplete", items[0].SourceMessageID)
+			assert.Equal(store.SyncRunItemPhaseAttachmentRepair, items[0].Phase)
+			assert.Equal(syncItemKindAttachmentInconclusive, items[0].ErrorKind)
 			ids, err := e.Store.MessageExistsBatch(source.ID, []string{"incomplete"})
 			require.NoError(err)
 			require.Contains(ids, "incomplete")
