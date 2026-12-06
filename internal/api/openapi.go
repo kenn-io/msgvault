@@ -468,7 +468,8 @@ import (
 // 5.53.0 reports Beeper re-anchor-required sources as unscheduled and rejects sync triggers with 409 Conflict.
 // 5.54.0 adds temporary event states, quotes, and exact-source sentence citations to person briefs.
 // 5.55.0 lists the people sweep CLI contract in MCP capabilities.
-const APISchemaVersion = "5.55.0"
+// 5.56.0 adds owner-only Hex meeting imports and optional separate recording track uploads.
+const APISchemaVersion = "5.56.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1528,6 +1529,23 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"MeetingActionsRequestStatusUnknown",
 		})
 	}
+	// New provider enums must not claim the Muesli client's existing bare constants.
+	if request := schemas["HexRemoteRequest"]; request != nil {
+		setEnumNames(request.Properties["action"], qualifiedEnumNames("HexRemoteRequestAction", []string{"register", "upsert", "refresh"}))
+	}
+	if result := schemas["HexRemoteResult"]; result != nil {
+		setEnumNames(result.Properties["status"], qualifiedEnumNames("HexRemoteResultStatus", []string{"registered", "created", "updated", "unchanged", "refreshed"}))
+	}
+	for _, operation := range documentOperations(doc) {
+		if operation.OperationID == "importHexRecording" {
+			for _, parameter := range operation.Parameters {
+				if parameter.Name == "track" {
+					setEnumNames(parameter.Schema, qualifiedEnumNames("ImportHexRecordingQueryTrack", []string{"system", "microphone"}))
+				}
+			}
+		}
+	}
+
 	for schemaName, properties := range map[string]map[string][]any{
 		"AppendPersonNoteRequest": {
 			exploreFilterSource: {

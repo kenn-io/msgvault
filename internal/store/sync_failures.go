@@ -20,10 +20,10 @@ type SourceFailureRun struct {
 }
 
 // pollingRun limits a sync_runs alias to attempts to sync the source itself.
-// Webhook runs and Muesli pushes apply changes sent to msgvault, and media
+// Webhook runs and Muesli and Hex pushes apply changes sent to msgvault, and media
 // runs backfill attachments; none shows whether the source still syncs.
 func pollingRun(alias string) string {
-	return alias + ".sync_type NOT IN ('" + SyncTypeWebhook + "', 'muesli_push') AND " +
+	return alias + ".sync_type NOT IN ('" + SyncTypeWebhook + "', 'muesli_push', 'hex_push') AND " +
 		alias + ".sync_type NOT LIKE '%_media'"
 }
 
