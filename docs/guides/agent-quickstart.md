@@ -52,6 +52,7 @@ Choose the connection the archive owner has authorized:
   [issuing a grant](../cli-reference.md#agent-token-issue). Delegated reads
   withhold detected verification content. The `verification.read` modifier
   allows that content and grants no reads on its own; see [detection rules and limits](../api-server.md#verification-content).
+  Incoming-sender restrictions match recorded From addresses; they do not authenticate senders. See [message archiving](../api-server.md#message-archiving).
 
 Use your client's MCP `tools/list` capability to discover the tools and input
 schemas available in the current session. Availability depends on the daemon
@@ -358,6 +359,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `suggest_meeting_links` | read | — | message.read |
 | `sync_source` | source_write | `--allow-source-writes` | owner-only |
 | `update_slack_sync_policy` | source_write | `--allow-source-writes` | owner-only |
+| `archive_message` | write | — | message.archive |
 | `create_saved_view` | write | — | owner-only |
 | `delete_saved_view` | write | — | owner-only |
 | `draft_compose` | write | — | backend-dependent |

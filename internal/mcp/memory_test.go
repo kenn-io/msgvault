@@ -66,6 +66,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 		MeetingDecisions:     true,
 		Calendar:             struct{ CalendarBackend }{},
 		MessageTags:          struct{ MessageTagBackend }{},
+		MessageArchive:       struct{ MessageArchiveBackend }{},
 		ArchiveSQLQuerier:    struct{ ArchiveSQLQuerier }{},
 		IdentityReview:       struct{ IdentityReviewBackend }{},
 		PersonCreator:        struct{ PersonCreator }{},

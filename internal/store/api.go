@@ -157,6 +157,9 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 	scope += " AND " + FullMessageWhere("m")
 	scope += authorizedScope
 	args = append(args, authorizedArgs...)
+	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	scope += incoming
+	args = append(args, incomingArgs...)
 	// Get total count. Use the canonical live-messages predicate so
 	// dedup-hidden rows (deleted_at) are excluded alongside source-
 	// deleted rows.
@@ -259,6 +262,9 @@ func (s *Store) GetMessage(id int64) (*APIMessage, error) {
 // attachment queries carry the request_id for SQL logging and cancel together.
 func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	scope += incoming
+	scopeArgs = append(scopeArgs, incomingArgs...)
 	query := fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -446,11 +452,13 @@ func (s *Store) GetMessagesSummariesByIDsContext(ctx context.Context, ids []int6
 		return nil, nil
 	}
 	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
+	args := make([]any, 0, len(ids))
 	for i, id := range ids {
 		placeholders[i] = "?"
-		args[i] = id
+		args = append(args, id)
 	}
+	scope, scopeArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	args = append(args, scopeArgs...)
 	q := fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -474,8 +482,8 @@ func (s *Store) GetMessagesSummariesByIDsContext(ctx context.Context, ids []int6
 		)
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
-		WHERE m.id IN (%s) AND %s
-	`, participantSummarySenderSQL, strings.Join(placeholders, ","), LiveMessagesWhere("m", true))
+		WHERE m.id IN (%s) AND %s%s
+	`, participantSummarySenderSQL, strings.Join(placeholders, ","), LiveMessagesWhere("m", true), scope)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get message summaries: %w", err)
@@ -601,6 +609,9 @@ func (s *Store) buildMessageSearchSQL(ctx context.Context, q *search.Query, ftsA
 
 	plan := s.buildMessageSearchSQLWithVisibility(ctx, q, ftsAvailable, visibility)
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	scope += incoming
+	scopeArgs = append(scopeArgs, incomingArgs...)
 	plan.where += scope
 	plan.args = append(plan.args, scopeArgs...)
 	return plan

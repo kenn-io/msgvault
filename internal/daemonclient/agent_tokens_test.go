@@ -71,7 +71,7 @@ func TestIssueAgentTokenRoundTripReadsIDForRevoke(t *testing.T) {
 	c, err := New(Config{URL: srv.URL, APIKey: "owner-key", AllowInsecure: true})
 	require.NoError(err)
 
-	result, err := c.IssueAgentToken(t.Context(), "round-trip-test", []string{"draft.create"}, []int64{1}, map[int64][]string{1: {"alice@example.com"}}, time.Time{})
+	result, err := c.IssueAgentToken(t.Context(), "round-trip-test", []string{"draft.create"}, []int64{1}, map[int64][]string{1: {"alice@example.com"}}, nil, time.Time{})
 	require.NoError(err)
 	require.NotNil(result)
 	assert.Equal("application/json", issueContentType, "issue requests must identify their JSON body")
@@ -131,4 +131,28 @@ func TestAgentTokenBusyResponseRetriesAndNotifies(t *testing.T) {
 	assert.Equal(t, 3, callCount, "must have retried twice before succeeding")
 	assert.GreaterOrEqual(t, notifyCount, 1, "busy notifier must have fired at least once")
 	assert.Contains(t, notifyMsg, "msgvault sync", "notifier message must name the holder")
+}
+func TestIssueAgentTokenEncodesIncomingSenders(t *testing.T) {
+	assertionsForTest := assert.New(t)
+	requirementsForTest := require.New(t)
+	posts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		posts++
+		var body map[string]any
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			return
+		}
+		assert.Equal(t, map[string]any{"1": []any{"codes@example.test"}}, body["incoming_senders"])
+		assert.NotContains(t, body, "sender_selections")
+		w.WriteHeader(http.StatusCreated)
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": "fixture", "secret": "fixture-secret"}))
+	}))
+	t.Cleanup(server.Close)
+	client, err := New(Config{URL: server.URL, APIKey: "fixture-owner", AllowInsecure: true})
+	requirementsForTest.NoError(err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	_, err = client.IssueAgentToken(t.Context(), "archive", []string{"message.archive"}, []int64{1}, nil, map[int64][]string{1: {"codes@example.test"}}, time.Time{})
+	requirementsForTest.NoError(err)
+	assertionsForTest.Equal(1, posts)
 }

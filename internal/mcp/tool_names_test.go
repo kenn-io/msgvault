@@ -22,7 +22,7 @@ func TestToolNames(t *testing.T) {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, definition.family)
 	}
 	for _, definition := range operationCatalog(opts, nil) {
-		if permission, ok := agentReadToolPermission(definition.name); ok {
+		if permission, ok := agentToolPermission(definition.name); ok {
 			opts.GrantPermissions = append(opts.GrantPermissions, string(permission))
 		}
 	}

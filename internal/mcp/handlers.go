@@ -163,6 +163,7 @@ type handlers struct {
 	personCardDAV        PersonCardDAVBackend
 	messageTags          MessageTagBackend
 	personCreator        PersonCreator
+	messageArchive       MessageArchiveBackend
 	identityScoring      IdentityScoringBackend
 	drafts               DraftRunner
 	contactRoutesBackend ContactRoutesBackend
