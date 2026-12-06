@@ -240,7 +240,7 @@ HTTP clients can pass the same values as `deletion_scope` on `GET /api/v1/cli/se
 
 ## Filter by message type
 
-One archive can hold email alongside Google Calendar events, Microsoft Teams and Discord messages, text messages, calls, voicemails, and Messenger imports. To narrow a search to one or more kinds, use the `message_type:` operator or the repeatable, comma-separated `--message-type` flag:
+One archive can hold email alongside Google Calendar events, Microsoft Teams and Discord messages, text messages, calls, voicemails, Messenger imports, and Signal imports. To narrow a search to one or more kinds, use the `message_type:` operator or the repeatable, comma-separated `--message-type` flag:
 
 ```bash
 # Only Google Calendar events
@@ -256,7 +256,7 @@ msgvault search "release planning" --message-type discord
 msgvault search "dinner" --message-type sms --message-type mms
 ```
 
-Valid built-in values are `email`, `google_chat`, `calendar_event`, `meeting_transcript`, `sms`, `mms`, `rcs`, `whatsapp`, `imessage`, `teams`, `discord`, `fbmessenger`, `facebook_comments`, `instagram_comments`, `instagram_mentions`, `facebook_messages`, `instagram_messages`, `synctech_sms_call`, `google_voice_text`, `google_voice_call`, `google_voice_voicemail`, `beeper`, `chatwoot`, `slack`, `inline`, `matrix`, `telegram`, `x_dm`, `tiktok_export`, `linkedin`, and `feed_item`. `message_type:email` also matches legacy rows whose type is empty because older msgvault versions created them before that column existed. Messages from the [message import API](/docs/usage/message-import/) carry the type their sender chose, such as `bookmark`, so `--message-type` accepts any type made of lowercase letters, digits, and underscores and rejects other values.
+Valid built-in values are `email`, `google_chat`, `calendar_event`, `meeting_transcript`, `sms`, `mms`, `rcs`, `whatsapp`, `signal`, `imessage`, `teams`, `discord`, `fbmessenger`, `facebook_comments`, `instagram_comments`, `instagram_mentions`, `facebook_messages`, `instagram_messages`, `synctech_sms_call`, `google_voice_text`, `google_voice_call`, `google_voice_voicemail`, `beeper`, `chatwoot`, `slack`, `inline`, `matrix`, `telegram`, `x_dm`, `tiktok_export`, `linkedin`, and `feed_item`. `message_type:email` also matches legacy rows whose type is empty because older msgvault versions created them before that column existed. Messages from the [message import API](/docs/usage/message-import/) carry the type their sender chose, such as `bookmark`, so `--message-type` accepts any type made of lowercase letters, digits, and underscores and rejects other values.
 
 HTTP search supports the same scoping through the `message_type` query parameter. In MCP, add a `message_type:` operator to a `search_metadata`, `search_message_bodies`, or `semantic_search_messages` query; `find_similar_messages` takes a `message_type` parameter.
 

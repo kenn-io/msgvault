@@ -100,7 +100,13 @@ type MessageDeliveryEvidence struct {
 // persist a message and its related rows in a single transaction.
 type MessagePersistData struct {
 	// Edited records a source edit atomically with the message.
-	Edited                    bool
+	Edited bool
+	// Reactions replaces the provider reaction snapshot when non-nil.
+	Reactions *[]ReactionRef
+	// ReactionsAdded reports new reaction identities after a successful persist.
+	ReactionsAdded int64
+	// Attachments adds or updates source parts without replacing archived rows.
+	Attachments               []AttachmentWrite
 	Message                   *Message
 	Conversation              *ConversationPersistData
 	Delivery                  *MessageDeliveryEvidence
@@ -115,7 +121,10 @@ type MessagePersistData struct {
 	PreserveLabels            bool
 	MIMEAttachmentReplacement *[]AttachmentWrite
 	FTS                       *FTSDoc
-	SyncRunItem               *SyncRunItem
+	// IndexStoredFTS indexes the persisted message body and stored recipients
+	// inside the same transaction using upsertFTSOrUnsearchable when FTS is nil.
+	IndexStoredFTS bool
+	SyncRunItem    *SyncRunItem
 }
 
 // MessageIdentityGuard binds repair persistence to the exact archive row that
@@ -2416,6 +2425,27 @@ func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, d
 			return err
 		}
 	}
+	if len(data.Attachments) > 0 {
+		for _, attachment := range data.Attachments {
+			attachment = attachment.normalized()
+			if err := attachment.validate(); err != nil {
+				return err
+			}
+			if err := s.upsertAttachmentRecord(q, id, attachment); err != nil {
+				return err
+			}
+		}
+		if err := recomputeMessageAttachmentStatsWith(q, id); err != nil {
+			return err
+		}
+	}
+	if data.Reactions != nil {
+		added, err := s.replaceReactionsWith(ctx, tx, id, *data.Reactions)
+		if err != nil {
+			return err
+		}
+		data.ReactionsAdded = added
+	}
 	if data.Edited {
 		return setMessageEditedStateWith(q, id, true)
 	}
@@ -2855,11 +2885,24 @@ func (s *Store) persistMessageWith(
 	if err := s.refreshAccountAttributionAfterWriteTx(ctx, tx, messageID, delivery); err != nil {
 		return 0, err
 	}
-	if data.FTS != nil && s.FTS5Available() {
-		fts := *data.FTS
-		fts.MessageID = messageID
-		if _, err := s.upsertFTSOrUnsearchable(q, fts); err != nil {
-			return 0, fmt.Errorf("upsert fts: %w", err)
+	if s.FTS5Available() {
+		var fts *FTSDoc
+		if data.FTS != nil {
+			doc := *data.FTS
+			doc.MessageID = messageID
+			fts = &doc
+		} else if data.IndexStoredFTS {
+			row, err := s.loadDerivedEmailText(q, messageID)
+			if err != nil {
+				return 0, fmt.Errorf("load stored message for search: %w", err)
+			}
+			row.fts.Body = row.body
+			fts = &row.fts
+		}
+		if fts != nil {
+			if _, err := s.upsertFTSOrUnsearchable(q, *fts); err != nil {
+				return 0, fmt.Errorf("upsert fts: %w", err)
+			}
 		}
 	}
 	return messageID, nil
@@ -5641,9 +5684,14 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		// from the absorbed row, carrying the email's analytics domain with it.
 		// Email and phone are UNIQUE, so the absorbed row must release each
 		// value before the survivor can take it.
-		var oldEmail, oldDomain, oldPhone sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, ''), NULLIF(domain, ''), NULLIF(phone_number, '') FROM participants WHERE id = ?`, oldID).
-			Scan(&oldEmail, &oldDomain, &oldPhone); err != nil {
+		var oldEmail, oldDomain, oldPhone, oldName sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, ''), NULLIF(domain, ''), NULLIF(phone_number, ''), CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, oldID).
+			Scan(&oldEmail, &oldDomain, &oldPhone, &oldName); err != nil {
+			return err
+		}
+		var survivorName sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, newID).
+			Scan(&survivorName); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE participants SET email_address = NULL, phone_number = NULL WHERE id = ?`, oldID); err != nil {
@@ -5653,9 +5701,15 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 			UPDATE participants SET
 				email_address = COALESCE(NULLIF(email_address, ''), ?),
 				domain        = COALESCE(NULLIF(domain, ''), ?),
-				phone_number  = COALESCE(NULLIF(phone_number, ''), ?)
-			WHERE id = ?`, oldEmail, oldDomain, oldPhone, newID); err != nil {
+				phone_number  = COALESCE(NULLIF(phone_number, ''), ?),
+				display_name  = CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NULL THEN ? ELSE display_name END
+			WHERE id = ?`, oldEmail, oldDomain, oldPhone, oldName, newID); err != nil {
 			return err
+		}
+		if oldName.Valid && !survivorName.Valid {
+			if err := s.bumpParticipantDisplayNameRevisionContext(ctx, tx); err != nil {
+				return err
+			}
 		}
 		// Repointing senders and recipients can change which messages count
 		// as the account owner's, so rooms holding them need a full rescan.
@@ -7169,20 +7223,62 @@ func (s *Store) ReplaceReactions(messageID int64, reactions []ReactionRef) error
 // ReplaceReactionsContext honors cancellation during ReplaceReactions.
 func (s *Store) ReplaceReactionsContext(ctx context.Context, messageID int64, reactions []ReactionRef) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM reactions WHERE message_id = ?`, messageID); err != nil {
-			return err
-		}
-		for _, r := range reactions {
-			if r.ParticipantID == 0 {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at)
-				VALUES (?, ?, ?, ?, ?)`), messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := s.replaceReactionsWith(ctx, tx, messageID, reactions)
+		return err
 	})
+}
+
+func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageID int64, reactions []ReactionRef) (int64, error) {
+	q := boundQuerier{ctx: ctx, q: tx}
+	type identity struct {
+		participant int64
+		kind, value string
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT participant_id, reaction_type, reaction_value FROM reactions WHERE message_id = ?`, messageID)
+	if err != nil {
+		return 0, err
+	}
+	existing := make(map[identity]bool)
+	for rows.Next() {
+		var key identity
+		if err := rows.Scan(&key.participant, &key.kind, &key.value); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		existing[key] = true
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	seen := make(map[identity]bool)
+	var added int64
+	for _, r := range reactions {
+		key := identity{r.ParticipantID, r.Type, r.Value}
+		if r.ParticipantID == 0 || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if _, err := q.Exec(`INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (message_id, participant_id, reaction_type, reaction_value)
+			DO UPDATE SET created_at = excluded.created_at, removed_at = NULL
+			WHERE reactions.created_at IS DISTINCT FROM excluded.created_at OR reactions.removed_at IS NOT NULL`, messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
+			return 0, err
+		}
+		if !existing[key] {
+			added++
+		}
+	}
+	for key := range existing {
+		if seen[key] {
+			continue
+		}
+		if _, err := q.Exec(`DELETE FROM reactions WHERE message_id = ? AND participant_id = ? AND reaction_type = ? AND reaction_value = ?`, messageID, key.participant, key.kind, key.value); err != nil {
+			return 0, err
+		}
+	}
+	return added, nil
 }
 
 // UpsertMessageRawWithFormat stores compressed raw data with an explicit format.
