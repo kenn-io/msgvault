@@ -249,6 +249,10 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
 		{SourceMessageID: "image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error:image_archiving_disabled"},
 		{SourceMessageID: "many-images", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: remote image count exceeds limit"},
+		{SourceMessageID: "large-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
+		{SourceMessageID: "large-image-and-attachment", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
+		{SourceMessageID: "other-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: fetch failed"},
+		{SourceMessageID: "Work|42", Phase: "fetch", Status: "error", ErrorKind: "label_fetch_error:imap_access_denied"},
 		{SourceMessageID: "readonly", Phase: "ingest", Status: "error", ErrorKind: store.SyncItemErrorKind("attachment_error", fmt.Errorf("save attachment: %w", syscall.EROFS))},
 	} {
 		item.SyncRunID = run
@@ -263,53 +267,24 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	for _, group := range groups {
 		byCause[group.Cause] = group
 	}
-	assert.Equal(t, int64(4), byCause["unreadable"].Count)
+	assert.Equal(t, []int64{4, 2, 2}, []int64{byCause["unreadable"].Count, byCause["download_failed"].Count, byCause["remote_image_size_limit"].Count})
 	assert.Equal(t, []string{"/mail/export.mbox, message 1", "/mail/four.eml", "/mail/three.eml"}, byCause["unreadable"].Examples)
-	assert.Equal(t, int64(2), byCause["download_failed"].Count)
-	assert.Equal(t, int64(1), byCause["delete_failed"].Count)
-	assert.Equal(t, int64(1), byCause["image_archiving_disabled"].Count)
-	assert.Equal(t, int64(1), byCause["remote_image_limit"].Count)
-	assert.Equal(t, int64(1), byCause["attachment_permission"].Count)
+	for _, cause := range []string{"delete_failed", "image_archiving_disabled", "remote_image_limit", "attachments", "attachment_permission"} {
+		assert.Equal(t, int64(1), byCause[cause].Count, cause)
+	}
+	assert.Empty(t, byCause["remote_image_size_limit"].Examples)
+	assert.Equal(t, []string{"Work"}, byCause["imap_access_denied"].Examples)
 	has, err := f.Store.HasUnresolvedSyncItems(t.Context(), f.Source.ID, run, false)
 	require.NoError(t, err)
 	assert.True(t, has)
 	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
 	require.NoError(t, err)
 	assert.Empty(t, groups)
-	imap, err := f.Store.GetOrCreateSource("imap", "mail@example.test")
-	require.NoError(t, err)
-	imapRun, err := f.Store.StartSync(imap.ID, "full")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: imapRun, SourceMessageID: "purged", Phase: "fetch", Status: "skipped", ErrorKind: "label_fetch_error"}))
-	require.NoError(t, f.Store.UpdateSyncCheckpoint(imapRun, &store.Checkpoint{ErrorsCount: 1}))
-	has, err = f.Store.HasUnresolvedSyncItems(t.Context(), imap.ID, imapRun, false)
+	require.NoError(t, f.Store.CompleteSync(run, ""))
+	run = f.StartSync()
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "purged", Phase: "fetch", Status: "skipped", ErrorKind: "label_fetch_error"}))
+	require.NoError(t, f.Store.UpdateSyncCheckpoint(run, &store.Checkpoint{ErrorsCount: 1}))
+	has, err = f.Store.HasUnresolvedSyncItems(t.Context(), f.Source.ID, run, false)
 	require.NoError(t, err)
 	assert.False(t, has)
-	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: imapRun, SourceMessageID: "Work|42", Phase: "fetch", Status: "error", ErrorKind: "label_fetch_error:imap_access_denied"}))
-	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), imap.ID, false)
-	require.NoError(t, err)
-	require.Len(t, groups, 1)
-	assert.Equal(t, []string{"Work"}, groups[0].Examples)
-}
-
-func TestSummarizeUnresolvedRemoteImageSizeLimit(t *testing.T) {
-	f := storetest.New(t)
-	run := f.StartSync()
-	for _, item := range []store.SyncRunItem{
-		{SourceMessageID: "large-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
-		{SourceMessageID: "large-image-and-attachment", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
-		{SourceMessageID: "other-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: fetch failed"},
-	} {
-		item.SyncRunID = run
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
-	}
-	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, false)
-	require.NoError(t, err)
-	byCause := map[string]store.UnresolvedItemGroup{}
-	for _, group := range groups {
-		byCause[group.Cause] = group
-	}
-	assert.Equal(t, int64(2), byCause["remote_image_size_limit"].Count)
-	assert.Empty(t, byCause["remote_image_size_limit"].Examples)
-	assert.Equal(t, int64(1), byCause["attachments"].Count)
 }
