@@ -485,7 +485,7 @@ describe('SourcesWorkspace', () => {
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Alex' }));
     expect(await screen.findByText('oauth2: token expired and refresh token is invalid (invalid_grant)')).toBeDefined();
-    expect(screen.getByRole('button', { name: /^Copy / })).toBeDefined();
+    expect(screen.queryByRole('button', { name: /^Copy / })).toBeNull();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Alex' }));
     await waitFor(() => expect(screen.queryByText(/invalid_grant/)).toBeNull());

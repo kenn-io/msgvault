@@ -6,7 +6,7 @@
   import type { SourceStatus, Setting, SyncRunItemStatus } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
-  import { isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
+  import { isMailSummary, isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
@@ -34,7 +34,7 @@
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
-  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(source.source_type));
+  const mailSummary = $derived(isMailSummary(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -143,14 +143,11 @@
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
-      {@const command = syncCommand(source)}
+      {@const command = !mail ? syncCommand(source) : undefined}
       <section class="block" aria-label="Sync">
         <span class="muted">{source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-        {#if mail}
         {#if mail && !syncRunning(source)}<code>msgvault {unresolved?.groups.some(group => group.retry === 'sync-full') || source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id {source.id}</code>{/if}
-        {:else}
         {#if command}<CommandLine {command} />{/if}
-        {/if}
       </section>
     {/if}
     {#if mail}

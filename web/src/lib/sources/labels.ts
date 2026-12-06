@@ -50,7 +50,11 @@ export function isOnDemandSourceType(code: string): boolean {
   return ON_DEMAND_SOURCE_TYPES.has(code);
 }
 
-type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'scheduler_queued' | 'scheduler_started_at' | 'unresolved' | 'unresolved_run_ids'>>;
+type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'source_type' | 'scheduler_queued' | 'scheduler_started_at' | 'unresolved' | 'unresolved_run_ids'>>;
+
+export function isMailSummary(type: string): boolean {
+  return ['gmail', 'imap', 'msmail', 'mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(type);
+}
 
 export function syncRunning(source: StateSource): boolean {
   return Boolean(source.active_sync || source.scheduler_started_at || source.latest_sync?.status === 'running');
@@ -59,7 +63,7 @@ export function syncRunning(source: StateSource): boolean {
 /** The run state a source shows, or undefined when it has never synced. */
 export function sourceRunState(source: StateSource): string | undefined {
   const latest = source.latest_sync;
-  const partial = Boolean(latest && (source.unresolved_run_ids?.includes(latest.id) ?? latest.errors_count > 0)) || (source.unresolved?.total ?? 0) > 0;
+  const partial = source.source_type && !isMailSummary(source.source_type) ? (latest?.errors_count ?? 0) > 0 : Boolean(latest && (source.unresolved_run_ids?.includes(latest.id) ?? latest.errors_count > 0)) || (source.unresolved?.total ?? 0) > 0;
   if (syncRunning(source)) return 'running';
   if (source.scheduler_queued && latest?.status !== 'failed' && !(latest?.status === 'completed' && partial)) return 'queued';
   if (!latest) return undefined;
@@ -76,6 +80,13 @@ export function sourceFailure(
 ): string | undefined {
   const message = source.latest_sync?.error_message || source.scheduler_last_error;
   return message || undefined;
+}
+
+/** The sync command for a source that has no schedule. */
+export function syncCommand(source: Pick<SourceStatus, 'id' | 'source_type' | 'sync_unavailable_reason' | 'last_successful_sync'>): string | undefined {
+  if (source.sync_unavailable_reason !== 'sync_not_configured') return undefined;
+  if (!['gmail', 'imap', 'msmail'].includes(source.source_type)) return undefined;
+  return `msgvault ${source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id ${source.id}`;
 }
 
 /** Source types whose schedule, filters, and attachment rules live in the settings catalog. */
