@@ -45,4 +45,4 @@ export const IMAP_PRESETS: readonly IMAPPreset[] = [
 ];
 
 /** What a person pastes into a coding agent to have it set msgvault up. */
-export const AGENT_SETUP_PROMPT = 'Help me set up msgvault on this computer. Read https://msgvault.io/llms.txt and https://msgvault.io/docs/guides/sources/, run `msgvault list-accounts --json` to see which accounts are connected and `msgvault setup status --json` to see optional features, help me connect Gmail, IMAP, or import an archive, and run `msgvault agent setup` so you can search my archive.';
+export const AGENT_SETUP_PROMPT = 'Help me get started with msgvault. Read https://msgvault.io/llms.txt, help me connect my first email account or import a mail archive, and run `msgvault agent setup` so you can search my archive.';

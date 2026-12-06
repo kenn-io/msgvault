@@ -628,9 +628,10 @@ saves nothing.
 
 Until the archive has a source, Messages shows **Add your first source** in
 place of the table, with Gmail, Microsoft, and IMAP forms, **Other sources**
-links to each importer's guide, and a prompt to copy into a coding agent that
-sets msgvault up for you. The panel stays through the first sync; select
-**Done** to show the new messages.
+links to each importer's guide, and links to each source's setup guide.
+**Set up with your coding agent** holds a prompt to paste into a coding agent
+such as Claude Code or Codex; select **Copy prompt** to copy it. The panel
+stays through the first sync; select **Done** to show the new messages.
 
 The source choices, on an empty Sources page and in **Add source**, also
 offer **Import a mail file** for a Google Takeout `.mbox` or Outlook `.pst`
