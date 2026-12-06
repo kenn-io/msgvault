@@ -23,6 +23,7 @@ import (
 // and, optionally, local files to attach to its message.
 type BatchLine struct {
 	Request
+
 	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
