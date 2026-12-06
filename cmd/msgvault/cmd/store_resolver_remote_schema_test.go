@@ -113,7 +113,7 @@ func TestOpenRemoteStoreSchemaMinorVersions(t *testing.T) {
 	}{
 		{name: "same", version: api.APISchemaVersion},
 		{name: "newer minor", version: newerMinorAPISchemaVersion(t)},
-		{name: "older minor", version: "5.1.0", wantErr: `daemon API schema version "5.1.0" is older than this CLI's`},
+		{name: "older minor", version: "5.1.0", wantErr: `daemon API schema version "5.1.0" is incompatible`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			healthRequests, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
@@ -226,7 +226,7 @@ func TestDaemonRuntimeCompatibilityRejectsLegacyRecordWithoutSchemaVersion(t *te
 
 	olderMinor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "5.1.0"}
 	require.ErrorContains(daemonRuntimeCompatibilityError(olderMinor),
-		`daemon API schema version "5.1.0" is older than this CLI's`)
+		`daemon API schema version "5.1.0" is incompatible`)
 
 	newerMinor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: newerMinorAPISchemaVersion(t)}
 	require.NoError(daemonRuntimeCompatibilityError(newerMinor))

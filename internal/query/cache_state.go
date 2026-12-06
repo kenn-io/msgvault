@@ -63,8 +63,8 @@ import (
 // Version 43 adds the message_records projection of schema.org mail records.
 // Version 44 exports participant values only with per-value room support, so
 // older publications must be rebuilt to drop values only a Cold room supported.
-// Version 44 keeps unknown message direction NULL in cache and relationship results.
-const CacheSchemaVersion = 44
+// Version 46 keeps unknown message direction NULL in cache and relationship results.
+const CacheSchemaVersion = 46
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only

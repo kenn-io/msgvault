@@ -1817,6 +1817,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 		}
 	}
 	sql := upsertMessageSQL(d.Now())
+	sourceIsFromMe := msg.IsFromMe && !msg.IdentityDerivedIsFromMe
 	identityIsFromMe := msg.IsFromMe && msg.IdentityDerivedIsFromMe
 	args := []any{
 		msg.sourceIsFromMe(), identityIsFromMe,

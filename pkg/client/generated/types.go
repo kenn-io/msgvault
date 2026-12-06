@@ -8768,11 +8768,12 @@ type MessageDetail struct {
 	FromName          *string `json:"from_name,omitzero"`
 
 	// FromParticipantID Sender participant ID, populated for conversation windows.
-	FromParticipantID *int64             `json:"from_participant_id,omitempty"`
-	FromPhone         *string            `json:"from_phone,omitzero"`
-	HasAttachments    bool               `json:"has_attachments"`
-	HiddenTextPresent bool               `json:"hidden_text_present"`
-	ID                int64              `json:"id"`
+	FromParticipantID *int64  `json:"from_participant_id,omitempty"`
+	FromPhone         *string `json:"from_phone,omitzero"`
+	HasAttachments    bool    `json:"has_attachments"`
+	HiddenTextPresent bool    `json:"hidden_text_present"`
+	ID                int64   `json:"id"`
+
 	// IsFromMe Whether the account owner sent the message. Omitted when the source does not say who sent it.
 	IsFromMe          *bool              `json:"is_from_me,omitempty"`
 	Labels            []string           `json:"labels" validate:"required"`
