@@ -4314,7 +4314,9 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/me/chats":
-			if kind == "chat" {
+			if kind == "meeting" {
+				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"meeting"},{"id":"chat2","chatType":"group"}]}`))
+			} else if kind == "chat" {
 				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"group"}]}`))
 			} else {
 				_, _ = w.Write([]byte(`{"value":[]}`))
@@ -4326,6 +4328,14 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 		case strings.HasSuffix(r.URL.Path, "/members"), strings.HasSuffix(r.URL.Path, "/replies"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.Contains(r.URL.Path, "/messages"), r.URL.Path == "/delta":
+			if kind == "meeting" && strings.Contains(r.URL.Path, "/chat2/") {
+				if f.phase.Load() == 0 {
+					_, _ = w.Write([]byte(`{"value":[]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"value":[{"id":"other","createdDateTime":"2025-01-02T00:00:10Z","lastModifiedDateTime":"2025-01-02T00:00:10Z","body":{"contentType":"text","content":"other"}}]}`))
+				return
+			}
 			if kind == "channel" && strings.HasSuffix(r.URL.Path, "/messages") {
 				_, _ = w.Write([]byte(`{"value":[]}`))
 				return
@@ -4345,7 +4355,11 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 			// A delta token describes changes since that snapshot. Token 1
 			// already includes the deletion; token 0 predates it.
 			if (kind != "channel" || r.URL.Query().Get("token") != "1") && (cutoff == nil || modified.After(*cutoff)) {
-				messages = append(messages, `{"id":"m2","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"`+stamp+`","body":{"contentType":"text","content":"hello"}`+deleted+`}`)
+				call := ""
+				if kind == "meeting" && f.phase.Load() == 0 {
+					call = `,"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M"}`
+				}
+				messages = append(messages, `{"id":"m2","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"`+stamp+`","body":{"contentType":"text","content":"hello"}`+deleted+call+`}`)
 			}
 			later := time.Date(2025, 1, 2, 0, 0, 10, 0, time.UTC)
 			if f.phase.Load() > 0 && (kind != "channel" || r.URL.Query().Get("token") != "1") && (cutoff == nil || later.After(*cutoff)) {
@@ -4379,10 +4393,39 @@ func (f *teamsDeletionFixture) position(t *testing.T) string {
 	require.NoError(t, err)
 	state, err := LoadSyncState(run.CursorAfter.String)
 	require.NoError(t, err)
-	if f.kind == "chat" {
+	if f.kind == "chat" || f.kind == "meeting" {
 		return state.ChatCursor("chat1")
 	}
 	return state.ChannelDelta("team1/chan1")
+}
+
+func TestMeetingCallDeletionFailureKeepsSyncing(t *testing.T) {
+	f := newTeamsDeletionFixture(t, "meeting")
+	initial := f.position(t)
+	callID := "call:" + escapeSourceIDPart("chat1") + ":" + escapeSourceIDPart("m2")
+	var id int64
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), callID).Scan(&id))
+	f.blockDeletion(t, "m2")
+	f.phase.Store(1)
+	sum, err := f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, sum.Errors)
+	run, err := f.st.GetLatestSync(f.sourceID)
+	require.NoError(t, err)
+	items, err := f.st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 100)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	assert.ElementsMatch(t, []string{chatSourceMessageID("chat1", "m2"), callID}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+	assert.Equal(t, initial, f.position(t))
+	state, err := LoadSyncState(run.CursorAfter.String)
+	require.NoError(t, err)
+	assert.Equal(t, "2025-01-02T00:00:10Z", state.ChatCursor("chat2"))
+	f.unblockDeletion(t)
+	_, err = f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	var deleted sql.NullTime
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE id = ?`), id).Scan(&deleted))
+	assert.True(t, deleted.Valid)
 }
 
 func (f *teamsDeletionFixture) messageID() string {
