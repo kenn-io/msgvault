@@ -977,6 +977,9 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 	opts.IngestFunc = nil
 	before := check(other, 4)
 	assert.Equal(t, []string{"mbox_too_large", "mbox_ingest", "mbox_ingest", "mbox_too_large"}, []string{before[0].ErrorKind, before[1].ErrorKind, before[2].ErrorKind, before[3].ErrorKind})
+	require.NoError(t, os.WriteFile(original, []byte(sameFile+message+oversized), 0600))
+	opts.IngestFunc = ingest
+	check(original, 4)
 	failSameFile, opts.IngestFunc = false, ingest
 	assert.Equal(t, before[1].SourceMessageID, check(original, 3)[2].SourceMessageID)
 	opts.IngestFunc = nil

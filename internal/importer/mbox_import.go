@@ -234,6 +234,7 @@ func ImportMbox(
 	readFilePrefix := fmt.Sprintf("mbox-read-file-%x-%x-", sha256.Sum256([]byte(ident)), sha256.Sum256([]byte(member)))
 	previousRuns := make(map[int64]mboxCheckpoint)
 	previousFileErrors := make(map[string]bool)
+	previousHashes := make(map[string]string)
 	fileNeedsRepair := false
 	eligibleHashes := make(map[string]bool)
 	for _, item := range openItems {
@@ -257,6 +258,9 @@ func ImportMbox(
 			continue
 		}
 		previousFileErrors[item.SourceMessageID] = true
+		if hash := mboxFailureHash(item.SourceMessageID); hash != "" {
+			previousHashes[hash] = item.SourceMessageID
+		}
 		fileNeedsRepair = fileNeedsRepair || kind == "mbox_ingest" && mboxFailureHash(item.SourceMessageID) == ""
 		oldPrefix, _, ok := strings.Cut(item.SourceMessageID, fmt.Sprintf("-%x-", sha256.Sum256([]byte(member))))
 		if ok && strings.HasPrefix(oldPrefix, "mbox-read-file-") {
@@ -286,7 +290,11 @@ func ImportMbox(
 		failedHashes[mboxFailureHash(failure.SourceMessageID)] = true
 	}
 	recordProcessingFailure := func(rawHash string, seq int64, location string, cause error) {
-		recordFailure(store.SyncRunItem{SourceMessageID: fmt.Sprintf("%s%d-%s", readFilePrefix, seq, rawHash), ErrorKind: store.SyncItemErrorKind("mbox_ingest", cause), ErrorMessage: location})
+		id := previousHashes[rawHash]
+		if id == "" {
+			id = fmt.Sprintf("%s%d-%s", readFilePrefix, seq, rawHash)
+		}
+		recordFailure(store.SyncRunItem{SourceMessageID: id, ErrorKind: store.SyncItemErrorKind("mbox_ingest", cause), ErrorMessage: location})
 	}
 	if active != nil {
 		if err := startRun(); err != nil {

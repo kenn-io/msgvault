@@ -11,6 +11,7 @@ import (
 	imapv2 "github.com/emersion/go-imap/v2"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
+	"golang.org/x/oauth2"
 )
 
 const (
@@ -304,6 +305,7 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		kind = store.SyncItemErrorKind(kind, err)
 		var throttled *gmail.ThrottledError
 		var statusErr *gmail.StatusError
+		var oauthErr *oauth2.RetrieveError
 		var imapErr *imapv2.Error
 		switch {
 		case s.opts.SourceType == sourceTypeIMAP && errors.As(err, &imapErr) && imapErr.Type == imapv2.StatusResponseTypeNo && (imapErr.Code == imapv2.ResponseCodeNoPerm || imapErr.Code == imapv2.ResponseCodeAuthorizationFailed):
@@ -312,7 +314,7 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 			kind += ":image_archiving_disabled"
 		case errors.As(err, &throttled):
 			kind += ":gmail_rate_limited"
-		case errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusUnauthorized):
+		case errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusUnauthorized), errors.As(err, &oauthErr) && oauthErr.ErrorCode == "invalid_grant":
 			kind += ":gmail_refused"
 		case errors.Is(err, errMessageParse):
 			kind += ":parse_failed"

@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
+	"golang.org/x/oauth2"
 )
 
 // panicOnBatchAPI wraps a MockAPI and panics when GetMessagesRawBatch is called.
@@ -2000,12 +2001,19 @@ func TestFullSyncAllErrors(t *testing.T) {
 	env := newTestEnv(t)
 	seedMessages(env, 3, 12345, "msg1", "msg2", "msg3")
 
-	env.Mock.GetMessageError["msg1"] = errors.New("temporary fetch failure 1")
-	env.Mock.GetMessageError["msg2"] = errors.New("temporary fetch failure 2")
-	env.Mock.GetMessageError["msg3"] = errors.New("temporary fetch failure 3")
+	env.Mock.GetMessageError["msg1"] = &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
+	env.Mock.GetMessageError["msg2"] = &gmail.ThrottledError{Summary: "rate limited"}
+	env.Mock.GetMessageError["msg3"] = &gmail.StatusError{StatusCode: 401}
 
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(0)), Errors: new(int64(3))})
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	assert.Contains(t, []string{groups[0].Cause, groups[1].Cause}, "gmail_refused")
+	assert.Contains(t, []string{groups[0].Cause, groups[1].Cause}, "gmail_rate_limited")
 }
 
 func TestFullSyncWithQuery(t *testing.T) {
