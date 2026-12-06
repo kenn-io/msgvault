@@ -17,6 +17,7 @@ import (
 	internalmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"golang.org/x/oauth2"
 )
 
 const sourceTypeTeams = "teams"
@@ -211,16 +212,29 @@ func chatQuerySince(cursor string) string {
 }
 
 func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts ImportOptions, state *SyncState, sum *ImportSummary) error {
+	recordFailure := func(ch Chat, phase string, readErr error, prefix string, earlierSaved bool) error {
+		message, err := imp.recordChatReadError(ctx, syncID, ch, opts.Email, phase, readErr, earlierSaved)
+		if err != nil {
+			return err
+		}
+		sum.Errors++
+		if opts.Progress != nil {
+			opts.Progress(prefix + message)
+		}
+		return nil
+	}
 	chats, err := imp.client.ListChats(ctx)
 	if err != nil {
 		return err
 	}
-	selfChat, selfMembers, err := imp.selfChat(ctx, opts.Email)
+	selfChat, selfMembers, selfRosterErr, err := imp.selfChat(ctx, opts.Email)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
-		sum.Errors++
+		if err := recordFailure(Chat{ID: SelfChatID, ChatType: "oneOnOne"}, "fetch", err, "", false); err != nil {
+			return err
+		}
 	}
 	chats = append(chats, selfChat...)
 	total := len(chats)
@@ -240,7 +254,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		// Resolve chat members once for this chat.
 		// Member fetch failure is non-fatal; we proceed with empty toRecips
 		// rather than aborting the chat import.
-		members, merr := imp.chatMembers(ctx, ch.ID, selfMembers)
+		members, merr := imp.chatMembers(ctx, ch.ID, selfMembers, selfRosterErr)
 		// Only the roster's size and read outcome matter to media policy; the
 		// members are resolved below, where their display names are kept too.
 		roster := &memberRoster{memberCount: len(members), err: merr}
@@ -266,7 +280,9 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			}
 		} else {
 			chatComplete = false
-			sum.Errors++
+			if err := recordFailure(ch, "members", merr, "", false); err != nil {
+				return err
+			}
 		}
 		chatOpts := opts
 		chatOpts.MediaConversation = attachmentpolicy.Conversation{
@@ -275,18 +291,14 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 
 		since := state.ChatCursor(ch.ID)
-		msgs, pageTruncated, err := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
-		if err != nil {
-			sum.Errors++
+		msgs, pageTruncated, fetchErr := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
+		if fetchErr != nil {
 			chatComplete = false
-			if opts.Progress != nil {
-				name := ch.Topic
-				if name == "" {
-					name = ch.ID
-				}
-				opts.Progress(fmt.Sprintf("chat %d/%d (%s): stopped after %s, a page failed to load", idx+1, total, textutil.SanitizeTerminal(name), messageCount(len(msgs))))
-			}
 			if len(msgs) == 0 {
+				prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(0))
+				if err := recordFailure(ch, "fetch", fetchErr, prefix, false); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -330,6 +342,12 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if fetchErr != nil {
+			prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(convCount))
+			if err := recordFailure(ch, "fetch", fetchErr, prefix, convCount > 0); err != nil {
+				return err
+			}
+		}
 		// Resolve direct replies after every fetched parent has been persisted;
 		// Graph may return the child first.
 		for i := range msgs {
@@ -367,6 +385,45 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 	return nil
 }
 
+func chatLabel(ch Chat) string {
+	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" {
+		return topic
+	}
+	chatType := strings.ReplaceAll(conversationType(ch.ChatType), "_", " ")
+	if ch.ChatType == "meeting" {
+		chatType = "meeting"
+	}
+	return chatType + " " + textutil.SanitizeTerminal(ch.ID)
+}
+
+func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, email, phase string, readErr error, earlierSaved bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	object := "this chat"
+	if phase == "members" {
+		object = "this chat's member list"
+	}
+	kind := "teams_chat_read_error"
+	message := fmt.Sprintf("%s: couldn't read %s. The next sync retries it.", chatLabel(ch), object)
+	var tokenErr *oauth2.RetrieveError
+	if errors.Is(readErr, msgraph.ErrForbidden) {
+		kind = "teams_chat_forbidden"
+		message = fmt.Sprintf("%s: MsgVault isn't allowed to read %s. Check the connected account is still in it and has chat access, run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
+	} else if errors.Is(readErr, msgraph.ErrUnauthorized) || (errors.As(readErr, &tokenErr) && tokenErr.ErrorCode == "invalid_grant") {
+		kind = "teams_chat_unauthorized"
+		message = fmt.Sprintf("%s: Teams authorization failed while reading %s. Run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
+	}
+	if earlierSaved {
+		message += " Its earlier message pages were saved."
+	}
+	err := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: syncID, SourceMessageID: ch.ID, Phase: phase, Status: store.SyncRunItemStatusError,
+		ErrorKind: kind, ErrorMessage: message,
+	})
+	return message, err
+}
+
 // selfChat reports the chat a user holds with themselves, which Graph does not
 // list under /me/chats, together with its roster. An empty result or a 404
 // means the thread is absent. Other probe errors are reported so a failed read
@@ -378,37 +435,40 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 // same object ID a members read would have returned, preserving the participant
 // cache key that sender and mention resolution read. If the probe finds no
 // user, chatMembers leaves the roster unresolved so a later sync can retry it.
-func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error) {
+func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error, error) {
 	var page msgraph.ListResponse[ChatMessage]
 	err := imp.client.GetJSON(ctx, "/me/chats/"+SelfChatID+"/messages?$top=50", &page)
 	if errors.Is(err, msgraph.ErrNotFound) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(page.Value) == 0 && page.NextLink == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, imp.selfChatRoster(ctx, page, email), nil
+	members, rosterErr := imp.selfChatRoster(ctx, page, email)
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, rosterErr, nil
 }
 
 // selfChatRoster finds the self chat's sole member in the first user-authored
 // message of page, following @odata.nextLink only until one is found or 50
-// messages are read. A page that cannot be read ends the search with no
-// roster, which chatMembers reports and the message import retries.
-func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListResponse[ChatMessage], email string) []ChatMember {
+// messages are read. A page failure is reported as a roster failure.
+func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListResponse[ChatMessage], email string) ([]ChatMember, error) {
 	for seen := 0; ; {
 		for _, msg := range page.Value {
 			if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
-				return []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}
+				return []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}, nil
 			}
 		}
 		seen += len(page.Value)
 		next := page.NextLink
 		page = msgraph.ListResponse[ChatMessage]{}
-		if seen >= 50 || next == "" || imp.client.GetJSON(ctx, next, &page) != nil {
-			return nil
+		if seen >= 50 || next == "" {
+			return nil, nil
+		}
+		if err := imp.client.GetJSON(ctx, next, &page); err != nil {
+			return nil, err
 		}
 	}
 }
@@ -416,8 +476,11 @@ func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListRespon
 // chatMembers reads a chat's roster, using the roster selfChat already resolved
 // for the self chat. A roster reported as unreadable would archive the chat
 // with unknown membership and fail media policy closed against it.
-func (imp *Importer) chatMembers(ctx context.Context, chatID string, self []ChatMember) ([]ChatMember, error) {
+func (imp *Importer) chatMembers(ctx context.Context, chatID string, self []ChatMember, selfErr error) ([]ChatMember, error) {
 	if chatID == SelfChatID {
+		if selfErr != nil {
+			return nil, selfErr
+		}
 		if len(self) == 0 {
 			return nil, errors.New("self-chat probe found no user identity")
 		}
