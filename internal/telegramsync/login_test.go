@@ -22,7 +22,11 @@ func newTestQR(mock *tgmock.Mock) qrlogin.QR {
 }
 
 func newTestQRWithPassword(mock *tgmock.Mock, password func(context.Context) (string, error)) qrlogin.QR {
-	return qrlogin.NewQR(tg.NewClient(mock), 1001, "hash", qrlogin.Options{Password: password})
+	return newLoginQR(tg.NewClient(mock), LoginOptions{
+		APIID:    1001,
+		APIHash:  "hash",
+		Password: password,
+	}, nil)
 }
 
 func noShow(context.Context, qrlogin.Token) error { return nil }

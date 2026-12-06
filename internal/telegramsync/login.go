@@ -33,12 +33,8 @@ func Login(ctx context.Context, opts LoginOptions) (Credentials, *tg.User, error
 	})
 	var user *tg.User
 	err := client.Run(ctx, func(ctx context.Context) error {
-		login := qrlogin.NewQR(client.API(), opts.APIID, opts.APIHash, qrlogin.Options{
-			Migrate:  client.MigrateTo,
-			Password: opts.Password,
-		})
 		var err error
-		user, err = authorize(ctx, login, loggedIn, showToken(opts.Out))
+		user, err = authorize(ctx, newLoginQR(client.API(), opts, client.MigrateTo), loggedIn, showToken(opts.Out))
 		return err
 	})
 	if err != nil {
@@ -49,6 +45,13 @@ func Login(ctx context.Context, opts LoginOptions) (Credentials, *tg.User, error
 		return Credentials{}, nil, fmt.Errorf("read the new Telegram session: %w", err)
 	}
 	return Credentials{UserID: user.ID, APIID: opts.APIID, APIHash: opts.APIHash, Session: data}, user, nil
+}
+
+func newLoginQR(api *tg.Client, opts LoginOptions, migrate func(context.Context, int) error) qrlogin.QR {
+	return qrlogin.NewQR(api, opts.APIID, opts.APIHash, qrlogin.Options{
+		Migrate:  migrate,
+		Password: opts.Password,
+	})
 }
 
 func authorize(ctx context.Context, login qrlogin.QR, loggedIn qrlogin.LoggedIn, show func(context.Context, qrlogin.Token) error) (*tg.User, error) {
