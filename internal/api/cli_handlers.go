@@ -1821,6 +1821,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-imazing-csv",
 		"import-imessage",
 		"import-mbox",
+		"import-messages",
 		"import-messenger",
 		"import-pst",
 		"import-slackdump",

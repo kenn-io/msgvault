@@ -45,6 +45,9 @@ type Write struct {
 	MessageID int64
 	Created   bool
 	Changed   bool
+	// Counts replaces the one-item sync-run counts when a write archived
+	// several messages.
+	Counts *store.Checkpoint
 }
 
 // Item is one validated item and the function that archives it.
@@ -198,6 +201,9 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 		} else if write.Changed {
 			checkpoint.MessagesUpdated = 1
 		}
+	}
+	if write.Counts != nil {
+		*checkpoint = *write.Counts
 	}
 	label := src.Type + ":" + src.Identifier
 	if writeErr != nil {

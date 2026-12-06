@@ -112,13 +112,25 @@ func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snap
 	if err != nil {
 		return apiimport.Write{}, err
 	}
+	messageID, err := st.PersistMessageContext(ctx, persistData(sourceID, snapshot, senderID))
+	if err != nil {
+		return apiimport.Write{}, fmt.Errorf("persist message: %w", err)
+	}
+	write := apiimport.Write{MessageID: messageID, Created: !existed, Changed: true}
+	// The write has committed. Only this call knows the conversation a
+	// replacement left, so a canceled request must not skip its refresh.
+	return write, recomputeStats(context.WithoutCancel(ctx), st, messageID, priorConversationID)
+}
+
+// persistData is the stored form of one imported message.
+func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.MessagePersistData {
 	sender := snapshot.Sender
 	senderAddress := sender.Email
 	if senderAddress == "" {
 		senderAddress = sender.Phone
 	}
 	metadata := sql.NullString{String: string(snapshot.Metadata), Valid: true}
-	messageID, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
+	return &store.MessagePersistData{
 		Message: &store.Message{
 			SourceID:                sourceID,
 			PreserveAttachmentStats: true,
@@ -156,14 +168,7 @@ func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snap
 			Body:     snapshot.BodyText,
 			FromAddr: senderAddress,
 		},
-	})
-	if err != nil {
-		return apiimport.Write{}, fmt.Errorf("persist message: %w", err)
 	}
-	write := apiimport.Write{MessageID: messageID, Created: !existed, Changed: true}
-	// The write has committed. Only this call knows the conversation a
-	// replacement left, so a canceled request must not skip its refresh.
-	return write, recomputeStats(context.WithoutCancel(ctx), st, messageID, priorConversationID)
 }
 
 // recomputeStats refreshes the conversation that holds messageID and, when

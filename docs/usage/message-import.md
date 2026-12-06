@@ -1,7 +1,7 @@
 ---
-last_edited: "2026-11-07"
+last_edited: "2026-12-05"
 title: Messages from Any Source
-description: Archive messages from a source msgvault has no connector for, such as feed items or tool notifications, one HTTP request per message.
+description: Archive messages from a source msgvault has no connector for, such as feed items or tool notifications, over HTTP or from a JSON Lines file.
 ---
 
 Archive messages from sources that msgvault does not have a built-in connector
@@ -53,6 +53,40 @@ Set `source.account_email` to identify yourself. msgvault records it as a
 confirmed identity for the source, so messages whose sender has that address
 count as sent by you. These sources update on demand. Run your script again to
 add or update messages instead of using **Sync now** or a schedule.
+
+## Import a file of messages
+
+To import many messages at once, such as the history of a chat log, write one
+request body per line to a file and run on the daemon host:
+
+```bash
+msgvault import-messages messages.jsonl
+```
+
+Each line is stored exactly as the API stores that request, so you can mix
+both, and re-running a file writes nothing for unchanged messages. The file
+may hold several sources. msgvault sets up each source and records one sync
+run for it, instead of one per message. A malformed or invalid line is
+reported with its line number and skipped. The other lines are imported, and
+the command exits with an error.
+
+A line can also list local files to store with its message:
+
+```text
+{"source": {...}, "message": {...}, "attachments": [{"path": "files/photo.jpg", "id": "F0123"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `path` | The file, absolute or relative to the directory you run the command in |
+| `filename` | Attachment name; defaults to the file's name |
+| `mime_type` | Defaults to the type of the name's extension |
+| `id` | A stable name for the file within its message, such as the source's file ID |
+
+Importing a file again with the same `id` replaces that attachment. Without an
+`id`, a changed file is added beside the earlier one. Attachments are never
+removed. A file that cannot be read is reported, and its message is still
+stored.
 
 ## Group messages into conversations
 
@@ -110,5 +144,6 @@ the same `id` from two sources creates two different senders.
 
 ## Limitations
 
-- Each request carries one message.
-- Attachments are not imported. Link to them from the body or `url` instead.
+- Each HTTP request carries one message.
+- The HTTP API does not import attachments. Use `import-messages`, or link to
+  them from the body or `url`.
