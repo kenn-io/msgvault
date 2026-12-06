@@ -190,7 +190,7 @@ func TestBurstsAggregateLargeConversationDayExactly(t *testing.T) {
 	requirements.NoError(err)
 	defer func() { _ = tx.Rollback() }()
 	messageCount := 6000
-	for i := 0; i < messageCount; i++ {
+	for i := range make([]struct{}, messageCount) {
 		var id int64
 		direction := "inbound"
 		sender := f.peer
