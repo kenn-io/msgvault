@@ -263,8 +263,6 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 				if mode == retryNone {
 					return nil, lastErr
 				}
-			} else {
-				lastErr = fmt.Errorf("graph %s %s: %w", method, reqURL, &StatusError{StatusCode: resp.StatusCode})
 			}
 			continue
 		default:

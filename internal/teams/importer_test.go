@@ -4166,7 +4166,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				if tc.deltaFail == "later" {
 					wantGraphErr = "channel Team / A: read delta: graph status 400"
 				} else if tc.deltaFail == "server" {
-					wantGraphErr = "channel Team / A: read delta: graph status 500"
+					wantGraphErr = "channel Team / A: read delta: graph request failed"
 					assert.EqualValues(t, 8, serverFailures.Load())
 				}
 				assert.Zero(t, rereadCalls.Load())
