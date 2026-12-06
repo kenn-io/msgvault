@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 
@@ -450,10 +451,7 @@ func (s *syncer) attachmentsStored(ctx context.Context, messageID int64, atts []
 
 // retryMessages retries failed message downloads and incomplete attachments. A message that is gone is marked deleted.
 func (s *syncer) retryMessages(ctx context.Context) error {
-	ids := make(map[string]bool, len(s.openErrors))
-	for id := range s.openErrors {
-		ids[id] = true
-	}
+	ids := maps.Clone(s.openErrors)
 	for key := range s.cursors {
 		if id, ok := strings.CutPrefix(key, retryPrefix); ok {
 			ids[id] = true
