@@ -58,6 +58,7 @@ func delegatedReads(identifier string, id, note, attachmentID int64, hash string
 		"getCLIAttachment":        {"/api/v1/cli/attachment?content_hash=" + hash, "permitted bytes", agentgrant.PermissionAttachmentRead},
 		"listCLIAccounts":         {"/api/v1/cli/accounts", identifier, agentgrant.PermissionSearchRead},
 		"listCLICollections":      {"/api/v1/cli/collections", `"name":"Selected"`, agentgrant.PermissionSearchRead},
+		"listCalendarEvents":      {"/api/v1/calendar/events?from=2027-03-01T00:00:00Z&to=2027-04-01T00:00:00Z", `"occurrences":[]`, agentgrant.PermissionCalendarEventRead},
 	}
 }
 
@@ -372,7 +373,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	for op := range allowed {
 		assertions.True(seen[op], "missing preexisting delegated operation: "+op)
 	}
-	assertions.Len(reads, 22)
+	assertions.Len(reads, 23)
 	assertions.Equal(len(reads), testedReads)
 	assertions.Greater(denied, 10)
 }

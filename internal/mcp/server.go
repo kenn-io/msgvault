@@ -196,6 +196,8 @@ type ServeOptions struct {
 	// when the embedder has no durable Saved View store; the Saved View tools
 	// are then omitted from the catalog.
 	SavedViews savedview.Service
+	// CalEvents exposes archived calendar event reads.
+	CalEvents CalendarEventsBackend
 	// Meetings exposes daemon-backed archived meeting context, action, and
 	// metric reads. Leave it nil when the daemon predates those routes.
 	Meetings           MeetingBackend
@@ -513,6 +515,7 @@ func newMCPServerWithPolicy(
 		savedViews:           opts.SavedViews,
 		meetings:             opts.Meetings,
 		calendar:             opts.Calendar,
+		calEvents:            opts.CalEvents,
 		personAgendaBackend:  opts.PersonAgendaBackend,
 		personTierBackend:    opts.PersonTierBackend,
 		kata:                 opts.Kata,
@@ -755,6 +758,8 @@ func agentToolPermission(name string) (agentgrant.Permission, bool) {
 		return agentgrant.PermissionStatsRead, true
 	case ToolArchiveMessage:
 		return agentgrant.PermissionMessageArchive, true
+	case ToolListCalendarEvents:
+		return agentgrant.PermissionCalendarEventRead, true
 	}
 	return "", false
 }

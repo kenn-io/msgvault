@@ -462,7 +462,8 @@ import (
 // 5.47.0 adds paged person brief history and enrollment state to MCP-facing routes.
 // 5.48.0 adds organization-scoped people discovery and organization alias lookup.
 // 5.49.0 adds Gmail and whole-chat Beeper archive actions and incoming sender restrictions.
-const APISchemaVersion = "5.49.0"
+// 5.50.0 adds scoped-agent calendar event reads.
+const APISchemaVersion = "5.50.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

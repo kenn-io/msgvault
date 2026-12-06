@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
 type calendarQueryReader struct {
@@ -162,6 +163,27 @@ func TestCalendarEventRowsHardSeriesCap(t *testing.T) {
 	requirements.GreaterOrEqual(exception, 0)
 	assertions.Equal("confirmed", page.Occurrences[exception].Status)
 	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
+}
+
+func TestCalendarEventRowsSourceScope(t *testing.T) {
+	requirements := require.New(t)
+	st := newRFC822IDBackfillBackendStore(t)
+	first, firstID := calendarFixture(t, st, "one", calendarRaw)
+	other, err := st.GetOrCreateSource("gcal", "other@example.test")
+	requirements.NoError(err)
+	_, err = st.PersistMessage(&MessagePersistData{
+		Message:      &Message{SourceID: other.ID, SourceMessageID: "two", MessageType: "calendar_event", Subject: sql.NullString{String: "Other event", Valid: true}},
+		Conversation: &ConversationPersistData{SourceConversationID: "two", ConversationType: "calendar", Title: "Other event"},
+		RawMIME:      []byte(calendarRaw), RawFormat: "gcal_json",
+		Metadata: &sql.NullString{String: `{"calendar_id":"calendar@example.com"}`, Valid: true},
+	})
+	requirements.NoError(err)
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(sourcescope.WithSourceIDs(t.Context(), []int64{first.Message.SourceID}), from, from.AddDate(0, 0, 1))
+	requirements.NoError(err)
+	requirements.Len(page.Occurrences, 1)
+	assert.Equal(t, firstID, page.Occurrences[0].MessageID)
+	assert.Equal(t, first.Message.SourceID, page.Occurrences[0].SourceID)
 }
 
 func TestCalendarEventRowsBudgetRejectsBeforeDecoding(t *testing.T) {

@@ -48,6 +48,8 @@ On unreleased `main`, owner clients can call `list_message_collections` when the
 
 ## Calendar control
 
+Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google Calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. Pass an occurrence's `ref` to `get_meeting_record` for linked notes. Delegated grants require `calendar.event.read` and see only events from granted sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
+
 With daemon API schema 3.1.0 or newer, you get seven calendar tools:
 `calendar_create`, `calendar_update`, `calendar_delete`, `calendar_move`,
 `calendar_respond`, `calendar_freebusy`, and `calendar_conflicts`. Every tool

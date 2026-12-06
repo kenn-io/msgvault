@@ -244,6 +244,37 @@ func TestIs(t *testing.T) {
 	}
 }
 
+func TestFieldCheckerWithholds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  string
+		content Content
+		want    bool
+	}{
+		{"empty target", "", Content{Text: "Your verification code is 482913"}, false},
+		{"self-contained cue", "Your verification code is 482913", Content{}, true},
+		{"bare code identified in body", "482913", Content{Subject: "482913", Text: "Your verification code is 482913"}, true},
+		{"hyphenated code matching body", "482-913", Content{Text: "Your verification code is 482913"}, true},
+		{"fullwidth digits matching body", "４８２９１３", Content{Text: "Your verification code is 482913"}, true},
+		{"second code in body", "482913", Content{Text: "Passcode: 987654\nYour verification code is 482913"}, true},
+		{"split trailing cue in body", "482913", Content{Text: "Your verification code:"}, true},
+		{"ordinary title despite passcode", "Weekly Engineering Sync", Content{Subject: "Weekly Engineering Sync", Text: "Join Zoom Meeting\nPasscode: 987654"}, false},
+		{"year title despite passcode", "Q4 2026 Review", Content{Subject: "Q4 2026 Review", Text: "Join Zoom Meeting\nPasscode: 987654"}, false},
+		{"year title despite trailing cue", "Q4 2026 Review", Content{Text: "Your verification code:"}, false},
+		{"credential link with cue in body", "https://example.test/magic/a1b2c3d4e5f6g7h8", Content{Text: "Use this magic link to sign in"}, true},
+		{"angle-bracketed alphanumeric code in text", "AB1234", Content{Text: "Your verification code is <AB1234>"}, true},
+		{"oversized body fails closed", "Weekly sync", Content{Text: strings.Repeat("x", MaxFieldBytes)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, Analyze(tc.content).Withholds(tc.target))
+		})
+	}
+	merged := Analyze(Content{Text: "Your verification code is <AB1234>"}).Merge(Analyze(Content{HTML: "<p>Your verification code is <b>482913</b></p>"}))
+	assert.True(t, merged.Withholds("AB1234"))
+	assert.True(t, merged.Withholds("482913"))
+	assert.False(t, merged.Withholds("Weekly sync"))
+}
+
 func BenchmarkIsCueDense(b *testing.B) {
 	content := Content{Text: strings.Repeat("code 123456 ", 2000)}
 	for b.Loop() {

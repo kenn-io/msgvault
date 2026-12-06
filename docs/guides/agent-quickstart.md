@@ -322,6 +322,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_source_scheduler_status` | read | — | owner-only |
 | `get_stats` | read | — | stats.read |
 | `list_attribute_definitions` | read | — | owner-only |
+| `list_calendar_events` | read | — | calendar.event.read |
 | `list_changes` | read | — | owner-only |
 | `list_deletions` | read | — | owner-only |
 | `list_directory_people` | read | — | owner-only |

@@ -68,6 +68,89 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 	return withheld, nil
 }
 
+func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (map[int64]verification.FieldChecker, error) {
+	loader, ok := s.store.(MessageBodyLoader)
+	unique := make([]int64, 0, len(ids))
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id != 0 && !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	checkers := make(map[int64]verification.FieldChecker, len(unique))
+	// Only one page of bodies is held at a time; compact field checkers outlive their batch.
+	for start := 0; start < len(unique); start += maxPageSize {
+		messages := make([]store.APIMessage, min(maxPageSize, len(unique)-start))
+		for i := range messages {
+			messages[i].ID = unique[start+i]
+		}
+		if !ok || loader.PopulateMessageBodiesContext(ctx, messages) != nil {
+			return nil, errVerificationUnavailable
+		}
+		results := make([]verification.FieldChecker, len(messages))
+		var wg sync.WaitGroup
+		for i, msg := range messages {
+			wg.Go(func() {
+				filename := func(j int) string { return msg.Attachments[j].Filename }
+				checker := verification.Analyze(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), filename))
+				// Calendar sync stores raw HTML descriptions in BodyText with BodyHTML empty;
+				// also analyze BodyText as HTML without losing plaintext angle-bracketed codes.
+				if strings.ContainsAny(msg.BodyText, "<&") {
+					checker = checker.Merge(verification.Analyze(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, "", msg.BodyText, len(msg.Attachments), filename)))
+				}
+				results[i] = checker
+			})
+		}
+		wg.Wait()
+		for i, msg := range messages {
+			checkers[msg.ID] = results[i]
+		}
+	}
+	return checkers, nil
+}
+
+func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
+	if !s.withholdsVerification(r) || len(occurrences) == 0 {
+		return true
+	}
+	ids := make([]int64, 0, len(occurrences)*2)
+	for _, row := range occurrences {
+		ids = append(ids, row.MessageID)
+		if row.SubjectOriginID != 0 {
+			ids = append(ids, row.SubjectOriginID)
+		}
+		if row.SeriesMessageID != 0 {
+			ids = append(ids, row.SeriesMessageID)
+		}
+	}
+	checkers, err := s.analyzeVerificationFields(r.Context(), ids)
+	if err != nil {
+		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		return false
+	}
+	for i := range occurrences {
+		row := &occurrences[i]
+		own := checkers[row.MessageID]
+		origin := checkers[row.SubjectOriginID]
+		series := checkers[row.SeriesMessageID]
+		if own.Withholds(row.Subject) ||
+			row.SubjectOriginID != 0 && origin.Withholds(row.Subject) ||
+			row.SeriesMessageID != 0 && row.SeriesMessageID != row.MessageID && series.Withholds(row.Subject) {
+			row.Subject = verification.Masked
+		}
+		for j := range row.Attendees {
+			attendee := &row.Attendees[j]
+			for _, field := range []*string{&attendee.Email, &attendee.DisplayName} {
+				if own.Withholds(*field) || row.SeriesMessageID != 0 && row.SeriesMessageID != row.MessageID && series.Withholds(*field) {
+					*field = verification.Masked
+				}
+			}
+		}
+	}
+	return true
+}
+
 func messageVerificationContent(subject, snippet, title, text, html string, attachments int, filename func(int) string) verification.Content {
 	names := make([]string, attachments)
 	for i := range names {
