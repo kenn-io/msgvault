@@ -1363,3 +1363,34 @@ it('publishes usable contacts when mail status pends', async () => {
     expect(within(screen.getByRole('row', { name: /user-b/ })).getByText('Sync in progress')).toBeDefined();
   } finally { view.unmount(); }
 });
+
+it('shows Beeper re-anchor guidance even when a stale running sync is present', async () => {
+  const activeRun = run('running', 3);
+  const beeperSource = source({
+    id: 42,
+    source_type: 'beeper',
+    identifier: 'signal',
+    display_name: 'Signal',
+    can_sync: false,
+    scheduled: false,
+    sync_unavailable_reason: 'reanchor_required',
+    active_sync: activeRun,
+    latest_sync: activeRun,
+  });
+  const view = render(SourcesWorkspace, {
+    client: createCaptureClient(api([beeperSource], url => {
+      if (url.pathname.endsWith('/settings')) return Response.json({ settings: [] });
+    }), []),
+  });
+  try {
+    const row = await screen.findByRole('row', { name: /Signal/ });
+    expect(within(row).getByText('Re-anchor required')).toBeDefined();
+    expect(within(row).queryByText('Syncing…')).toBeNull();
+    expect(within(row).getByText('Running')).toBeDefined();
+
+    await fireEvent.click(within(row).getByRole('button', { name: /Signal/ }));
+    const syncSection = await screen.findByRole('region', { name: 'Sync' });
+    expect(within(syncSection).getByText('Re-anchor required')).toBeDefined();
+    expect(within(syncSection).getByText('msgvault sync-beeper reanchor --account signal')).toBeDefined();
+  } finally { view.unmount(); }
+});

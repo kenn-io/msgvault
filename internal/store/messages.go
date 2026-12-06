@@ -7189,6 +7189,11 @@ func (s *Store) UpsertMessageRawWithFormatContext(ctx context.Context, messageID
 		if err := upsertEmailRaw(boundQuerier{ctx: ctx, q: tx}, messageID, rawData, format); err != nil {
 			return err
 		}
+		if format == "beeper_json" {
+			if err := clearBeeperRawSourceMessageIDTx(ctx, tx, s.IsPostgreSQL(), messageID); err != nil {
+				return err
+			}
+		}
 		// Non-MIME raw has no linkage to derive, and only a replaced MIME payload
 		// leaves keys to clear. Anything else would look the message type up for nothing.
 		if format == "mime" || replacesMIME {
@@ -8235,6 +8240,8 @@ func (s *Store) ListRecentMessagesForSource(ctx context.Context, sourceID int64,
 		JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.source_id = ? AND m.sent_at IS NOT NULL AND m.deleted_from_source_at IS NULL
  AND m.deleted_at IS NULL
+ AND COALESCE(m.source_message_id, '') NOT LIKE 'msgvault-invalidated:%'
+ AND COALESCE(m.source_message_id, '') NOT LIKE 'msgvault-archive:%'
  AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id)
 		ORDER BY m.sent_at DESC, m.id DESC
 		LIMIT ?

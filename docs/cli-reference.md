@@ -2256,6 +2256,38 @@ msgvault sync-beeper --full
 | `--full` | `false` | Ignore stored cursors and re-fetch every message (repairs rows in place) |
 | `--no-media` | `false` | Skip attachment downloads for this run |
 
+### `sync-beeper reanchor`
+
+Preview and apply safe anchor recovery for a Beeper account whose local message
+IDs were reassigned (for example after a Beeper Desktop reinstall or re-index).
+Archived messages and source identity stay intact: obsolete message IDs are
+retired so reassigned live IDs cannot overwrite historical rows, matched
+overlap messages are rebound in place, and the re-anchor marker clears
+atomically with the new cursors.
+
+Candidate anchors match only stable provider identifiers (chat ID, account ID,
+sender ID, timestamp, message type, body text, and attachment metadata), never
+display names or chat titles. Without `--yes`, the command previews the plan
+without writing to the archive. When a chat has ambiguous matches or no match in
+the bounded overlap window, apply refuses until you pass `--anchor` for that
+chat.
+
+```bash
+msgvault sync-beeper reanchor --account signal
+msgvault sync-beeper reanchor --account signal --yes
+msgvault sync-beeper reanchor --account signal --anchor '!chat:beeper.local=502' --yes
+msgvault sync-beeper reanchor --account signal --anchor '!chat:beeper.local=42:502' --yes
+msgvault sync-beeper reanchor --account signal --anchor '!chat:beeper.local=keep-history' --yes
+msgvault sync-beeper reanchor --account signal --anchor '!chat:beeper.local=backfill' --yes
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--account` | | Beeper accountID or alias to re-anchor (required) |
+| `--yes` | `false` | Apply the verified re-anchor plan (omit to preview without modifying the archive) |
+| `--anchor` | | Explicit operator resolution for a chat (repeatable): `<chatID>=<liveID>` or `<chatID>=<archivedID>:<liveID>` binds a message pair and resumes normal sync after it (older unarchived gaps stay missing—use `backfill` to import them), `<chatID>=keep-history` anchors at the current live head and preserves archived history (existing unarchived live messages are skipped by normal syncs), and `<chatID>=backfill` preserves archived history and imports live history (unmatched archived messages may duplicate) |
+| `--json` | `false` | Output the re-anchor report as JSON |
+
 ---
 
 ## backfill-beeper-media

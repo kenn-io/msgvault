@@ -42,6 +42,24 @@ type ChatState struct {
 	// reconcile pass rewrites them instead of skipping them as unchanged, and
 	// drops entries once they fall outside its window.
 	Unfinished map[string]time.Time `json:"unfinished,omitempty"`
+	// ReconcileAfter prevents reconcileChat from walking behind a re-anchor
+	// boundary before the 24-hour reconcile window naturally passes it.
+	ReconcileAfter string `json:"reconcile_after,omitempty"`
+	// ReanchorBackfill records that the operator explicitly chose --anchor
+	// <chatID>=backfill during re-anchor recovery so uncertain retired matches
+	// import separately instead of being skipped while backfill runs.
+	ReanchorBackfill bool `json:"reanchor_backfill,omitzero"`
+	// OldestUncertain marks that Oldest came from a bounded re-anchor window
+	// rather than walking to the true oldest archived message. While set,
+	// probeChatTail advances Oldest across pages of already-archived messages
+	// until it reaches unarchived history or exhausts history.
+	OldestUncertain bool `json:"oldest_uncertain,omitzero"`
+	// UnverifiedBackfillCursor resumes a bounded backfill walk that has so far
+	// seen only non-persisted events before any anchor probe could be armed.
+	// Excluded from hasSavedSyncPositions so bounded runs advance through
+	// event-only pages without tripping verifyArchivedSample; cleared once an
+	// anchor is armed or the walk finishes.
+	UnverifiedBackfillCursor string `json:"unverified_backfill_cursor,omitempty"`
 }
 
 func (cs *ChatState) markUnfinished(messageID string, timestamp time.Time) {
@@ -162,6 +180,10 @@ func (s *SyncState) Merge(other *SyncState) {
 		cs.RosterRetryAfter = ocs.RosterRetryAfter
 		cs.RosterWork = ocs.RosterWork
 		cs.Unfinished = ocs.Unfinished
+		cs.ReconcileAfter = ocs.ReconcileAfter
+		cs.ReanchorBackfill = ocs.ReanchorBackfill
+		cs.OldestUncertain = ocs.OldestUncertain
+		cs.UnverifiedBackfillCursor = ocs.UnverifiedBackfillCursor
 		if ocs.TailProbed > cs.TailProbed {
 			cs.TailProbed = ocs.TailProbed
 		}

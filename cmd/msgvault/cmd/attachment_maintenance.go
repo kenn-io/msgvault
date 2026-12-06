@@ -479,9 +479,11 @@ func attachmentProducingCommand(args []string) bool {
 		"import-telegram",
 		"import-x",
 		"import-synctech-sms",
-		"import-whatsapp",
-		"sync-beeper",
-		"sync-chatwoot",
+		"import-whatsapp":
+		return true
+	case "sync-beeper":
+		return len(args) < 2 || args[1] != "reanchor"
+	case "sync-chatwoot",
 		"sync-discord",
 		"sync-inline",
 		"sync-matrix",
