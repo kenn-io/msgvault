@@ -1755,7 +1755,7 @@ func TestMigrateSourceMessageIDRepointsRepliesBeforeDeletingDuplicate(t *testing
 	)
 	require.NoError(err, "seed reply")
 
-	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "channel:team-1:channel-1:m1", false)
+	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "channel:team-1:channel-1:m1")
 	require.NoError(err, "MigrateSourceMessageID")
 
 	var replyTo sql.NullInt64
@@ -1798,7 +1798,7 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 	if !st.IsPostgreSQL() {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&baseline))
 	}
-	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "chat:19:x@thread.v2:m1", false)
+	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "chat:19:x@thread.v2:m1")
 	require.NoError(err)
 	if !st.IsPostgreSQL() {
 		var count int
@@ -1903,19 +1903,16 @@ func TestListUnresolvedMessageRepliesAfterUsesBoundedConversationKeysetPages(t *
 	assert.Equal(ids[0], filtered[0].MessageID)
 }
 
-func TestMigrateSourceMessageIDDeletion(t *testing.T) {
+func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
 	const scopedID = "chat:19:x@thread.v2:m1"
 	for _, tc := range []struct {
-		name                                                string
-		legacy, scoped, deleteLegacy, deleteScoped, deleted bool
+		name   string
+		seedID string
+		exists bool
 	}{
-		{name: "clear legacy", legacy: true, deleteLegacy: true},
-		{name: "clear scoped", scoped: true, deleteScoped: true},
-		{name: "missing"},
-		{name: "keep legacy only", legacy: true, deleteLegacy: true, deleted: true},
-		{name: "keep scoped only", scoped: true, deleteScoped: true, deleted: true},
-		{name: "keep legacy mark", legacy: true, scoped: true, deleteLegacy: true, deleted: true},
-		{name: "keep scoped mark", legacy: true, scoped: true, deleteScoped: true, deleted: true},
+		{name: "legacy row", seedID: "m1", exists: true},
+		{name: "scoped row", seedID: scopedID, exists: true},
+		{name: "missing row"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
@@ -1923,36 +1920,15 @@ func TestMigrateSourceMessageIDDeletion(t *testing.T) {
 			require.NoError(t, err)
 			convID, err := st.EnsureConversationWithType(source.ID, "19:x@thread.v2", "direct_chat", "DM")
 			require.NoError(t, err)
-			if tc.legacy {
-				insertStoreTestMessage(t, st, source.ID, convID, "m1")
+			if tc.seedID != "" {
+				_ = insertStoreTestMessage(t, st, source.ID, convID, tc.seedID)
+				require.NoError(t, st.MarkMessageDeleted(source.ID, tc.seedID))
 			}
-			if tc.scoped {
-				insertStoreTestMessage(t, st, source.ID, convID, scopedID)
-			}
-			if tc.deleteLegacy {
-				require.NoError(t, st.MarkMessageDeleted(source.ID, "m1"))
-			}
-			if tc.deleteScoped {
-				require.NoError(t, st.MarkMessageDeleted(source.ID, scopedID))
-			}
-			var legacyMark sql.NullTime
-			if tc.deleted && tc.legacy && tc.scoped && tc.deleteLegacy {
-				err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "m1").Scan(&legacyMark)
-				require.NoError(t, err)
-				require.True(t, legacyMark.Valid)
-			}
-			existed, err := st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID, tc.deleted)
+			existed, err := st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID)
 			require.NoError(t, err)
-			assert.Equal(t, tc.legacy || tc.scoped, existed)
-			if existed {
-				assertMessageDeletedFromSource(t, st, source.ID, scopedID, tc.deleted)
-			}
-			if legacyMark.Valid {
-				var scopedMark sql.NullTime
-				err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, scopedID).Scan(&scopedMark)
-				require.NoError(t, err)
-				require.True(t, scopedMark.Valid)
-				assert.True(t, legacyMark.Time.Equal(scopedMark.Time))
+			assert.Equal(t, tc.exists, existed)
+			if tc.exists {
+				assertSourceMessageIDNotDeleted(t, st, source.ID, scopedID)
 			}
 		})
 	}

@@ -136,7 +136,7 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 	require.False(t, stale.FullRebuild, "%+v", stale)
 
 	// The sync deletes the old copy after the builder's staleness decision.
-	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, conv, "m1", "chat:chat-1:m1", false)
+	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, conv, "m1", "chat:chat-1:m1")
 	require.NoError(t, err)
 	_, err = buildCacheLocked(t.Context(), dbPath, analyticsDir, stale.FullRebuild, false)
 	require.NoError(t, err)

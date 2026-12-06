@@ -1318,9 +1318,8 @@ func (s *Store) updateMessageOnDedup(
 // MigrateSourceMessageID rewrites a legacy source_message_id to a new value
 // for one conversation. If the new ID already exists, dependents are repointed
 // and the legacy row is removed so future imports converge on the new key.
-// It keeps deletion marks when the source still reports the message deleted.
 // It reports whether either message ID already existed.
-func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string, deleted bool) (bool, error) {
+func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string) (bool, error) {
 	if legacySourceMessageID == "" || legacySourceMessageID == newSourceMessageID {
 		return false, nil
 	}
@@ -1342,14 +1341,12 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		}
 		if err == nil {
 			existed = true
-			if !deleted {
-				if _, err = tx.ExecContext(
-					ctx,
-					`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
-					newID,
-				); err != nil {
-					return fmt.Errorf("clear migrated message deletion marker: %w", err)
-				}
+			if _, err = tx.ExecContext(
+				ctx,
+				`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
+				newID,
+			); err != nil {
+				return fmt.Errorf("clear migrated message deletion marker: %w", err)
 			}
 
 			var legacyID int64
@@ -1376,11 +1373,6 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 					return fmt.Errorf("find legacy reply rooms: %w", err)
 				}
 				rooms = append(rooms, conversationID)
-				if deleted {
-					if _, err = tx.ExecContext(ctx, `UPDATE messages SET deleted_from_source_at = (SELECT deleted_from_source_at FROM messages WHERE id = ?) WHERE id = ? AND deleted_from_source_at IS NULL AND (SELECT deleted_from_source_at FROM messages WHERE id = ?) IS NOT NULL`, legacyID, newID, legacyID); err != nil {
-						return fmt.Errorf("preserve legacy message deletion marker: %w", err)
-					}
-				}
 				if _, err = tx.ExecContext(
 					ctx,
 					`UPDATE messages SET reply_to_message_id = ?
@@ -1428,9 +1420,9 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		result, err := tx.ExecContext(
 			ctx,
 			`UPDATE messages
-			 SET source_message_id = ?, deleted_from_source_at = CASE WHEN ? THEN deleted_from_source_at ELSE NULL END
+			 SET source_message_id = ?, deleted_from_source_at = NULL
 			 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
-			newSourceMessageID, deleted, sourceID, conversationID, legacySourceMessageID,
+			newSourceMessageID, sourceID, conversationID, legacySourceMessageID,
 		)
 		if err != nil {
 			return fmt.Errorf("migrate source_message_id: %w", err)

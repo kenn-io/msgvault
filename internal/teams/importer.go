@@ -740,8 +740,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			truncated := channelTruncated || (opts.Limit > 0 && convCount < len(collected))
-			if snapshotComplete && channelComplete && !truncated {
+			if snapshotComplete {
 				present := make(map[string]struct{}, len(collected))
 				for _, gm := range collected {
 					if gm.DeletedDateTime == nil {
@@ -755,7 +754,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					}
 				}
 			}
-			if channelComplete && !truncated && newDelta != "" {
+			if channelComplete && newDelta != "" {
 				state.SetChannelDelta(key, newDelta)
 			}
 			imp.enqueueEmbeddings(ctx, opts, sum, persistedIDs)
@@ -1074,7 +1073,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			return 0, false, err
 		}
 	}
-	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID, gm.DeletedDateTime != nil)
+	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
 	if err != nil {
 		return 0, false, err
 	}
