@@ -1465,6 +1465,13 @@ func (s *Store) addCardDAVImportedProjectionTx(
 		if name == "FN" {
 			value, err = vcard.PropertyValue(incoming.RenderMetadata.StoredVersion, property)
 		} else {
+			// Legacy cards may quoted-printable encode addresses; an
+			// undecodable value is skipped, as participant binding does.
+			decoded, decodeErr := vcard.DecodeLegacyRawValue(property)
+			if decodeErr != nil {
+				continue
+			}
+			property.RawValue = decoded
 			value, uri, err = vcard.ContactPointValue(incoming.RenderMetadata.StoredVersion, property)
 		}
 		if err != nil {

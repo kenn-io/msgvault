@@ -463,3 +463,35 @@ func TestCardDAVImportContactPointAndParticipantPeopleAreAmbiguous(t *testing.T)
 	}
 	assert.ElementsMatch([]int64{curatedID, archived.ID}, right)
 }
+
+func TestCardDAVAdoptionDecodesLegacyContactValues(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	participant, err := st.EnsureParticipant("alex@example.test", "", "example.test")
+	require.NoError(err)
+	archived, _, err := st.CreatePersonFromParticipant(participant)
+	require.NoError(err)
+	card := remoteResource(book.CanonicalURL+"legacy.vcf", "legacy-card", "Alex Example", "alex@example.test", "one")
+	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy-card\r\nFN:Alex Example\r\n" +
+		"EMAIL;ENCODING=QUOTED-PRINTABLE:alex=40example.test\r\nEND:VCARD\r\n")
+
+	applyParticipantBindingCards(t, st, account, book, card)
+
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	require.NoError(err)
+	require.NotNil(resource.PersonID)
+	assert.Equal(archived.ID, *resource.PersonID)
+	var values []string
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT original_value FROM person_contact_points
+		WHERE person_id = ? AND source = 'carddav_import' ORDER BY id`), archived.ID)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var value string
+		require.NoError(rows.Scan(&value))
+		values = append(values, value)
+	}
+	require.NoError(rows.Err())
+	assert.Equal([]string{"alex@example.test"}, values)
+}
