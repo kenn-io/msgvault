@@ -1,25 +1,32 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Button, Disclosure, NumberInput, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
+  import { Button, Disclosure, NumberInput, SegmentedControl, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
   import type { MailSignInStatus } from '../../api/generated/models/mailSignInStatus';
   import { importStatus, registerAccount, signIn, signInStatus, startImport } from '../../sources/mail-account';
-  import type { CommandSourceKind } from '../../sources/add-source';
+  import { IMAP_PRESETS, type CommandSourceKind } from '../../sources/add-source';
   import InlineNotice from '../common/InlineNotice.svelte';
   import CommandLine from './CommandLine.svelte';
 
-  let { kind, client, ondone, onadded = () => {}, onpartial = () => {}, primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
+  let { kind, client, ondone, onregistering = () => {}, onadded = () => {}, onpartial = () => {}, autofocus = true, adding = $bindable(false), primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
     kind: CommandSourceKind; client: APIClient; ondone: () => void;
+    /** Focus the first field on open; off where the form sits on a page. */
+    autofocus?: boolean;
+    /** Account registration is starting; the source may appear in Sources before sync starts. */
+    onregistering?: () => void;
     /** The account is registered, so closing should refresh Sources to show its first sync. */
     onadded?: (sourceID: number) => void;
     onpartial?: () => void;
+    /** The account is being registered or its sync started; closing now still adds it. */
+    adding?: boolean;
     primaryLabel?: string; primaryDisabled?: boolean; onprimary?: () => void;
   } = $props();
 
   const provider = $derived(kind.id === 'gmail' ? 'Google' : 'Microsoft');
   let email = $state(''), clientID = $state(''), clientJSON = $state(''), fileName = $state('');
   let host = $state(''), username = $state(''), password = $state(''), port = $state<number | null>(null), security = $state('tls');
+  const preset = $derived(IMAP_PRESETS.find(item => item.host === host.trim().toLowerCase()));
   let status = $state<MailSignInStatus>();
   let lookupError = $state('');
   let settingsRevision = $state(0);
@@ -49,6 +56,7 @@
     // While adding, the button keeps its last label, disabled, so it changes once: to Done when the sync runs, or back on failure.
     if (stage !== 'adding') primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (retryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
+    adding = stage === 'adding';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
   });
   $effect(() => {
@@ -75,11 +83,13 @@
         urls = [];
         stage = 'waiting';
         readonly = await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
+        if (signal.aborted) return;
         if (!savedClient && status) status = { ...status, [kind.id === 'gmail' ? 'google_client' : 'microsoft_client']: true };
       }
       if (kind.id !== 'imap') authorized = { email: email.trim(), readonly };
       stage = 'adding';
       registering = true;
+      onregistering();
       account = kind.id === 'imap' ? username.trim() : email.trim();
       const args = kind.id === 'imap'
         ? ['add-imap', `--host=${host.trim()}`, `--username=${username.trim()}`, ...(port ? [`--port=${port}`] : []), ...(security === 'starttls' ? ['--starttls'] : [])]
@@ -130,7 +140,9 @@
 <div class="steps">
   {#if stage === 'form'}
     {#if kind.id === 'imap'}
-      <label>Server<TextInput block bind:value={host} placeholder="imap.example.com" autofocus /></label>
+      <div><SegmentedControl ariaLabel="Provider" value={preset?.id ?? 'other'} options={[...IMAP_PRESETS.map(item => ({ value: item.id, label: item.name })), { value: 'other', label: 'Other' }]}
+        onchange={value => { host = IMAP_PRESETS.find(item => item.id === value)?.host ?? ''; port = null; security = 'tls'; }} /></div>
+      <label>Server<TextInput block bind:value={host} placeholder="imap.example.com" {autofocus} /></label>
       <div class="row">
         <label>Port<NumberInput block min={1} max={65535} placeholder={security === 'starttls' ? '143' : '993'} bind:value={port} /></label>
         <label>Security<SelectDropdown class="security" title="Security" value={security} options={[{ value: 'tls', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }]} onchange={value => security = value} /></label>
@@ -182,7 +194,7 @@
           </Disclosure>
         </div>
       {/if}
-      <label>Email address<TextInput block bind:value={email} placeholder="you@example.com" autofocus /></label>
+      <label>Email address<TextInput block bind:value={email} placeholder="you@example.com" {autofocus} /></label>
     {/if}
   {:else if stage === 'waiting'}
     <p class="waiting"><Spinner size={12} label="Waiting for sign-in" /><span role="status">{urls.length > 1 ? 'Microsoft needs one more approval. Open sign-in page again.' : `Finish signing in to ${provider} in your browser`}</span></p>
@@ -198,12 +210,15 @@
   {:else if stage === 'adding'}<p role="status">Adding {account}…</p>
   {:else if stage === 'syncing'}
     <p role="status">First sync running · {(job?.processed ?? 0).toLocaleString()} processed · {(job?.added ?? 0).toLocaleString()} added</p>
-    <p>You can close this; Sources keeps showing its progress</p>
+    <p>The sync continues if you leave; Sources shows its progress</p>
   {:else if stage === 'done'}
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
   {/if}
   {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
-  {#if stage === 'form' && kind.id === 'imap'}<p>Use an app password if your provider offers one.</p>{/if}
+  {#if stage === 'form' && kind.id === 'imap'}
+    {#if preset}<p>{preset.name} requires an app password. <a href={preset.appPasswords} target="_blank" rel="noreferrer">Create one</a></p>
+    {:else}<p>Use an app password if your provider offers one.</p>{/if}
+  {/if}
 </div>
 
 <style>

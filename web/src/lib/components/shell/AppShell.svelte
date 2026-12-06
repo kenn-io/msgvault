@@ -64,6 +64,7 @@
   import GroupTable from '../explore/GroupTable.svelte';
   import SaveViewDialog from '../saved-views/SaveViewDialog.svelte';
   import SourcesWorkspace from '../sources/SourcesWorkspace.svelte';
+  import FirstRun from '../sources/FirstRun.svelte';
   import DeletionReview from '../deletions/DeletionReview.svelte';
   import FileFilters from '../files/FileFilters.svelte';
   import { fileFilterChips } from '../files/filter-chips';
@@ -265,13 +266,23 @@
     replaceCommittedNavigation({ settingsCategory: 'carddav' });
   }
   let historyDialog = $state<{ restoreFocus: () => Promise<void> }>();
-  let sourcesPage = $state<{ refresh: () => void; openAddSource: () => void }>();
+  let sourcesPage = $state<{ refresh: () => void }>();
   let filesPage = $state<{ reloadListing: () => void }>();
 
-  async function addSource(): Promise<void> {
-    commitWorkspace('sources');
-    await tick().then(() => navigationFocusTarget()?.focus());
-    sourcesPage?.openAddSource();
+  // Registration saves the account before setup shows its first sync or its
+  // registration error, so hold setup from registration start until Done or
+  // leaving Messages; late callbacks from an abandoned form only refresh jobs.
+  let holdFirstRun = $state(false);
+  function holdFirstRunSetup(): void {
+    if (showFirstRun) holdFirstRun = true;
+  }
+  function refreshFirstSource(): void {
+    void shellData.jobs.refresh(true);
+  }
+  function firstSourceDone(): void {
+    holdFirstRun = false;
+    void shellData.jobs.refresh(true);
+    loader.retry();
   }
   const runHistory = $derived(exploreState.current.operationHistory
     ? { operationLane: exploreState.current.operationLane, operationKind: exploreState.current.operationKind, operationState: exploreState.current.operationState, operationStartedFrom: exploreState.current.operationStartedFrom, operationStartedBefore: exploreState.current.operationStartedBefore, operationRunID: exploreState.current.operationRunID, operationStatus: exploreState.current.operationStatus }
@@ -564,6 +575,23 @@
       onSearchAccepted: (query, mode, signal, count) => { reportWhenVisible(() => reportSearch(client, query, mode, exploreState.current.workspace === 'everything' && !media?.absent ? undefined : count), signal); },
     },
   );
+  // A search, filter, or grouping keeps its own results even before the first source.
+  const defaultMessagesView = $derived(exploreState.current.workspace === 'everything' && !exploreState.current.query.trim()
+    && exploreState.current.filters.length === 0 && exploreState.current.groupingChain.length === 0);
+  // Setup's progress lives in its component, so once setup leaves the screen
+  // it comes back as a blank form; let the new source's results show instead.
+  $effect(() => { if (holdFirstRun && !defaultMessagesView) holdFirstRun = false; });
+  // Set only when a default-view load succeeds or reports cache building: the
+  // reload every second while the cache builds, or a transient failure on one
+  // of those retries, would otherwise remount setup and clear its form.
+  let emptyArchive = $state(false);
+  $effect(() => {
+    if (!defaultMessagesView || loader.loading || loader.error) return;
+    if (loader.result || loader.unavailable) {
+      emptyArchive = loader.rows.length === 0 && loader.groupRows.length === 0;
+    }
+  });
+  const showFirstRun = $derived(defaultMessagesView && (holdFirstRun || (shellData.jobs.noSources && emptyArchive)));
   // Owned here (not by EverythingWorkspace) so coverage-poll backoff, the
   // exact lexical match-count cache, and loaded reading-pane group detail
   // survive a workspace round-trip: AppShell renders EverythingWorkspace
@@ -1559,9 +1587,12 @@
           {/if}
         </main>
       {:else}
+        {#snippet firstRun()}
+          <FirstRun {client} onregistering={holdFirstRunSetup} onadded={refreshFirstSource} onpartial={refreshFirstSource} ondone={firstSourceDone} onimport={() => commitWorkspace('sources')} onOpenContacts={openCardDAVSettings} onAnnounce={announceOperation} />
+        {/snippet}
         <EverythingWorkspace
           sources={shellData.jobs.sources}
-          onAddSource={shellData.jobs.noSources ? addSource : undefined}
+          firstRun={showFirstRun ? firstRun : undefined}
           bind:resultsWidth
           bind:readingTitle
           {client}

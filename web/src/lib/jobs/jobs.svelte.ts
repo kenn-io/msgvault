@@ -11,7 +11,7 @@ import { collectJobs, jobsHealth, type JobsHealth } from './jobs';
  * the popover opens.
  */
 export class JobsStore {
-  items = $derived.by(() => collectJobs(this.#sources, this.#kinds));
+  items = $derived.by(() => collectJobs(this.#sources ?? [], this.#kinds));
   /** Both source and operation status have answered. */
   loaded = $derived.by(() => this.#sourceError !== undefined && (this.#operations.snapshot.statusReadable || Boolean(this.#operations.snapshot.statusError)));
   error = $derived.by(() => this.loaded && (this.#sourceError || this.#operations.snapshot.statusError ||
@@ -21,14 +21,14 @@ export class JobsStore {
     const health = jobsHealth(this.items);
     return health !== 'ok' ? health : this.error || !this.loaded ? 'unavailable' : health;
   });
-  sources = $derived.by(() => new Map(this.#sources.map(source => [String(source.id), { type: source.source_type, identifier: source.identifier, displayName: source.display_name }])));
+  sources = $derived.by(() => new Map((this.#sources ?? []).map(source => [String(source.id), { type: source.source_type, identifier: source.identifier, displayName: source.display_name }])));
 
   archiveUpgradePending = $state(false);
-  #sources = $state<SourceStatus[]>([]);
+  #sources = $state<SourceStatus[]>();
   #kinds = $state<OperationLaneStatus[]>([]);
   #stopObserving: () => void;
   #sourceError = $state<boolean>();
-  noSources = $derived(this.#sourceError === false && this.#sources.length === 0);
+  noSources = $derived(this.#sources?.length === 0);
   #operations: OperationsController;
   #client: APIClient;
   #controller?: AbortController;

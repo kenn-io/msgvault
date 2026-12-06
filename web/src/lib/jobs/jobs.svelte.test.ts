@@ -93,9 +93,9 @@ it('discards a held source observation after a newer refresh', async () => {
   }
 });
 
-it('offers source setup only after a successful empty source read', async () => {
+it('offers source setup only after a successful empty source read and keeps it through refresh failures', async () => {
   let sources: ReturnType<typeof sourceStatus>[] = [];
-  let failing = false;
+  let failing = true;
   const client = createAPIClient(async input => {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
     if (path.includes('/sources')) return failing ? Response.json({}, { status: 500 }) : Response.json({ sources });
@@ -106,16 +106,25 @@ it('offers source setup only after a successful empty source read', async () => 
   try {
     expect(store.noSources).toBe(false);
     await store.refresh();
-    expect(store.noSources).toBe(true);
-    sources = [sourceStatus()];
-    await store.refresh();
     expect(store.noSources).toBe(false);
-    sources = [];
+    failing = false;
     await store.refresh();
     expect(store.noSources).toBe(true);
     failing = true;
     await store.refresh();
+    expect(store.noSources).toBe(true);
+    expect(store.error).toBe('Unable to refresh all job status.');
+    failing = false;
+    sources = [sourceStatus()];
+    await store.refresh();
     expect(store.noSources).toBe(false);
+    failing = true;
+    await store.refresh();
+    expect(store.noSources).toBe(false);
+    failing = false;
+    sources = [];
+    await store.refresh();
+    expect(store.noSources).toBe(true);
   } finally {
     store.dispose();
     operations.destroy();

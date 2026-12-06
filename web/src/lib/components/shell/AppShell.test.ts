@@ -31,8 +31,9 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
   const response = await fetchFn(input, init);
   const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
   const field = path === '/api/v1/operations/status' ? 'lanes' : path === '/api/v1/sources/status' ? 'sources' : undefined;
-  // Generic archive handlers don't supply these independent shell endpoints.
-  if (field && response.ok && !(field in await response.clone().json())) return Response.json({ [field]: [] });
+  // Generic archive handlers don't supply these independent shell endpoints. A
+  // source keeps Messages on its results instead of first-run setup.
+  if (field && response.ok && !(field in await response.clone().json())) return Response.json({ [field]: field === 'sources' ? [sourceStatus({ id: 900 })] : [] });
   return response;
 }, telemetryEvents);
 
@@ -55,20 +56,450 @@ function operationAuthorityResponse(path: string): Response | undefined {
 }
 
 describe('AppShell', () => {
-  it('opens sources from an archive with no sources', async () => {
+  it('keeps first-run setup through the first sync, then shows the new mail', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
     window.history.replaceState(null, '', '/?workspace=everything');
     const state = new ExploreState(window);
+    let registered = false, synced = false;
+    let cliArgs: unknown;
     const client = createAPIClient(async input => {
-      const path = new URL((input as Request).url).pathname;
-      if (path.endsWith('/carddav/connections')) return Response.json({ connections: [] });
-      if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: registered ? [sourceStatus()] : [] });
+      if (path === '/api/v1/cli/run') {
+        cliArgs = (await request.json() as { args: unknown }).args;
+        registered = true;
+        return new Response('{"type":"stdout","data":"{\\"source_id\\":1,\\"identifier\\":\\"imaps://reader%40example.com@imap.fastmail.com:993\\"}\\n"}\n{"type":"complete"}\n');
+      }
+      if (path.startsWith('/api/v1/imports')) {
+        return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 3, added: 3, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, status: 'done' });
+      }
+      if (path.endsWith('/explore')) return Response.json(synced ? exploreResponse({ rows: [entry(1)], total_count: 1 }) : exploreResponse());
       return Response.json(exploreResponse());
     });
     const rendered = render(AppShell, { client, state });
     try {
-      await fireEvent.click(await screen.findByRole('button', { name: 'Add source…' }));
-      expect(state.current.workspace).toBe('sources');
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.click(screen.getByRole('radio', { name: 'Fastmail' }));
+      await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+      await screen.findByText('First sync finished · 3 added');
+      expect(cliArgs).toEqual(expect.arrayContaining(['add-imap', '--host=imap.fastmail.com', '--username=reader@example.com']));
+      // The shell now lists the source, but the panel keeps the sync result until Done.
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(false));
+      await tick();
+      expect(screen.getByRole('button', { name: 'Done' })).toBeDefined();
+      synced = true;
+      await fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      await screen.findByText('Synthetic subject 1');
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
     } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('shows the new source instead of a blank setup form after leaving Messages mid-sync', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let registered = false;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: registered ? [sourceStatus()] : [] });
+      if (path === '/api/v1/cli/run') {
+        registered = true;
+        return new Response('{"type":"stdout","data":"{\\"source_id\\":1,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n');
+      }
+      if (path.startsWith('/api/v1/imports')) {
+        return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 1, added: 1, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, status: 'running' });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+      await screen.findByText('First sync running · 1 processed · 1 added');
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(false));
+      state.commitWorkspace('sources');
+      await tick();
+      state.commitWorkspace('everything');
+      await screen.findByRole('button', { name: 'Save view…' });
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps a registration error in view after the failed account appears in Sources', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let registered = false;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: registered ? [sourceStatus()] : [] });
+      if (path === '/api/v1/cli/run') {
+        registered = true;
+        return Response.json({ message: 'could not save the password' }, { status: 502 });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+      await screen.findByText('could not save the password');
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(false));
+      await tick();
+      expect(screen.getByText('could not save the password')).toBeDefined();
+      expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps the setup form through reloads while the cache builds', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let exploreCalls = 0;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path === '/api/v1/explore') {
+        exploreCalls += 1;
+        // The retry stays in flight, as a slow cache build would hold it.
+        if (exploreCalls > 1) return new Promise<Response>(() => {});
+        return Response.json({ error: 'analytical_cache_unavailable', message: 'The analytical cache is being prepared', readiness: 'building', recovery_action: '' }, { status: 503 });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await waitFor(() => expect(exploreCalls).toBe(2), { timeout: 3000 });
+      await tick();
+      expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps entered credentials and active sign-in when a cache-build retry fails, then hides setup on a nonempty load', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let exploreCalls = 0;
+    let signInSignal: AbortSignal | undefined;
+    const client = createAPIClient(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path === '/api/v1/mail-sign-in' && request.method === 'GET') {
+        return Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+      }
+      if (path === '/api/v1/mail-sign-in' && request.method === 'POST') {
+        signInSignal = request.signal;
+        return new Response(new ReadableStream({
+          start(controller) {
+            request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+          },
+        }));
+      }
+      if (path === '/api/v1/explore') {
+        exploreCalls += 1;
+        if (exploreCalls === 1) {
+          return Response.json({ error: 'analytical_cache_unavailable', message: 'The analytical cache is being prepared', readiness: 'building', recovery_action: '' }, { status: 503 });
+        }
+        if (exploreCalls === 2) {
+          return Response.json({ error: 'internal', message: 'Temporary failure' }, { status: 500 });
+        }
+        return Response.json(exploreResponse({ rows: [entry(1)], total_count: 1 }));
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+      const signInButton = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+      await waitFor(() => expect(signInButton.disabled).toBe(false));
+      await fireEvent.click(signInButton);
+      await screen.findByText('Finish signing in to Google in your browser');
+      expect(signInSignal?.aborted).toBe(false);
+      // The 1-second cache-build retry fails with HTTP 500; setup and sign-in stay mounted.
+      await waitFor(() => expect(exploreCalls).toBe(2), { timeout: 3000 });
+      await tick();
+      expect(signInSignal?.aborted).toBe(false);
+      expect(screen.getByText('Finish signing in to Google in your browser')).toBeDefined();
+      // Leaving Messages and returning to a successful nonempty load clears the empty state and hides setup.
+      state.commitWorkspace('sources');
+      await tick();
+      state.commitWorkspace('everything');
+      await screen.findByText('Synthetic subject 1');
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps source setup hidden when the initial explore load fails', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    const client = createAPIClient(async input => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path === '/api/v1/explore') return Response.json({ error: 'internal', message: 'Temporary failure' }, { status: 500 });
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData | undefined)?.jobs.noSources).toBe(true));
+      await screen.findByText(/Temporary failure/);
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('opens contacts settings from first-run setup', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      if (path.endsWith('/carddav/connections')) return Response.json({ connections: [] });
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'Other sources' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
+      expect(state.current.workspace).toBe('settings');
+      expect(state.current.settingsCategory).toBe('carddav');
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps a search on its results while the archive has no sources', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', query: 'needle' }))}`);
+    const state = new ExploreState(window);
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      expect(state.current.query).toBe('needle');
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(true));
+      await screen.findByText('No items match this view');
+      await tick();
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps first-run setup mounted when a background refresh sees the new account before sync starts', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let registered = false;
+    let finishRegister!: (response: Response) => void;
+    let finishImport!: (response: Response) => void;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: registered ? [sourceStatus()] : [] });
+      if (path === '/api/v1/cli/run') {
+        registered = true;
+        return new Promise<Response>(resolve => { finishRegister = resolve; });
+      }
+      if (path.startsWith('/api/v1/imports')) {
+        return new Promise<Response>(resolve => { finishImport = resolve; });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+      await screen.findByText('Adding reader@example.com…');
+      await waitFor(() => expect(finishRegister).toBeDefined());
+      // A window-focus refresh discovers the account while registration is still running.
+      await fireEvent(window, new Event('focus'));
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(false));
+      await tick();
+      expect(screen.getByRole('tab', { name: 'IMAP' }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.getByText('Adding reader@example.com…')).toBeDefined();
+      finishRegister(new Response('{"type":"stdout","data":"{\\"source_id\\":1,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n'));
+      await waitFor(() => expect(finishImport).toBeDefined());
+      await fireEvent(window, new Event('focus'));
+      await tick();
+      expect(screen.getByText('Adding reader@example.com…')).toBeDefined();
+      finishImport(Response.json({ account: 'reader@example.com', job_id: 'job', processed: 1, added: 1, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, status: 'running' }));
+      await screen.findByText('First sync running · 1 processed · 1 added');
+      expect(screen.getByRole('button', { name: 'Done' })).toBeDefined();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it.each(['added', 'partial'] as const)('refreshes source status without reopening setup when a late %s callback arrives after leaving and returning', async outcome => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let registered = false;
+    let finishRegister!: (response: Response) => void;
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({ sources: registered ? [sourceStatus()] : [] });
+      if (path === '/api/v1/cli/run') {
+        return new Promise<Response>(resolve => { finishRegister = resolve; });
+      }
+      if (path.startsWith('/api/v1/imports')) {
+        return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 1, added: 1, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, status: 'running' });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.click(screen.getByRole('tab', { name: 'IMAP' }));
+      await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+      await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+      await waitFor(() => expect(finishRegister).toBeDefined());
+      state.commitWorkspace('sources');
+      await tick();
+      state.commitWorkspace('everything');
+      await tick();
+      registered = true;
+      finishRegister(outcome === 'added'
+        ? new Response('{"type":"stdout","data":"{\\"source_id\\":1,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n')
+        : Response.json({ message: 'could not save the password' }, { status: 502 }));
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.noSources).toBe(false));
+      await screen.findByRole('button', { name: 'Save view…' });
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps entered fields and active sign-in when a background status refresh fails', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    let sourcesFail = false;
+    let signInSignal: AbortSignal | undefined;
+    const client = createAPIClient(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/sources/status') return sourcesFail ? Response.json({}, { status: 500 }) : Response.json({ sources: [] });
+      if (path === '/api/v1/mail-sign-in' && request.method === 'GET') {
+        return Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+      }
+      if (path === '/api/v1/mail-sign-in' && request.method === 'POST') {
+        signInSignal = request.signal;
+        return new Response(new ReadableStream({
+          start(controller) {
+            request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+          },
+        }));
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Add your first source' });
+      await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+      sourcesFail = true;
+      await fireEvent(window, new Event('focus'));
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.error).toBeDefined());
+      await tick();
+      expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
+      sourcesFail = false;
+      await fireEvent(window, new Event('focus'));
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.error).toBeUndefined());
+      expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
+
+      const signInButton = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+      await waitFor(() => expect(signInButton.disabled).toBe(false));
+      await fireEvent.click(signInButton);
+      await screen.findByText('Finish signing in to Google in your browser');
+      expect(signInSignal?.aborted).toBe(false);
+      sourcesFail = true;
+      await fireEvent(window, new Event('focus'));
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.error).toBeDefined());
+      await tick();
+      expect(signInSignal?.aborted).toBe(false);
+      expect(screen.getByText('Finish signing in to Google in your browser')).toBeDefined();
+    } finally {
+      start.mockRestore();
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+  it('keeps source setup hidden when the initial source status read fails', async () => {
+    const start = vi.spyOn(ShellData.prototype, 'start');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    const client = createAPIClient(async input => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/api/v1/sources/status') return Response.json({}, { status: 500 });
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      await waitFor(() => expect((start.mock.contexts[0] as ShellData | undefined)?.jobs.loaded).toBe(true));
+      expect((start.mock.contexts[0] as ShellData).jobs.error).toBeDefined();
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
+    } finally {
+      start.mockRestore();
       rendered.unmount();
       state.destroy();
     }
@@ -86,8 +517,7 @@ describe('AppShell', () => {
     const rendered = render(AppShell, { client, state });
     try {
       await waitFor(() => expect((start.mock.contexts[0] as ShellData | undefined)?.jobs.loaded).toBe(true));
-      expect(screen.queryByText('No mail yet')).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Add source…' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
     } finally {
       start.mockRestore();
       rendered.unmount();

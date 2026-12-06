@@ -1,4 +1,5 @@
 import { lanes } from '../../../test/operations';
+import { sourceStatus } from '../../jobs/fixtures.test-support';
 import { recordingMessage, recordingTranscript, recordingSearchReport } from '../../archive/recording-fixtures.test-support';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { appShortcuts } from '@kenn-io/kit-ui';
@@ -23,7 +24,8 @@ const createAPIClient = (fetchFn: typeof fetch, localFetch: typeof fetch = async
   if (path === '/api/v1/deletions') return Response.json({ manifests: [] });
   if (path === '/api/v1/embeddings/local') return localFetch(input, init);
   if (path === '/api/v1/saved-views') return Response.json({ saved_views: [] });
-  if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+  // A source keeps Messages on its results instead of first-run setup.
+  if (path === '/api/v1/sources/status') return Response.json({ sources: [sourceStatus({ id: 900 })] });
   if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
   if (path === '/api/v1/identity/match-candidates') return Response.json({ candidates: [] });
   return fetchFn(input, init);
