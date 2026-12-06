@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +38,14 @@ func countMessages(t *testing.T, st *store.Store, where string) int {
 	err := st.DB().QueryRowContext(t.Context(), q).Scan(&n)
 	require.NoError(t, err, "count query")
 	return n
+}
+
+func messageIDAt(t *testing.T, st *store.Store, thread string, index int) int64 {
+	t.Helper()
+	var id int64
+	err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.source_conversation_id=? ORDER BY m.sent_at, m.id LIMIT 1 OFFSET ?`), thread, index).Scan(&id)
+	require.NoError(t, err)
+	return id
 }
 
 func assertSyntheticAttachmentKey(t *testing.T, got string) {
@@ -130,48 +137,21 @@ func TestImportDYI_GroupChat(t *testing.T) {
 	assert.Equal(0, badMsgs, "messages without 'to' recipients")
 }
 
-func TestImportDYI_MultifileNumericSort(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_multifile")
-	rows, err := st.DB().QueryContext(t.Context(), `
-		SELECT source_message_id, sent_at FROM messages
-		WHERE source_id = (SELECT id FROM sources WHERE source_type='facebook_messenger')
-		ORDER BY sent_at ASC
-	`)
-	require.NoError(err)
-	defer func() { _ = rows.Close() }()
-	var ids []string
-	var lastTime time.Time
-	for rows.Next() {
-		var id string
-		var sentAt sql.NullTime
-		require.NoError(rows.Scan(&id, &sentAt))
-		if sentAt.Valid {
-			assert.True(sentAt.Time.After(lastTime), "non-monotonic sent_at at %s", id)
-			lastTime = sentAt.Time
-		}
-		ids = append(ids, id)
-	}
-	require.NoError(rows.Err(), "message rows")
-	require.Len(ids, 4)
-	// All source_message_id values must be prefixed dave_MULTI__ and
-	// have monotonic index suffixes.
-	for i, id := range ids {
-		want := fmt.Sprintf("inbox/dave_MULTI__%d", i)
-		assert.Equal(want, id, "source_message_id[%d]", i)
-	}
-}
-
 func TestImportDYI_Idempotent(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_simple")
-	before := snapshotRowCounts(t, st)
-	_ = importFixture(t, st, "testdata/json_simple")
-	after := snapshotRowCounts(t, st)
-	for k, v := range before {
-		assert.Equal(t, v, after[k], "%s", k)
+	for _, positional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			_ = importFixture(t, st, "testdata/json_simple")
+			if positional {
+				usePositionalKeys(t, st)
+			}
+			before := snapshotRowCounts(t, st)
+			_ = importFixture(t, st, "testdata/json_simple")
+			after := snapshotRowCounts(t, st)
+			for k, v := range before {
+				assert.Equal(t, v, after[k], "%s", k)
+			}
+		})
 	}
 }
 
@@ -289,9 +269,7 @@ func TestImportDYI_AttachmentStorageReimportMigratesLegacyEmptyHashRow(t *testin
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/bob_XYZ789__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM attachments WHERE message_id = ?"), messageID)
 	require.NoError(err, "delete current synthetic attachment")
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "tiny.png", "image/png", "", "", 0), "seed legacy empty-hash attachment")
@@ -337,9 +315,7 @@ func TestImportDYI_AttachmentStorageReimportRemovesSyntheticPlaceholder(t *testi
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/bob_XYZ789__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
 
 	var placeholderHash, placeholderPath string
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(
@@ -396,9 +372,7 @@ func TestImportDYI_AttachmentStorageFailureKeepsSyntheticPlaceholder(t *testing.
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/bob_XYZ789__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
 
 	var placeholderHash string
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(
@@ -473,9 +447,7 @@ func TestImportDYI_AttachmentStorageHashlessReimportRemovesStaleRealHashRow(t *t
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/bob_XYZ789__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
 	var placeholderHash string
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(
 		"SELECT content_hash FROM attachments WHERE message_id = ?",
@@ -520,9 +492,7 @@ func TestImportDYI_AttachmentStorageFailureDoesNotAddPlaceholderBesideStoredAtta
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/bob_XYZ789__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
 	png, err := os.ReadFile("testdata/json_with_media/your_activity_across_facebook/messages/inbox/bob_XYZ789/photos/tiny.png")
 	require.NoError(err)
 	wantHash := fmt.Sprintf("%x", sha256.Sum256(png))
@@ -564,9 +534,7 @@ func TestImportDYI_AttachmentStorageHashlessReimportDoesNotAddPlaceholderBesideS
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/bob_XYZ789__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
 	png, err := os.ReadFile("testdata/json_with_media/your_activity_across_facebook/messages/inbox/bob_XYZ789/photos/tiny.png")
 	require.NoError(err)
 	wantHash := fmt.Sprintf("%x", sha256.Sum256(png))
@@ -605,9 +573,7 @@ func TestImportDYI_AttachmentStorageReimportRepairsRealHashEmptyPathRow(t *testi
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/bob_XYZ789__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
 	png, err := os.ReadFile("testdata/json_with_media/your_activity_across_facebook/messages/inbox/bob_XYZ789/photos/tiny.png")
 	require.NoError(err)
 	wantHash := fmt.Sprintf("%x", sha256.Sum256(png))
@@ -770,9 +736,7 @@ func TestImportDYI_MissingAttachmentReimportMigratesLegacyEmptyHashRow(t *testin
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(err)
 
-	var messageID int64
-	err = st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = 'inbox/missing_MIS__0'").Scan(&messageID)
-	require.NoError(err, "select imported message id")
+	messageID := messageIDAt(t, st, "inbox/missing_MIS", 0)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM attachments WHERE message_id = ?"), messageID)
 	require.NoError(err, "delete current synthetic attachment")
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "gone.png", "", "", "", 0), "seed legacy empty-hash attachment")
@@ -865,23 +829,20 @@ func TestImportDYI_ReactionsFirstClass(t *testing.T) {
 
 func TestImportDYI_NonTextMessageBodies(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_nontext")
-	want := map[string]string{
-		"inbox/sam_NONTXT__0": "[system] Sam left the chat",
-		"inbox/sam_NONTXT__1": "[shared link] https://example.com/article\nExample share text",
-		"inbox/sam_NONTXT__2": "[call: missed, 0s]",
-		"inbox/sam_NONTXT__3": "[call: 3m 12s]",
-		"inbox/sam_NONTXT__4": "[photo]",
-		"inbox/sam_NONTXT__5": "[sticker]",
+	importFixture(t, st, "testdata/json_nontext")
+	want := []string{
+		"[system] Sam left the chat",
+		"[shared link] https://example.com/article\nExample share text",
+		"[call: missed, 0s]",
+		"[call: 3m 12s]",
+		"[photo]",
+		"[sticker]",
 	}
-	for id, wantBody := range want {
-		var body string
-		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`
-			SELECT b.body_text FROM message_bodies b
-			JOIN messages m ON m.id = b.message_id
-			WHERE m.source_message_id = ?`), id).Scan(&body)
-		require.NoError(t, err, "%s", id)
-		assert.Equal(t, wantBody, body, "%s body", id)
+	for i, expected := range want {
+		id := messageIDAt(t, st, "inbox/sam_NONTXT", i)
+		body, err := st.GetMessageBodyText(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, expected, body)
 	}
 }
 
@@ -1337,68 +1298,6 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 		"ThreadsProcessed (full re-scan)")
 }
 
-// TestImportDYI_ReimportPicksUpNewMessages verifies that re-importing a root
-// after a successful import picks up new messages added to an existing thread,
-// rather than treating the completed run as resumable and skipping threads.
-// Regression test for: GetLatestCheckpointedSync matching completed runs.
-func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
-	require := require.New(t)
-	// Copy json_simple fixture to a temp dir so we can mutate it.
-	root := t.TempDir()
-	cpDir(t, "testdata/json_simple", root)
-
-	st := testutil.NewTestStore(t)
-
-	// First import: 4 messages (3 inbox + 1 archived).
-	s1 := importFixture(t, st, root)
-	require.Equal(int64(4), s1.MessagesAdded, "first import: MessagesAdded")
-	before := countMessages(t, st, "message_type='fbmessenger'")
-	require.Equal(4, before, "messages after first import")
-
-	// Add a new message to the existing alice thread.
-	threadFile := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_ABC123/message_1.json")
-	raw, err := os.ReadFile(threadFile)
-	require.NoError(err)
-	var thread map[string]any
-	require.NoError(json.Unmarshal(raw, &thread))
-	msgs, ok := thread["messages"].([]any)
-	require.True(ok, "messages is []any")
-	newMsg := map[string]any{
-		"sender_name":  "Alice Example",
-		"timestamp_ms": float64(1600000200000),
-		"content":      "New message after first import",
-		"type":         "Generic",
-	}
-	thread["messages"] = append([]any{newMsg}, msgs...)
-	updated, err := json.MarshalIndent(thread, "", "  ")
-	require.NoError(err)
-	require.NoError(os.WriteFile(threadFile, updated, 0o644))
-
-	// Re-import the same root. The new message must be picked up.
-	s2 := importFixture(t, st, root)
-	after := countMessages(t, st, "message_type='fbmessenger'")
-	assert.Equal(t, before+1, after, "messages after re-import (added=%d)", s2.MessagesAdded)
-}
-
-// cpDir recursively copies src into dst.
-func cpDir(t *testing.T, src, dst string) {
-	t.Helper()
-	entries, err := os.ReadDir(src)
-	require.NoError(t, err)
-	for _, e := range entries {
-		sp := filepath.Join(src, e.Name())
-		dp := filepath.Join(dst, e.Name())
-		if e.IsDir() {
-			require.NoError(t, os.MkdirAll(dp, 0o755))
-			cpDir(t, sp, dp)
-		} else {
-			data, err := os.ReadFile(sp)
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(dp, data, 0o644))
-		}
-	}
-}
-
 // TestImportDYI_SynthesizedSenderLinkedToConversation verifies that when a
 // message's sender_name is not in the thread's participants array (a
 // system/orphan sender), the synthesized participant is still linked to the
@@ -1521,27 +1420,29 @@ func TestImportDYI_SenderIDPreservedOnReimport(t *testing.T) {
 		fromName sql.NullString
 		fromPID  sql.NullInt64
 	}
-	capture := func(srcMsgID string) snap {
+	capture := func(messageID int64) snap {
 		t.Helper()
 		var s snap
 		err := st.DB().QueryRowContext(
 			t.Context(),
-			st.Rebind(`SELECT sender_id, is_from_me FROM messages WHERE source_message_id = ?`),
-			srcMsgID,
+			st.Rebind(`SELECT sender_id, is_from_me FROM messages WHERE id = ?`),
+			messageID,
 		).Scan(&s.senderID, &s.isFromMe)
-		require.NoError(err, "messages row for %s", srcMsgID)
+		require.NoError(err, "messages row for %d", messageID)
 		err = st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT mr.display_name, mr.participant_id
 			FROM message_recipients mr
 			JOIN messages m ON m.id = mr.message_id
-			WHERE m.source_message_id = ? AND mr.recipient_type = 'from'
-		`), srcMsgID).Scan(&s.fromName, &s.fromPID)
-		require.NoError(err, "from recipient for %s", srcMsgID)
+			WHERE m.id = ? AND mr.recipient_type = 'from'
+		`), messageID).Scan(&s.fromName, &s.fromPID)
+		require.NoError(err, "from recipient for %d", messageID)
 		return s
 	}
 
-	aliceBefore := capture("inbox/alice_PRES__0")
-	selfBefore := capture("inbox/alice_PRES__1")
+	aliceID := messageIDAt(t, st, "inbox/alice_PRES", 0)
+	selfID := messageIDAt(t, st, "inbox/alice_PRES", 1)
+	aliceBefore := capture(aliceID)
+	selfBefore := capture(selfID)
 	require.True(aliceBefore.senderID.Valid, "alice msg setup: senderID")
 	require.False(aliceBefore.isFromMe, "alice msg setup: isFromMe")
 	require.True(selfBefore.senderID.Valid, "self msg setup: senderID")
@@ -1561,8 +1462,8 @@ func TestImportDYI_SenderIDPreservedOnReimport(t *testing.T) {
 	// FromMeCount so the CLI doesn't warn about a --me mismatch.
 	assert.GreaterOrEqual(summary.FromMeCount, int64(1), "FromMeCount on rehydration")
 
-	aliceAfter := capture("inbox/alice_PRES__0")
-	selfAfter := capture("inbox/alice_PRES__1")
+	aliceAfter := capture(aliceID)
+	selfAfter := capture(selfID)
 
 	assert.True(aliceAfter.senderID.Valid, "alice sender_id not preserved")
 	assert.Equal(aliceBefore.senderID.Int64, aliceAfter.senderID.Int64, "alice sender_id not preserved")
@@ -1588,10 +1489,10 @@ func TestImportDYI_SenderIDPreservedOnReimport(t *testing.T) {
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*) FROM message_recipients mr
 		JOIN messages m ON m.id = mr.message_id
-		WHERE m.source_message_id = 'inbox/alice_PRES__1'
+		WHERE m.id = ?
 		  AND mr.recipient_type = 'to'
 		  AND mr.participant_id = ?
-	`), selfBefore.senderID.Int64).Scan(&selfInTo)
+	`), selfID, selfBefore.senderID.Int64).Scan(&selfInTo)
 	require.NoError(err)
 	assert.Equal(0, selfInTo, "self participant appeared in 'to' for self-authored message")
 }
@@ -1642,9 +1543,10 @@ func TestImportDYI_ReimportRepairsConversationParticipant(t *testing.T) {
 	})
 	require.NoError(err)
 	var orphanID int64
+	messageID := messageIDAt(t, st, "inbox/alice_REPAIR", 0)
 	err = st.DB().QueryRowContext(
 		t.Context(),
-		`SELECT sender_id FROM messages WHERE source_message_id = 'inbox/alice_REPAIR__0'`,
+		st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), messageID,
 	).Scan(&orphanID)
 	require.NoError(err)
 

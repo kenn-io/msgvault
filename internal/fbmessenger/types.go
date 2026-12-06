@@ -82,8 +82,7 @@ type Reaction struct {
 
 // Message is one message in a parsed DYI thread.
 type Message struct {
-	// Index is a monotonic per-thread index (0-based) used to construct
-	// a stable source_message_id.
+	// Index is the message's 0-based position in this export.
 	Index int
 	// SenderName is the raw display name reported by DYI. Empty for
 	// unknown / system messages.
@@ -93,6 +92,8 @@ type Message struct {
 	// Body is the rendered message body. Placeholders like "[sticker]" or
 	// "[call: 3m 12s]" are produced for non-text messages per plan D10.
 	Body string
+	// IdentityBody is the rendered body before reactions are appended.
+	IdentityBody string
 	// Attachments are any files referenced from this message.
 	Attachments []Attachment
 	// Reactions are reactions applied to this message.
