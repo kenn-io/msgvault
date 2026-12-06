@@ -291,3 +291,25 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.Len(t, groups, 1)
 	assert.Equal(t, []string{"Work"}, groups[0].Examples)
 }
+
+func TestSummarizeUnresolvedRemoteImageSizeLimit(t *testing.T) {
+	f := storetest.New(t)
+	run := f.StartSync()
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "large-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
+		{SourceMessageID: "large-image-and-attachment", Phase: "ingest", Status: "error", ErrorKind: "attachment_remote_image_error", ErrorMessage: "archive remote images: Remote image exceeds the proxy size limit"},
+		{SourceMessageID: "other-image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error", ErrorMessage: "archive remote images: fetch failed"},
+	} {
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, false)
+	require.NoError(t, err)
+	byCause := map[string]store.UnresolvedItemGroup{}
+	for _, group := range groups {
+		byCause[group.Cause] = group
+	}
+	assert.Equal(t, int64(2), byCause["remote_image_size_limit"].Count)
+	assert.Empty(t, byCause["remote_image_size_limit"].Examples)
+	assert.Equal(t, int64(1), byCause["attachments"].Count)
+}
