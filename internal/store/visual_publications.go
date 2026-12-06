@@ -292,7 +292,11 @@ var (
 	// those tokens and purge the ledger first.
 	ErrVisualRetiredTokensRemain = errors.New("retired visual generation still references backend vectors")
 	ErrVisualSourceChanged       = errors.New("visual publication source changed")
-	ErrVisualOwnerMissing        = errors.New("visual owner has no qualifying live attachment")
+	// ErrVisualSourceJournaled is the ErrVisualSourceChanged case where the
+	// attachment change journal holds an entry for the owner's message after
+	// the claim's fence, so a later replay page re-evaluates the owner.
+	ErrVisualSourceJournaled = fmt.Errorf("%w after the claim's source fence", ErrVisualSourceChanged)
+	ErrVisualOwnerMissing    = errors.New("visual owner has no qualifying live attachment")
 )
 
 func (s *Store) EnsureVisualGeneration(
@@ -751,7 +755,7 @@ func (s *Store) RejectVisualPublication(
 	if outcome.Kind == "" || outcome.Reason == "" {
 		return errors.New("visual outcome kind and reason are required")
 	}
-	sourceChanged := false
+	sourceChanged, journaled := false, false
 	err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		if err := verifyVisualClaim(q, claim, time.Now().UTC()); err != nil {
@@ -766,6 +770,7 @@ func (s *Store) RejectVisualPublication(
 		if err != nil {
 			return err
 		}
+		journaled = changed
 		if !changed {
 			changed, err = visualOwnerContextChanged(q, claim)
 			if err != nil {
@@ -819,6 +824,9 @@ func (s *Store) RejectVisualPublication(
 	})
 	if err != nil {
 		return err
+	}
+	if journaled {
+		return ErrVisualSourceJournaled
 	}
 	if sourceChanged {
 		return ErrVisualSourceChanged

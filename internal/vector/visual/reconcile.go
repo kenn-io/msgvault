@@ -410,6 +410,13 @@ func (r *Reconciler) reconcileCandidates(
 			if err := r.archive.RejectVisualPublication(ctx, claim, store.VisualOutcome{
 				Kind: kind, Reason: string(eligibility.Reason),
 			}); err != nil {
+				// The journal holds a later change for this owner: that
+				// page reconciles it. Any other failure, such as a text
+				// edit racing the claim, keeps this page pending so the
+				// outcome is recorded on the next pass.
+				if errors.Is(err, store.ErrVisualSourceJournaled) {
+					continue
+				}
 				return err
 			}
 			if kind == OutcomeTerminal {
