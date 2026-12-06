@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -99,7 +100,7 @@ func TestPstCheckpoint_RoundTrip(t *testing.T) {
 		MessagesProcessed: 42,
 		MessagesAdded:     40,
 	}
-	require.NoError(savePstCheckpoint(st, syncID, "/path/to/file.pst", "abc123", 3, "Inbox/Archive", 100, cp),
+	require.NoError(savePstCheckpoint(st, syncID, "/path/to/file.pst", "abc123", "content123", 3, "Inbox/Archive", 100, cp),
 		"savePstCheckpoint")
 
 	active, err := st.GetActiveSync(src.ID)
@@ -115,6 +116,7 @@ func TestPstCheckpoint_RoundTrip(t *testing.T) {
 	assert.Equal("Inbox/Archive", saved.FolderPath)
 	assert.Equal(int64(100), saved.MsgIndex)
 	assert.Equal("abc123", saved.ArchiveID)
+	assert.Equal("content123", saved.ContentID)
 }
 
 // TestPstArchiveFingerprint verifies the helper produces stable, distinct
@@ -150,4 +152,28 @@ func TestPstArchiveFingerprint(t *testing.T) {
 	fpC, err := pstArchiveFingerprint(pathC)
 	require.NoError(err, "fingerprint C")
 	assert.Equal(fpA, fpC, "same bytes should fingerprint the same")
+}
+
+type cancelPstRead struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelPstRead) Read(p []byte) (int, error) {
+	if r.reads > 0 {
+		return 0, io.EOF
+	}
+	r.reads++
+	r.cancel()
+	p[0] = 1
+	return 1, nil
+}
+
+func TestPstFingerprintStopsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := &cancelPstRead{cancel: cancel}
+	_, err := pstFingerprintReader(ctx, r)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, r.reads)
 }

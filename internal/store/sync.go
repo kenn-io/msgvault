@@ -1284,7 +1284,7 @@ func unresolvedItemsFrom(importOnly bool) string {
 
 func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]UnresolvedItemGroup, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
- SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
+ SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir', 'import-pst') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
   WHEN i.error_kind LIKE '%:imap_access_denied' THEN 'imap_access_denied'
   WHEN i.error_kind = 'label_fetch_error' OR i.error_kind LIKE 'label_fetch_error:%' THEN 'label_refresh_failed'
@@ -1301,10 +1301,13 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN (i.error_kind LIKE 'remote_image_error%' OR i.error_kind LIKE 'attachment_remote_image_error%') AND i.error_message LIKE '%Remote image exceeds the proxy size limit%' THEN 'remote_image_size_limit'
   WHEN (i.error_kind LIKE 'remote_image_error%' OR i.error_kind LIKE 'attachment_remote_image_error%') AND i.error_message LIKE '%Remote content is not a permitted image type%' THEN 'remote_image_unsupported'
   WHEN i.phase = 'delete' THEN 'delete_failed'
+  WHEN i.error_kind IN ('pst_subfolders_unreadable', 'pst_messages_unreadable') THEN 'pst_folder'
   WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
-  WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'
-  WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error') THEN 'not_stored'
+  WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large', 'pst_message_oversized') THEN 'too_large'
+  WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error', 'pst_ingest_failed', 'pst_build_failed') THEN 'not_stored'
   WHEN i.error_kind IN ('fetch_error', 'batch_fetch_error', 'msmail_download') THEN 'download_failed'
+  WHEN i.error_kind = 'pst_attachment_budget' THEN 'pst_attachment_budget'
+  WHEN i.error_kind IN ('pst_attachment_omitted', 'pst_attachment_unreadable', 'pst_attachments_unreadable') THEN 'pst_attachments'
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
   ELSE 'unknown' END AS cause`+unresolvedItemsFrom(importOnly)+`
 ), unresolved AS (
@@ -1316,6 +1319,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
  FROM unresolved i
  LEFT JOIN messages m ON m.id = (SELECT candidate.id FROM messages candidate
   WHERE candidate.source_id = ? AND (candidate.source_message_id = i.source_message_id
+   OR (i.error_kind LIKE 'pst_attachment%' AND substr(i.source_message_id, 1, 16) || substr(i.source_message_id, 82) LIKE candidate.source_message_id || '#%')
    OR (i.error_kind LIKE 'mbox_ingest%' AND candidate.source_message_id LIKE 'mbox-' || substr(i.source_message_id, length(i.source_message_id) - 63) || '-%'))
   ORDER BY candidate.id LIMIT 1)
  LEFT JOIN participants p ON p.id = m.sender_id
@@ -1370,6 +1374,10 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			}
 		}
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
+		case "pst_message_oversized", "pst_ingest_failed", "pst_build_failed", "pst_attachment_omitted", "pst_attachment_budget", "pst_attachment_unreadable", "pst_attachments_unreadable", "pst_subfolders_unreadable", "pst_messages_unreadable":
+			if location != "" {
+				example = location
+			}
 		case "directory_read_error", "directory_ingest_error", "directory_too_large":
 			example = id
 		case "mbox_read", "mbox_too_large", "mbox_ingest":
@@ -1610,7 +1618,7 @@ func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, re
 			AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
 			AND id <> COALESCE((SELECT id `+selection+`), 0)
 			AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)
-			AND (sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox') OR NOT EXISTS (
+			AND (sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox', 'import-pst') OR NOT EXISTS (
 			 SELECT 1 FROM sync_run_items i WHERE i.sync_run_id = sync_runs.id
 			 AND i.phase IN ('fetch', 'ingest') AND i.status = 'error'
 			 AND NOT EXISTS (

@@ -74,6 +74,12 @@ You can resume an interrupted PST import. msgvault records a
 content-based archive fingerprint so a rerun only resumes when the file still
 matches the checkpointed archive.
 
+The import summary and source history list messages, attachments, and folders
+the importer could not import. msgvault tracks these warnings per archive
+fingerprint, which covers the whole PST file. Editing the PST can change
+the fingerprint, so msgvault treats the edited file as a new archive and
+warnings from the earlier version stay unresolved.
+
 The importer keeps existing transport threading headers and fills in missing
 `Message-ID`, `In-Reply-To`, and `References` fields from the PST's stored
 email metadata (MAPI properties). Because it groups replies by archived email

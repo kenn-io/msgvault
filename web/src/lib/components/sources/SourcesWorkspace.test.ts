@@ -178,6 +178,70 @@ describe('SourcesWorkspace', () => {
     expect(screen.getAllByText("Sync now can't retry this. Run the full sync command below.")).toHaveLength(2);
     expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
   });
+  it('shows file paths and image archiving guidance in the grouped summary', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 2, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
+    expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
+    expect(screen.getByRole('region', { name: '2 messages not fully imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
+  });
+  it('describes an IMAP label failure without saying the archived message is missing', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', unresolved: { total: 1, groups: [{ cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message needs attention' });
+    expect(within(summary).getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
+  });
+  it('shows PST omissions in the source summary', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [{ cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Trip photos" in Inbox: attachment "photos.zip" (130 MiB) left out (attachment budget of 128 MiB exhausted)'] }, { cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Project notes" in Inbox: attachment "notes.pdf" (2 MiB) could not be read: damaged attachment'] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const budget = screen.getByText('1 attachment exceeded the per-message limit of 128 MiB.').closest('li')!;
+    const detail = within(budget).getByText('“Trip photos” in Inbox: photos.zip (130 MiB).');
+    expect(detail.textContent).toContain('130\u00a0MiB');
+    expect(within(budget).getByText('/exports/mail.pst')).toBeDefined();
+    expect(detail.closest('li')?.textContent).toContain('(130\u00a0MiB). · /exports/mail.pst');
+    expect(within(budget).queryByText(/to retry/)).toBeNull();
+    expect(screen.getByText("1 attachment is damaged and couldn't be read.")).toBeDefined();
+    expect(screen.getByText('“Project notes” in Inbox: notes.pdf (2 MiB).')).toBeDefined();
+    const damaged = screen.getByText("1 attachment is damaged and couldn't be read.").closest('li')!;
+    expect(within(damaged).getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
+    expect(screen.queryByText('Warning')).toBeNull();
+    expect(screen.queryByRole('note')).toBeNull();
+    expect(screen.queryByText('To resume an interrupted import, omit --no-resume.')).toBeNull();
+    expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: '2 attachment import warnings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+  it('does not claim an exact attachment count when a PST message could not list its attachments', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 1, groups: [{ cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Budget" in Inbox: attachments couldn\'t be read: corrupt table'] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = screen.getByRole('region', { name: '1 attachment import warning' });
+    expect(within(summary).getByText("Some attachments couldn't be imported (1 warning).")).toBeDefined();
+    expect(within(summary).getByText('Message "Budget" in Inbox: attachments couldn\'t be read: corrupt table')).toBeDefined();
+    expect(summary.textContent).toContain('Import /exports/mail.pst again with --no-resume to retry.');
+  });
+  it('identifies each PST when size warnings have different files', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [
+      { cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/first.pst', count: 1, examples: ['Message "Photos" in Inbox: attachment "a.zip" (130 MiB) left out (attachment budget of 128 MiB exhausted)'] },
+      { cause: 'too_large', retry: 'import-pst', retry_path: '/exports/second.pst', count: 1, examples: [] }
+    ] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const first = screen.getByText('1 attachment exceeded the per-message limit of 128 MiB.').closest('li')!;
+    const second = screen.getByText("1 message exceeds the 128 MiB import limit and can't be imported.").closest('li')!;
+    expect(within(first).getByText('/exports/first.pst')).toBeDefined();
+    expect(within(second).getByText('/exports/second.pst')).toBeDefined();
+    expect(within(first).queryByText(/to retry/)).toBeNull();
+    expect(within(second).queryByText(/to retry/)).toBeNull();
+  });
+  it.each([
+    ['pst_folder', 'import-pst', '/exports/mail.pst', "Couldn't read 1 folder from the PST file.", 'Inbox', 'Import /exports/mail.pst again with --no-resume to retry.'],
+    ['too_large', 'import-mbox', '/exports/mail.mbox', "1 message exceeds the 128 MiB import limit and can't be imported.", '/exports/mail.mbox', 'Import /exports/mail.mbox again to retry.'],
+  ])('shows %s warnings on a custom source', async (cause, retry, retry_path, reason, example, advice) => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-mail', latest_sync: run('completed', 1), unresolved: { total: 1, groups: [{ cause, retry, retry_path, count: 1, examples: [example] }] } })])) });
+    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = screen.getByRole('region', { name: cause === 'pst_folder' ? '1 item not imported' : '1 message not imported' });
+    expect(within(summary).getByText(reason)).toBeDefined();
+    expect(within(summary).getByText(example)).toBeDefined();
+    expect(summary.textContent).toContain(advice);
+  });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,

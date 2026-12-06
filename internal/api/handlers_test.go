@@ -9927,3 +9927,60 @@ func TestSourceStatusMailReportsSyncAndImportFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceStatusPSTWarnings(t *testing.T) {
+	for _, kind := range []string{"pst", "custom-pst"} {
+		t.Run(kind, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+			getStatus := func() SourceStatus {
+				t.Helper()
+				w := httptest.NewRecorder()
+				srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+				require.Equal(t, http.StatusOK, w.Code)
+				var result SourceStatusResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+				require.Len(t, result.Sources, 1)
+				return result.Sources[0]
+			}
+			source, err := st.GetOrCreateSource(kind, "archive@example.com")
+			require.NoError(t, err)
+			run, err := st.StartSync(source.ID, "import-pst")
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_omitted"}))
+			require.NoError(t, st.CompleteSync(run, ""))
+			status := getStatus()
+			assert.Equal(t, int64(1), status.Unresolved.Total)
+			require.Len(t, status.Unresolved.Groups, 1)
+			assert.Equal(t, "pst_attachments", status.Unresolved.Groups[0].Cause)
+			assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry)
+			for _, importType := range []string{"import-mbox", "import-emlx"} {
+				run, err = st.StartSync(source.ID, importType)
+				require.NoError(t, err)
+				require.NoError(t, st.CompleteSync(run, ""))
+				status = getStatus()
+				assert.Equal(t, int64(1), status.Unresolved.Total, importType)
+				require.Len(t, status.Unresolved.Groups, 1, importType)
+				assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry, importType)
+			}
+		})
+	}
+}
+
+func TestSourceStatusChatImportDoesNotSummarizeMail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+	source, err := st.GetOrCreateSource("custom-chat", "workspace")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "import-telegram")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "conversation", Phase: "ingest", Status: "error", ErrorKind: "ingest_error"}))
+	require.NoError(t, st.CompleteSync(run, ""))
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var result SourceStatusResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+	require.Len(t, result.Sources, 1)
+	assert.Empty(t, result.Sources[0].Unresolved.Groups)
+}

@@ -289,3 +289,64 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, has)
 }
+
+func TestSummarizePSTImportWarnings(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: `{"file":"/exports/mail.pst"}`}))
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "message#attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_budget", ErrorMessage: `Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget exhausted)`},
+		{SourceMessageID: "message#read", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_unreadable", ErrorMessage: `Message "Hello" in Inbox: attachment "file.txt" could not be read`},
+		{SourceMessageID: "pst-folder-archive-fingerprint-Inbox/2026-Work", Phase: "ingest", Status: "error", ErrorKind: "pst_subfolders_unreadable", ErrorMessage: `Folder "Inbox/2026-Work": its subfolders couldn't be read, so no folders under it were imported: damaged table`},
+		{SourceMessageID: "pst-folder-messages-archive-fingerprint-Inbox/Old-Mail", Phase: "ingest", Status: "error", ErrorKind: "pst_messages_unreadable", ErrorMessage: `Folder "Inbox/Old-Mail": messages could not be read: damaged messages`},
+		{SourceMessageID: "large", Phase: "ingest", Status: "error", ErrorKind: "pst_message_oversized", ErrorMessage: `Message "Large" in Inbox: size exceeds the limit`},
+	} {
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 4)
+	for _, group := range groups {
+		assert.Contains(t, []string{"pst_attachment_budget", "pst_attachments", "pst_folder", "too_large"}, group.Cause)
+		assert.Equal(t, "import-pst", group.Retry)
+		assert.Equal(t, "/exports/mail.pst", group.RetryPath)
+		if group.Cause == "pst_folder" {
+			assert.Equal(t, int64(2), group.Count)
+			assert.ElementsMatch(t, []string{`Folder "Inbox/2026-Work": its subfolders couldn't be read, so no folders under it were imported: damaged table`, `Folder "Inbox/Old-Mail": messages could not be read: damaged messages`}, group.Examples)
+		} else {
+			assert.Equal(t, int64(1), group.Count)
+			switch group.Cause {
+			case "pst_attachment_budget":
+				assert.Equal(t, []string{`Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget exhausted)`}, group.Examples)
+			case "pst_attachments":
+				assert.Equal(t, []string{`Message "Hello" in Inbox: attachment "file.txt" could not be read`}, group.Examples)
+			default:
+				assert.Equal(t, []string{`Message "Large" in Inbox: size exceeds the limit`}, group.Examples)
+			}
+		}
+	}
+}
+
+func TestPSTWarningRetainsRetryPathAfterLaterImports(t *testing.T) {
+	f := storetest.New(t)
+	start := func(path string) int64 {
+		run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+		require.NoError(t, err)
+		require.NoError(t, f.Store.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q}`, path)}))
+		return run
+	}
+	first := start("/exports/first.pst")
+	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: first, SourceMessageID: "missing", Phase: "ingest", Status: "error", ErrorKind: "pst_message_oversized", ErrorMessage: `Message "Large" in Inbox: too large`}))
+	require.NoError(t, f.Store.CompleteSync(first, ""))
+	second := start("/exports/second.pst")
+	require.NoError(t, f.Store.CompleteSync(second, ""))
+	third := start("/exports/third.pst")
+	require.NoError(t, f.Store.CompleteSync(third, ""))
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.Equal(t, "/exports/first.pst", groups[0].RetryPath)
+	assert.Equal(t, []string{`Message "Large" in Inbox: too large`}, groups[0].Examples)
+}

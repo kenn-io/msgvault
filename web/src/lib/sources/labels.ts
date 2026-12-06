@@ -52,7 +52,7 @@ export function isOnDemandSourceType(code: string): boolean {
 
 type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'source_type' | 'scheduler_queued' | 'scheduler_started_at' | 'unresolved' | 'unresolved_run_ids'>>;
 
-export const isMailSummary = (type: string): boolean => ['gmail', 'imap', 'msmail', 'mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(type);
+export const isMailSummary = (type: string): boolean => ['gmail', 'imap', 'msmail', 'mbox', 'eml', 'maildir', 'pst', 'hey', 'google-groups'].includes(type);
 
 export function syncRunning(source: StateSource): boolean {
   return Boolean(source.active_sync || source.scheduler_started_at || source.latest_sync?.status === 'running');
@@ -61,7 +61,8 @@ export function syncRunning(source: StateSource): boolean {
 /** The run state a source shows, or undefined when it has never synced. */
 export function sourceRunState(source: StateSource): string | undefined {
   const latest = source.latest_sync;
-  const partial = source.source_type && !isMailSummary(source.source_type) ? (latest?.errors_count ?? 0) > 0 : Boolean(latest && (source.unresolved_run_ids?.includes(latest.id) ?? latest.errors_count > 0)) || (source.unresolved?.total ?? 0) > 0;
+  const mailImport = source.unresolved?.groups.some(group => ['import-mbox', 'import-eml', 'import-maildir', 'import-pst'].includes(group.retry));
+  const partial = source.source_type && !isMailSummary(source.source_type) && !mailImport ? (latest?.errors_count ?? 0) > 0 : Boolean(latest && (source.unresolved_run_ids?.includes(latest.id) ?? latest.errors_count > 0)) || (source.unresolved?.total ?? 0) > 0;
   if (syncRunning(source)) return 'running';
   if (source.scheduler_queued && latest?.status !== 'failed' && !(latest?.status === 'completed' && partial)) return 'queued';
   if (!latest) return undefined;

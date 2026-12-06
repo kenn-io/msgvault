@@ -125,7 +125,7 @@ Examples:
 			RelayedSenders:     cfg.RelayedSenders,
 			Logger:             logger,
 		})
-		if err != nil {
+		if err != nil && summary == nil {
 			return err
 		}
 		// These steps run for interrupted imports too (see the function), so
@@ -138,7 +138,7 @@ Examples:
 		switch {
 		case ctx.Err() != nil:
 			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
-		case summary.HardErrors:
+		case summary.Errors > 0 || summary.HardErrors:
 			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 		default:
 			_, _ = fmt.Fprintln(out, "Import complete.")
@@ -154,10 +154,19 @@ Examples:
 		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", summary.MessagesUpdated)
 		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", summary.MessagesSkipped)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", summary.Errors)
+		if len(summary.FailedItems) > 0 {
+			_, _ = fmt.Fprintln(out, "  Import warnings:")
+			for _, item := range summary.FailedItems {
+				_, _ = fmt.Fprintf(out, "    %s\n", item)
+			}
+		}
 		_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))
 
 		if ctx.Err() != nil {
 			return context.Canceled
+		}
+		if err != nil {
+			return err
 		}
 		if summary.HardErrors {
 			return fmt.Errorf("import completed with %d errors", summary.Errors)
