@@ -288,4 +288,106 @@ func TestConversationPolicyMoveRevokesOldWindowContext(t *testing.T) {
 		assertions.False(siblingGen.Valid, "former neighbor must wait for a fresh context rebuild")
 		assertions.Greater(afterSibling, beforeSibling, "former neighbor's pre-move vector revision must be rejected")
 	})
+
+	t.Run("timestamp correction across UTC days then move before cleanup", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		ctx := t.Context()
+		st := testutil.NewTestStore(t)
+		source, err := st.GetOrCreateSource("beeper", "synthetic:day-shift-then-move")
+		requirements.NoError(err)
+		originRoom, err := st.EnsureConversation(ctx, source.ID, "origin", "origin")
+		requirements.NoError(err)
+		coldRoom, err := st.EnsureConversation(ctx, source.ID, "cold", "cold")
+		requirements.NoError(err)
+		requirements.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "origin", conversationpolicy.Full))
+		requirements.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "cold", conversationpolicy.Cold))
+
+		target, pending, err := st.ConversationPolicyCleanupPending(ctx)
+		requirements.NoError(err)
+		if pending {
+			acknowledged, err := st.AcknowledgeConversationPolicyCleanup(ctx, target)
+			requirements.NoError(err)
+			requirements.True(acknowledged)
+		}
+
+		day1 := time.Date(2026, 8, 7, 23, 50, 0, 0, time.UTC)
+		day2 := time.Date(2026, 8, 8, 0, 10, 0, 0, time.UTC)
+		seed := func(key string, at time.Time, body string) int64 {
+			t.Helper()
+			id, err := st.UpsertMessage(&store.Message{
+				SourceID: source.ID, ConversationID: originRoom, SourceMessageID: key,
+				MessageType: "beeper", SentAt: sql.NullTime{Time: at, Valid: true},
+			})
+			requirements.NoError(err)
+			requirements.NoError(st.UpsertMessageBody(id, sql.NullString{String: body, Valid: true}, sql.NullString{}))
+			return id
+		}
+		earlierBlock := seed("earlier-block", day1, "earlier block text")
+		for i := range store.ChatContextBlockMessages {
+			seed(fmt.Sprintf("pad-%02d", i), day1.Add(-time.Hour-time.Duration(i)*time.Minute), "padding")
+		}
+		sibling := seed("sibling", day1, "day1 sibling text")
+		moved := seed("moved", day1.Add(time.Minute), "moved secret text")
+		day2Neighbor := seed("day2-neighbor", day2.Add(time.Minute), "day2 neighbor text")
+		requirements.NotEqual((earlierBlock-1)/store.ChatContextBlockMessages, (moved-1)/store.ChatContextBlockMessages)
+		requirements.Equal((sibling-1)/store.ChatContextBlockMessages, (moved-1)/store.ChatContextBlockMessages)
+		requirements.Equal((day2Neighbor-1)/store.ChatContextBlockMessages, (moved-1)/store.ChatContextBlockMessages)
+
+		requirements.NoError(st.SetEmbedGen(ctx, []int64{earlierBlock, sibling, moved, day2Neighbor}, 73))
+		readStamp := func(id int64) (sql.NullInt64, int64) {
+			t.Helper()
+			var g sql.NullInt64
+			var rev int64
+			requirements.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT embed_gen,embedding_revision FROM messages WHERE id=?`), id).Scan(&g, &rev))
+			return g, rev
+		}
+		_, beforeEarlier := readStamp(earlierBlock)
+		_, beforeSibling := readStamp(sibling)
+		_, beforeMoved := readStamp(moved)
+		_, beforeDay2 := readStamp(day2Neighbor)
+
+		// Step 1: timestamp correction crosses UTC day within the same Full room.
+		_, err = st.UpsertMessage(&store.Message{
+			SourceID: source.ID, ConversationID: originRoom, SourceMessageID: "moved",
+			MessageType: "beeper", SentAt: sql.NullTime{Time: day2, Valid: true},
+		})
+		requirements.NoError(err)
+		_, pending, err = st.ConversationPolicyCleanupPending(ctx)
+		requirements.NoError(err)
+		assertions.False(pending, "a same-room timestamp correction does not schedule cleanup")
+
+		siblingGen, afterSibling := readStamp(sibling)
+		assertions.False(siblingGen.Valid, "day1 sibling must drop its stale vector when moved leaves day1")
+		assertions.Greater(afterSibling, beforeSibling)
+		movedGen, afterMoved := readStamp(moved)
+		assertions.False(movedGen.Valid, "moved row must drop its pre-correction vector carrying day1 siblings")
+		assertions.Greater(afterMoved, beforeMoved)
+
+		earlierGen, afterEarlier := readStamp(earlierBlock)
+		assertions.Equal(int64(73), earlierGen.Int64, "unrelated earlier block stays stamped")
+		assertions.Equal(beforeEarlier, afterEarlier)
+		day2Gen, afterDay2 := readStamp(day2Neighbor)
+		assertions.Equal(int64(73), day2Gen.Int64, "day2 neighbor did not share day1 context and stays stamped")
+		assertions.Equal(beforeDay2, afterDay2)
+
+		// Step 2: move to a Cold room before rebuilding or cleanup.
+		_, err = st.UpsertMessage(&store.Message{
+			SourceID: source.ID, ConversationID: coldRoom, SourceMessageID: "moved",
+			MessageType: "beeper", SentAt: sql.NullTime{Time: day2, Valid: true},
+		})
+		requirements.NoError(err)
+		_, pending, err = st.ConversationPolicyCleanupPending(ctx)
+		requirements.NoError(err)
+		assertions.True(pending, "leaving a Full room for Cold schedules cleanup")
+
+		// Day1 sibling remains revoked and unrelated earlier block stays intact.
+		siblingGen, afterMoveSibling := readStamp(sibling)
+		assertions.False(siblingGen.Valid)
+		assertions.Greater(afterMoveSibling, beforeSibling)
+		earlierGen, afterMoveEarlier := readStamp(earlierBlock)
+		assertions.Equal(int64(73), earlierGen.Int64)
+		assertions.Equal(beforeEarlier, afterMoveEarlier)
+	})
 }

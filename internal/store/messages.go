@@ -1812,7 +1812,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 			return 0, false, err
 		}
 	}
-	if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg.ConversationID); err != nil {
+	if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
 		return 0, false, err
 	}
 	return id, !prior.found, nil

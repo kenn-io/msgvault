@@ -689,3 +689,106 @@ func TestContextWorkerFullToFullMovePreservesUnrelatedHistoryAndRebuildsOldBlock
 	require.NoError(t, err)
 	assert.Equal(t, []int64{sibling}, record.Members, "rebuilt origin window must no longer include moved message")
 }
+
+// A UTC-day timestamp correction followed by a move to a Cold room before
+// rebuilding must not leave the former day's sibling matching in search, while
+// unrelated groups stay searchable and ordinary worker passes restore the
+// sibling without the Cold text.
+func TestContextWorkerDayCorrectionThenColdMoveHidesFormerSiblingUntilRebuild(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewSQLiteTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "day-shift-cold-move")
+	require.NoError(t, err)
+	origin, err := st.EnsureConversation(ctx, src.ID, "origin", "Origin room")
+	require.NoError(t, err)
+	cold, err := st.EnsureConversation(ctx, src.ID, "cold", "Cold room")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "origin", conversationpolicy.Full))
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "cold", conversationpolicy.Cold))
+
+	day1 := time.Date(2026, 8, 7, 23, 50, 0, 0, time.UTC)
+	day2 := time.Date(2026, 8, 8, 0, 10, 0, 0, time.UTC)
+	seed := func(key string, at time.Time, body string) int64 {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID: src.ID, ConversationID: origin, SourceMessageID: key,
+			MessageType: "beeper", SentAt: sql.NullTime{Time: at, Valid: true},
+		})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: body, Valid: true}, sql.NullString{}))
+		return id
+	}
+	earlierBlock := seed("earlier-block", day1, "earlier block history")
+	for i := range chatScopeMaxMessages {
+		seed(fmt.Sprintf("pad-%02d", i), day1.Add(-time.Hour-time.Duration(i)*time.Minute), "padding history")
+	}
+	sibling := seed("sibling", day1, "day1 sibling")
+	moved := seed("moved", day1.Add(time.Minute), "cold secret after move")
+	require.NotEqual(t, chatBlockStart(earlierBlock), chatBlockStart(moved))
+	require.Equal(t, chatBlockStart(sibling), chatBlockStart(moved))
+
+	var mainPath string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&mainPath))
+	b, err := sqlitevec.Open(ctx, sqlitevec.Options{
+		Path: filepath.Join(t.TempDir(), "vectors.db"), MainPath: mainPath, MainDB: st.DB(), PolicyStore: st, Dimension: 4,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, b.Close()) }()
+	gen, err := b.CreateGeneration(ctx, "day-shift-cold", 4, "")
+	require.NoError(t, err)
+	require.NoError(t, b.ActivateGeneration(ctx, gen, true))
+
+	w := NewContextWorker(ContextWorkerDeps{
+		Store: st, Backend: b, Publisher: b, Client: &contextSemanticFake{dim: 4},
+		Assembler: CompositeAssembler{
+			Policy: AssemblyPolicy{MaxChunkRunes: 200, ChatGap: 30 * time.Minute},
+			Chat:   ChatWindowAssembler{Policy: AssemblyPolicy{MaxChunkRunes: 200, ChatGap: 30 * time.Minute}},
+		},
+		Recorder: newTestOperationRecorder(),
+	})
+	_, err = w.RunOnce(ctx, gen, testEmbeddingPassScope())
+	require.NoError(t, err)
+
+	searchableIDs := func() map[int64]bool {
+		t.Helper()
+		hits, err := b.Search(ctx, gen, []float32{1, 0, 0, 0}, 200, vector.Filter{})
+		require.NoError(t, err)
+		got := make(map[int64]bool, len(hits))
+		for _, hit := range hits {
+			got[hit.MessageID] = true
+		}
+		return got
+	}
+	before := searchableIDs()
+	require.True(t, before[earlierBlock])
+	require.True(t, before[sibling])
+	require.True(t, before[moved])
+
+	// Timestamp correction crosses UTC days, then move to Cold before rebuild.
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: origin, SourceMessageID: "moved",
+		MessageType: "beeper", SentAt: sql.NullTime{Time: day2, Valid: true},
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: cold, SourceMessageID: "moved",
+		MessageType: "beeper", SentAt: sql.NullTime{Time: day2, Valid: true},
+	})
+	require.NoError(t, err)
+
+	afterMove := searchableIDs()
+	assert.True(t, afterMove[earlierBlock], "unrelated earlier block stays searchable")
+	assert.False(t, afterMove[sibling], "day1 sibling must not match Cold text before rebuild")
+	assert.False(t, afterMove[moved], "Cold message must not match")
+
+	_, err = w.RunOnce(ctx, gen, testEmbeddingPassScope())
+	require.NoError(t, err)
+	afterRebuild := searchableIDs()
+	assert.True(t, afterRebuild[earlierBlock])
+	assert.True(t, afterRebuild[sibling], "ordinary worker pass restores day1 sibling without Cold text")
+	assert.False(t, afterRebuild[moved])
+	docKey := fmt.Sprintf("chat:%d:%s:%d", origin, chatDocumentPolicyVersion, sibling)
+	record, err := b.GetDocument(ctx, gen, docKey)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{sibling}, record.Members)
+}
