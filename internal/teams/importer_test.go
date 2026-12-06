@@ -4320,11 +4320,12 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/me/chats":
-			if kind == "meeting" {
+			switch kind {
+			case "meeting":
 				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"meeting"}]}`))
-			} else if kind == "chat" {
+			case "chat":
 				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"group"}]}`))
-			} else {
+			default:
 				_, _ = w.Write([]byte(`{"value":[]}`))
 			}
 		case r.URL.Path == "/me/joinedTeams":
@@ -4476,16 +4477,15 @@ func TestDeletionFailureReportWriteFails(t *testing.T) {
 			f.phase.Store(1)
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.Error(t, err)
-			assert.ErrorContains(t, err, f.messageID())
-			assert.ErrorContains(t, err, "deletion blocked")
-			assert.ErrorContains(t, err, "item blocked")
+			require.ErrorContains(t, err, f.messageID())
+			require.ErrorContains(t, err, "deletion blocked")
+			require.ErrorContains(t, err, "item blocked")
 			run, err := f.st.GetLatestSync(f.sourceID)
 			require.NoError(t, err)
 			assert.Equal(t, store.SyncStatusFailed, run.Status)
 			assert.Contains(t, run.ErrorMessage.String, f.messageID())
 			assert.Contains(t, run.ErrorMessage.String, "deletion blocked")
 			assert.Contains(t, run.ErrorMessage.String, "item blocked")
-
 		})
 	}
 }
