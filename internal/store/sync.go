@@ -1142,7 +1142,6 @@ func (s *Store) ListSyncRunItems(syncRunID int64, status string, limit int) ([]S
 func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, status string, limit int) ([]SyncRunItem, error) {
 	return s.listSyncRunItemsContext(ctx, syncRunID, status, limit, false)
 }
-
 func (s *Store) ListSourceStatusItemErrorsContext(ctx context.Context, syncRunID int64, limit int, acquisitionSummary bool) ([]SyncRunItem, error) {
 	return s.listSyncRunItemsContext(ctx, syncRunID, SyncRunItemStatusError, limit, acquisitionSummary)
 }
@@ -2159,7 +2158,7 @@ func (s *Store) GetLastSuccessfulSyncExcludingTypeContext(ctx context.Context, s
 func (s *Store) GetLastErrorFreeSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
 	query := `SELECT id, source_id, started_at, completed_at, status,
 		messages_processed, messages_added, messages_updated, errors_count,
-		error_message, cursor_before, cursor_after, request_fingerprint
+		error_message, cursor_before, cursor_after, request_fingerprint, sync_type
 		FROM sync_runs WHERE source_id = ? AND status = 'completed' AND errors_count = 0 AND sync_type <> ?
 		ORDER BY id DESC LIMIT 1`
 	run, err := scanSyncRun(s.db.QueryRowContext(ctx, query, sourceID, syncType))
