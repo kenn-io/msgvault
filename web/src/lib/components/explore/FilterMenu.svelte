@@ -8,6 +8,7 @@
   import { entryKindPresentation } from '../../explore/labels';
   import type { ExploreFilter } from '../../explore/models';
   import AccountFilter from './AccountFilter.svelte';
+  import MailboxStateFilter from './MailboxStateFilter.svelte';
   import IdentityFilter from './IdentityFilter.svelte';
   import { popoverStyle } from './popover-position';
 
@@ -164,6 +165,7 @@
       </fieldset>
     {/if}
     {#if kindsStatus}<p role="status">{kindsStatus}</p>{/if}
+    <MailboxStateFilter {filters} {onChange} />
     <AccountFilter {client} {filters} {onChange} showSingleMailbox />
     {#if !lockedFilter}<IdentityFilter {client} {filters} {onChange} />{/if}
     <fieldset class="field">

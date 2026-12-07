@@ -44,6 +44,7 @@ type DeltaMessage struct {
 	ID               string    `json:"id"`
 	ReceivedDateTime time.Time `json:"receivedDateTime"`
 	Categories       *[]string `json:"categories"`
+	IsRead           *bool     `json:"isRead"`
 	Removed          *struct {
 		Reason string `json:"reason"`
 	} `json:"@removed"`
@@ -90,7 +91,7 @@ func (c *Client) WellKnownFolderID(ctx context.Context, name string) (string, er
 // DeltaStartURL is the first delta request for a folder with no saved cursor.
 // It returns every message in the folder and ends with a deltaLink.
 func DeltaStartURL(folderID string) string {
-	return "/me/mailFolders/" + url.PathEscape(folderID) + "/messages/delta?$select=receivedDateTime,categories"
+	return "/me/mailFolders/" + url.PathEscape(folderID) + "/messages/delta?$select=receivedDateTime,categories,isRead"
 }
 
 // DeltaPage fetches one page of a delta walk. The page carries a NextLink
@@ -108,18 +109,19 @@ func (c *Client) GetMIME(ctx context.Context, id string) ([]byte, error) {
 	return c.GetRawWithTimeout(ctx, "/me/messages/"+url.PathEscape(id)+"/$value", 10*time.Minute)
 }
 
-// MessageInfo is where a message is now and when it arrived.
+// MessageInfo is where a message is now, when it arrived, and whether it is read.
 type MessageInfo struct {
 	ParentFolderID   string    `json:"parentFolderId"`
 	ReceivedDateTime time.Time `json:"receivedDateTime"`
 	Categories       *[]string `json:"categories"`
+	IsRead           *bool     `json:"isRead"`
 }
 
 // LookupMessage returns a message's folder and receipt time. It returns
 // msgraph.ErrNotFound when the message no longer exists.
 func (c *Client) LookupMessage(ctx context.Context, id string) (MessageInfo, error) {
 	var m MessageInfo
-	err := c.GetJSON(ctx, "/me/messages/"+url.PathEscape(id)+"?$select=parentFolderId,receivedDateTime,categories", &m)
+	err := c.GetJSON(ctx, "/me/messages/"+url.PathEscape(id)+"?$select=parentFolderId,receivedDateTime,categories,isRead", &m)
 	return m, err
 }
 

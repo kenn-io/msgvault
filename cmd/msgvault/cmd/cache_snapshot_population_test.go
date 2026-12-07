@@ -156,7 +156,7 @@ func TestCSVIncrementalBuildExportsOnlyNewChildRows(t *testing.T) {
 			require.NoError(err)
 			_, err = st.LinkParticipants(bob, alias)
 			require.NoError(err)
-			label, err := st.EnsureLabel(t.Context(), sourceID, "inbox", "Inbox", "system")
+			label, err := st.EnsureLabel(t.Context(), sourceID, "INBOX", "Inbox", "system")
 			require.NoError(err)
 			addMessage := func(i int) {
 				messageType := "meeting_transcript"
@@ -165,7 +165,8 @@ func TestCSVIncrementalBuildExportsOnlyNewChildRows(t *testing.T) {
 				}
 				_, id := addCacheExportParityMessage(t, st, sourceID, bob, alice, i, messageType)
 				require.Equal(int64(i), id)
-				require.NoError(st.AddMessageLabels(t.Context(), id, []int64{label}))
+				_, err := st.ReconcileMessageLabels(t.Context(), id, []int64{label}, true)
+				require.NoError(err)
 				require.NoError(st.UpsertAttachment(t.Context(), id, "document.txt", "text/plain", "", fmt.Sprintf("hash-%d", i), 42))
 			}
 			addMessage(1)

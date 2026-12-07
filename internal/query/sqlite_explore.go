@@ -158,65 +158,77 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		},
 	})
 	conditions = "NOT internally_deleted AND occurred_at IS NOT NULL AND (" + conditions + ")"
-	// Live reads see every archive row, so they apply the Full-room policy the
-	// cache build applies to its message dataset.
-	full := `(m.conversation_id IN (SELECT id FROM full_conversations) OR (m.conversation_id IS NULL AND ` + store.FullMessageWhere("m") + `))`
-	core := `WITH full_conversations AS MATERIALIZED (
- SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
-), ` + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
+	// Projecting every message's provider state costs a pass over the whole
+	// archive, so count and paging use it only when a filter reads it, and the
+	// page hydration below projects just its own messages.
+	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", store.FullMessageWhere("m"))
+	mailboxState := noMailboxStateSQL
+	if len(request.Context.InboxStates) > 0 || len(request.Context.ReadStates) > 0 {
+		mailboxState = store.MailboxStateSelectSQL("")
+	}
+	core := "WITH mailbox_state AS (" + mailboxState + "), " + entryCore
 	chat := sqlIsChatPredicate("message_type", "conversation_type")
 	response := &ExploreResponse{Rows: make([]EntryRow, 0), CacheRevision: snapshot.revision, SearchProvenance: provenance}
+	countSQL := core + ` SELECT COUNT(*) FILTER (WHERE NOT (` + chat + `)) +
+  COUNT(DISTINCT CASE WHEN ` + chat + ` THEN conversation_id END)
+  FROM entry_core AS analytical_entries WHERE ` + conditions
+	if err := e.queryRowContext(ctx, countSQL, args...).Scan(&response.TotalCount); err != nil {
+		return nil, fmt.Errorf("count live entries: %w", err)
+	}
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = defaultExploreLimit
 	}
-	// Count the grouped keys used for the page instead of scanning the archive
-	// separately. A page past the end still needs the count query below.
 	order := sqliteutil.TimestampKeyFunction + "(occurred_at)"
-	grouped := core + `, entry_classified AS NOT MATERIALIZED (
-  SELECT CASE WHEN ` + chat + ` THEN ` + sqlConversationEntryKeyExpr("") + ` ELSE ` + sqlMessageEntryKeyExpr("") + ` END AS entry_key,
-   CASE WHEN ` + chat + ` THEN 'conversation' ELSE ` + identityindex.EntryKindSQL("message_type") + ` END AS entry_kind,
-   CASE WHEN ` + chat + ` THEN NULL ELSE message_id END AS anchor_id,
-   conversation_id, source_id, ` + order + ` AS order_at
-  FROM entry_core AS analytical_entries WHERE (` + conditions + `)
- ), entry_keys AS (
-  SELECT entry_key, entry_kind, anchor_id, conversation_id, source_id, MAX(order_at) AS order_at
-  FROM entry_classified GROUP BY entry_key, entry_kind, anchor_id, conversation_id, source_id
- )`
-	countSQL := grouped + ` SELECT COUNT(*) FROM entry_keys`
-	keysSQL := grouped + ` SELECT entry_key, entry_kind, anchor_id, conversation_id, COUNT(*) OVER () FROM entry_keys
+	keysSQL := core + `, entry_keys AS (
+  SELECT ` + sqlMessageEntryKeyExpr("") + ` AS entry_key, ` + identityindex.EntryKindSQL("message_type") + ` AS entry_kind,
+   message_id AS anchor_id, conversation_id, source_id, ` + order + ` AS order_at
+  FROM entry_core AS analytical_entries WHERE (` + conditions + `) AND NOT (` + chat + `)
+  UNION ALL
+  SELECT ` + sqlConversationEntryKeyExpr("") + `, 'conversation', NULL, conversation_id, source_id, MAX(` + order + `)
+  FROM entry_core AS analytical_entries WHERE (` + conditions + `) AND (` + chat + `)
+  GROUP BY conversation_id, source_id
+ ) SELECT entry_key, entry_kind, anchor_id, conversation_id FROM entry_keys
  ORDER BY order_at DESC, source_id ASC, entry_key ASC LIMIT ? OFFSET ?`
-	keyArgs := append(append([]any{}, args...), limit, request.Page.Offset)
+	keyArgs := append(append(append([]any{}, args...), args...), limit, request.Page.Offset)
 	rows, err := e.queryContext(ctx, keysSQL, keyArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("page live entries: %w", err)
 	}
 	var values []string
-	var pageArgs []any
+	var pageArgs, anchors []any
 	for rows.Next() {
 		var key, kind string
 		var anchor, conversation sql.NullInt64
-		if err := rows.Scan(&key, &kind, &anchor, &conversation, &response.TotalCount); err != nil {
+		if err := rows.Scan(&key, &kind, &anchor, &conversation); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
 		values = append(values, "(?, ?, ?, ?, ?)")
 		pageArgs = append(pageArgs, key, kind, anchor, conversation, len(values))
+		if anchor.Valid {
+			anchors = append(anchors, anchor.Int64)
+		}
 	}
 	err = errors.Join(rows.Err(), rows.Close())
 	if err != nil {
 		return nil, err
 	}
 	if len(values) == 0 {
-		if err := e.queryRowContext(ctx, countSQL, args...).Scan(&response.TotalCount); err != nil {
-			return nil, fmt.Errorf("count live entries: %w", err)
-		}
 		return response, nil
 	}
 	pageArgs = append(pageArgs, args...)
 	pageArgs = append(pageArgs, args...)
 	pageArgs = append(pageArgs, response.TotalCount)
-	rows, err = e.queryContext(ctx, buildSQLiteExplorePageSQL(core, conditions, chat, values), pageArgs...)
+	// Only conversation rows lack an anchor, and they have no provider state.
+	pageMailboxState := noMailboxStateSQL
+	if len(anchors) > 0 {
+		pageMailboxState = "SELECT * FROM (" + store.MailboxStateSelectSQL("") + ") state WHERE message_id IN (" +
+			strings.TrimSuffix(strings.Repeat("?,", len(anchors)), ",") + ")"
+		pageArgs = append(anchors, pageArgs...)
+	}
+	pageCore := "WITH mailbox_state AS (" + pageMailboxState + "), " + entryCore
+	rows, err = e.queryContext(ctx, buildSQLiteExplorePageSQL(pageCore, conditions, chat, values), pageArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate live entries: %w", err)
 	}
@@ -226,6 +238,9 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	}
 	return response, nil
 }
+
+// noMailboxStateSQL is an empty mailbox_state relation.
+const noMailboxStateSQL = "SELECT CAST(NULL AS INTEGER) AS message_id, CAST(NULL AS TEXT) AS inbox_state, CAST(NULL AS TEXT) AS read_state WHERE 0"
 
 func buildSQLiteExplorePageSQL(core, conditions, chat string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
@@ -266,11 +281,13 @@ func buildSQLiteExplorePageSQL(core, conditions, chat string, values []string) s
  NULL, stats.message_count, stats.has_attachments,
  (SELECT COUNT(*) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
  (SELECT COALESCE(SUM(size), 0) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
+ COALESCE(mailbox.inbox_state, 'unknown'), COALESCE(mailbox.read_state, 'unknown'),
  stats.deleted_from_source, ?, NULL, CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
  JOIN stats ON stats.entry_key = p.entry_key
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id
+ LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_id
  ORDER BY p.position`
 }
 

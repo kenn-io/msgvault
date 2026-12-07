@@ -4456,3 +4456,74 @@ CREATE TABLE IF NOT EXISTS meeting_copy_survivors (
     survivor_message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_meeting_copy_survivors_survivor ON meeting_copy_survivors(survivor_message_id);
+
+-- Provider Inbox and read state that Microsoft sync last observed, separate
+-- from msgvault's local read state. NULL is a field no observation reported.
+-- Gmail state comes from its system labels and IMAP state from
+-- imap_message_memberships.
+CREATE TABLE IF NOT EXISTS provider_mailbox_observations (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    is_inbox BOOLEAN,
+    provider_read BOOLEAN
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_cache_provider_mailbox_insert
+AFTER INSERT ON provider_mailbox_observations FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_provider_mailbox_update
+AFTER UPDATE ON provider_mailbox_observations FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_provider_mailbox_delete
+AFTER DELETE ON provider_mailbox_observations FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', OLD.message_id);
+END;
+
+-- IMAP mailbox state is projected from these rows' mailboxes and flags.
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_membership_state_insert
+AFTER INSERT ON imap_message_memberships FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_membership_state_update
+AFTER UPDATE ON imap_message_memberships FOR EACH ROW
+WHEN OLD.message_id IS NOT NEW.message_id OR OLD.mailbox IS NOT NEW.mailbox
+    OR OLD.uidvalidity IS NOT NEW.uidvalidity OR OLD.flags IS NOT NEW.flags BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', OLD.message_id);
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    SELECT 'mailbox_state', NEW.message_id
+    WHERE NEW.message_id <> OLD.message_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_membership_state_delete
+AFTER DELETE ON imap_message_memberships FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', OLD.message_id);
+END;
+
+-- Gmail mailbox state reads a label's owner, provider ID, and type. A provider
+-- can adopt a retained label without renaming it or touching its messages.
+CREATE TRIGGER IF NOT EXISTS trg_cache_label_provider_state_update
+AFTER UPDATE ON labels FOR EACH ROW
+WHEN OLD.source_id IS NOT NEW.source_id OR OLD.source_label_id IS NOT NEW.source_label_id
+    OR OLD.label_type IS NOT NEW.label_type BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('mailbox_state', 0);
+END;
+
+-- Whether an account syncs its Inbox decides whether IMAP messages without an
+-- Inbox copy are outside the Inbox or unknown. Message ID zero denotes a
+-- dataset-wide change.
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_inbox_state_insert
+AFTER INSERT ON imap_folder_state FOR EACH ROW
+WHEN UPPER(NEW.mailbox) = 'INBOX' BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('mailbox_state', 0);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_inbox_state_delete
+AFTER DELETE ON imap_folder_state FOR EACH ROW
+WHEN UPPER(OLD.mailbox) = 'INBOX' BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('mailbox_state', 0);
+END;

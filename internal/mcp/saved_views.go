@@ -56,7 +56,7 @@ type deleteSavedViewResponse struct {
 func listSavedViewsDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(readDefinition(
 		ToolListSavedViews,
-		"List persistent reusable msgvault Saved Views with their complete definitions so an agent can choose an existing view.",
+		"List Saved Views with their complete definitions.",
 		closedObject(map[string]*jsonschema.Schema{}),
 		outputSchemaFor[listSavedViewsResponse](),
 		(*handlers).listSavedViews,
@@ -78,7 +78,7 @@ func getSavedViewDefinition(_ *handlers) toolDefinition {
 func runSavedViewDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(readDefinition(
 		ToolRunSavedView,
-		"Run a persistent reusable msgvault Saved View through its canonical Explore query. Prefer this tool over manually reconstructing a known Saved View. Returns typed entries, groups, or files according to the saved definition; semantic and hybrid views require vector search. Calendar groups use the requested timezone or UTC; Month and Year sort newest first, and other groups sort by descending count.",
+		"Run a Saved View instead of rebuilding its Explore query. The definition selects typed entries, groups, or files. Semantic and hybrid views need vector search. Month and Year groups sort newest first, others by descending count.",
 		closedObject(map[string]*jsonschema.Schema{
 			"id":       safeIDSchema("Stable Saved View ID returned by list_saved_views"),
 			"limit":    searchLimitProperty(),
@@ -108,7 +108,7 @@ func createSavedViewDefinition(_ *handlers) toolDefinition {
 func updateSavedViewDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(writeDefinition(
 		ToolUpdateSavedView,
-		"Patch mutable fields on a persistent reusable msgvault Saved View. Supply the latest revision from list_saved_views or get_saved_view; an empty description clears it. Sending canonical_state without schema_version keeps the stored schema version. Schema 1 keeps pipes as literal text; schemas 2 and 3 support pipe OR. Returns the updated view.",
+		"Patch a Saved View using the latest revision from list_saved_views or get_saved_view. Empty description clears it. Omit schema_version to keep it. Schema 1 treats pipes literally, 2 and 3 use pipe OR. Returns the updated view.",
 		closedObject(map[string]*jsonschema.Schema{
 			"id":              safeIDSchema("Stable Saved View ID"),
 			"revision":        safeIDSchema("Latest Saved View revision for optimistic concurrency"),
@@ -125,7 +125,7 @@ func updateSavedViewDefinition(_ *handlers) toolDefinition {
 func deleteSavedViewDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(destructiveWriteDefinition(
 		ToolDeleteSavedView,
-		"Delete a persistent reusable msgvault Saved View definition. This does not delete archive messages. Supply the latest revision for optimistic concurrency.",
+		"Delete a Saved View using its latest revision. Archive messages are kept.",
 		closedObject(map[string]*jsonschema.Schema{
 			"id":       safeIDSchema("Stable Saved View ID"),
 			"revision": safeIDSchema("Latest Saved View revision for optimistic concurrency"),
@@ -363,7 +363,7 @@ func savedViewStateArgument(
 
 func savedViewStateInputSchema() *jsonschema.Schema {
 	one := 1
-	filterValues := arraySchema(stringSchema("Exact filter value; numeric IDs use decimal strings"))
+	filterValues := arraySchema(stringSchema("Exact values. IDs are decimal strings. inbox_state: inbox, outside, unknown. read_state: unread, read, unknown. Sync reports provider state separately from local read state. unknown means missing metadata."))
 	filterValues.MinItems = &one
 	return closedObject(map[string]*jsonschema.Schema{
 		"query":       stringSchema("Optional full-text, semantic, or hybrid query"),

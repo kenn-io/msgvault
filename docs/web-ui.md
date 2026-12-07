@@ -543,6 +543,24 @@ sort, and visible columns. Row selection is intentionally not saved. The
 inspector stays pinned, and the browser does not save or apply inspector pin
 preferences.
 
+For an Inbox Unread view across accounts, open **Filter**, select **In Inbox**
+and **Unread at provider**, then choose **Save view…**. Provider filters also
+work in saved views run through the API or MCP. Result rows show the provider
+status as sync last observed it.
+
+Gmail, IMAP, and Microsoft mail record provider state separately from
+msgvault's local read state. Reading a message here does not mark it read at
+the provider. **Outside Inbox** includes sent mail, spam, trash, and other
+folders. **Unknown** means sync has no applicable provider observation.
+Microsoft messages archived before this feature stay Unknown until sync sees
+their state again, IMAP messages outside the Inbox stay Unknown when the
+account does not sync its Inbox folder, and offline imports and chat sources
+are always Unknown. Mail merged in from another account is also Unknown, since
+the destination provider never reports it; a copy the destination account
+already holds keeps the destination's state. Unknown never
+counts as read or outside the Inbox. These filters read the archive only and
+never contact or change the provider.
+
 To save a view:
 
 1. Select **Save view…** in the Messages or Files page header.

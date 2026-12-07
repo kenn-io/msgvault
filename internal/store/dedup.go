@@ -514,8 +514,6 @@ func (s *Store) MergeDuplicates(
 	}
 
 	result := &MergeResult{}
-	unionLabelsSQL := s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO message_labels (message_id, label_id)
-			SELECT ?, label_id FROM message_labels WHERE message_id = ?`)
 	backfillRawSQL := s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO message_raw
 			  (message_id, raw_data, raw_format, compression)
 			SELECT ?, raw_data, raw_format, compression
@@ -543,7 +541,7 @@ func (s *Store) MergeDuplicates(
 			return fmt.Errorf("duplicate merge into %d would hide historical content", survivorID)
 		}
 		for _, dupID := range duplicateIDs {
-			res, err := tx.ExecContext(ctx, unionLabelsSQL, survivorID, dupID)
+			res, err := tx.ExecContext(ctx, copyMergedLabelsSQL, survivorID, dupID)
 			if err != nil {
 				return fmt.Errorf("union labels from %d: %w", dupID, err)
 			}

@@ -108,6 +108,29 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	// Export omits internally deleted rows and unsent rows.
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at,deleted_at) VALUES(90,1,'hidden',200,'email','2026-08-01','2026-08-02'),(91,1,'unsent',200,'email',NULL,NULL)`)
 	require.NoError(err)
+	// One Gmail email is in the Inbox and unread; the others have no labels
+	// and unknown state. The cache carries the state the archive projects.
+	for _, m := range b.messages {
+		if m.SourceID == source && m.resolvedMessageType() == "email" {
+			_, err := st.DB().ExecContext(t.Context(), `INSERT INTO labels(id, source_id, source_label_id, name, label_type)
+				VALUES (9001, ?, 'INBOX', 'Inbox', 'system'), (9002, ?, 'UNREAD', 'Unread', 'system')`, source, source)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `INSERT INTO message_labels(message_id, label_id) VALUES (?, 9001), (?, 9002)`, m.ID, m.ID)
+			require.NoError(err)
+			break
+		}
+	}
+	rows, err := st.DB().QueryContext(t.Context(), "SELECT message_id, inbox_state, read_state FROM ("+store.MailboxStateSelectSQL("")+") state")
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var inbox, read string
+		require.NoError(rows.Scan(&id, &inbox, &read))
+		b.mailboxStates = append(b.mailboxStates, fmt.Sprintf("(%d::BIGINT, '%s', '%s')", id, inbox, read))
+	}
+	require.NoError(rows.Err())
+	require.NotEmpty(b.mailboxStates)
 	live := NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(live.Close()) })
 	return sqliteExploreFixture{live, b.BuildEngine(), st, path}
@@ -133,6 +156,7 @@ func TestSQLiteExploreMatchesCache(t *testing.T) {
 		{"dates", ExploreRequest{Context: Context{After: &after, Before: &before}}, true},
 		{"kind", ExploreRequest{Context: Context{Kinds: []EntryKind{EntryConversation}}}, true},
 		{"type", ExploreRequest{Context: Context{MessageTypes: []string{"email"}}}, true},
+		{"provider state", ExploreRequest{Context: Context{InboxStates: []string{"inbox"}, ReadStates: []string{"unread"}}}, true},
 		{"domain", ExploreRequest{Context: Context{Domains: []string{"ömail.test"}}}, true},
 		{"unicode domain", ExploreRequest{Context: Context{Domains: []string{"ÖMAIL.TEST"}}}, true},
 		{"unicode envelope", ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: 1, ParticipantIDs: []int64{1}, EmailIdentifier: "ÄLÏCE@example.test", Direction: IdentityDirectionSender}}}, true},

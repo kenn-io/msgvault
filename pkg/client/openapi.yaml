@@ -4995,6 +4995,13 @@ components:
           type: boolean
         has_attachments:
           type: boolean
+        inbox_state:
+          description: Provider Inbox membership last observed by sync; missing observations are unknown.
+          enum:
+            - inbox
+            - outside
+            - unknown
+          type: string
         key:
           type: string
         kind:
@@ -5027,6 +5034,13 @@ components:
             type: string
           type: array
         preview:
+          type: string
+        read_state:
+          description: Provider read status last observed by sync; separate from msgvault local read state.
+          enum:
+            - unread
+            - read
+            - unknown
           type: string
         sender_label:
           type: string
@@ -5276,6 +5290,8 @@ components:
             - deletion
             - identity
             - account
+            - inbox_state
+            - read_state
           type: string
           x-enum-names:
             - ExploreFilterDimensionSource
@@ -5289,6 +5305,8 @@ components:
             - ExploreFilterDimensionDeletion
             - ExploreFilterDimensionIdentity
             - ExploreFilterDimensionAccount
+            - ExploreFilterDimensionInboxState
+            - ExploreFilterDimensionReadState
         values:
           items:
             type: string
@@ -15505,6 +15523,8 @@ components:
       properties:
         field:
           enum:
+            - inbox_state
+            - read_state
             - source
             - identity
             - participant
@@ -15520,6 +15540,8 @@ components:
             - source_id
           type: string
           x-enum-names:
+            - SavedViewFilterFieldInboxState
+            - SavedViewFilterFieldReadState
             - SavedViewFilterFieldSource
             - SavedViewFilterFieldIdentity
             - SavedViewFilterFieldParticipant
@@ -17968,7 +17990,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.57.0
+  version: 5.58.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
