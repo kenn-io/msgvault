@@ -434,11 +434,5 @@
     flex-wrap: wrap;
     gap: var(--space-group);
   }
-  .device-code {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--space-tight);
-  }
   .device-code :global(.kit-copy-value-wrap) { vertical-align: -0.05em; }
 </style>

@@ -235,6 +235,12 @@ test('copy feedback keeps a long contact row stable on a phone', async ({ page }
   expect(lines, '"Copied" stays on one line').toBeLessThan(1.5);
   expect((await copy.boundingBox())!.x + (await copy.boundingBox())!.width).toBeLessThanOrEqual(390);
   const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
-  await page.mouse.click(cue.x + cue.width / 2, cue.y + cue.height / 2);
+  expect(cue.y, 'Edit wraps below the long address').toBeGreaterThanOrEqual((await copy.boundingBox())!.y + (await copy.boundingBox())!.height);
+  expect(Math.abs(cue.x - (await row.locator('.kit-copy-value__value').boundingBox())!.x), 'a wrapped Edit lines up with the value').toBeLessThanOrEqual(2);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const wideCue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
+  const wideChip = (await copy.boundingBox())!;
+  expect(wideCue.x - (wideChip.x + wideChip.width), 'Edit sits apart from the copy control').toBeGreaterThanOrEqual(4);
+  await page.mouse.click(wideCue.x + wideCue.width / 2, wideCue.y + wideCue.height / 2);
   await expect(page.getByRole('button', { name: 'Save contact point' })).toBeVisible();
 });

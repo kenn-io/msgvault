@@ -318,6 +318,7 @@
   }
   .id {
     display: grid;
+    justify-items: start;
     gap: var(--label-gap);
   }
   code {

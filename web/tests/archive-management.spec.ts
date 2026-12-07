@@ -218,3 +218,19 @@ test('meeting context follows the browser tab order', async ({ page }) => {
   await page.keyboard.press('Tab');
   await expect(dialog.getByRole('button', { name: 'Export meeting context' })).toBeFocused();
 });
+
+test('Staged deletions shows a full batch ID on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
+  const id = 'f3c9a1d2-7b44-4e0e-9a51-2c6d8e1f0b37-20260719T100000Z';
+  const batch = deletionBatch(id, 'pending', 1);
+  await page.route('**/api/v1/deletions', route => route.fulfill({ json: { manifests: [batch] } }));
+  await page.route(`**/api/v1/deletions/${id}`, route => route.fulfill({ json: { ...batch, account: 'archive@example.com' } }));
+  await page.goto('/?workspace=deletions');
+  await page.getByRole('table', { name: 'Staged deletions' }).getByRole('row').nth(1).click();
+  const value = page.locator('.id .kit-copy-value__value');
+  await expect(value).toHaveText(id);
+  const fit = await value.evaluate(element => ({ overflow: element.scrollWidth - element.clientWidth, right: element.getBoundingClientRect().right }));
+  expect(fit.overflow, 'the whole ID shows').toBeLessThanOrEqual(0);
+  expect(fit.right).toBeLessThanOrEqual(390);
+});
