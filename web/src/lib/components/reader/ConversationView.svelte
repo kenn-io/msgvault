@@ -302,18 +302,16 @@
       // sees it, whether or not the browser already anchored the scroll.
       const firstCard = direction === 'before' ? cardFor(edge.id) : undefined;
       const offset = firstCard && scroller ? firstCard.offsetTop - scroller.scrollTop : undefined;
-      const focused = document.activeElement;
-      const focusedControl = focused instanceof HTMLElement && focused.closest('.page-edge') ? focused : undefined;
+      const focusedEdge = document.activeElement?.closest('.page-edge');
       messages = direction === 'before' ? [...added, ...messages] : [...messages, ...added];
       if (direction === 'before') hasBefore = data.has_before;
       else hasAfter = data.has_after;
       total = data.total;
       await tick();
       if (requestGeneration !== generation || !scroller) return;
-      const movedCard = offset === undefined ? undefined : cardFor(edge.id);
-      if (movedCard && offset !== undefined) scroller.scrollTop = movedCard.offsetTop - offset;
+      if (firstCard && offset !== undefined) scroller.scrollTop = firstCard.offsetTop - offset;
       // The clicked button is gone once its end is reached; keep focus in the thread.
-      if (focusedControl && !focusedControl.isConnected) scroller.focus({ preventScroll: true });
+      if (focusedEdge && !focusedEdge.isConnected) scroller.focus({ preventScroll: true });
     } catch (requestError) {
       if (requestGeneration !== generation) return;
       const detail = requestError instanceof Error && requestError.message ? `: ${requestError.message}` : '';
