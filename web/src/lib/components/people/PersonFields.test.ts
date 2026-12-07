@@ -94,7 +94,10 @@ it('copies a contact value and labels the row that edits it', async () => {
   const { controller, view } = harness(initial);
   try {
     const row = screen.getByRole('button', { name: 'Edit Email: first@example.com' }).closest('.detail-row') as HTMLElement;
-    expect(within(row).getByText('Edit').getAttribute('aria-hidden')).toBe('true');
+    const hint = within(row).getByText('Edit');
+    expect(hint.getAttribute('aria-hidden')).toBe('true');
+    expect(hint.closest('.value')).not.toBeNull();
+    expect(hint.closest('.actions')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Copy first@example.com' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('first@example.com'));
     expect(screen.queryByRole('button', { name: 'Save contact point' })).toBeNull();
