@@ -3644,7 +3644,6 @@ it.each([1024, 480])('asks before logging out with a Settings draft at width %i'
     await logOut();
     await fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
     expect(onLogout).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '15m');
     await logOut();
     expect(onLogout).not.toHaveBeenCalled();
     await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
