@@ -71,6 +71,11 @@ type UnresolvedSummary struct {
 	// Messages counts the distinct messages the groups name.
 	Messages      int64
 	PendingImages bool
+	// FromImports and FromSyncs say whether the remaining failures came from
+	// MBOX, EML, or Maildir imports, which only a re-import retries, or from
+	// syncs.
+	FromImports bool
+	FromSyncs   bool
 }
 
 // SummarizeUnresolved groups a source's unresolved fetch and ingest errors
@@ -152,6 +157,11 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		}
 		group.Count++
 		messages[item.SourceMessageID] = true
+		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") {
+			summary.FromImports = true
+		} else {
+			summary.FromSyncs = true
+		}
 		// A kind naming remote images still needs the images setting.
 		if strings.Contains(item.ErrorKind, "remote_image") {
 			summary.PendingImages = true

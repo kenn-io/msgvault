@@ -88,14 +88,17 @@
   const storage = () => `Check disk space and permissions${unresolved?.attachments_dir ? ` for ${unresolved.attachments_dir}` : ''}`;
   // Without Sync now, a retry runs the command shown under Sync.
   const again = $derived(source.can_sync || !syncCommand(source) ? 'sync again' : 'run the sync command below');
+  // Only a re-import retries a file import's failures; a sync leaves them.
+  const reimport = 'import the file again';
+  const retry = $derived(unresolved?.from_imports ? unresolved.from_syncs ? `${reimport} and ${again}` : reimport : again);
   // A file import's first cause already says to import the file again.
-  const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail ? `, then ${again}` : ''}.`);
+  const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail ? `, then ${retry}` : ''}.`);
   const CAUSES: Record<string, (n: number) => string> = {
-    unreadable: n => `Couldn't read ${messages(n)} from the file.`,
-    too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.`,
+    unreadable: n => `Couldn't read ${messages(n)} from the file.${mail ? ` To retry, ${reimport}.` : ''}`,
+    too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.${mail ? ` To retry, ${reimport}.` : ''}`,
     download: n => `Couldn't download ${messages(n)}. To retry, ${again}.`,
-    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? `, then ${again}` : ''}.`,
-    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` ${imagesHint}` : mail ? ` To retry, ${again}.` : ''}`,
+    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? `, then ${retry}` : ''}.`,
+    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` ${imagesHint}` : mail ? ` To retry, ${retry}.` : ''}`,
   };
   // Causes where the message is archived but some of its content is missing.
   const PARTIAL = ['attachments'];

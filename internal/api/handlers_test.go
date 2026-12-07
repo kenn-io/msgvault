@@ -3933,7 +3933,7 @@ func TestHandleSourceStatusSummarizesUnresolvedMail(t *testing.T) {
 				assert.Nil(t, resp.Sources[0].Unresolved)
 				return
 			}
-			assert.Equal(t, &UnresolvedSummary{Total: 1, Groups: []UnresolvedGroup{{Cause: "download", Count: 1, Examples: []string{}}}, AttachmentsDir: srv.cfg.AttachmentsDir()}, resp.Sources[0].Unresolved)
+			assert.Equal(t, &UnresolvedSummary{Total: 1, Groups: []UnresolvedGroup{{Cause: "download", Count: 1, Examples: []string{}}}, AttachmentsDir: srv.cfg.AttachmentsDir(), FromSyncs: true}, resp.Sources[0].Unresolved)
 		})
 	}
 }

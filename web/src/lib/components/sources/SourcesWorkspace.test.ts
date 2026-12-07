@@ -168,6 +168,26 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
     expect(screen.getByText('1 item failed')).toBeDefined();
   });
+  it.each([
+    { from: { from_imports: true }, retry: 'import the file again' },
+    { from: { from_syncs: true }, retry: 'sync again' },
+    { from: { from_imports: true, from_syncs: true }, retry: 'import the file again and sync again' },
+  ])('advises a retry that matches where failures came from: $retry', async ({ from, retry }) => {
+    const fetchFn = api([source({ source_type: 'gmail', can_sync: true, latest_sync: run('completed', 1),
+      unresolved: { total: 2, ...from, groups: [{ cause: 'save', count: 1, examples: [] }, { cause: 'too_large', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '2 messages not imported' });
+    expect(within(summary).getByText(`Couldn't save 1 message. Check disk space and permissions, then ${retry}.`)).toBeDefined();
+  });
+  it('tells synced mail to import an oversized file again', async () => {
+    const fetchFn = api([source({ source_type: 'imap', can_sync: true, latest_sync: run('completed', 1),
+      unresolved: { total: 1, from_imports: true, groups: [{ cause: 'too_large', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message not imported' });
+    expect(within(summary).getByText('1 message is over the size limit. To retry, import the file again.')).toBeDefined();
+  });
   it('says missing attachments leave messages not fully imported', async () => {
     const fetchFn = api([source({ source_type: 'imap', scheduled: false, sync_unavailable_reason: 'scheduler_unavailable', latest_sync: run('completed', 3), unresolved: { total: 3, attachments_dir: '/archive/attachments', remote_images_off: true, groups: [{ cause: 'attachments', count: 2, examples: [] }, { cause: 'download', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });

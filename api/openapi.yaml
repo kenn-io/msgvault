@@ -18037,6 +18037,10 @@ components:
       properties:
         attachments_dir:
           type: string
+        from_imports:
+          type: boolean
+        from_syncs:
+          type: boolean
         groups:
           items:
             $ref: "#/components/schemas/UnresolvedGroup"

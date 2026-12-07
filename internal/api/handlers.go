@@ -161,6 +161,10 @@ type UnresolvedSummary struct {
 	Groups          []UnresolvedGroup `json:"groups"`
 	AttachmentsDir  string            `json:"attachments_dir,omitempty"`
 	RemoteImagesOff bool              `json:"remote_images_off,omitempty"`
+	// FromImports and FromSyncs say whether the remaining failures came from
+	// file imports, which a re-import retries, or from syncs.
+	FromImports bool `json:"from_imports,omitempty"`
+	FromSyncs   bool `json:"from_syncs,omitempty"`
 }
 
 // UnresolvedGroup counts unresolved messages with one cause, with up to three examples.
@@ -2357,7 +2361,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
 		}
 		if len(summary.Groups) > 0 {
-			status.Unresolved = &UnresolvedSummary{Total: summary.Messages, AttachmentsDir: s.cfg.AttachmentsDir(), RemoteImagesOff: summary.PendingImages && !s.cfg.Sync.ArchiveRemoteImages}
+			status.Unresolved = &UnresolvedSummary{Total: summary.Messages, AttachmentsDir: s.cfg.AttachmentsDir(), RemoteImagesOff: summary.PendingImages && !s.cfg.Sync.ArchiveRemoteImages, FromImports: summary.FromImports, FromSyncs: summary.FromSyncs}
 			for _, group := range summary.Groups {
 				status.Unresolved.Groups = append(status.Unresolved.Groups, UnresolvedGroup{Cause: group.Cause, Count: group.Count, Examples: group.Examples})
 			}

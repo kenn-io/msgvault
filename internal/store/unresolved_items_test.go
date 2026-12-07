@@ -33,6 +33,8 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), summary.Messages)
+	assert.True(t, summary.FromImports, "file import failures remain")
+	assert.True(t, summary.FromSyncs, "sync failures remain")
 	assert.Equal(t, []store.UnresolvedItemGroup{
 		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"/mail/a.eml", "/mail/c.eml"}},
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"/exports/mail.mbox, message 7"}},
@@ -74,6 +76,8 @@ func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	summary, err = f.store.SummarizeUnresolved(t.Context(), f.source.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), summary.Messages)
+	assert.True(t, summary.FromSyncs)
+	assert.False(t, summary.FromImports)
 	require.Len(t, summary.Groups, 1)
 	assert.Equal(t, int64(3), summary.Groups[0].Count)
 	assert.Equal(t, []string{"INBOX", "Excluded"}, summary.Groups[0].Examples)
