@@ -144,8 +144,8 @@ func TestPrintNotImportedListsThreeFilesUnderRoot(t *testing.T) {
 	root := t.TempDir()
 	for _, item := range []struct{ path, kind string }{
 		{filepath.Join(root, "Inbox.mailbox", "a.eml"), "directory_read_error"},
-		{filepath.Join(root, "Inbox.mailbox", "b.eml"), "directory_too_large"},
-		{filepath.Join(root, "Sent.mailbox", "c.eml"), "directory_ingest_error"},
+		{filepath.Join(root, "Inbox.mailbox", "b.eml"), "directory_too_large+remote_image"},
+		{filepath.Join(root, "Sent.mailbox", "c.eml"), "directory_attachment_remote_image"},
 		{filepath.Join(root, "Sent.mailbox", "d.eml"), "directory_read_error"},
 		{filepath.Join(t.TempDir(), "other.eml"), "directory_read_error"},
 	} {
@@ -158,6 +158,6 @@ func TestPrintNotImportedListsThreeFilesUnderRoot(t *testing.T) {
 	assert.Equal(t, "Not imported:\n"+
 		"  "+filepath.Join("Inbox.mailbox", "a.eml")+": couldn't read the file\n"+
 		"  "+filepath.Join("Inbox.mailbox", "b.eml")+": over the size limit\n"+
-		"  "+filepath.Join("Sent.mailbox", "c.eml")+": couldn't save it\n"+
+		"  "+filepath.Join("Sent.mailbox", "c.eml")+": missing attachments and images\n"+
 		"  and 1 more\n", out.String())
 }

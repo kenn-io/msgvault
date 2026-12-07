@@ -168,9 +168,12 @@ func runEMLPostImportMigrations(
 
 // notImportedCauses explains each directory import failure.
 var notImportedCauses = map[string]string{
-	"directory_read_error":   "couldn't read the file",
-	"directory_too_large":    "over the size limit",
-	"directory_ingest_error": "couldn't save it",
+	"directory_read_error":              "couldn't read the file",
+	"directory_too_large":               "over the size limit",
+	"directory_ingest_error":            "couldn't save it",
+	"directory_attachment":              "missing attachments",
+	"directory_remote_image":            "missing images",
+	"directory_attachment_remote_image": "missing attachments and images",
 }
 
 // printNotImported lists up to three files under root that are still not imported.

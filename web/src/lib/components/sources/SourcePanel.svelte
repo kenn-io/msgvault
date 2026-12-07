@@ -88,12 +88,14 @@
   const storage = () => `Check disk space and permissions${unresolved?.attachments_dir ? ` for ${unresolved.attachments_dir}` : ''}`;
   // Without Sync now, a retry runs the command shown under Sync.
   const again = $derived(source.can_sync || !syncCommand(source) ? 'sync again' : 'run the sync command below');
+  // A file import's first cause already says to import the file again.
+  const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail ? `, then ${again}` : ''}.`);
   const CAUSES: Record<string, (n: number) => string> = {
     unreadable: n => `Couldn't read ${messages(n)} from the file.`,
     too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.`,
     download: n => `Couldn't download ${messages(n)}. To retry, ${again}.`,
     save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? `, then ${again}` : ''}.`,
-    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` Turn on Archive remote images in Settings › Sources, then ${again}.` : mail ? ` To retry, ${again}.` : ''}`,
+    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` ${imagesHint}` : mail ? ` To retry, ${again}.` : ''}`,
   };
   // Causes where the message is archived but some of its content is missing.
   const PARTIAL = ['attachments'];
@@ -122,7 +124,7 @@
             </li>
           {/each}
         </ul>
-        {#if unresolved.remote_images_off && !unresolved.groups.some(group => group.cause === 'attachments')}<p class="causes">Turn on Archive remote images in Settings › Sources, then {again}.</p>{/if}
+        {#if unresolved.remote_images_off && !unresolved.groups.some(group => group.cause === 'attachments')}<p class="causes">{imagesHint}</p>{/if}
       </section>
     {/if}
     {@render notice()}
