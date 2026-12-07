@@ -572,7 +572,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 		}
 		// This run's state becomes the newest completed baseline: like the main
 		// sync, never persist it with the reinstall guard weakened.
-		imp.rearmAnchors(ctx, nil, state)
+		imp.rearmAnchors(ctx, opts.AccountID, nil, state)
 	}
 	stateBlob, merr := state.Marshal()
 	if merr != nil {

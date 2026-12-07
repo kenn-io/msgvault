@@ -34,6 +34,10 @@ type ChatState struct {
 	// Gone records that Beeper reported this chat missing. Unfiltered scans
 	// skip it until a chat listing returns it again.
 	Gone bool `json:"gone,omitzero"`
+	// Merged records that this chat was last seen as a Beeper merge container,
+	// so quiet-run anchor probes (which do not re-list the chat) still filter
+	// messages by accountID.
+	Merged bool `json:"merged,omitzero"`
 	// RosterRetryAfter backs off optional metadata repair after a failed read.
 	// It never certifies message-history coverage or changes message cursors.
 	RosterRetryAfter string `json:"roster_retry_after,omitempty"`
@@ -177,6 +181,7 @@ func (s *SyncState) Merge(other *SyncState) {
 		cs.PendingReplies = ocs.PendingReplies
 		cs.Done = ocs.Done
 		cs.Gone = ocs.Gone
+		cs.Merged = ocs.Merged
 		cs.RosterRetryAfter = ocs.RosterRetryAfter
 		cs.RosterWork = ocs.RosterWork
 		cs.Unfinished = ocs.Unfinished

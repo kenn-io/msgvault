@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-04"
+last_edited: "2026-12-07"
 title: Beeper
 description: Archive every chat network connected to Beeper Desktop through its local API.
 ---
@@ -139,6 +139,15 @@ failures, pass the same global options, such as `--local`.
   files.
 - The original Beeper message JSON, stored with `raw_format = beeper_json`, for
   later inspection and repair.
+- Merged chats split by owning account. When Beeper merges a contact's chats
+  from several networks into one chat container, each synced account keeps only
+  messages whose `accountID` matches that account. Messages that omit
+  `accountID` are kept by every synced account that lists the container. The
+  Beeper account's own container row stays empty unless a member is a native
+  Beeper chat, and messages from accounts skipped by `accounts` or
+  `exclude_accounts` are not archived through other member accounts. Duplicate
+  copies imported by earlier versions stay in the archive until a separate
+  repair cleans them up.
 
 ### Media downloads and retries
 
@@ -463,7 +472,7 @@ longer collect.
 If you already archive a network natively, for example with `import-whatsapp`
 or `import-imessage`, pick one path per network. msgvault does not deduplicate
 messages across sources. Add the Beeper accountID to `exclude_accounts` to keep
-Beeper sync away from that network. If both paths do run, the rows remain
+Beeper sync away from that network, including its messages inside merged chats. If both paths do run, the rows remain
 separable under different sources and different `message_type` values, while
 participants still unify across archives through phone-number and email
 matching. msgvault also persists the Beeper user ID as an identifier, so later

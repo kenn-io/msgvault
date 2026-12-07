@@ -192,13 +192,19 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 // from prior runs when this run enumerated none (quiet account) — the guard
 // must not stay weakened just because nothing happened lately. Best-effort; a
 // failure leaves the remaining slots for the next run to fill.
-func (imp *Importer) rearmAnchors(ctx context.Context, chats []chatVisit, state *SyncState) {
+func (imp *Importer) rearmAnchors(ctx context.Context, accountID string, chats []chatVisit, state *SyncState) {
 	if len(state.Anchors) >= maxAnchors {
 		return
 	}
 	anchored := make(map[string]bool, len(state.Anchors))
 	for _, a := range state.Anchors {
 		anchored[a.ChatID] = true
+	}
+	mergedChats := make(map[string]bool, len(chats))
+	for i := range chats {
+		if isMergeContainer(&chats[i].Chat) {
+			mergedChats[chats[i].ID] = true
+		}
 	}
 	const maxProbes = 8
 	candidates := make([]string, 0, maxProbes)
@@ -226,13 +232,17 @@ func (imp *Importer) rearmAnchors(ctx context.Context, chats []chatVisit, state 
 		if err != nil {
 			return
 		}
-		armAnchorFromPage(state, chatID, page.Items)
+		isMerged := mergedChats[chatID]
+		if !isMerged && state.Chats[chatID] != nil {
+			isMerged = state.Chats[chatID].Merged
+		}
+		armAnchorFromPage(state, chatID, isMerged, accountID, page.Items)
 	}
 }
 
 // armAnchorFromPage adds an anchor probe from a page of messages when the
 // anchor set is below target and the chat is not already anchored.
-func armAnchorFromPage(state *SyncState, chatID string, items []Message) {
+func armAnchorFromPage(state *SyncState, chatID string, merged bool, accountID string, items []Message) {
 	if len(state.Anchors) >= maxAnchors {
 		return
 	}
@@ -241,18 +251,19 @@ func armAnchorFromPage(state *SyncState, chatID string, items []Message) {
 			return
 		}
 	}
-	if a := anchorFrom(chatID, items); a != nil {
+	if a := anchorFrom(chatID, merged, accountID, items); a != nil {
 		state.Anchors = append(state.Anchors, *a)
 	}
 }
 
 // anchorFrom picks a stable anchor message from a page: a regular content
-// message (not a reaction, tombstone, or hidden event), preferring the newest.
-func anchorFrom(chatID string, items []Message) *AnchorProbe {
+// message belonging to accountID (not a reaction, tombstone, hidden event, or
+// another member account's message in a merge container), preferring the newest.
+func anchorFrom(chatID string, merged bool, accountID string, items []Message) *AnchorProbe {
 	var best *Message
 	for i := range items {
 		m := &items[i]
-		if !persistsMessageRow(m) {
+		if !messageBelongsToAccount(merged, accountID, m) || !persistsMessageRow(m) {
 			continue
 		}
 		if best == nil || m.Timestamp.After(best.Timestamp) {
