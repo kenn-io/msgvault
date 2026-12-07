@@ -42,6 +42,7 @@ is also a separate opt-in, because downloading an image can trigger email tracki
 | Instagram comments | [Professional account sync](../usage/instagram-comments.md) | Selected Page token and linked professional account; returned media comments and replies |
 | Facebook and Instagram messages | [Inbox sync](../usage/meta-messages.md) | Page token; Page Messenger or linked Instagram inbox, the 20 most recent messages per conversation |
 | Instagram mentions | [Tagged media sync](../usage/instagram-comments.md#archive-media-that-tags-the-account) | Same profile with `mentions = true`; media where other accounts tag the account |
+| YouTube | [YouTube comments](../usage/youtube.md) | One explicitly configured owned channel, videos, comments and replies through the official Data API |
 | Beeper Desktop | [Beeper sync](../usage/beeper.md) | History and media exposed by the running local Beeper API |
 | Inline | [Inline sync](../usage/inline.md) | All accessible chats, including hidden, archived, and child threads; optional exact chat filter; requires a complete catalog from the connected backend |
 | Matrix | [Matrix sync](../usage/matrix.md) | Joined-room history on any homeserver, with encrypted messages recovered from the account's key backup |

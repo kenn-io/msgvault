@@ -194,7 +194,9 @@ export const CHAT_MESSAGE_TYPES = new Set([
   'instagram_comments',
   'instagram_mentions',
   'facebook_messages',
-  'instagram_messages'
+  'instagram_messages',
+  'youtube'
+
 ]);
 
 // The server-assigned kind wins; the message type covers rows and archive messages without one.

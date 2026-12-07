@@ -2056,6 +2056,34 @@ msgvault cannot archive it yet, the command still succeeds and prints a note,
 and the next sync archives the reply. See
 [Reply to comments](usage/facebook-comments.md#reply-to-comments).
 
+
+## source youtube add
+
+Register channels from configured `[[youtube]]` profiles. With no identifier,
+register all configured profiles.
+
+```bash
+msgvault source youtube add [identifier]
+```
+
+## source youtube sync
+
+Archive videos, comments, and replies for registered channels. With no
+identifier, sync all configured profiles.
+
+```bash
+msgvault source youtube sync [identifier] [--max-requests 1000]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--max-requests` | Maximum API requests, including channel verification (default 1000, minimum 2) |
+| `--build-cache` | Refresh the analytics cache after sync |
+| `--no-build-cache` | Skip the analytics cache refresh |
+
+See [YouTube comments](usage/youtube.md) for setup and coverage.
+
+
 ## add-chatwoot
 
 Register permitted Chatwoot inboxes from configured `[[chatwoot]]` profiles. The

@@ -21,6 +21,7 @@ func TestFacebookSourceHelpGoldens(t *testing.T) {
 		{"source", "facebook-comments", "add"}, {"source", "facebook-comments", "sync"},
 		{"source", "facebook-messages", "add"}, {"source", "facebook-messages", "sync"},
 		{"source", "instagram-messages", "add"}, {"source", "instagram-messages", "sync"},
+		{"source", "youtube"}, {"source", "youtube", "add"}, {"source", "youtube", "sync"},
 	} {
 		t.Run(strings.Join(path, " "), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

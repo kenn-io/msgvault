@@ -187,4 +187,5 @@ var KnownMessageTypes = []string{
 	"linkedin",
 	"feed_item",
 	"signal",
+	"youtube",
 }

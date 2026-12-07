@@ -46,6 +46,7 @@ nav = [
     {"Instagram Comments" = "usage/instagram-comments.md"},
     {"Facebook and Instagram Messages" = "usage/meta-messages.md"},
     {"Meta Webhooks" = "usage/meta-webhooks.md"},
+    {"YouTube comments" = "usage/youtube.md"},
     {"Matrix" = "usage/matrix.md"},
     {"Telegram" = "usage/telegram.md"},
     {"Slack" = "usage/slack.md"},

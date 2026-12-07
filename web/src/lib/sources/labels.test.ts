@@ -10,6 +10,8 @@ const run = (status: string, errors = 0) => ({
 describe('source labels', () => {
   it.each([
     ['gmail', 'Gmail'], ['imazing_csv', 'iMazing CSV'],
+
+    ['youtube', 'YouTube'],
     ['', ''], ['future_source', 'Future source'], ['constructor', 'Constructor']
   ])('names source type %j', (code, want) => {
     expect(sourceTypeLabel(code)).toBe(want);

@@ -220,6 +220,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vector/visual \
 	./internal/whatsapp \
 	./internal/xarchive \
+	./internal/youtube \
 	./pkg/archive \
 	./pkg/mcp \
 	./scripts/contextual-retrieval-eval \

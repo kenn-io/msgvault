@@ -10,6 +10,7 @@ Available Commands:
   instagram-comments Archive comments from a linked Instagram account
   instagram-mentions Archive Instagram media that tags a linked account
   instagram-messages Archive a linked Instagram account's inbox
+  youtube            Archive YouTube comments
 
 Flags:
   -h, --help[=true|false]   help for source

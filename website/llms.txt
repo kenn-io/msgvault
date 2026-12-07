@@ -61,6 +61,7 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [Instagram comments](https://msgvault.io/docs/usage/instagram-comments.md): `source instagram-comments add` and `source instagram-comments sync`, linked professional account comments and resumable media conversations
 - [Facebook and Instagram messages](https://msgvault.io/docs/usage/meta-messages.md): `source facebook-messages` and `source instagram-messages` add and sync for Page and Instagram inbox chats
 - [Meta webhooks](https://msgvault.io/docs/usage/meta-webhooks.md): `[meta_webhooks]` receiver that archives Page and Instagram inbox messages, comment changes, and mentions as they happen
+- [YouTube comments](https://msgvault.io/docs/usage/youtube.md): owned channel videos, comments, replies, and resumable polling
 - [Matrix](https://msgvault.io/docs/usage/matrix.md)
 - [Telegram](https://msgvault.io/docs/usage/telegram.md): `add-telegram`, `list-telegram-chats`, and `sync-telegram` for text messages from your own account
 - [Slack](https://msgvault.io/docs/usage/slack.md)
