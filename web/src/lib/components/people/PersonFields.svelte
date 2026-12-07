@@ -335,6 +335,12 @@
     overflow-wrap: anywhere;
   }
 
+  /* The copy icon and "Copied" keep their own line width while the address wraps beside them. */
+  .contact-value :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) {
+    flex: none;
+    white-space: nowrap;
+  }
+
   .edit-hint {
     margin-left: var(--space-group);
     color: var(--text-muted);

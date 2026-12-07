@@ -237,6 +237,7 @@
   .wrap-value { min-width: 0; }
   .wrap-value :global(.kit-copy-value) { height: auto; white-space: normal; }
   .wrap-value :global(.kit-copy-value__value) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+  .wrap-value :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) { flex: none; white-space: nowrap; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
   p { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
