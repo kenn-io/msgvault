@@ -177,6 +177,9 @@ func SeededAttributeDefinitions() []AttributeDefinitionInput {
 			Options: &AttributeOptions{MaxLength: 280},
 		}
 	}
+	pronouns := profileText(AttributeUniversalIDPronouns, AttributeSlugPronouns, "Pronouns",
+		"How this person refers to themselves, such as she/her", 15, AttributeCardinalitySingle, false, false)
+	pronouns.Options.MaxLength = 64
 	return append(definitions,
 		profileText(AttributeUniversalIDLocation, AttributeSlugLocation, "Location",
 			"Where this person lives or is based", 50, AttributeCardinalitySingle, false, true),
@@ -201,8 +204,7 @@ func SeededAttributeDefinitions() []AttributeDefinitionInput {
 		profileText(AttributeUniversalIDFavoritesPlace, AttributeSlugFavoritesPlace, "Favorite place",
 			"Places this person especially likes", 150, AttributeCardinalityMulti, false, true),
 		howWeMetDefinition(),
-		profileText(AttributeUniversalIDPronouns, AttributeSlugPronouns, "Pronouns",
-			"How this person refers to themselves, such as she/her", 15, AttributeCardinalitySingle, false, false),
+		pronouns,
 	)
 }
 

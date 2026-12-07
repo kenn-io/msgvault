@@ -160,7 +160,24 @@ func TestSeededAttributeDefinitionsIncludePronouns(t *testing.T) {
 	assert.False(definition.IsDeletable)
 	assert.True(definition.IsActive)
 	require.NotNil(definition.Options)
-	assert.Equal(280, definition.Options.MaxLength)
+	assert.Equal(64, definition.Options.MaxLength)
+
+	participantID, err := st.EnsureParticipantByIdentifier("email", "pronouns@example.test", "Person")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipant(participantID)
+	require.NoError(err)
+	for _, length := range []int{64, 65} {
+		value := strings.Repeat("a", length)
+		_, err := st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
+			PersonID: person.ID, DefinitionSlug: definition.Slug,
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: &value}, Source: store.ProvenanceUser,
+		})
+		if length == 64 {
+			require.NoError(err)
+		} else {
+			require.ErrorContains(err, "text value exceeds options.max_length 64")
+		}
+	}
 }
 
 func TestSeededAttributeDefinitionsIncludeNotes(t *testing.T) {
@@ -320,7 +337,6 @@ func TestReSeedingWidensTextCapsOnExistingArchives(t *testing.T) {
 		store.AttributeSlugLocation,
 		store.AttributeSlugPersonality,
 		store.AttributeSlugHowWeMet,
-		store.AttributeSlugPronouns,
 	}
 	before := make(map[string]int64, len(narrowed))
 	for _, slug := range narrowed {
@@ -362,8 +378,31 @@ func TestReSeedingWidensTextCapsOnExistingArchives(t *testing.T) {
 		if seed.ValueType != store.AttributeValueText || seed.Options == nil || seed.Options.MaxLength == 0 {
 			continue
 		}
-		assert.Equal(280, seed.Options.MaxLength, "seed %s text cap", seed.Slug)
+		if seed.Slug == store.AttributeSlugPronouns {
+			assert.Equal(64, seed.Options.MaxLength)
+		} else {
+			assert.Equal(280, seed.Options.MaxLength, "seed %s text cap", seed.Slug)
+		}
 	}
+}
+
+func TestReSeedingRestoresPronounsCap(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	_, err := st.DB().ExecContext(ctx, st.Rebind(`
+		UPDATE attribute_definitions SET options = '{"max_length":280}' WHERE universal_id = ?
+	`), store.AttributeUniversalIDPronouns)
+	require.NoError(err)
+	require.NoError(st.EnsureSeededAttributeDefinitionsContext(ctx))
+	definition, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugPronouns)
+	require.NoError(err)
+	require.NotNil(definition.Options)
+	require.Equal(64, definition.Options.MaxLength)
+	require.NoError(st.EnsureSeededAttributeDefinitionsContext(ctx))
+	reseeded, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugPronouns)
+	require.NoError(err)
+	require.Equal(definition.Revision, reseeded.Revision)
 }
 
 func TestReSeedingRefusesValueTypeRepairWhenValuesExist(t *testing.T) {
@@ -437,6 +476,8 @@ func TestInitSchemaPreservesCustomPronounsOnUpgrade(t *testing.T) {
 	}
 	require.NotNil(system)
 	assert.Equal("Pronouns (system)", system.Label)
+	require.NotNil(system.Options)
+	assert.Equal(64, system.Options.MaxLength)
 	assert.NotEqual(custom.Slug, system.Slug)
 	preserved, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, custom.Slug)
 	require.NoError(err)
