@@ -384,6 +384,7 @@ func gmailDraftMessagePersistDataWithAttachments(
 	rfc822 string,
 	attachmentWrites *[]store.AttachmentWrite,
 ) func([]int64) *store.MessagePersistData {
+	bodyText := parsed.GetBodyText()
 	return func(ids []int64) *store.MessagePersistData {
 		fromCount := len(parsed.From)
 		if fromCount == 0 {
@@ -409,7 +410,7 @@ func gmailDraftMessagePersistDataWithAttachments(
 				SenderID:         sql.NullInt64{Int64: fromIDs[0], Valid: true},
 				ReplyToMessageID: sql.NullInt64{Int64: replyToMessageID, Valid: replyToMessageID > 0},
 				Subject:          sql.NullString{String: parsed.Subject, Valid: parsed.Subject != ""},
-				Snippet:          sql.NullString{String: strings.TrimSpace(parsed.BodyText), Valid: parsed.BodyText != ""},
+				Snippet:          sql.NullString{String: strings.TrimSpace(bodyText), Valid: bodyText != ""},
 				SentAt:           sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
 				InternalDate:     sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
 				SizeEstimate:     int64(len(raw)), ArchivedAt: time.Now(),
@@ -418,7 +419,7 @@ func gmailDraftMessagePersistDataWithAttachments(
 				SourceConversationID: receipt.ThreadID,
 				ConversationType:     "email_thread", Title: parsed.Subject,
 			},
-			BodyText: sql.NullString{String: parsed.BodyText, Valid: true},
+			BodyText: sql.NullString{String: bodyText, Valid: true},
 			BodyHTML: sql.NullString{String: parsed.BodyHTML, Valid: parsed.BodyHTML != ""},
 			RawMIME:  raw, RawFormat: "mime",
 			Recipients: []store.RecipientSet{
@@ -430,7 +431,7 @@ func gmailDraftMessagePersistDataWithAttachments(
 			LabelRefs:                 []store.MessageLabelRef{{SourceLabelID: "DRAFT", Info: store.LabelInfo{Name: "DRAFT", Type: "system"}}},
 			MIMEAttachmentReplacement: attachmentWrites,
 			FTS: &store.FTSDoc{
-				Subject: parsed.Subject, Body: parsed.BodyText, FromAddr: firstGmailAddress(parsed.From),
+				Subject: parsed.Subject, Body: bodyText, FromAddr: firstGmailAddress(parsed.From),
 				ToAddrs: strings.Join(toAddresses, " "), CcAddrs: strings.Join(ccAddresses, " "),
 			},
 		}

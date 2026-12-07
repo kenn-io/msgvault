@@ -1078,6 +1078,41 @@ func TestGmailDraftExternalAdoptionPersistsAttachments(t *testing.T) {
 	assert.Equal(0, fixture.client.updateCalls)
 }
 
+func TestGmailDraftExternalAdoptionUsesHTMLWhenPlainTextBlank(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	fixture := newGmailDraftTestFixture(t)
+	draft := fixture.seedDraft(t)
+	raw := "From: owner@example.test\r\n" +
+		"To: sender@example.test\r\n" +
+		"Subject: Re: Question\r\n" +
+		"Message-ID: <gmail-external-blank@example.test>\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/alternative; boundary=\"b1\"\r\n\r\n" +
+		"--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n \r\n\r\n" +
+		"--b1\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>html reply zebrafish</p>\r\n" +
+		"--b1--\r\n"
+	fixture.client.getDraft = &gmail.Draft{
+		ID: "gmail-draft-managed",
+		Message: gmail.RawMessage{
+			ID: "gmail-message-external-blank", ThreadID: "gmail-thread-1",
+			Raw: []byte(raw),
+		},
+	}
+
+	_, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	require.Error(err)
+	assert.Equal("changed_externally", err.Error())
+
+	adopted, err := fixture.store.GetGmailDraftContext(t.Context(), draft.DraftID)
+	require.NoError(err)
+	message, err := fixture.store.GetMessageContext(t.Context(), adopted.CurrentMessageID)
+	require.NoError(err)
+	assert.Contains(message.BodyText, "html reply zebrafish")
+	assert.Contains(message.Snippet, "html reply zebrafish")
+	assert.Contains(message.BodyHTML, "html reply zebrafish")
+}
+
 func TestGmailDraftCancellationClearsClaim(t *testing.T) {
 	for _, operation := range []string{api.CLIRunDraftEditCommand, api.CLIRunDraftDeleteCommand} {
 		t.Run(operation, func(t *testing.T) {
