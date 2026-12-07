@@ -220,12 +220,14 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	var syncRequests []generated.SyncCardDAVBody
+	var syncDecodeErrors []error
 	backend, bookID, _ := cardDAVOperationFixture(t, func(r *http.Request, body []byte) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/carddav/sync" {
 			return
 		}
 		var request generated.SyncCardDAVBody
-		if !assert.NoError(json.Unmarshal(body, &request)) {
+		if err := json.Unmarshal(body, &request); err != nil {
+			syncDecodeErrors = append(syncDecodeErrors, err)
 			return
 		}
 		syncRequests = append(syncRequests, request)
@@ -276,6 +278,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	_, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "sync_carddav", Arguments: map[string]any{}})
 	require.NoError(err)
 	require.Len(prompts, 2)
+	require.Empty(syncDecodeErrors)
 	require.Len(syncRequests, 2)
 	require.NotNil(syncRequests[0].Connection)
 	assert.Equal("work", *syncRequests[0].Connection)
