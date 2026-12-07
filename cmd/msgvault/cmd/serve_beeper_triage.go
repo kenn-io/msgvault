@@ -422,7 +422,9 @@ func (a *storeAPIAdapter) runBeeperArchive(ctx context.Context, i beeperIntent, 
 	if i.Policy == "retain-actionable" && (row.Category != "reference" || row.NeedsAnswer) {
 		return outcome("retained")
 	}
-	if chat.Capabilities == nil || chat.Capabilities.Archive == nil || !*chat.Capabilities.Archive {
+	// Beeper Desktop omits capabilities.archive on chats it can archive, so
+	// only an explicit false refuses.
+	if beeperArchiveRefused(chat) {
 		return errors.New("native archive capability unavailable")
 	}
 	if row.ObservedActivity == "" || row.ObservedActivity != i.Observed || chat.LastActivity.UTC().Format(time.RFC3339Nano) != i.Observed {
@@ -460,7 +462,7 @@ func (a *storeAPIAdapter) runBeeperArchive(ctx context.Context, i beeperIntent, 
 	if *final.IsArchived {
 		return outcome("already_archived")
 	}
-	if final.Capabilities == nil || final.Capabilities.Archive == nil || !*final.Capabilities.Archive || final.LastActivity.UTC().Format(time.RFC3339Nano) != packet.Activity {
+	if beeperArchiveRefused(final) || final.LastActivity.UTC().Format(time.RFC3339Nano) != packet.Activity {
 		return outcome("context_changed_or_unavailable")
 	}
 	if !i.Apply {
@@ -480,6 +482,16 @@ func (a *storeAPIAdapter) runBeeperArchive(ctx context.Context, i beeperIntent, 
 		row.ArchiveHold = false
 		return outcome("archived")
 	}
+	// Beeper can answer 2xx without archiving (merged chats do this), so a
+	// confirmed unarchived readback after an accepted POST is a definite no-op.
+	notApplied := writeErr == nil && readErr == nil && beeperChatIdentityMatches(after, source.Identifier, row.ChatID) && after.IsArchived != nil
+	if notApplied {
+		if err = a.store.SetConversationGTDHoldContext(ctx, row.ConversationID, row.Revision, false); err != nil {
+			return err
+		}
+		row.ArchiveHold = false
+		return outcome("not_applied")
+	}
 	var rejected *beeper.ArchiveWriteError
 	if errors.As(writeErr, &rejected) && rejected.Rejected() {
 		if err = a.store.SetConversationGTDHoldContext(ctx, row.ConversationID, row.Revision, false); err != nil {
@@ -489,4 +501,9 @@ func (a *storeAPIAdapter) runBeeperArchive(ctx context.Context, i beeperIntent, 
 		return outcome("provider_rejected")
 	}
 	return outcome("unknown")
+}
+
+// beeperArchiveRefused reports only an explicit capabilities.archive false.
+func beeperArchiveRefused(chat *beeper.Chat) bool {
+	return chat.Capabilities != nil && chat.Capabilities.Archive != nil && !*chat.Capabilities.Archive
 }

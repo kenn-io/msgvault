@@ -39,6 +39,7 @@ func TestBeeperTriageLocalAndArchive(t *testing.T) {
 	unavailable := false
 	mergedReadback := false
 	mergedObservation := false
+	ignoreArchive := false
 	requests := 0
 	capabilities := `{"archive":true}`
 	nativeActivity := activity
@@ -51,6 +52,11 @@ func TestBeeperTriageLocalAndArchive(t *testing.T) {
 		}
 		if r.Method == http.MethodPost {
 			posts++
+			if ignoreArchive {
+				// Beeper Desktop answers 200 for merged chats but leaves them unarchived.
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			archived = true
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -218,13 +224,13 @@ func TestBeeperTriageLocalAndArchive(t *testing.T) {
 	require.NoError(err)
 	assert.Equal("retained", out["status"])
 	assert.Zero(posts, "answer-needed reference is actionable")
-	for _, caps := range []string{`null`, `{}`, `{"archive":false}`} {
-		capabilities = caps
-		_, err = run(append(archiveArgs, "--policy", "archive-selected")...)
-		require.Error(err)
-		assert.Zero(posts)
-	}
-	capabilities = `{"archive":true}`
+	capabilities = `{"archive":false}`
+	_, err = run(append(archiveArgs, "--policy", "archive-selected")...)
+	require.Error(err, "an explicit false capability refuses archive")
+	assert.Zero(posts)
+	// Beeper Desktop omits capabilities.archive on chats it archives, so an
+	// absent key must not block. The successful archive below runs without it.
+	capabilities = `{}`
 	nativeActivity = "2026-11-01T04:00:00Z"
 	_, err = run(append(archiveArgs, "--policy", "archive-selected")...)
 	require.Error(err)
@@ -262,6 +268,21 @@ func TestBeeperTriageLocalAndArchive(t *testing.T) {
 	_, err = run(append(archiveArgs, "--policy", "archive-selected")...)
 	require.NoError(err)
 	assert.Equal(2, posts)
+	archived = false
+	ignoreArchive = true
+	out, err = run(append(archiveArgs, "--policy", "archive-selected")...)
+	require.NoError(err)
+	assert.Equal("not_applied", out["status"], "an accepted POST with an unarchived readback is not success")
+	assert.Equal(3, posts)
+	row, err = st.GetConversationGTDContext(t.Context(), id)
+	require.NoError(err)
+	assert.False(row.ArchiveHold, "a confirmed unarchived readback leaves no uncertain outcome to hold")
+	ignoreArchive = false
+	capabilities = `null`
+	out, err = run(append(archiveArgs, "--policy", "archive-selected")...)
+	require.NoError(err)
+	assert.Equal("archived", out["status"], "absent capabilities do not block archive")
+	assert.Equal(4, posts)
 	unavailable = true
 	out, err = run("triage", "--source-id", strconv.FormatInt(src.ID, 10), "--needs-answer", "--refresh")
 	require.NoError(err)

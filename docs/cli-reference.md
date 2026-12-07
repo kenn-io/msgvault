@@ -833,7 +833,8 @@ Archive policy defaults to `retain-actionable`, which holds todo, waiting,
 delegated and every answer-needed item. Explicit `archive-selected` allows
 reviewed actionable selections. Unclassified, stale, ambiguous or unsupported
 targets remain held. An eligible applied archive sends at most one POST and
-attempts one readback; an unknown outcome persists as `archive_hold` across runs, without automatic
+attempts one readback. An accepted write whose readback still shows the chat
+unarchived reports `not_applied` without a hold; an unknown outcome persists as `archive_hold` across runs, without automatic
 retry. Confirmed archived state can reconcile a hold without POST. Ordinary
 `archive --apply` also clears a hold when its identity-qualified initial read
 confirms the chat is already archived and any required managed draft matches. A new

@@ -119,8 +119,10 @@ Unclassified, stale, ambiguous or unsupported targets are held. Archive never
 sends, marks read, clears a draft or deletes the local archive.
 
 An eligible applied archive sends at most one POST and attempts one readback.
-Preflight refusals and confirmed already-archived outcomes send none. Unknown
-outcomes keep a local archive hold across runs; they are not automatically
+Preflight refusals and confirmed already-archived outcomes send none. Beeper
+can accept the POST and leave the chat unarchived, as it does for merged chats.
+When the readback shows that, archive reports `not_applied` and keeps no hold.
+Unknown outcomes keep a local archive hold across runs; they are not automatically
 replayed. A later confirmed archived state can reconcile the hold without a
 POST. Use `beeper archive --conversation ID --revision N --reconcile --apply --json`
 for this read/confirm path. It cannot send an archive even if the hold or
