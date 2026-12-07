@@ -31,11 +31,12 @@ export function contactRoutes(points?: PersonContactPoint[], identifiers?: Perso
   }
   for (const { kind, value, normalized } of routeValues(points, identifiers)) {
     if (kind === 'phone') {
-      const extension = value.trim().match(/^(tel:[^;]+)(;ext=\d+)$/i);
+      const extension = value.trim().match(/^(tel:[^;]+)(;ext=(\d+))$/i);
       const phone = dialTarget(extension?.[1] ?? value, normalized);
       if (phone) {
-        add(routes.call, value, `tel:${phone}${extension?.[2] ?? ''}`);
-        add(routes.message, value, `sms:${phone}`);
+        const label = extension ? extension[1].slice(4) : value;
+        add(routes.call, extension ? `${label} ext. ${extension[3]}` : label, `tel:${phone}${extension?.[2] ?? ''}`);
+        add(routes.message, label, `sms:${phone}`);
       }
     } else if (kind === 'email') add(routes.email, value, mailtoHref(value));
   }

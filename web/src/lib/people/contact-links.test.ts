@@ -39,12 +39,12 @@ describe('contact links', () => {
       { ...point('phone', '+15550102031'), uri: 'tel:+15550102030;ext=44' },
     ]);
     expect(routes.call).toEqual([
-      { label: 'tel:+15550102030;ext=42', href: 'tel:+15550102030;ext=42' },
-      { label: 'tel:+15550102030;ext=43', href: 'tel:+15550102030;ext=43' },
+      { label: '+15550102030 ext. 42', href: 'tel:+15550102030;ext=42' },
+      { label: '+15550102030 ext. 43', href: 'tel:+15550102030;ext=43' },
       { label: '+15550102031', href: 'tel:+15550102031' },
     ]);
     expect(routes.message).toEqual([
-      { label: 'tel:+15550102030;ext=42', href: 'sms:+15550102030' },
+      { label: '+15550102030', href: 'sms:+15550102030' },
       { label: '+15550102031', href: 'sms:+15550102031' },
     ]);
   });
