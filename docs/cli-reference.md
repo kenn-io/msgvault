@@ -3215,7 +3215,8 @@ for Saved Messages, `group`, or `channel`), and `TITLE`. `KEY` is the value for
 ## sync-telegram
 
 Not in the latest release yet. Download new text messages from every
-Telegram account added with `add-telegram`.
+Telegram account added with `add-telegram`. To sync on a schedule, set
+[`[telegram]`](configuration.md#telegram) `enabled` and `schedule`.
 
 ```bash
 msgvault sync-telegram

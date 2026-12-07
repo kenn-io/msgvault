@@ -98,7 +98,11 @@ order `remove-account` uses for a Matrix device.
 
 - **FLOOD_WAIT.** The client waits it out. A wait longer than 5 minutes writes
   the checkpoint, pauses the run with `PauseSyncWithCheckpoint`, and exits. The
-  next run continues.
+  deadline (at most 24 hours) goes to
+  `tokens/.telegram_<sha256(user_id)[:12]>.cooldown`, as Omi saves a provider
+  cooldown. Until it passes, `WithSession` refuses to connect, a sync records a
+  paused run without a request, and the daemon job returns
+  `ErrDeferUntilNextTrigger`.
 - **Revoked session** (`AUTH_KEY_UNREGISTERED`). The run fails with "run
   add-telegram again" and records the attempt, as Matrix does for an unknown
   token.
@@ -147,8 +151,10 @@ and states the result in the pull request.
    again. gotd JSON does not decode back to the same message.
 3. **Chat checklist.** `select-telegram-chats`. See Future improvements.
 4. **Schedule.** `[telegram] enabled` and `schedule`, and a singleton,
-   preemptible `telegram` job in `SchedulerJobNameForSource` for "sync now" in
-   the Web UI. Check whether the job name needs an `api.APISchemaVersion` bump.
+   preemptible `telegram-sync` job in `SchedulerJobNameForSource` for "sync
+   now" in the Web UI. The job is not named `telegram`, because that is the
+   export source type. Earlier job mappings did not bump
+   `api.APISchemaVersion`, and this one does not either.
 5. **Media.** `upload.getFile`, the shared media policy keys (`media`,
    `media_scope`, `media_max_participants`, `max_media_mb`), and `--no-media`.
    See Future improvements.
@@ -221,18 +227,16 @@ The feature owner made these decisions.
 **Decision:** B.
 **Reason:** the output stays a plain table that `awk` or `cut` can read.
 
-## Open questions
-
-### Session in backups
-
-`backup --include-tokens` copies all of `tokens/`. Settle this before the
-schedule (phase 4) makes unattended sync common.
+#### 11. Session in backups
 
 **Options:** [A] exclude `tokens/telegram_*.json` in the backup code; [B] keep the session outside `tokens/`; [C] include it, as other tokens, and document the risk.
-**For A or B:** the session has full access and no expiry, and backups stay for years. A restored session next to the original makes Telegram revoke the key (`AUTH_KEY_DUPLICATED`) and can flag the account. A new login is one QR scan.
-**For C:** `--include-tokens` is already an explicit user choice. Without the session, scheduled sync fails after a restore until the user signs in again.
+**Decision:** A, in a separate pull request after the schedule.
+**Reason:** the session has full access and no expiry, and backups stay for years. A restored session next to the original makes Telegram revoke the key (`AUTH_KEY_DUPLICATED`) and can flag the account. A new login is one QR scan. `go.kenn.io/kit/backup` copies the whole `tokens/` directory and has no exclude option, so the change is larger than the schedule.
 
 ## Known issues
+
+- **`backup --include-tokens` copies the session.** Until decision 11 is
+  done, a backup holds the Telegram session.
 
 - **`--after` is not kept after an interrupted first sync.** A rerun without
   `--after` downloads the whole history of chats that the first run did not
@@ -273,11 +277,6 @@ and then promotes the file, so a retry finishes an interrupted replacement.
 `atomicfile.ErrPublished`, it logs out the new session; if the old session's
 logout fails, that session stays in Settings > Devices without a key in
 msgvault. The fix is the Matrix pattern.
-
-### Web UI label before the schedule
-
-Until phase 4 registers `telegram_sync` with the scheduler, the Web UI shows a
-Telegram account as "Imported file - nothing to sync".
 
 ### Session handoff when the daemon fails
 

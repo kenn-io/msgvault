@@ -72,6 +72,38 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	if err != nil {
 		return summary, err
 	}
+	syncID, err := st.StartSyncContext(ctx, sourceID, SyncType)
+	if err != nil {
+		return summary, err
+	}
+	scoped := st.ScopedToSync(sourceID, syncID)
+	checkpoint := func() (*store.Checkpoint, error) { return stateCheckpoint(state, summary) }
+	defer func() {
+		// The run record must be closed even when the caller cancelled the sync.
+		cleanup := context.WithoutCancel(ctx)
+		cp, err := checkpoint()
+		if err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+		switch {
+		case retErr != nil:
+			if len(summary.Failures) > 0 {
+				retErr = errors.Join(retErr, fmt.Errorf("sync Telegram chats: %s", strings.Join(summary.Failures, "; ")))
+			}
+			retErr = errors.Join(retErr, scoped.InterruptSyncWithCheckpoint(ctx, syncID, retErr, cp))
+		case len(summary.Failures) > 0:
+			chatErr := fmt.Errorf("sync Telegram chats: %s", strings.Join(summary.Failures, "; "))
+			retErr = errors.Join(
+				chatErr,
+				scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp),
+				scoped.FailSyncContext(cleanup, syncID, strings.Join(summary.Failures, "; ")),
+			)
+		case summary.LimitReached || summary.Paused != nil:
+			retErr = scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp)
+		default:
+			retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
+		}
+	}()
 	self, err := selfUser(ctx, api)
 	if paused(summary, err) {
 		return summary, nil
@@ -91,50 +123,10 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		return summary, err
 	}
 	selected := selectDialogs(all, opts.Chats, opts.ExcludeChats, opts.Channels)
-
-	syncID, err := st.StartSyncContext(ctx, sourceID, SyncType)
+	writer, err := telegram.NewWriter(ctx, scoped, sourceID, ownerKey, personName(self))
 	if err != nil {
 		return summary, err
 	}
-	scoped := st.ScopedToSync(sourceID, syncID)
-	writer, err := telegram.NewWriter(ctx, scoped, sourceID, ownerKey, personName(self))
-	if err != nil {
-		return summary, errors.Join(err, scoped.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error()))
-	}
-	checkpoint := func() (*store.Checkpoint, error) {
-		encoded, err := json.Marshal(state, json.Deterministic(true))
-		if err != nil {
-			return nil, err
-		}
-		return &store.Checkpoint{PageToken: string(encoded), MessagesAdded: summary.MessagesAdded, MessagesProcessed: summary.MessagesAdded, ErrorsCount: int64(len(summary.Failures))}, nil
-	}
-	defer func() {
-		// The run record must be closed even when the caller cancelled the sync.
-		cleanup := context.WithoutCancel(ctx)
-		retErr = errors.Join(retErr, writer.Finish(cleanup))
-		cp, err := checkpoint()
-		if err != nil {
-			retErr = errors.Join(retErr, err)
-		}
-		switch {
-		case retErr != nil:
-			if cp != nil {
-				retErr = errors.Join(retErr, scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp))
-			}
-			retErr = errors.Join(retErr, scoped.FailSyncContext(cleanup, syncID, retErr.Error()))
-		case len(summary.Failures) > 0:
-			chatErr := fmt.Errorf("sync Telegram chats: %s", strings.Join(summary.Failures, "; "))
-			retErr = errors.Join(
-				chatErr,
-				scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp),
-				scoped.FailSyncContext(cleanup, syncID, strings.Join(summary.Failures, "; ")),
-			)
-		case summary.LimitReached || summary.Paused != nil:
-			retErr = scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp)
-		default:
-			retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
-		}
-	}()
 
 	for i, dialog := range selected {
 		if err := ctx.Err(); err != nil {
@@ -170,10 +162,70 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		summary.Chats++
 		progress(fmt.Sprintf("%d new messages", summary.MessagesAdded-before))
 		if summary.LimitReached {
-			return summary, nil
+			break
 		}
 	}
+	if err := writer.Finish(ctx); err != nil {
+		return summary, err
+	}
 	return summary, nil
+}
+
+func stateCheckpoint(state syncState, summary *SyncSummary) (*store.Checkpoint, error) {
+	encoded, err := json.Marshal(state, json.Deterministic(true))
+	if err != nil {
+		return nil, err
+	}
+	return &store.Checkpoint{PageToken: string(encoded), MessagesAdded: summary.MessagesAdded, MessagesProcessed: summary.MessagesAdded, ErrorsCount: int64(len(summary.Failures))}, nil
+}
+
+func SyncAccount(ctx context.Context, tokensDir string, userID int64, appVersion string, st *store.Store, sourceID int64, opts SyncOptions) (*SyncSummary, error) {
+	return syncAccount(ctx, func(fn func(context.Context, *tg.Client) error) error {
+		return WithSession(ctx, tokensDir, userID, appVersion, fn)
+	}, st, sourceID, opts)
+}
+
+func syncAccount(ctx context.Context, session func(func(context.Context, *tg.Client) error) error, st *store.Store, sourceID int64, opts SyncOptions) (*SyncSummary, error) {
+	var summary *SyncSummary
+	var syncErr error
+	err := session(func(ctx context.Context, api *tg.Client) error {
+		summary, syncErr = Sync(ctx, api, st, sourceID, opts)
+		if summary.Paused != nil {
+			return summary.Paused
+		}
+		return syncErr
+	})
+	if summary != nil && summary.Paused != nil {
+		if _, saveFailed := errors.AsType[*cooldownSaveError](err); errors.Is(err, summary.Paused) && !saveFailed {
+			return summary, syncErr
+		}
+		return summary, errors.Join(syncErr, err)
+	}
+	if flood, ok := errors.AsType[*FloodWaitError](err); ok && summary == nil {
+		summary, pauseErr := recordPause(ctx, st, sourceID, flood)
+		if saveErr, saveFailed := errors.AsType[*cooldownSaveError](err); saveFailed {
+			pauseErr = errors.Join(pauseErr, saveErr)
+		}
+		return summary, pauseErr
+	}
+	return summary, err
+}
+
+func recordPause(ctx context.Context, st *store.Store, sourceID int64, pause *FloodWaitError) (*SyncSummary, error) {
+	summary := &SyncSummary{Paused: pause}
+	state, err := previousState(ctx, st, sourceID)
+	if err != nil {
+		return summary, err
+	}
+	cp, err := stateCheckpoint(state, summary)
+	if err != nil {
+		return summary, err
+	}
+	syncID, err := st.StartSyncContext(ctx, sourceID, SyncType)
+	if err != nil {
+		return summary, err
+	}
+	return summary, st.ScopedToSync(sourceID, syncID).PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, cp)
 }
 
 func chatLabel(d Dialog) string {

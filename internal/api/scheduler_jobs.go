@@ -43,11 +43,12 @@ type sourceScheduleClassification struct {
 // internal/beeper (and cmd/msgvault/cmd/constants.go); it can't be imported
 // because it isn't exported, so the literal is duplicated here.
 const (
-	sourceTypeBeeper = "beeper"
-	sourceTypeGmail  = "gmail"
-	sourceTypeMatrix = "matrix"
-	sourceTypeSlack  = "slack"
-	sourceTypeInline = "inline"
+	sourceTypeBeeper       = "beeper"
+	sourceTypeGmail        = "gmail"
+	sourceTypeMatrix       = "matrix"
+	sourceTypeSlack        = "slack"
+	sourceTypeTelegramSync = "telegram_sync"
+	sourceTypeInline       = "inline"
 )
 
 // BeeperJobName is the single generic-job name that drives every beeper
@@ -57,6 +58,9 @@ const BeeperJobName = sourceTypeBeeper
 
 // MatrixJobName is the singleton scheduler job for all Matrix accounts.
 const MatrixJobName = sourceTypeMatrix
+
+// TelegramSyncJobName is the singleton scheduler job for all Telegram accounts.
+const TelegramSyncJobName = "telegram-sync"
 
 // SlackJobName is the single generic-job name that drives the configured
 // Slack workspace source.
@@ -194,6 +198,8 @@ func SchedulerJobNameForSource(sourceType, identifier string) (string, bool) {
 		return FeedsJobName, true
 	case sourceTypeMatrix:
 		return MatrixJobName, true
+	case sourceTypeTelegramSync:
+		return TelegramSyncJobName, true
 	case sourceTypeSlack:
 		// One configured Slack workspace maps to one store source and one
 		// singleton daemon job.

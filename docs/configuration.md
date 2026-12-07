@@ -1695,12 +1695,14 @@ max_media_mb = 250                # per-file download cap (MiB)
 ### `[telegram]`
 
 Not in the latest release yet. Choose the chats that
-[`sync-telegram`](/docs/usage/telegram/) downloads. This block applies to every
-account added with `msgvault add-telegram`; never put credentials in
-`config.toml`.
+[`sync-telegram`](/docs/usage/telegram/) downloads and when the daemon syncs
+them. This block applies to every account added with `msgvault add-telegram`;
+never put credentials in `config.toml`.
 
 ```toml
 [telegram]
+enabled = true              # gate for the daemon schedule
+schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
 channels = false    # also sync broadcast channels
@@ -1708,6 +1710,8 @@ channels = false    # also sync broadcast channels
 
 | Key | Default | Description |
 |---|---|---|
+| `enabled` | `false` | Whether the daemon schedules Telegram sync |
+| `schedule` | — | Cron expression used by `msgvault serve` |
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
 | `channels` | `false` | Sync broadcast channels; groups and supergroups sync without it |
