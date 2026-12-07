@@ -7,7 +7,7 @@ import (
 	"go.kenn.io/kit/mcptoolname"
 )
 
-func TestToolNames(t *testing.T) {
+func allMCPToolOptions() ServeOptions {
 	opts := daemonProxyMemoryOptions()
 	opts.AllowProfileWrites = true
 	opts.AllowIdentityDecisions = true
@@ -26,6 +26,11 @@ func TestToolNames(t *testing.T) {
 			opts.GrantPermissions = append(opts.GrantPermissions, string(permission))
 		}
 	}
+	return opts
+}
+
+func TestToolNames(t *testing.T) {
+	opts := allMCPToolOptions()
 	for _, profile := range []struct {
 		name      string
 		delegated bool
