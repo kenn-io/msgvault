@@ -85,7 +85,7 @@ it('identifies row actions and confirmations by value and service scope', async 
   } finally { view.unmount(); controller.destroy(); }
 });
 
-it('copies a contact value with feedback', async () => {
+it('copies a contact value and labels the row that edits it', async () => {
   const initial = profile();
   initial.contact_points = [{ person_id: 7, identity_key: 'email-0', address_kind: 'email', original_value: 'first@example.com', normalized_value: 'first@example.com', normalization: 'email', normalization_version: 1, envelope }];
   const writeText = vi.fn(async () => undefined);
@@ -93,8 +93,13 @@ it('copies a contact value with feedback', async () => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   const { controller, view } = harness(initial);
   try {
+    const row = screen.getByRole('button', { name: 'Edit Email: first@example.com' }).closest('.detail-row') as HTMLElement;
+    expect(within(row).getByText('Edit').getAttribute('aria-hidden')).toBe('true');
     await fireEvent.click(screen.getByRole('button', { name: 'Copy first@example.com' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('first@example.com'));
+    expect(screen.queryByRole('button', { name: 'Save contact point' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit Email: first@example.com' }));
+    expect(screen.getByRole('button', { name: 'Save contact point' })).toBeDefined();
   } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); view.unmount(); controller.destroy(); }
 });
 

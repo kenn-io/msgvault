@@ -237,6 +237,8 @@
         {#if scope}<small>{scope}</small>{/if}
         {#if overdue && row.kind === 'attribute' && row.definition.slug === 'contact_frequency'}<span class="overdue">Overdue</span>{/if}
         {#snippet actions()}
+          <!-- A copyable value no longer opens the editor when clicked, so the row says Edit; clicks fall through to the row. -->
+          {#if point && (point.address_kind === 'email' || point.address_kind === 'phone') && canEdit(row)}<span class="edit-hint" aria-hidden="true">Edit</span>{/if}
           {#if row.kind === 'attribute' && row.definition.is_sensitive}
             <IconButton
               size="sm"
@@ -314,6 +316,14 @@
   /* An inline editor sits 8 below the row it opens from, and 8 above what follows. */
   .fields > :global(form) {
     margin: var(--space-group) 0;
+  }
+
+  /* The row's own edit button lies under this label, so it takes no clicks. */
+  .edit-hint {
+    color: var(--link-ink);
+    font-size: var(--type-meta-size);
+    line-height: var(--type-meta-line);
+    pointer-events: none;
   }
 
   .hidden-value {
