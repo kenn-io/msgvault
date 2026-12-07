@@ -353,7 +353,7 @@
 
   .contact-value :global(.kit-copy-value__feedback:not(.kit-sr-only)) {
     position: absolute;
-    right: 0;
+    right: var(--space-2);
     top: 50%;
     transform: translateY(-50%);
   }

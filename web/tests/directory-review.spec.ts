@@ -229,6 +229,7 @@ test('copy feedback keeps a long contact row stable on a phone', async ({ page }
   const feedback = (await copy.getByText('Copied', { exact: true }).boundingBox())!;
   expect(feedback.x).toBeGreaterThanOrEqual(box.x);
   expect(feedback.x + feedback.width).toBeLessThanOrEqual(box.x + box.width);
+  expect(Math.abs((box.x + box.width - feedback.x - feedback.width) - (box.x + box.width - icon.x - icon.width))).toBeLessThanOrEqual(1);
   expect(feedback.y).toBeGreaterThanOrEqual(box.y);
   expect(feedback.y + feedback.height).toBeLessThanOrEqual(box.y + box.height);
   const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
