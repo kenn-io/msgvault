@@ -179,9 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.58.0**.
+it is separate from the binary release version. The current schema is **5.59.0**.
 
-Schema 5.58.0 adds optional approval state fencing to CardDAV writes (`expected` on `PATCH /api/v1/carddav/books/{id}` returning `409 carddav_roles_changed`, `review_revision` on conflict detail and `expected_review_revision` on `POST /api/v1/carddav/conflicts/{id}/resolve` returning `409 carddav_conflict_stale`, and `expected_address_book_id` on `DELETE /api/v1/carddav/publications/{person_id}` returning `409 carddav_publication_changed`; see [CardDAV Contacts](usage/people-carddav.md#resolve-competing-edits)). It also keeps saved CardDAV books and sync runs readable after a connection is removed from configuration and returns empty lists for configured connections before initial discovery.
+Schema 5.59.0 adds optional approval state fencing to CardDAV writes (`expected` on `PATCH /api/v1/carddav/books/{id}` returning `409 carddav_roles_changed`, `review_revision` on conflict detail and `expected_review_revision` on `POST /api/v1/carddav/conflicts/{id}/resolve` returning `409 carddav_conflict_stale`, and `expected_address_book_id` on `DELETE /api/v1/carddav/publications/{person_id}` returning `409 carddav_publication_changed`; see [CardDAV Contacts](usage/people-carddav.md#resolve-competing-edits)). It also keeps saved CardDAV books and sync runs readable after a connection is removed from configuration and returns empty lists for configured connections before initial discovery.
 
 Schema 5.57.0 lets agents with `search.read` read the
 [message change feed](#get-apiv1messageschanges) for their granted sources.
