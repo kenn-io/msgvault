@@ -147,6 +147,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	}
 	groups := make(map[string]*UnresolvedItemGroup)
 	messages := make(map[string]bool)
+	counted := make(map[[2]string]bool)
 	described := make(map[string]bool)
 	for _, item := range items {
 		_, isArchived := archived[item.SourceMessageID]
@@ -163,13 +164,17 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 			group = &UnresolvedItemGroup{Cause: cause, Examples: []string{}}
 			groups[cause] = group
 		}
-		group.Count++
-		// A folder isn't a message, and a PST message missing attachments counts once.
+		// A PST message missing attachments counts once, in each cause and in
+		// all; a folder isn't a message.
+		id := item.SourceMessageID
+		if strings.HasPrefix(item.ErrorKind, "pst_attachments_") {
+			id = strings.TrimSuffix(id, "#attachments")
+		}
+		if !counted[[2]string{cause, id}] {
+			counted[[2]string{cause, id}] = true
+			group.Count++
+		}
 		if cause != UnresolvedCauseFolders {
-			id := item.SourceMessageID
-			if strings.HasPrefix(item.ErrorKind, "pst_attachments_") {
-				id = strings.TrimSuffix(id, "#attachments")
-			}
 			messages[id] = true
 		}
 		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") || strings.HasPrefix(base, "pst_") {

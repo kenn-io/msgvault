@@ -815,3 +815,29 @@ func TestImportPst_UnreadableFolderTreeIsOmission(t *testing.T) {
 	require.NoError(err)
 	require.Empty(unresolved.Groups)
 }
+
+func TestImportPst_UnrecordedAttachmentOmissionLeavesMessageForLater(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(err)
+	failAttachmentReads(t)
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.True(summary.HardErrors)
+	var saved int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&saved))
+	require.Zero(saved, "a message missing attachments isn't saved while its omission can't be recorded")
+
+	// A later import brings it in whole.
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_omission`)
+	require.NoError(err)
+	readPstAttachments = pstreader.ReadAttachments
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	var attachments int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT attachment_count FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&attachments))
+	require.Equal(2, attachments)
+}

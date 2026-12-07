@@ -309,7 +309,7 @@ func importPstWithBatchSize(
 			}
 		}
 	}()
-	omit := func(id, kind, where string) {
+	omit := func(id, kind, where string) (recorded bool) {
 		cp.ErrorsCount++
 		summary.Errors++
 		summary.NotImported = append(summary.NotImported, where+": "+pstOmissionReasons[store.UnresolvedBaseKind(kind)])
@@ -319,7 +319,9 @@ func importPstWithBatchSize(
 			// Sources can't show it, so the run fails.
 			hardErrors = true
 			log.Warn("failed to record pst omission", "error", err)
+			return false
 		}
+		return true
 	}
 	folderWhere := func(path string) string { return pstBase + " › " + pstFolderName(path) }
 
@@ -522,6 +524,12 @@ func importPstWithBatchSize(
 				current, err = st.MessageLabelIDsContext(ctx, existingID)
 				lblIDs = slices.Concat(current, store.MissingLabelIDs(current, lblIDs))
 			}
+			// Record left-out attachments before saving the message without
+			// them, so a saved message never looks complete when they're missing.
+			if err == nil && p.AttachmentKind != "" && !omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where) {
+				checkpointBlocked = true
+				continue
+			}
 			if err == nil {
 				err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir,
 					lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log)
@@ -545,9 +553,6 @@ func importPstWithBatchSize(
 				checkpointBlocked = true
 				hardErrors = true
 				continue
-			}
-			if p.AttachmentKind != "" {
-				omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where)
 			}
 
 			if alreadyExists {

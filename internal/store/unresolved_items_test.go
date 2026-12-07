@@ -149,3 +149,24 @@ func TestSummarizeUnresolvedKeepsOtherImportersSuffixedNames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), summary.Messages)
 }
+
+func TestSummarizeUnresolvedCountsPstMessageOncePerCause(t *testing.T) {
+	f := storetest.New(t)
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "pst-a-1", ErrorKind: "pst_attachment", ErrorMessage: `a.pst › "Pics" in Inbox`},
+		{SourceMessageID: "pst-a-1#attachments", ErrorKind: "pst_attachments_unreadable", ErrorMessage: `a.pst › "Pics" in Inbox`},
+	} {
+		// Each import records one.
+		run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+		require.NoError(t, err)
+		item.SyncRunID, item.Phase, item.Status = run, "ingest", "error"
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+		require.NoError(t, f.Store.FailSync(run, "completed with 1 errors"))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}},
+	}, summary.Groups)
+	assert.Equal(t, int64(1), summary.Messages)
+}
