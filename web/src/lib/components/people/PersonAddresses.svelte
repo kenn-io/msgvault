@@ -242,6 +242,8 @@
   .revealed > :global(.kit-copy-value-wrap) { max-width: calc(100% + var(--space-2) + 1px); margin-left: calc(-1 * (var(--space-2) + 1px)); }
   .identity :global(.kit-copy-value) { height: auto; white-space: normal; }
   .identity :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) { flex: none; white-space: nowrap; }
+  /* The row's own bottom padding ends an open disclosure; its content adds none. */
+  .identity :global(.kit-disclosure--plain > .kit-disclosure__content) { padding-bottom: 0; }
   /* A visible address's chip is the row's first line: 20 of text, 2 of padding and 1 of border on each side. Center the actions on it. */
   .identifiers :global(.detail-row:has(> .value > .identity > .kit-copy-value-wrap) > .actions) { margin-top: calc((var(--type-body-line) + 6px - var(--control-h)) / 2); }
   .chip-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
@@ -249,7 +251,8 @@
   /* On a phone the label goes above, so a long address gets the label column's width. */
   @media (max-width: 640px) {
     .identifiers :global(.detail-row:has(> .label)) { flex-wrap: wrap; }
-    .identifiers :global(.detail-row > .label) { width: 100%; }
+    /* The chevron icon draws its glyph 4 inside its box; start the label at the glyph. */
+    .identifiers :global(.detail-row > .label) { width: 100%; padding-left: var(--space-2); }
   }
   .addresses :global(.kit-disclosure p), small { color: var(--text-muted); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 </style>

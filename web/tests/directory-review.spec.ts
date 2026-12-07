@@ -195,8 +195,18 @@ test('linked addresses keep long values and unlink controls visible on a phone',
     const text = value.getBoundingClientRect();
     const title = element.querySelector('.kit-disclosure__title')!.getBoundingClientRect();
     const paragraphs = [...element.querySelectorAll('.kit-disclosure p')].map(item => item.getBoundingClientRect());
-    return { left: Math.abs(text.left - title.left), lines: text.height / parseFloat(getComputedStyle(value).lineHeight), right: element.querySelector('.kit-copy-value')!.getBoundingClientRect().right, viewport: window.innerWidth, paragraphs: paragraphs.length, below: paragraphs[0]!.top >= text.bottom };
+    const labelText = document.createRange();
+    labelText.selectNodeContents(element.querySelector('.label')!);
+    const chevron = element.querySelector('.kit-disclosure__chevron path')!.getBoundingClientRect();
+    const content = element.querySelector('.kit-disclosure__content')!.getBoundingClientRect();
+    return { left: Math.abs(text.left - title.left), lines: text.height / parseFloat(getComputedStyle(value).lineHeight), right: element.querySelector('.kit-copy-value')!.getBoundingClientRect().right, viewport: window.innerWidth, paragraphs: paragraphs.length, below: paragraphs[0]!.top >= text.bottom,
+      gap: getComputedStyle(element.querySelector('.kit-copy-value')!).columnGap,
+      labelToChevron: Math.abs(labelText.getBoundingClientRect().left - chevron.left),
+      tail: content.bottom - paragraphs[0]!.bottom };
   });
+  expect(geometry.gap, 'the copy icon sits 8 from the address').toBe('8px');
+  expect(geometry.labelToChevron, 'the stacked label starts at the chevron').toBeLessThanOrEqual(1);
+  expect(geometry.tail, 'the open disclosure adds nothing below its metadata').toBe(0);
   expect(geometry.lines, 'the revealed address reads in at most two lines').toBeLessThanOrEqual(2.1);
   expect(geometry.left, 'its text lines up with the title').toBeLessThanOrEqual(1);
   expect(geometry.right).toBeLessThanOrEqual(geometry.viewport);
