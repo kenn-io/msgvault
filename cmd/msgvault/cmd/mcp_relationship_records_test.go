@@ -356,3 +356,27 @@ func TestMCPRelationshipListsOverOneMiBArriveInChunks(t *testing.T) {
 	requirements.NotNil(types.List, "lists under 1 MiB stay inline")
 	assertions.NotEmpty(types.List.RelationshipTypes)
 }
+
+func TestMCPRelationshipCreateConfirmationReadsLargeTypeCatalog(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	first, err := st.EnsureParticipant("first@example.com", "First Example", "example.com")
+	require.NoError(t, err)
+	second, err := st.EnsureParticipant("second@example.com", "Second Example", "example.com")
+	require.NoError(t, err)
+	source, _, err := st.CreatePersonFromParticipant(first)
+	require.NoError(t, err)
+	target, _, err := st.CreatePersonFromParticipant(second)
+	require.NoError(t, err)
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler)}))
+	// Two custom types with 600 KiB descriptions push the catalog past the
+	// 1 MiB inline limit.
+	description := strings.Repeat("d", 600<<10)
+	for _, slug := range []string{"mentor", "sponsor"} {
+		created, err := backend.ExecuteOperation(t.Context(), "create_relationship_type", map[string]any{"slug": slug, "forward_label": slug, "reverse_label": slug + "-of", "description": description})
+		require.NoError(t, err)
+		require.False(t, created.IsError)
+	}
+	disclosure, err := backend.OperationDisclosure(t.Context(), "create_person_relationship", map[string]any{"source_person_id": source.ID, "target_person_id": target.ID, "relationship_type_slug": "parent"})
+	require.NoError(t, err)
+	assert.Contains(t, disclosure, fmt.Sprintf("First Example (person %d) is the parent of Second Example (person %d)", source.ID, target.ID))
+}

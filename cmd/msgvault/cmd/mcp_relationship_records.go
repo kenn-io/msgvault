@@ -373,14 +373,19 @@ func (b *daemonMCPOperations) relationshipParties(ctx context.Context, input rel
 		sourceID, targetID = record.Relationship.SourcePersonID, record.Relationship.TargetPersonID
 		forward, reverse = record.Relationship.ForwardLabel, record.Relationship.ReverseLabel
 	} else {
-		result, err := readMCPOperationJSONWithClassifier[generated.RelationshipTypesResponse](ctx, b.client, http.MethodGet, "/api/v1/relationship-types", nil, relationshipRefusal, http.StatusOK)
+		// The type catalog can pass the 1 MiB inline limit that list chunking
+		// handles, so read it under the download bound before picking the slug.
+		data, _, failure, err := readMCPOperationBytes(ctx, b.client, http.MethodGet, "/api/v1/relationship-types", nil, relationshipRefusal, http.StatusOK)
 		if err != nil {
 			return nil, err
 		}
-		if result == nil || result.IsError {
-			return nil, relationshipContextRefusal(result)
+		if failure != nil {
+			return nil, relationshipContextRefusal(failure)
 		}
-		types, _ := result.Output.(generated.RelationshipTypesResponse)
+		var types generated.RelationshipTypesResponse
+		if err := json.Unmarshal(data, &types); err != nil {
+			return nil, relationshipContextRefusal(nil)
+		}
 		index := slices.IndexFunc(types.RelationshipTypes, func(t generated.RelationshipType) bool { return t.Slug == input.RelationshipTypeSlug })
 		if index < 0 {
 			return nil, &mcpserver.OperationRefusalError{Code: "relationship_type_not_found"}
@@ -417,12 +422,8 @@ func (b *daemonMCPOperations) relationshipParty(ctx context.Context, personID in
 	return relationshipParty{PersonID: person.ID, VCardUID: person.VcardUID, Name: name, Role: role}, nil
 }
 
-const (
-	// relationshipReviewStatusQuery filters relationship reviews by state.
-	relationshipReviewStatusQuery = "status"
-	// operationContextUnavailable refuses a confirmation whose context read failed.
-	operationContextUnavailable = "operation_context_unavailable"
-)
+// relationshipReviewStatusQuery filters relationship reviews by state.
+const relationshipReviewStatusQuery = "status"
 
 // serverBusyCode is the daemon's refusal code when it cannot take more work.
 const serverBusyCode = "server_busy"
