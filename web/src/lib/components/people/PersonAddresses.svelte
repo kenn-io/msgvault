@@ -1,6 +1,6 @@
 <script lang="ts">
   import XIcon from '@lucide/svelte/icons/x';
-  import { Disclosure, Button, IconButton, copyToClipboard } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, CopyValue, IconButton } from '@kenn-io/kit-ui';
 
   import type { DomainSummary, PersonSummary } from '../../explore/models';
   import type { LinkOutcome } from '../../relationships/controller.svelte';
@@ -72,11 +72,6 @@
     return detail && isPersonDetail(detail)
       ? (detail.cluster?.edges ?? []).filter((edge) => edge.participant_a === participantID || edge.participant_b === participantID)
       : [];
-  }
-
-  async function copyIdentifier(value: string): Promise<void> {
-    const copied = await copyToClipboard(value);
-    onAnnounce?.(copied ? 'Copied' : "Couldn't copy.");
   }
 
   // Reset a pending confirmation when the open person changes.
@@ -168,7 +163,7 @@
           <DetailRow label={label === text.title ? undefined : label}>
             <div role="group" aria-label={`Identity ${chipName}`}><Disclosure variant="plain">{#snippet summary()}{text.title}{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure></div>
             {#snippet actions()}
-              <Button label="Copy" ariaLabel={`Copy ${opaque ? chipName : identifier.value}`} size="sm" onclick={() => void copyIdentifier(identifier.value)} />
+              <CopyValue value={identifier.value} label={opaque ? chipName : identifier.value} />
               {#if isOtherMember && confirmingParticipantID !== identifier.participant_id}<Button label="Unlink" ariaLabel={`Unlink ${chipName}`} size="sm" onclick={() => startUnlink(identifier.participant_id)} />{/if}
             {/snippet}
             {#if isOtherMember && confirmingParticipantID === identifier.participant_id}

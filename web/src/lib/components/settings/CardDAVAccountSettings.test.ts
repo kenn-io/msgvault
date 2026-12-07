@@ -79,7 +79,7 @@ describe('CardDAVAccountSettings', () => {
     });
     render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
-    expect(await screen.findByText('ABCD')).toBeDefined();
+    expect((await screen.findByRole('button', { name: 'Copy code' })).textContent).toContain('ABCD');
     expect(screen.getByRole('link', { name: 'Microsoft sign-in' }).getAttribute('href')).toBe('https://login.example.com/device');
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
     await waitFor(() => expect(screen.queryByText('ABCD')).toBeNull());

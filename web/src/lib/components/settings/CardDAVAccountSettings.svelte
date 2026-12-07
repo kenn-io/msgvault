@@ -3,7 +3,7 @@
     saveCardDAVAccount as generatedSaveCardDAVAccount,
     testCardDAVAccount as generatedTestCardDAVAccount,
   } from '../../api/generated/api/api';
-  import { Disclosure, Button, CopyButton, SettingsSection, TextInput, Toggle, SelectDropdown } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, CopyValue, SettingsSection, TextInput, Toggle, SelectDropdown } from '@kenn-io/kit-ui';
   import { onDestroy, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { CardDAVAccountRequest as GeneratedCardDAVAccountRequest } from '../../api/generated/models';
@@ -334,8 +334,7 @@
       </div>
       {#if microsoftCode}
         <div class="device-code">
-          <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <code>{microsoftCode.code}</code>.</p>
-          <CopyButton text={microsoftCode.code} ariaLabel="Copy code" />
+          <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <CopyValue value={microsoftCode.code} label="code" />.</p>
         </div>
       {/if}
       <p class="field__hint">Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft Contacts setup</a></p>

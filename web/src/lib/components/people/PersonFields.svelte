@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, copyToClipboard } from '@kenn-io/kit-ui';
+  import { Button, CopyValue, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@kenn-io/kit-ui';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Plus from '@lucide/svelte/icons/plus';
   import X from '@lucide/svelte/icons/x';
-  import Copy from '@lucide/svelte/icons/copy';
 
   import type {
     AttributeDefinition,
@@ -29,11 +28,6 @@
   }
 
   let { controller, onAnnounce, overdue = false, summary = undefined }: Props = $props();
-
-  async function copyValue(value: string): Promise<void> {
-    const copied = await copyToClipboard(value);
-    onAnnounce?.(copied ? 'Copied' : "Couldn't copy.");
-  }
 
   type Editing =
     | { kind: 'profile'; section: FieldSection; current?: FieldRecord; contactKind?: string; nameKind?: string }
@@ -240,13 +234,10 @@
       <!-- The row is the edit control; a separate pencil would be a second path to the same editor. -->
       <DetailRow label={rows[index - 1]?.label === row.label ? '' : row.label}
         actionLabel={`Edit ${valueLabel}`} onclick={canEdit(row) && !sensitive(row) ? () => startEdit(row) : undefined}>
-        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else}{row.value}{/if}
+        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<CopyValue value={point.original_value} label={point.original_value} />{:else}{row.value}{/if}
         {#if scope}<small>{scope}</small>{/if}
         {#if overdue && row.kind === 'attribute' && row.definition.slug === 'contact_frequency'}<span class="overdue">Overdue</span>{/if}
         {#snippet actions()}
-          {#if point && (point.address_kind === 'email' || point.address_kind === 'phone')}
-            <IconButton size="sm" ariaLabel={`Copy ${point.original_value}`} onclick={() => void copyValue(point.original_value)}><Copy size={14} aria-hidden="true" /></IconButton>
-          {/if}
           {#if row.kind === 'attribute' && row.definition.is_sensitive}
             <IconButton
               size="sm"

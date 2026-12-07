@@ -95,8 +95,7 @@ it('copies a contact value with feedback', async () => {
   const { controller, view } = harness(initial, { onAnnounce });
   try {
     await fireEvent.click(screen.getByRole('button', { name: 'Copy first@example.com' }));
-    await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith('Copied'));
-    expect(writeText).toHaveBeenCalledWith('first@example.com');
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('first@example.com'));
   } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); view.unmount(); controller.destroy(); }
 });
 

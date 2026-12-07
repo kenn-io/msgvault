@@ -59,7 +59,7 @@ describe('DeletionsWorkspace', () => {
     expect(await screen.findByRole('cell', { name: '2' })).toBeDefined();
     expect(screen.getByText('Staged')).toBeDefined();
     expect(screen.queryByText('b1')).toBeNull();
-    expect(screen.getByText('msgvault delete-staged')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Copy command: msgvault delete-staged' })).toBeDefined();
     expect(screen.queryByText(/manifest/i)).toBeNull();
     expect(screen.getAllByRole('button', { name: /^Open batch from/ })).toHaveLength(1);
     expect(screen.queryByRole('cell', { name: '3' })).toBeNull();
