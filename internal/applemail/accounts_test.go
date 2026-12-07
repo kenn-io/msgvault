@@ -9,6 +9,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 // createTestAccountsDB creates a temporary Accounts4.sqlite with the
@@ -213,8 +214,12 @@ func TestResolveAccounts_LeavesWALDatabaseUnchanged(t *testing.T) {
 	// database whose last reader would checkpoint the WAL into the main file
 	// on close unless the connection is read-only.
 	src := filepath.Join(t.TempDir(), "src.sqlite")
-	writer, err := sql.Open("sqlite3", "file:"+src+"?_journal_mode=WAL")
+	srcDSN, err := sqliteutil.DatabaseDSN(src, "_journal_mode=WAL")
 	require.NoError(err)
+	writer, err := sql.Open("sqlite3", srcDSN)
+	require.NoError(err)
+	// Windows cannot remove the temp dir while the file is open.
+	t.Cleanup(func() { _ = writer.Close() })
 	writer.SetMaxOpenConns(1)
 	_, err = writer.ExecContext(t.Context(), `
 		PRAGMA wal_autocheckpoint=0;
@@ -229,8 +234,9 @@ func TestResolveAccounts_LeavesWALDatabaseUnchanged(t *testing.T) {
 	`)
 	require.NoError(err)
 
-	// '#' and '?' in the directory must not end the file name in the URI.
-	dir := filepath.Join(t.TempDir(), "Accounts # ?dir")
+	// '#' in the directory must not end the file name in the URI. Windows
+	// forbids '?' in file names, so the test cannot use one.
+	dir := filepath.Join(t.TempDir(), "Accounts #dir")
 	mustMkdirAll(t, dir)
 	dbPath := filepath.Join(dir, "Accounts4.sqlite")
 	for _, suffix := range []string{"", "-wal"} {
