@@ -31,7 +31,8 @@
 {/if}
 
 <style>
-  .quick-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-group); padding: 0 var(--space-pane) var(--space-group); }
+  .quick-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-group); padding: var(--space-group) var(--space-pane); }
   .quick-actions :global(.quick-action) { width: 100%; min-width: 0; }
+  .quick-actions :global(.kit-menu__trigger.quick-action:not([aria-expanded="true"])) { background: color-mix(in srgb, var(--text-muted) 8%, var(--bg-raised, var(--bg-inset))); }
   @media (max-width: 640px) { .quick-actions { padding-inline: var(--page-gutter); } }
 </style>
