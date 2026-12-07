@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/verification"
@@ -19,10 +20,11 @@ import (
 // Input is local-only evidence. Only BuildPacket's fixed projection may leave
 // the archive. Attachments contains MIME types, never filenames or bytes.
 type Input struct {
-	MessageType, Subject, Snippet, BodyText, BodyHTML string
-	SenderEmail, SenderPhone, ListID                  string
-	AttachmentMIMETypes                               []string
-	IsFromMe                                          bool
+	MessageType, ConversationType        string
+	Subject, Snippet, BodyText, BodyHTML string
+	SenderEmail, SenderPhone, ListID     string
+	AttachmentMIMETypes                  []string
+	IsFromMe                             bool
 }
 
 // Packet is the complete mail-kind-packet-v2 disclosure. It carries no archive
@@ -35,11 +37,12 @@ type Packet struct {
 	Attachments   map[string]int `json:"attachments_by_mime_type"`
 }
 
-// BuildPacket fails closed for non-mail, detected credentials, oversized or
-// incompletely segmented content, and messages with a deterministic kind.
+// BuildPacket fails closed for non-mail (including untyped chat messages),
+// detected credentials, oversized or incompletely segmented content, and
+// messages with a deterministic kind.
 // Quote segmentation recognizes markers; it cannot prove authorship.
 func BuildPacket(in Input) (Packet, bool) {
-	if (in.MessageType != "" && in.MessageType != "email") || in.IsFromMe ||
+	if (in.MessageType != "" && in.MessageType != "email") || identityindex.IsChat(in.MessageType, in.ConversationType) || in.IsFromMe ||
 		len(in.BodyText) > msgsegment.MaxBodyBytes || len(in.BodyHTML) > msgsegment.MaxBodyBytes ||
 		len(in.Subject) > 16<<10 || len(in.AttachmentMIMETypes) > 1000 {
 		return Packet{}, false

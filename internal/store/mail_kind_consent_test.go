@@ -273,3 +273,31 @@ func TestMailKindInputUsesRelayedFromAddress(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, token, changed, "a changed relay address must invalidate the evidence token")
 }
+
+func TestMailKindSkipsUntypedChatMessages(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	d := mailKindDisclosure(t)
+	fp, err := d.Fingerprint()
+	require.NoError(t, err)
+	_, mail, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "mail@example.test", "mail", "Receipt", "Paid 12 EUR.")
+	require.NoError(t, err)
+	_, chat, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "chat@example.test", "chat", "Receipt", "Paid 12 EUR.")
+	require.NoError(t, err)
+	for _, id := range []int64{mail, chat} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET message_type = '' WHERE id = ?`), id)
+		require.NoError(t, err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type = 'direct_chat'
+		WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)`), chat)
+	require.NoError(t, err)
+
+	ids, err := st.NextMailKindCandidatesContext(t.Context(), fp, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{mail}, ids)
+	ids, err = st.ListMailKindCandidatesContext(t.Context(), 10, []int64{mail, chat})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{mail}, ids)
+	in, _, err := st.MailKindInputContext(t.Context(), chat)
+	require.ErrorIs(t, err, store.ErrMailKindIneligible)
+	assert.Equal(t, "direct_chat", in.ConversationType)
+}

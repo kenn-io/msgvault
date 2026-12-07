@@ -53,6 +53,7 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 	assert.Equal(t, "Visible receipt body", packet.Excerpt)
 	for _, in := range []Input{
 		{MessageType: "chat", Subject: "receipt"},
+		{ConversationType: "direct_chat", Subject: "receipt", BodyText: "Paid 12 EUR."},
 		{IsFromMe: true, Subject: "receipt"},
 		{Subject: "Your verification code", BodyText: "Use code 432198 to sign in."},
 		{Subject: "Order", BodyHTML: `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"ORD-A"}</script>`},

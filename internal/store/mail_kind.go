@@ -22,10 +22,13 @@ var (
 const mailKindLabelPrefix = "mv:kind/"
 
 // mailKindCandidatesSQL leaves out mail the account wrote, sent or drafted,
-// even when its sender is not recognized as the owner.
+// even when its sender is not recognized as the owner, and untyped messages
+// that belong to a chat conversation.
 var mailKindCandidatesSQL = `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
+		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
 		AND COALESCE(m.message_type, '') IN ('', 'email') AND COALESCE(m.is_from_me, FALSE) = FALSE
+		AND NOT (` + identityindex.IsChatSQL("COALESCE(m.message_type, '')", "COALESCE(c.conversation_type, '')") + `)
 		AND NOT ` + outboundEvidenceExistsSQL("m", "src") + `
 		AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = m.id AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')`
@@ -154,15 +157,16 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	// the message is linked to a known author with another address.
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	err := q.QueryRowContext(ctx, `SELECT m.source_id, COALESCE(m.source_message_id, ''),
-		COALESCE(m.message_type, ''), COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
+		COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''), COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
 		COALESCE(m.list_id, ''), COALESCE(m.is_from_me, FALSE),
 		COALESCE(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), COALESCE(p.phone_number, ''), `+outboundEvidenceExistsSQL("m", "src")+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		LEFT JOIN message_recipients mr ON mr.id = (SELECT mr2.id FROM message_recipients mr2
 		WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from' ORDER BY mr2.id LIMIT 1)
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
+		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ? AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL`+scope,
-		append([]any{id}, scopeArgs...)...).Scan(&sourceID, &sourceMessageID, &in.MessageType, &in.Subject, &in.Snippet,
+		append([]any{id}, scopeArgs...)...).Scan(&sourceID, &sourceMessageID, &in.MessageType, &in.ConversationType, &in.Subject, &in.Snippet,
 		&in.ListID, &in.IsFromMe, &in.SenderEmail, &in.SenderPhone, &outbound)
 	if errors.Is(err, sql.ErrNoRows) {
 		return in, "", ErrMessageNotFound
@@ -186,7 +190,7 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	}
 	// Sent mail and drafts stay local even when selection admitted them, so
 	// evidence that arrives after selection is honored before any request.
-	ineligible := outbound || !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20
+	ineligible := outbound || identityindex.IsChat(in.MessageType, in.ConversationType) || !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20
 	if !ineligible {
 		rows, err := q.QueryContext(ctx, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`, id)
 		if err != nil {

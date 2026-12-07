@@ -94,8 +94,9 @@ characters, and attachment counts by MIME type to the fixed Jev endpoint.
 URLs, email local parts, and digit runs of four or more are masked before
 truncation. Recipients, attachment names and bytes, and raw HTML are excluded.
 Sent mail and drafts, including mail from addresses not recognized as yours,
-detected credentials, and deterministic transactional records are skipped.
-For relayed mail, the sender domain comes from the relay's From address.
+chat messages, detected credentials, and deterministic transactional records
+are skipped. For relayed mail, the sender domain comes from the relay's From
+address.
 
 ```toml
 [mail.kind_classification]
