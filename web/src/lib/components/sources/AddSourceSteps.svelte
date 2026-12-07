@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Button, CopyCommand, Disclosure, NumberInput, SegmentedControl, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
+  import { Button, CopyCommand, CopyValue, Disclosure, NumberInput, SegmentedControl, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
   import type { MailSignInStatus } from '../../api/generated/models/mailSignInStatus';
@@ -184,7 +184,7 @@
               <li>In <a href="https://portal.azure.com/" target="_blank" rel="noreferrer">Microsoft Entra</a>, open App registrations → New registration. Choose accounts in any organizational directory and personal Microsoft accounts.</li>
               <li>Choose Mobile and desktop applications for the redirect URI and enter:</li>
             </ol>
-            <CopyCommand command={status.microsoft_redirect_uri} label="redirect URI" width="fill" />
+            <div class="wrap-value"><CopyValue value={status.microsoft_redirect_uri} label="redirect URI" /></div>
             <ol start="3">
               <li>Add the delegated permission IMAP.AccessAsUser.All. Under Authentication, enable Allow public client flows.</li>
               <li>Copy the Application (client) ID from Overview and paste it here.</li>
@@ -233,6 +233,10 @@
   .waiting { display: flex; align-items: center; gap: var(--space-tight); }
   /* The command sits 4 under its lead-in, like a field under its label. */
   .forward { display: grid; gap: var(--space-tight); min-width: 0; }
+  /* A long redirect URI wraps inside its copy control so all of it stays readable. */
+  .wrap-value { min-width: 0; }
+  .wrap-value :global(.kit-copy-value) { height: auto; white-space: normal; }
+  .wrap-value :global(.kit-copy-value__value) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
   p { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
