@@ -405,9 +405,13 @@ func TestImportPst_32BitPST(t *testing.T) {
 		NoResume:   true,
 	})
 	require.NoError(t, err, "ImportPst")
-	// 32-bit.pst has no readable email messages.
+	// 32-bit.pst has no readable email messages, and go-pst can't read either subfolder entry.
 	assert.Equal(t, int64(0), summary.MessagesProcessed, "MessagesProcessed")
 	assert.False(t, summary.HardErrors, "HardErrors")
+	assert.Equal(t, []string{
+		"32-bit.pst › ROOT_FOLDER › subfolder 1: couldn't read the folder",
+		"32-bit.pst › ROOT_FOLDER › subfolder 2: couldn't read the folder",
+	}, summary.NotImported)
 }
 
 // A cancel that lands after an existing message's header repair commits
@@ -619,14 +623,7 @@ func TestImportPst_RetryKeepsCompleteArchivedCopy(t *testing.T) {
 	before := rawLength()
 
 	// The attachments the archived copy has now fail to read.
-	readPstAttachments = func(msg *pstlib.Message, maxBytes int64) ([]pstreader.AttachmentEntry, error) {
-		attachments, err := pstreader.ReadAttachments(msg, maxBytes)
-		if err == nil && len(attachments) > 0 {
-			return nil, errors.New("attachment table damaged")
-		}
-		return attachments, err
-	}
-	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
+	failAttachmentReads(t)
 	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Equal([]string{"earlier: couldn't save the message"}, rerun.NotImported)
@@ -684,4 +681,87 @@ func TestImportPst_InterruptedRunListsEarlierOmissions(t *testing.T) {
 	}, 1)
 	require.NoError(err)
 	require.Equal([]string{"earlier: couldn't save the message"}, interrupted.NotImported)
+}
+
+// supportImportantID is the support.pst message with attachments.
+const supportImportantID = "pst-e892af7026d8-2097540"
+
+// failIngestOf ingests every message but id normally, and fails id with err.
+func failIngestOf(id string, err error) func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+	ingest := pstMessageIngester(nil, nil)
+	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		if sourceMsgID == id {
+			return err
+		}
+		return ingest(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+	}
+}
+
+func TestImportPst_FailedSaveKeepsAttachmentNeed(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	failAttachmentReads(t)
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, IngestFunc: failIngestOf(supportImportantID, errors.New("disk full"))}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	readPstAttachments = pstreader.ReadAttachments
+
+	// A clean run without attachment storage can't bring the attachments in.
+	opts.IngestFunc = nil
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages)
+}
+
+func TestImportPst_RetryFailureOnCompleteCopyIsNoOmission(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+
+	opts.IngestFunc = failIngestOf(supportImportantID, emlxRetryable(&attachmentCompletionError{errors.New("disk full")}))
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Equal([]string{"earlier: couldn't save the message"}, rerun.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages, "the failed read keeps the earlier omission")
+}
+
+func TestImportPst_UnfinishedImportSettlesNothing(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_completion BEFORE UPDATE ON sync_runs WHEN NEW.status = 'completed' BEGIN SELECT RAISE(FAIL, 'database locked'); END`)
+	require.NoError(err)
+
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.Error(err)
+	require.Equal([]string{"earlier: couldn't save the message"}, rerun.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages)
+}
+
+// failAttachmentReads fails reading any message's attachments, for the rest of t.
+func failAttachmentReads(t *testing.T) {
+	t.Helper()
+	readPstAttachments = func(msg *pstlib.Message, maxBytes int64) ([]pstreader.AttachmentEntry, error) {
+		attachments, err := pstreader.ReadAttachments(msg, maxBytes)
+		if err == nil && len(attachments) > 0 {
+			return nil, errors.New("attachment table damaged")
+		}
+		return attachments, err
+	}
+	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
 }

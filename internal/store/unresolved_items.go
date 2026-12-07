@@ -34,7 +34,7 @@ var unresolvedCauses = map[string]string{
 	"mbox_too_large": UnresolvedCauseTooLarge, "directory_too_large": UnresolvedCauseTooLarge,
 	"pst_too_large": UnresolvedCauseTooLarge, "pst_build_failed": UnresolvedCauseUnreadable, "pst_ingest": UnresolvedCauseSave,
 	"pst_attachments_too_large": UnresolvedCauseAttachmentsTooLarge, "pst_attachments_unreadable": UnresolvedCauseAttachments,
-	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders,
+	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders, "pst_subfolder_unreadable": UnresolvedCauseFolders,
 	"fetch_error": UnresolvedCauseDownload, "batch_fetch_error": UnresolvedCauseDownload, "msmail_download": UnresolvedCauseDownload,
 	"ingest_error": UnresolvedCauseSave, "mbox_ingest": UnresolvedCauseSave, "directory_ingest_error": UnresolvedCauseSave,
 	"attachment_error": UnresolvedCauseAttachments, "msmail_attachment": UnresolvedCauseAttachments,

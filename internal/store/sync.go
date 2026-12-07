@@ -1257,6 +1257,12 @@ func (s *Store) CompleteSync(syncID int64, finalHistoryID string) error {
 
 // CompleteSyncContext is the request-aware form of CompleteSync.
 func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHistoryID string) error {
+	return s.CompleteSyncResolvingContext(ctx, syncID, finalHistoryID, nil)
+}
+
+// CompleteSyncResolvingContext completes a sync and, in the same transaction,
+// records the given items as resolved by it.
+func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, finalHistoryID string, resolved []string) error {
 	// Terminal writes already fence status/current-generation inside their
 	// callback. Avoid the scoped mutation pre-fence here: cursor publication
 	// takes the source row before the run row, matching StartSync's lock order.
@@ -1276,6 +1282,12 @@ func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHist
 		}
 		if err := completionStore.coalescePersonSweepChangesTx(ctx, tx, syncID, sourceID); err != nil {
 			return fmt.Errorf("complete sync %d: %w", syncID, err)
+		}
+		for _, id := range resolved {
+			item := SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: SyncRunItemStatusResolved}
+			if err := completionStore.recordSyncRunItemWith(ctx, tx, item); err != nil {
+				return fmt.Errorf("complete sync %d: %w", syncID, err)
+			}
 		}
 		return nil
 	})

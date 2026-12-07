@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -132,10 +133,14 @@ func (f *File) WalkFolders(fn WalkFolderFunc) error {
 	return f.WalkFoldersReportingSkips(fn, nil)
 }
 
+// SkippedFunc is called with a folder and the index of a subfolder entry
+// that can't be read, or -1 when none of its subfolders can.
+type SkippedFunc func(parent FolderEntry, row int, err error)
+
 // WalkFoldersReportingSkips walks like WalkFolders and calls skipped, when
-// non-nil, for each folder whose subfolders can't be read. The walk continues
-// through its readable siblings.
-func (f *File) WalkFoldersReportingSkips(fn WalkFolderFunc, skipped func(entry FolderEntry, err error)) error {
+// non-nil, for each subfolder it can't read. The walk continues through the
+// readable ones.
+func (f *File) WalkFoldersReportingSkips(fn WalkFolderFunc, skipped SkippedFunc) error {
 	rootFolder, err := f.pstFile.GetRootFolder()
 	if err != nil {
 		return fmt.Errorf("get root folder: %w", err)
@@ -143,7 +148,7 @@ func (f *File) WalkFoldersReportingSkips(fn WalkFolderFunc, skipped func(entry F
 	return walkFoldersRecursive(&rootFolder, "", fn, skipped)
 }
 
-func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolderFunc, skipped func(FolderEntry, error)) error {
+func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolderFunc, skipped SkippedFunc) error {
 	// Search folders are saved queries over messages stored in real folders.
 	// go-pst refuses to iterate them even when their stored count is nonzero.
 	if folder.Identifier.GetType() == pstlib.IdentifierTypeSearchFolder {
@@ -169,12 +174,15 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 		return nil
 	}
 
-	subFolders, err := readSubFolders(folder)
-	if err != nil {
-		// Some PST variants (e.g. 32-bit) can fail to read sub-folder
-		// metadata; report it and keep walking the folders that read.
-		if skipped != nil {
-			skipped(entry, err)
+	// Some PST variants (e.g. 32-bit) can fail to read sub-folder
+	// metadata; report it and keep walking the folders that read.
+	subFolders, rowErrs, err := readSubFolders(folder)
+	if skipped != nil {
+		if err != nil {
+			skipped(entry, -1, err)
+		}
+		for _, row := range slices.Sorted(maps.Keys(rowErrs)) {
+			skipped(entry, row, rowErrs[row])
 		}
 	}
 	for i := range subFolders {
@@ -186,33 +194,32 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 }
 
 // readSubFolders reads each subfolder entry on its own, where go-pst's
-// GetSubFolders drops every entry when one fails to decode.
-func readSubFolders(folder *pstlib.Folder) ([]pstlib.Folder, error) {
+// GetSubFolders drops every entry when one fails to decode. It returns the
+// entries that decode and each other entry's error by index.
+func readSubFolders(folder *pstlib.Folder) ([]pstlib.Folder, map[int]error, error) {
 	table, err := folder.GetSubFoldersTableContext()
 	if err != nil {
-		return nil, fmt.Errorf("subfolder table: %w", err)
+		return nil, nil, fmt.Errorf("subfolder table: %w", err)
 	}
-	return collectSubFolders(len(table.Properties), func(i int) (pstlib.Folder, error) {
+	folders, rowErrs := collectSubFolders(len(table.Properties), func(i int) (pstlib.Folder, error) {
 		return decodeSubFolder(folder.File, &table, table.Properties[i])
 	})
+	return folders, rowErrs, nil
 }
 
-// collectSubFolders returns the entries that decode, and an error naming each
-// one that doesn't.
-func collectSubFolders(n int, decode func(i int) (pstlib.Folder, error)) ([]pstlib.Folder, error) {
-	var (
-		folders []pstlib.Folder
-		errs    error
-	)
+// collectSubFolders returns the entries that decode, and each other entry's error by index.
+func collectSubFolders(n int, decode func(i int) (pstlib.Folder, error)) ([]pstlib.Folder, map[int]error) {
+	var folders []pstlib.Folder
+	rowErrs := make(map[int]error)
 	for i := range n {
 		folder, err := decode(i)
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("subfolder %d: %w", i, err))
+			rowErrs[i] = err
 			continue
 		}
 		folders = append(folders, folder)
 	}
-	return folders, errs
+	return folders, rowErrs
 }
 
 // decodeSubFolder decodes one subfolder table row the way go-pst's

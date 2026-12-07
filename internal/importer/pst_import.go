@@ -310,7 +310,7 @@ func importPstWithBatchSize(
 	omit := func(id, kind, where string) {
 		cp.ErrorsCount++
 		summary.Errors++
-		summary.NotImported = append(summary.NotImported, where+": "+pstOmissionReasons[kind])
+		summary.NotImported = append(summary.NotImported, where+": "+pstOmissionReasons[store.UnresolvedBaseKind(kind)])
 		reported[id] = true
 		kind = failureKind(kind, unresolvedHere[id].ErrorKind)
 		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: where}); err != nil {
@@ -354,9 +354,14 @@ func importPstWithBatchSize(
 			folders = append(folders, folderRecord{Entry: entry, Folder: &f})
 		}
 		return nil
-	}, func(entry pstreader.FolderEntry, err error) {
-		omit(folderPrefix+entry.Path+"#subfolders", "pst_subfolders_unreadable", folderWhere(entry.Path))
-		log.Warn("read subfolders failed", "path", entry.Path, "error", err)
+	}, func(entry pstreader.FolderEntry, row int, err error) {
+		if row < 0 {
+			omit(folderPrefix+entry.Path+"#subfolders", "pst_subfolders_unreadable", folderWhere(entry.Path))
+		} else {
+			omit(fmt.Sprintf("%s%s#subfolder-%d", folderPrefix, entry.Path, row), "pst_subfolder_unreadable",
+				fmt.Sprintf("%s › subfolder %d", folderWhere(entry.Path), row+1))
+		}
+		log.Warn("read subfolders failed", "path", entry.Path, "row", row, "error", err)
 	}); err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("walk folders: %w", err)
@@ -514,8 +519,21 @@ func importPstWithBatchSize(
 					lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log)
 			}
 			if err != nil {
-				omit(p.SourceMsgID, importErrorKind("pst", err), p.Where)
 				log.Warn("failed to ingest message", "source_msg_id", p.SourceMsgID, "error", err)
+				if exists && !earlierOmission(p.SourceMsgID) {
+					// The archived copy was complete and stays, but this read
+					// wasn't clean, so earlier omissions stay too.
+					cp.ErrorsCount++
+					summary.Errors++
+					incompleteRead = true
+					if !isEmlxRetryable(err) {
+						checkpointBlocked = true
+						hardErrors = true
+					}
+					continue
+				}
+				// A message saved without its attachments still needs them.
+				omit(p.SourceMsgID, failureKind(importErrorKind("pst", err), p.AttachmentKind), p.Where)
 				checkpointBlocked = true
 				hardErrors = true
 				continue
@@ -714,22 +732,6 @@ func importPstWithBatchSize(
 	if ctx.Err() != nil {
 		return summary, nil
 	}
-	// A complete, error-free import of every folder settles the archive's
-	// earlier omissions, once the storage their missing content needs is on.
-	// Otherwise they stay listed with this run's.
-	if !summary.WasResumed && len(skipFolders) == 0 && summary.Errors == 0 && !hardErrors && !incompleteRead {
-		for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
-			if !settlesOnRetry(unresolvedHere[id].ErrorKind, opts.RemoteImages, opts.AttachmentsDir) {
-				continue
-			}
-			err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusResolved})
-			if err != nil {
-				log.Warn("failed to resolve pst omission", "error", err)
-				continue
-			}
-			resolved[id] = true
-		}
-	}
 	finalMsg := fmt.Sprintf("folders:%d messages:%d", summary.FoldersImported, summary.MessagesProcessed)
 	if hardErrors {
 		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
@@ -745,11 +747,25 @@ func importPstWithBatchSize(
 		failSync(err.Error())
 		return summary, err
 	}
-	if err := st.CompleteSyncContext(ctx, syncID, finalMsg); err != nil {
+	// A complete, error-free import of every folder settles the archive's
+	// earlier omissions, once the storage their missing content needs is on,
+	// as the import finishes. Otherwise they stay listed with this run's.
+	var settled []string
+	if !summary.WasResumed && len(skipFolders) == 0 && summary.Errors == 0 && !incompleteRead {
+		for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
+			if settlesOnRetry(unresolvedHere[id].ErrorKind, opts.RemoteImages, opts.AttachmentsDir) {
+				settled = append(settled, id)
+			}
+		}
+	}
+	if err := st.CompleteSyncResolvingContext(ctx, syncID, finalMsg, settled); err != nil {
 		if ctx.Err() != nil {
 			return summary, nil
 		}
 		return summary, fmt.Errorf("complete sync: %w", err)
+	}
+	for _, id := range settled {
+		resolved[id] = true
 	}
 
 	return summary, nil
@@ -783,6 +799,7 @@ var pstOmissionReasons = map[string]string{
 	"pst_attachments_unreadable":  "couldn't read the attachments",
 	"pst_folder_unreadable":       "couldn't read the folder's messages",
 	"pst_subfolders_unreadable":   "couldn't read its subfolders",
+	"pst_subfolder_unreadable":    "couldn't read the folder",
 }
 
 // pstFolderName drops the root folder and top-of-store levels every PST mail folder path starts with.

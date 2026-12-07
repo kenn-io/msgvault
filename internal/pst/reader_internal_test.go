@@ -3,7 +3,6 @@ package pst
 import (
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
@@ -94,15 +93,15 @@ func TestExtractMessage_ThreadingProperties(t *testing.T) {
 }
 
 func TestCollectSubFoldersKeepsReadableSiblings(t *testing.T) {
-	names := []string{"Inbox", "", "Sent Items"}
-	folders, err := collectSubFolders(len(names), func(i int) (pstlib.Folder, error) {
+	names := []string{"Inbox", "", "Sent Items", ""}
+	folders, rowErrs := collectSubFolders(len(names), func(i int) (pstlib.Folder, error) {
 		if names[i] == "" {
 			return pstlib.Folder{}, errors.New("bad name property")
 		}
 		return pstlib.Folder{Name: names[i]}, nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "subfolder 1") {
-		t.Fatalf("err = %v, want the unreadable entry named", err)
+	if len(rowErrs) != 2 || rowErrs[1] == nil || rowErrs[3] == nil {
+		t.Fatalf("rowErrs = %v, want entries 1 and 3", rowErrs)
 	}
 	if len(folders) != 2 || folders[0].Name != "Inbox" || folders[1].Name != "Sent Items" {
 		t.Fatalf("folders = %+v, want Inbox and Sent Items", folders)
