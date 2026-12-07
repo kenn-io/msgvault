@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -143,13 +144,18 @@ func (f *discordCLIServer) requestURIs() []string {
 	return append([]string(nil), f.requests...)
 }
 
-func testDiscordCommandDeps(t *testing.T, st *store.Store, tokensDir, baseURL string) discordCommandDeps {
+// discordArchiveContext hands a Discord command st as its archive, opened
+// either way the commands ask for it.
+func discordArchiveContext(t *testing.T, st *store.Store) context.Context {
+	t.Helper()
+	return replacingCLIGraph(t.Context(), graphValue(ingestStore{st}), graphValue(readOnlyStore{st}))
+}
+
+func testDiscordCommandDeps(t *testing.T, tokensDir, baseURL string) discordCommandDeps {
 	t.Helper()
 	return discordCommandDeps{
-		openReadOnlyStore: func() (*store.Store, func(), error) { return st, func() {}, nil },
-		openStore:         func() (*store.Store, func(), error) { return st, func() {}, nil },
-		tokenManager:      func() *discord.TokenManager { return discord.NewTokenManager(tokensDir) },
-		apiBaseURL:        func() string { return baseURL },
+		tokenManager: func() *discord.TokenManager { return discord.NewTokenManager(tokensDir) },
+		apiBaseURL:   func() string { return baseURL },
 		providerConfig: func() config.DiscordConfig {
 			provider := config.DiscordConfig{}
 			provider.ApplyDefaults()

@@ -45,7 +45,7 @@ func exportArgs(home string) []string {
 
 func newExportRoot() *cobra.Command {
 	root := newRootCommand()
-	root.AddCommand(newExportDiscordCmd(discordCommandDeps{}))
+	root.AddCommand(newExportDiscordCmd())
 	return root
 }
 

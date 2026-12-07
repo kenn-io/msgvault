@@ -106,7 +106,7 @@ func TestBackfillDiscordMediaReportsSizePolicySkipWithoutSignedURL(t *testing.T)
 			URL: signedURL,
 		}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	deps.providerConfig = func() config.DiscordConfig { return config.DiscordConfig{MaxMediaBytes: 1} }
 	for _, tt := range []struct {
 		name          string
@@ -120,6 +120,7 @@ func TestBackfillDiscordMediaReportsSizePolicySkipWithoutSignedURL(t *testing.T)
 			require := require.New(t)
 			assert := assert.New(t)
 			cmd := newBackfillDiscordMediaLocalCmd(deps)
+			cmd.SetContext(discordArchiveContext(t, st))
 			var output bytes.Buffer
 			cmd.SetArgs(tt.args)
 			cmd.SetOut(&output)
@@ -175,7 +176,8 @@ func TestBackfillDiscordMediaReportsSanitizedRefreshAndUnrecoverableWarnings(t *
 			path := "/channels/" + testDiscordChannel + "/messages/400000000000000001"
 			api.fail[path] = tt.status
 			api.failCode[path] = tt.discordCode
-			cmd := newBackfillDiscordMediaLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+			cmd := newBackfillDiscordMediaLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+			cmd.SetContext(discordArchiveContext(t, st))
 			var output bytes.Buffer
 			cmd.SetArgs([]string{testDiscordGuildA, "--only-incomplete"})
 			cmd.SetOut(&output)
@@ -218,7 +220,7 @@ func TestBackfillDiscordMediaUsesArchivedParticipantCount(t *testing.T) {
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	deps.providerConfig = func() config.DiscordConfig {
 		return config.DiscordConfig{MediaMaxParticipants: 8}
 	}
@@ -251,7 +253,7 @@ func TestBackfillDiscordMediaUsesGuildMemberCountWhenArchivedCountIsUnderIt(t *t
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	deps.providerConfig = func() config.DiscordConfig {
 		return config.DiscordConfig{MediaMaxParticipants: 8}
 	}
@@ -281,11 +283,12 @@ func TestBackfillDiscordMediaFailsClosedWhenGuildMembershipIsUnreadable(t *testi
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	deps.providerConfig = func() config.DiscordConfig {
 		return config.DiscordConfig{MediaMaxParticipants: 8}
 	}
 	cmd := newBackfillDiscordMediaLocalCmd(deps)
+	cmd.SetContext(discordArchiveContext(t, st))
 	var output bytes.Buffer
 	cmd.SetArgs([]string{testDiscordGuildA})
 	cmd.SetOut(&output)
@@ -326,7 +329,7 @@ func TestBackfillDiscordMediaArchivesGuildMembershipOutcome(t *testing.T) {
 		ID: "400000000000000001", ChannelID: testDiscordChannel,
 		Attachments: []discord.Attachment{{ID: "500000000000000001", Filename: "file.bin", Size: 5}},
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	deps.providerConfig = func() config.DiscordConfig {
 		return config.DiscordConfig{MediaMaxParticipants: 8}
 	}
@@ -385,7 +388,7 @@ func TestBackfillDiscordMediaReturnsCancellationAfterFinalMessage(t *testing.T) 
 	}}))
 	baseContext, cancel := context.WithCancel(t.Context())
 	ctx := &cancelAfterFirstErrContext{Context: baseContext, cancel: cancel}
-	deps := testDiscordCommandDeps(t, st, tokensDir, newDiscordCLIServer(t).server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, newDiscordCLIServer(t).server.URL)
 
 	summary, err := backfillDiscordSourceMedia(ctx, st, source, deps, false)
 	require.ErrorIs(err, context.Canceled)

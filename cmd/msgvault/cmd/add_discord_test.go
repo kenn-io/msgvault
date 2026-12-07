@@ -19,7 +19,8 @@ func TestAddDiscordReadsTokenFromStdinAndSelectsSoleGuild(t *testing.T) {
 	st := newDiscordCLIStore(t)
 	tokensDir := t.TempDir()
 	api := newDiscordCLIServer(t, discord.Guild{ID: testDiscordGuildA, Name: "Alpha Guild"})
-	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+	cmd.SetContext(discordArchiveContext(t, st))
 	var output bytes.Buffer
 	cmd.SetIn(bytes.NewBufferString(testDiscordBotToken + "\n"))
 	cmd.SetOut(&output)
@@ -52,7 +53,8 @@ func TestAddDiscordRequiresExplicitGuildWhenSeveralAreAccessible(t *testing.T) {
 		discord.Guild{ID: testDiscordGuildA, Name: "Alpha Guild"},
 		discord.Guild{ID: testDiscordGuildB, Name: "Beta Guild"},
 	)
-	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+	cmd.SetContext(discordArchiveContext(t, st))
 	var output bytes.Buffer
 	cmd.SetIn(bytes.NewBufferString(testDiscordBotToken + "\n"))
 	cmd.SetOut(&output)
@@ -81,7 +83,8 @@ func TestAddDiscordPromotesSoleBindingAndExistingNullSources(t *testing.T) {
 	assert.False(existing.OAuthApp.Valid)
 
 	api := newDiscordCLIServer(t, discord.Guild{ID: testDiscordGuildA, Name: "Alpha Guild"})
-	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+	cmd.SetContext(discordArchiveContext(t, st))
 	cmd.SetIn(bytes.NewBufferString(testDiscordBotToken + "\n"))
 	cmd.SetArgs([]string{"--oauth-app", "archive-bot"})
 	cmd.SetOut(&bytes.Buffer{})
@@ -125,7 +128,8 @@ func TestAddDiscordReportsPermissionDiagnosticsWithoutExposingToken(t *testing.T
 	st := newDiscordCLIStore(t)
 	api := newDiscordCLIServer(t, discord.Guild{ID: testDiscordGuildA, Name: "Alpha Guild"})
 	api.fail["/channels/"+testDiscordChannel+"/users/@me/threads/archived/private"] = 403
-	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, st, t.TempDir(), api.server.URL))
+	cmd := newAddDiscordLocalCmd(testDiscordCommandDeps(t, t.TempDir(), api.server.URL))
+	cmd.SetContext(discordArchiveContext(t, st))
 	var output bytes.Buffer
 	cmd.SetIn(bytes.NewBufferString(testDiscordBotToken + "\n"))
 	cmd.SetOut(&output)
@@ -146,7 +150,7 @@ func TestAddDiscordCredentialFirstRegistrationFailureIsIdempotentlyRecoverable(t
 	st := newDiscordCLIStore(t)
 	tokensDir := t.TempDir()
 	api := newDiscordCLIServer(t, discord.Guild{ID: testDiscordGuildA, Name: "Alpha Guild"})
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	deps.registerGuild = func(_ context.Context, st *store.Store, guild discord.Guild, _ string) error {
 		if _, err := st.GetOrCreateSource("discord", guild.ID); err != nil {
 			return err
@@ -154,6 +158,7 @@ func TestAddDiscordCredentialFirstRegistrationFailureIsIdempotentlyRecoverable(t
 		return errors.New("synthetic source registration failure")
 	}
 	first := newAddDiscordLocalCmd(deps)
+	first.SetContext(discordArchiveContext(t, st))
 	var firstOutput bytes.Buffer
 	first.SetIn(bytes.NewBufferString(testDiscordBotToken + "\n"))
 	first.SetArgs([]string{"--oauth-app", "archive-bot"})
@@ -173,7 +178,9 @@ func TestAddDiscordCredentialFirstRegistrationFailureIsIdempotentlyRecoverable(t
 	assert.False(sources[0].DisplayName.Valid, "interrupted registration may leave a resumable source shell")
 	assert.False(sources[0].OAuthApp.Valid)
 
-	second := newAddDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	second := newAddDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+
+	second.SetContext(discordArchiveContext(t, st))
 	var secondOutput bytes.Buffer
 	second.SetIn(bytes.NewBufferString(testDiscordBotToken + "\n"))
 	second.SetArgs([]string{"--oauth-app", "archive-bot"})

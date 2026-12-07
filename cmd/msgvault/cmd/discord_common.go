@@ -23,8 +23,6 @@ const sourceTypeDiscord = "discord"
 type discordCommandDeps struct {
 	conversationPolicySettings func() (conversationpolicy.Settings, error)
 	bind                       func(context.Context) discordCommandDeps
-	openStore                  func() (*store.Store, func(), error)
-	openReadOnlyStore          func() (*store.Store, func(), error)
 	tokenManager               func() *discord.TokenManager
 	apiBaseURL                 func() string
 	providerConfig             func() config.DiscordConfig
@@ -48,15 +46,6 @@ func defaultDiscordCommandDepsForContext(ctx context.Context) discordCommandDeps
 	return discordCommandDeps{
 		bind:                       defaultDiscordCommandDepsForContext,
 		conversationPolicySettings: currentConversationPolicySettingsSource(state),
-		openReadOnlyStore: func() (*store.Store, func(), error) {
-			return openReadOnlyStoreForInvocation(ctx, state)
-		},
-		openStore: func() (*store.Store, func(), error) {
-			if state == nil || currentCfg == nil {
-				return nil, nil, errors.New("configuration is unavailable")
-			}
-			return openWritableStoreAndInitForIngestInvocation(ctx, state)
-		},
 		tokenManager: func() *discord.TokenManager {
 			if currentCfg == nil {
 				return discord.NewTokenManager("")

@@ -26,11 +26,13 @@ func TestExportDiscordWritesVersionedBoundedJSON(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.CompleteSync(runID, "complete"))
 
-	deps := testDiscordCommandDeps(t, st, "", "")
-	deps.openStore = func() (*store.Store, func(), error) {
-		return nil, nil, errors.New("export must use the read-only opener")
-	}
-	cmd := newExportDiscordLocalCmd(deps)
+	cmd := newExportDiscordLocalCmd()
+	cmd.SetContext(replacingCLIGraph(t.Context(),
+		graphValue(readOnlyStore{st}),
+		graphBuild(func() (ingestStore, error) {
+			return ingestStore{}, errors.New("export must use the read-only opener")
+		}),
+	))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
@@ -73,11 +75,13 @@ func TestExportDiscordRequiresSuccessfulSync(t *testing.T) {
 	_, err := st.GetOrCreateSource(sourceTypeDiscord, testDiscordGuildA)
 	require.NoError(t, err)
 
-	deps := testDiscordCommandDeps(t, st, "", "")
-	deps.openStore = func() (*store.Store, func(), error) {
-		return nil, nil, errors.New("export must use the read-only opener")
-	}
-	cmd := newExportDiscordLocalCmd(deps)
+	cmd := newExportDiscordLocalCmd()
+	cmd.SetContext(replacingCLIGraph(t.Context(),
+		graphValue(readOnlyStore{st}),
+		graphBuild(func() (ingestStore, error) {
+			return ingestStore{}, errors.New("export must use the read-only opener")
+		}),
+	))
 	cmd.SetArgs([]string{
 		testDiscordGuildA,
 		"--start", "2026-07-20T00:00:00Z",
@@ -88,7 +92,7 @@ func TestExportDiscordRequiresSuccessfulSync(t *testing.T) {
 }
 
 func TestExportDiscordRejectsInvalidBounds(t *testing.T) {
-	cmd := newExportDiscordLocalCmd(discordCommandDeps{})
+	cmd := newExportDiscordLocalCmd()
 	cmd.SetArgs([]string{
 		testDiscordGuildA,
 		"--start", "2026-07-21T00:00:00Z",

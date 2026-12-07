@@ -107,21 +107,19 @@ func runAddDiscord(cmd *cobra.Command, deps discordCommandDeps, opts addDiscordO
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Selected sole accessible guild: %s (%s)\n", selected[0].Name, selected[0].ID)
 	}
 
-	st, cleanup, err := deps.openStore()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	manager := deps.tokenManager()
-	record := discord.NewTokenRecord(me.ID, me.Username, accessToken, opts.OAuthApp)
-	if err := saveAndRegisterDiscordCredential(cmd.Context(), st, manager, record, selected, deps); err != nil {
-		return err
-	}
-	for _, guild := range selected {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered Discord guild: %s (%s)\n", guild.Name, guild.ID)
-		diagnoseDiscordGuild(cmd, client, guild, cmd.OutOrStdout())
-	}
-	return nil
+	ctx := cmd.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st ingestStore) error {
+		manager := deps.tokenManager()
+		record := discord.NewTokenRecord(me.ID, me.Username, accessToken, opts.OAuthApp)
+		if err := saveAndRegisterDiscordCredential(ctx, st.Store, manager, record, selected, deps); err != nil {
+			return err
+		}
+		for _, guild := range selected {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered Discord guild: %s (%s)\n", guild.Name, guild.ID)
+			diagnoseDiscordGuild(cmd, client, guild, cmd.OutOrStdout())
+		}
+		return nil
+	})
 }
 
 func saveAndRegisterDiscordCredential(

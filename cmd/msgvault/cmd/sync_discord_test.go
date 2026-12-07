@@ -30,7 +30,9 @@ func TestSyncDiscordNoArgumentContinuesAfterFailureInSourceIDOrder(t *testing.T)
 	api := newDiscordCLIServer(t)
 	api.fail["/guilds/"+testDiscordGuildA] = http.StatusForbidden
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+
+	cmd.SetContext(discordArchiveContext(t, st))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
@@ -70,7 +72,9 @@ func TestSyncDiscordNoArgumentSkipsRetiredGuilds(t *testing.T) {
 	assert.Len(historical, 2, "history-oriented selection retains both source records")
 	api := newDiscordCLIServer(t)
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+
+	cmd.SetContext(discordArchiveContext(t, st))
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	require.NoError(cmd.Execute())
@@ -98,7 +102,9 @@ func TestSyncDiscordExplicitRetiredGuildFailsBeforeCredentialLookup(t *testing.T
 	require.NoError(err)
 	api := newDiscordCLIServer(t)
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, t.TempDir(), api.server.URL))
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, t.TempDir(), api.server.URL))
+
+	cmd.SetContext(discordArchiveContext(t, st))
 	cmd.SetArgs([]string{testDiscordGuildA})
 	err = cmd.Execute()
 	require.ErrorIs(err, store.ErrSourceRetired)
@@ -118,7 +124,9 @@ func TestSyncDiscordResolvesAliasSelector(t *testing.T) {
 	require.NoError(err)
 	api := newDiscordCLIServer(t)
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+
+	cmd.SetContext(discordArchiveContext(t, st))
 	cmd.SetArgs([]string{"archive guild"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -169,7 +177,9 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 		Content: "older than lower bound", Timestamp: time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC),
 	}}
 
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+
+	cmd.SetContext(discordArchiveContext(t, st))
 	var output bytes.Buffer
 	cmd.SetArgs([]string{"Alpha Guild", "--full", "--after", "2026-01-01"})
 	cmd.SetOut(&output)
@@ -204,7 +214,8 @@ func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T
 			for _, path := range tc.paths {
 				api.fail["/channels/"+testDiscordChannel+path] = tc.status
 			}
-			cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+			cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, tokensDir, api.server.URL))
+			cmd.SetContext(discordArchiveContext(t, st))
 			var output bytes.Buffer
 			cmd.SetArgs([]string{testDiscordGuildA})
 			cmd.SetOut(&output)
@@ -235,12 +246,14 @@ func TestSyncDiscordWarnsWhenGuildMembershipIsUnavailable(t *testing.T) {
 	require.NoError(err)
 	api := newDiscordCLIServer(t)
 	api.guildMemberCount = 0
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	deps.providerConfig = func() config.DiscordConfig {
 		return config.DiscordConfig{MediaMaxParticipants: 8}
 	}
 
 	cmd := newSyncDiscordLocalCmd(deps)
+
+	cmd.SetContext(discordArchiveContext(t, st))
 	var output bytes.Buffer
 	cmd.SetArgs([]string{testDiscordGuildA})
 	cmd.SetOut(&output)
@@ -269,7 +282,7 @@ func TestSyncDiscordRebuildsCacheAfterPartialDurableImportFailure(t *testing.T) 
 		Content:   "durable before the later failure",
 		Timestamp: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}}
-	deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+	deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 	rebuilds := 0
 	deps.rebuildCache = func(string) error {
 		rebuilds++
@@ -277,6 +290,8 @@ func TestSyncDiscordRebuildsCacheAfterPartialDurableImportFailure(t *testing.T) 
 	}
 
 	cmd := newSyncDiscordLocalCmd(deps)
+
+	cmd.SetContext(discordArchiveContext(t, st))
 	cmd.SetArgs([]string{testDiscordGuildA})
 	err = cmd.Execute()
 	require.ErrorContains(err, "synthetic participant persistence failure")
@@ -330,13 +345,14 @@ func TestSyncDiscordRebuildsCacheAfterRepairBeforeSyncSetupFailure(t *testing.T)
 				require.NoError(st.CompleteSync(runID, "not-json"))
 			}
 			api := newDiscordCLIServer(t)
-			deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+			deps := testDiscordCommandDeps(t, tokensDir, api.server.URL)
 			rebuilds := 0
 			deps.rebuildCache = func(string) error {
 				rebuilds++
 				return nil
 			}
 			cmd := newSyncDiscordLocalCmd(deps)
+			cmd.SetContext(discordArchiveContext(t, st))
 			cmd.SetArgs([]string{testDiscordGuildA})
 			var output bytes.Buffer
 			cmd.SetOut(&output)

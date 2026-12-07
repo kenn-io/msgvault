@@ -41,7 +41,7 @@ func TestDiscordCommandsRouteThroughDaemonCLIRunner(t *testing.T) {
 				"--format=json", "--start=2026-07-20T00:00:00Z",
 				"113456789012345678",
 			},
-			command: newExportDiscordCmd,
+			command: func(discordCommandDeps) *cobra.Command { return newExportDiscordCmd() },
 			args: []string{
 				"113456789012345678",
 				"--start", "2026-07-20T00:00:00Z",

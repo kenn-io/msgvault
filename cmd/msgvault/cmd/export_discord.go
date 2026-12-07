@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -35,8 +36,8 @@ type discordExportGuild struct {
 	Name string `json:"name"`
 }
 
-func newExportDiscordCmd(deps discordCommandDeps) *cobra.Command {
-	cmd := newExportDiscordLocalCmd(deps)
+func newExportDiscordCmd() *cobra.Command {
+	cmd := newExportDiscordLocalCmd()
 	runLocal := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if !isDaemonCLISubprocess() {
@@ -47,17 +48,14 @@ func newExportDiscordCmd(deps discordCommandDeps) *cobra.Command {
 	return cmd
 }
 
-func newExportDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
+func newExportDiscordLocalCmd() *cobra.Command {
 	opts := exportDiscordOptions{Format: flagJSON}
 	cmd := &cobra.Command{
 		Use:   "export-discord <guild-id-or-name>",
 		Short: "Export bounded Discord history from the local archive",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if invocationFromContext(cmd.Context()) != nil && deps.bind != nil {
-				deps = deps.bind(cmd.Context())
-			}
-			return runExportDiscord(cmd, deps, args[0], opts)
+			return runExportDiscord(cmd, args[0], opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.Start, "start", "", "inclusive RFC3339 lower bound")
@@ -68,7 +66,6 @@ func newExportDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
 
 func runExportDiscord(
 	cmd *cobra.Command,
-	deps discordCommandDeps,
 	selector string,
 	opts exportDiscordOptions,
 ) error {
@@ -80,66 +77,63 @@ func runExportDiscord(
 		return usageErr(cmd, fmt.Errorf("unsupported --format %q (expected json)", opts.Format))
 	}
 
-	st, cleanup, err := deps.openReadOnlyStore()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	ctx, release, err := st.BeginReadSnapshotContext(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer release()
-
-	sources, err := resolveDiscordSourcesContext(ctx, st, selector)
-	if err != nil {
-		return usageErr(cmd, err)
-	}
-	if len(sources) != 1 {
-		return usageErr(cmd, errors.New("discord export requires exactly one guild"))
-	}
-	source := sources[0]
-	lastSync, err := st.GetLastSuccessfulSyncContext(ctx, source.ID)
-	if err != nil {
-		if errors.Is(err, store.ErrSyncRunNotFound) {
-			return fmt.Errorf(
-				"discord guild %q has no successful Discord sync; run 'msgvault sync-discord %s' first",
-				selector, source.Identifier,
-			)
+	ctx := cmd.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st readOnlyStore) error {
+		ctx, release, err := st.BeginReadSnapshotContext(ctx)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("get last successful Discord sync: %w", err)
-	}
-	if !lastSync.CompletedAt.Valid {
-		return fmt.Errorf("successful Discord sync for %q has no completion time", selector)
-	}
+		defer release()
 
-	containers, err := st.DiscordExport(ctx, source.ID, start, end)
-	if err != nil {
-		return err
-	}
-	if err := validateDiscordExport(containers, start, end); err != nil {
-		return err
-	}
-	name := source.Identifier
-	if source.DisplayName.Valid && strings.TrimSpace(source.DisplayName.String) != "" {
-		name = source.DisplayName.String
-	}
-	envelope := discordExportEnvelope{
-		Schema:                discordExportSchema,
-		MsgvaultVersion:       Version,
-		SourceSyncCompletedAt: lastSync.CompletedAt.Time.UTC(),
-		Guild:                 discordExportGuild{ID: source.Identifier, Name: name},
-		Start:                 start,
-		End:                   end,
-		Containers:            containers,
-	}
-	encoder := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.EscapeForHTML(false))
+		sources, err := resolveDiscordSourcesContext(ctx, st.Store, selector)
+		if err != nil {
+			return usageErr(cmd, err)
+		}
+		if len(sources) != 1 {
+			return usageErr(cmd, errors.New("discord export requires exactly one guild"))
+		}
+		source := sources[0]
+		lastSync, err := st.GetLastSuccessfulSyncContext(ctx, source.ID)
+		if err != nil {
+			if errors.Is(err, store.ErrSyncRunNotFound) {
+				return fmt.Errorf(
+					"discord guild %q has no successful Discord sync; run 'msgvault sync-discord %s' first",
+					selector, source.Identifier,
+				)
+			}
+			return fmt.Errorf("get last successful Discord sync: %w", err)
+		}
+		if !lastSync.CompletedAt.Valid {
+			return fmt.Errorf("successful Discord sync for %q has no completion time", selector)
+		}
 
-	if err := json.MarshalEncode(encoder, envelope, json.Deterministic(true)); err != nil {
-		return fmt.Errorf("encode Discord export: %w", err)
-	}
-	return nil
+		containers, err := st.DiscordExport(ctx, source.ID, start, end)
+		if err != nil {
+			return err
+		}
+		if err := validateDiscordExport(containers, start, end); err != nil {
+			return err
+		}
+		name := source.Identifier
+		if source.DisplayName.Valid && strings.TrimSpace(source.DisplayName.String) != "" {
+			name = source.DisplayName.String
+		}
+		envelope := discordExportEnvelope{
+			Schema:                discordExportSchema,
+			MsgvaultVersion:       Version,
+			SourceSyncCompletedAt: lastSync.CompletedAt.Time.UTC(),
+			Guild:                 discordExportGuild{ID: source.Identifier, Name: name},
+			Start:                 start,
+			End:                   end,
+			Containers:            containers,
+		}
+		encoder := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.EscapeForHTML(false))
+
+		if err := json.MarshalEncode(encoder, envelope, json.Deterministic(true)); err != nil {
+			return fmt.Errorf("encode Discord export: %w", err)
+		}
+		return nil
+	})
 }
 
 func parseDiscordExportBounds(startValue, endValue string) (time.Time, time.Time, error) {
@@ -202,5 +196,5 @@ func validateDiscordExport(
 }
 
 func init() {
-	rootCmd.AddCommand(newExportDiscordCmd(defaultDiscordCommandDeps()))
+	rootCmd.AddCommand(newExportDiscordCmd())
 }

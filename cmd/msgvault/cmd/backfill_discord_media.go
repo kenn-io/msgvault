@@ -89,39 +89,37 @@ func runBackfillDiscordMedia(
 	selector string,
 	opts backfillDiscordMediaOptions,
 ) error {
-	st, cleanup, err := deps.openStore()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	sources, err := resolveDiscordSources(st, selector)
-	if err != nil {
-		return usageErr(cmd, err)
-	}
-	var anyWrites bool
-	runErr := runDiscordSources(cmd.Context(), sources, func(ctx context.Context, source *store.Source) error {
-		summary, backfillErr := backfillDiscordSourceMedia(ctx, st, source, deps, opts.OnlyIncomplete)
-		if summary.MessagesProcessed > 0 {
-			anyWrites = true
+	ctx := cmd.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st ingestStore) error {
+		sources, err := resolveDiscordSources(st.Store, selector)
+		if err != nil {
+			return usageErr(cmd, err)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Discord media backfill: %s\n", discordSourceLabel(source))
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages processed: %d\n", summary.MessagesProcessed)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Downloaded: %d\n", summary.Downloaded)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Pending: %d\n", summary.Pending)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Skipped: %d\n", summary.Skipped)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unrecoverable: %d\n", summary.Unrecoverable)
-		if summary.MembershipUnavailable {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Guild membership unavailable: participant-limited media stayed skipped")
+		var anyWrites bool
+		runErr := runDiscordSources(ctx, sources, func(ctx context.Context, source *store.Source) error {
+			summary, backfillErr := backfillDiscordSourceMedia(ctx, st.Store, source, deps, opts.OnlyIncomplete)
+			if summary.MessagesProcessed > 0 {
+				anyWrites = true
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Discord media backfill: %s\n", discordSourceLabel(source))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages processed: %d\n", summary.MessagesProcessed)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Downloaded: %d\n", summary.Downloaded)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Pending: %d\n", summary.Pending)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Skipped: %d\n", summary.Skipped)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unrecoverable: %d\n", summary.Unrecoverable)
+			if summary.MembershipUnavailable {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Guild membership unavailable: participant-limited media stayed skipped")
+			}
+			writeDiscordMediaWarnings(cmd.OutOrStdout(), summary.Warnings)
+			return backfillErr
+		})
+		if anyWrites {
+			if cacheErr := deps.rebuildCache(deps.databaseDSN()); cacheErr != nil {
+				runErr = errors.Join(runErr, cacheErr)
+			}
 		}
-		writeDiscordMediaWarnings(cmd.OutOrStdout(), summary.Warnings)
-		return backfillErr
+		return runErr
 	})
-	if anyWrites {
-		if cacheErr := deps.rebuildCache(deps.databaseDSN()); cacheErr != nil {
-			runErr = errors.Join(runErr, cacheErr)
-		}
-	}
-	return runErr
 }
 
 func backfillDiscordSourceMedia(

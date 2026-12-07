@@ -61,44 +61,42 @@ func runSyncDiscord(cmd *cobra.Command, deps discordCommandDeps, selector string
 	if err != nil {
 		return usageErr(cmd, err)
 	}
-	st, cleanup, err := deps.openStore()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	sources, err := resolveDiscordSyncSources(st, selector)
-	if err != nil {
-		return usageErr(cmd, err)
-	}
-	var anyWrites bool
-	runErr := runDiscordSources(cmd.Context(), sources, func(ctx context.Context, source *store.Source) error {
-		label := discordSourceLabel(source)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Discord guild: %s\n", label)
-		summary, importErr := importDiscordSource(
-			ctx, st, source, deps, opts.Full, after, writeDiscordProgress(cmd.OutOrStdout()),
-		)
-		writeDiscordSyncIssues(cmd.OutOrStdout(), summary)
-		// A re-derivation pass runs before sync creation and can commit archive
-		// changes before cancellation or a fatal repair error. Either that pass
-		// or a sync run requires cache maintenance.
-		// Participants, earlier pages, and attachment downloads can commit
-		// before a later failure, so MessagesProcessed is not a safe write
-		// indicator.
-		if discordSummaryNeedsCacheRefresh(summary) {
-			anyWrites = true
+	ctx := cmd.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st ingestStore) error {
+		sources, err := resolveDiscordSyncSources(st.Store, selector)
+		if err != nil {
+			return usageErr(cmd, err)
 		}
-		if importErr != nil {
-			return importErr
+		var anyWrites bool
+		runErr := runDiscordSources(ctx, sources, func(ctx context.Context, source *store.Source) error {
+			label := discordSourceLabel(source)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Discord guild: %s\n", label)
+			summary, importErr := importDiscordSource(
+				ctx, st.Store, source, deps, opts.Full, after, writeDiscordProgress(cmd.OutOrStdout()),
+			)
+			writeDiscordSyncIssues(cmd.OutOrStdout(), summary)
+			// A re-derivation pass runs before sync creation and can commit archive
+			// changes before cancellation or a fatal repair error. Either that pass
+			// or a sync run requires cache maintenance.
+			// Participants, earlier pages, and attachment downloads can commit
+			// before a later failure, so MessagesProcessed is not a safe write
+			// indicator.
+			if discordSummaryNeedsCacheRefresh(summary) {
+				anyWrites = true
+			}
+			if importErr != nil {
+				return importErr
+			}
+			writeDiscordSyncSummary(cmd.OutOrStdout(), label, summary)
+			return nil
+		})
+		if anyWrites {
+			if cacheErr := deps.rebuildCache(deps.databaseDSN()); cacheErr != nil {
+				runErr = errors.Join(runErr, cacheErr)
+			}
 		}
-		writeDiscordSyncSummary(cmd.OutOrStdout(), label, summary)
-		return nil
+		return runErr
 	})
-	if anyWrites {
-		if cacheErr := deps.rebuildCache(deps.databaseDSN()); cacheErr != nil {
-			runErr = errors.Join(runErr, cacheErr)
-		}
-	}
-	return runErr
 }
 
 func discordSummaryNeedsCacheRefresh(summary *discord.ImportSummary) bool {
