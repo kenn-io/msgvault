@@ -617,3 +617,48 @@ func TestEmailCalendarPendingOctetStreamWithoutInvite(t *testing.T) {
 	require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM email_calendar_pending WHERE message_id=?)`, id).Scan(&pending))
 	assert.False(t, pending)
 }
+
+func TestPersistMessagesStoresEmailAsPersistMessageDoes(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	st := newRFC822IDBackfillBackendStore(t)
+	invite := inviteEmail(emailCalendarDocument("DTSTART:20270302T120000Z"))
+	organizer, err := st.EnsureParticipant("organizer@example.com", "", "example.com")
+	requirements.NoError(err)
+	email := func(identifier string) (int64, *MessagePersistData) {
+		source, err := st.GetOrCreateSource("mbox", identifier)
+		requirements.NoError(err)
+		requirements.NoError(st.AddAccountIdentity(source.ID, "organizer@example.com", "manual"))
+		return source.ID, &MessagePersistData{
+			Message:      &Message{SourceID: source.ID, SourceMessageID: "invite", MessageType: "email"},
+			Conversation: &ConversationPersistData{SourceConversationID: "invite"},
+			RawMIME:      invite,
+			Recipients: []RecipientSet{{
+				Type: "from", ParticipantIDs: []int64{organizer},
+				DisplayNames: []string{""}, EmailAddresses: []string{"organizer@example.com"},
+			}},
+		}
+	}
+	singleSource, single := email("single@example.com")
+	singleID, err := st.PersistMessageContext(t.Context(), single)
+	requirements.NoError(err)
+	batchSource, batched := email("batched@example.com")
+	chat := &MessagePersistData{
+		Message:      &Message{SourceID: batchSource, SourceMessageID: "chat", MessageType: "chat_line"},
+		Conversation: &ConversationPersistData{SourceConversationID: "room"},
+	}
+	ids, err := st.PersistMessagesContext(t.Context(), []*MessagePersistData{batched, chat})
+	requirements.NoError(err)
+	requirements.Len(ids, 2)
+
+	attribution := func(id int64) [2]sql.NullString {
+		var address, path sql.NullString
+		requirements.NoError(st.db.QueryRowContext(t.Context(),
+			`SELECT account_address, account_path FROM messages WHERE id = ?`, id).Scan(&address, &path))
+		return [2]sql.NullString{address, path}
+	}
+	want := attribution(singleID)
+	requirements.True(want[0].Valid, "the single-message write attributes the email to its account")
+	assertions.Equal(want, attribution(ids[0]))
+	assertions.Len(emailEvents(t, st, singleSource), 1)
+	assertions.Len(emailEvents(t, st, batchSource), 1, "the batched email's invite is derived after commit")
+}

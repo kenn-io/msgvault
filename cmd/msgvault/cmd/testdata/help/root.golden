@@ -134,6 +134,7 @@ Import local exports:
   import-linkedin        Import a LinkedIn member data export
   import-maildir         Import a Maildir or Maildir++ archive
   import-mbox            Import an MBOX export into msgvault
+  import-messages        Import messages from a file of message import API requests
   import-messenger       Import Facebook Messenger from a Meta data export
   import-pst             Import a PST (Outlook) archive into msgvault
   import-reddit          Import a Reddit account-data export

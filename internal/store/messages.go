@@ -2452,10 +2452,21 @@ func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, d
 	return nil
 }
 
-// PersistTelegramMessagesContext persists Telegram snapshots in one transaction.
-func (s *Store) PersistTelegramMessagesContext(ctx context.Context, batch []*MessagePersistData) ([]int64, error) {
+// PersistMessagesContext stores each snapshot as PersistMessageContext does,
+// all in one transaction: cancellation or any failure rolls the whole batch
+// back.
+func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePersistData) ([]int64, error) {
+	var lock attributionLock
+	for _, data := range batch {
+		if data == nil || data.Message == nil {
+			return nil, errors.New("persist message requires a message")
+		}
+		lock.Sources = append(lock.Sources,
+			attributionLockForMessage(data.Message.SourceID, data.Message.MessageType).Sources...)
+	}
 	ids := make([]int64, len(batch))
-	err := s.withAttributionTxContext(ctx, attributionLock{}, func(tx *loggedTx) error {
+	calendarRaws := make([][]byte, len(batch))
+	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {
 		for i, data := range batch {
 			id, err := s.persistMessageWithParticipantsTx(
 				ctx, tx, nil, nil, func([]int64) *MessagePersistData { return data }, nil, s.persistMessageSnapshotAfter,
@@ -2463,14 +2474,29 @@ func (s *Store) PersistTelegramMessagesContext(ctx context.Context, batch []*Mes
 			if err != nil {
 				return fmt.Errorf("persist message %s: %w", data.Message.SourceMessageID, err)
 			}
-			ids[i] = id
+			ids[i], calendarRaws[i] = id, emailCalendarRaw(data)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	for i, raw := range calendarRaws {
+		if raw != nil {
+			s.deriveEmailCalendarAfterCommit(ctx, ids[i], raw)
+		}
+	}
 	return ids, nil
+}
+
+// emailCalendarRaw returns the raw MIME whose calendar invites a committed
+// email write derives, or nil when the write has none.
+func emailCalendarRaw(data *MessagePersistData) []byte {
+	if IsEmailMessageType(data.Message.MessageType) &&
+		(data.RawFormat == "" || data.RawFormat == emailLinkageRawFormat) && hasCalendarToken(data.RawMIME) {
+		return data.RawMIME
+	}
+	return nil
 }
 
 // RelayedFromRecipient preserves the transport sender for an attributed author.
@@ -2618,9 +2644,7 @@ func (s *Store) persistMessageWithParticipantsTransaction(
 				return err
 			}
 		}
-		if IsEmailMessageType(data.Message.MessageType) && (data.RawFormat == "" || data.RawFormat == emailLinkageRawFormat) && hasCalendarToken(data.RawMIME) {
-			calendarRaw = data.RawMIME
-		}
+		calendarRaw = emailCalendarRaw(data)
 		return nil
 	}
 	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {

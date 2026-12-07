@@ -1,7 +1,7 @@
 ---
-last_edited: "2026-11-07"
+last_edited: "2026-12-05"
 title: Messages from Any Source
-description: Archive messages from a source msgvault has no connector for, such as feed items or tool notifications, one HTTP request per message.
+description: Archive messages from a source msgvault has no connector for, such as feed items or tool notifications, over HTTP or from a JSON Lines file.
 ---
 
 Archive messages from sources that msgvault does not have a built-in connector
@@ -53,6 +53,22 @@ Set `source.account_email` to identify yourself. msgvault records it as a
 confirmed identity for the source, so messages whose sender has that address
 count as sent by you. These sources update on demand. Run your script again to
 add or update messages instead of using **Sync now** or a schedule.
+
+## Import a file of messages
+
+To import many messages at once, such as the history of a chat log, write one
+request body per line to a file and run on the daemon host:
+
+```bash
+msgvault import-messages messages.jsonl
+```
+
+Each line is stored exactly as the API stores that request, so you can mix
+both, and re-running a file writes nothing for unchanged messages. The file
+may hold several sources. msgvault sets up each source and records one sync
+run for it, instead of one per message. A malformed or invalid line is
+reported with its line number and skipped. The other lines are imported, and
+the command exits with an error.
 
 ## Group messages into conversations
 
@@ -110,5 +126,6 @@ the same `id` from two sources creates two different senders.
 
 ## Limitations
 
-- Each request carries one message.
+- Each HTTP request carries one message. Use `import-messages` for a file of
+  them.
 - Attachments are not imported. Link to them from the body or `url` instead.
