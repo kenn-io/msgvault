@@ -244,14 +244,15 @@ func ImportMbox(
 	if err != nil {
 		return summary, fmt.Errorf("list unresolved mbox items: %w", err)
 	}
-	// Positions this file failed before are imported again, even when
-	// archived, so missing attachments get another try.
+	// While this file has archived messages missing attachments, every
+	// archived message in it is imported again, so a clean read proves the
+	// file complete.
 	unresolvedHere := make(map[string]bool)
-	retryPositions := make(map[int64]bool)
+	retryArchived := false
 	for _, item := range unresolvedBefore {
-		if seq, ok := mboxItemPosition(item.SourceMessageID, itemPrefix); ok {
+		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
 			unresolvedHere[item.SourceMessageID] = true
-			retryPositions[seq] = true
+			retryArchived = retryArchived || item.ErrorKind == "mbox_attachment"
 		}
 	}
 	recordItem := func(id, status, kind string, seq int64) error {
@@ -443,7 +444,7 @@ func ImportMbox(
 				}
 			}
 
-			if exists && !retryPositions[p.Seq] {
+			if exists && !retryArchived {
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -500,7 +501,17 @@ func ImportMbox(
 			if runErr = startRun(); runErr != nil {
 				return true
 			}
-			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log); err != nil {
+			var err error
+			if exists {
+				// A retry keeps the labels the archived message already has.
+				var current []int64
+				current, err = st.MessageLabelIDsContext(ctx, existingWithRaw[p.SourceMsg])
+				messageLabelIDs = slices.Concat(current, store.MissingLabelIDs(current, messageLabelIDs))
+			}
+			if err == nil {
+				err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log)
+			}
+			if err != nil {
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
@@ -675,14 +686,14 @@ func ImportMbox(
 	return summary, nil
 }
 
-// mboxItemPosition returns the message position in an item ID recorded for the file with prefix.
-func mboxItemPosition(id, prefix string) (int64, bool) {
+// mboxItemInFile reports whether an item ID names a message position in the file with prefix.
+func mboxItemInFile(id, prefix string) bool {
 	rest, ok := strings.CutPrefix(id, prefix)
 	if !ok {
-		return 0, false
+		return false
 	}
 	seq, err := strconv.ParseInt(rest, 10, 64)
-	return seq, err == nil && seq > 0
+	return err == nil && seq > 0
 }
 
 // member differs from ident only when it was extracted from a ZIP.

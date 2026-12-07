@@ -1032,3 +1032,52 @@ func TestImportMbox_GoogleGroupsLabelFailureSettlesOnRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, unresolved.Messages)
 }
+
+func TestImportMbox_AttachmentRetry(t *testing.T) {
+	entry := func(subject string, attachment bool) string {
+		msg := email.NewMessage().From("a@example.com").To("b@example.com").Subject(subject).Body("body")
+		if attachment {
+			msg = msg.WithAttachment("a.txt", "text/plain", []byte("attachment"))
+		}
+		return "From a@example.com Mon Jan 1 00:00:00 2024\n" + strings.TrimRight(string(msg.Bytes()), "\n") + "\n\n"
+	}
+	setup := func(t *testing.T) (*store.Store, string, string, MboxImportOptions) {
+		t.Helper()
+		st, dir := openTestStore(t)
+		blocked := filepath.Join(dir, "blocked")
+		require.NoError(t, os.WriteFile(blocked, []byte("x"), 0o600))
+		path := filepath.Join(dir, "export.mbox")
+		require.NoError(t, os.WriteFile(path, []byte(entry("A", true)+entry("B", false)), 0o600))
+		opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, AttachmentsDir: blocked}
+		_, err := ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		return st, dir, path, opts
+	}
+	t.Run("reordered file keeps the failure", func(t *testing.T) {
+		st, _, path, opts := setup(t)
+		require.NoError(t, os.WriteFile(path, []byte(entry("B", false)+entry("A", true)), 0o600))
+		summary, err := ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(t, err)
+		require.Len(t, unresolved.Groups, 1)
+		assert.Equal(t, store.UnresolvedCauseAttachments, unresolved.Groups[0].Cause)
+	})
+	t.Run("retry keeps labels", func(t *testing.T) {
+		st, dir, path, opts := setup(t)
+		var messageID, sourceID int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id, source_id FROM messages WHERE subject = 'A'`).Scan(&messageID, &sourceID))
+		label, err := st.EnsureLabel(t.Context(), sourceID, "Kept", "Kept", "user")
+		require.NoError(t, err)
+		require.NoError(t, st.AddMessageLabels(t.Context(), messageID, []int64{label}))
+		opts.AttachmentsDir = filepath.Join(dir, "attachments")
+		_, err = ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+		require.NoError(t, err)
+		assert.Empty(t, unresolved.Groups)
+		labels, err := st.MessageLabelIDsContext(t.Context(), messageID)
+		require.NoError(t, err)
+		assert.Contains(t, labels, label)
+	})
+}

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -326,6 +327,15 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					return nil, fmt.Errorf("check directory message metadata: %w", err)
 				}
 				_, updating := existingAny[sourceMessageID]
+				if ok {
+					// A retry keeps the labels the archived message already has.
+					current, err := st.MessageLabelIDsContext(ctx, messageID)
+					if err != nil {
+						failSync(err.Error())
+						return nil, fmt.Errorf("load directory message labels: %w", err)
+					}
+					labelIDs = slices.Concat(current, store.MissingLabelIDs(current, labelIDs))
+				}
 				if err := ingestFn(
 					ctx, st, source.ID, opts.Identifier, opts.AttachmentsDir,
 					labelIDs, sourceMessageID, rawHash, raw, time.Time{}, log,
