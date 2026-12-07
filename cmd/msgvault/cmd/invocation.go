@@ -306,10 +306,16 @@ func activateConversationPolicyWriter(ctx context.Context, state *invocation, st
 	}, nil
 }
 
-func openConversationPolicyWriterForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
-	st, closeStore, err := openWritableStoreAndInitForInvocation(ctx, state)
-	if err != nil {
-		return nil, nil, err
-	}
-	return activateConversationPolicyWriter(ctx, state, st, closeStore)
+// withConversationPolicyWriter runs body with the archive opened for writing
+// and the conversation policy writer active. The final policy pass runs when
+// body returns, before the archive is closed.
+func withConversationPolicyWriter(ctx context.Context, state *invocation, body func(*store.Store) error) error {
+	return withArchive(ctx, state, func(ctx context.Context, archive writableStore) error {
+		st, finish, err := activateConversationPolicyWriter(ctx, state, archive.Store, func() {})
+		if err != nil {
+			return err
+		}
+		defer finish()
+		return body(st)
+	})
 }

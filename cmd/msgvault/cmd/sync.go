@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
 	"golang.org/x/oauth2"
@@ -66,17 +67,22 @@ func runSyncIncrementalLocal(cmd *cobra.Command, args []string) error {
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
-	logger := state.logger
 	selector, selectorSet, err := syncSourceSelector(cmd, args)
 	if err != nil {
 		return usageErr(cmd, err)
 	}
-	s, cleanup, err := openConversationPolicyWriterForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withConversationPolicyWriter(cmd.Context(), state, func(s *store.Store) error {
+		return syncIncrementalSources(cmd, state, s, selector, selectorSet)
+	})
+}
+
+// syncIncrementalSources syncs the selected sources, or every configured
+// one, into the open archive s.
+func syncIncrementalSources(
+	cmd *cobra.Command, state *invocation, s *store.Store, selector sourceops.Selector, selectorSet bool,
+) error {
+	cfg := state.cfg
+	logger := state.logger
 	dbPath := cfg.DatabaseDSN()
 
 	// Set up context with cancellation before any sync calls
