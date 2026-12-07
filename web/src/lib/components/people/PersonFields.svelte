@@ -325,17 +325,6 @@
     margin-left: calc(-1 * (var(--space-2) + 1px));
   }
 
-  .contact-value :global(.kit-copy-value) {
-    height: auto;
-    white-space: normal;
-  }
-
-  /* The copy icon and "Copied" keep their own line width while the address wraps beside them. */
-  .contact-value :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) {
-    flex: none;
-    white-space: nowrap;
-  }
-
   .edit-hint {
     margin-left: 0;
     color: var(--text-muted);
