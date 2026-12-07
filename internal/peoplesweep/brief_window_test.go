@@ -37,6 +37,10 @@ type briefFakeArchive struct {
 	appreciationPeers      []BriefAppreciationPeer
 	appreciationOwners     []BriefAppreciationOwner
 	dismissedAppreciations map[string]bool
+	// lateDismissals take effect from the second retirement check on, as when
+	// the owner dismisses a suggestion while its brief window is being built.
+	lateDismissals map[string]bool
+	retiredCalls   int
 }
 
 func (a *briefFakeArchive) PersonSweepAppreciationPeers(_ context.Context, _ int64, items []EvidenceItem, _ int64) ([]BriefAppreciationPeer, error) {
@@ -60,6 +64,10 @@ func (a *briefFakeArchive) PersonSweepAppreciationOwners(_ context.Context, _ in
 }
 
 func (a *briefFakeArchive) PersonSweepAppreciationRetired(_ context.Context, _ int64, _ []string, _ map[string]string, _ ProviderProfile) (map[string]bool, error) {
+	a.retiredCalls++
+	if a.retiredCalls > 1 && a.lateDismissals != nil {
+		return a.lateDismissals, nil
+	}
 	return a.dismissedAppreciations, nil
 }
 
@@ -91,6 +99,28 @@ func TestBriefAppreciationReplayProtectsActiveEvidence(t *testing.T) {
 	window, err = BuildBriefWindow(t.Context(), archive, request)
 	require.NoError(t, err)
 	parsed, err = ParseBrief(briefOutputJSON{}.raw(), window, request.Profile)
+	require.NoError(t, err)
+	assert.Empty(t, parsed.Output.ThanksSuggestions)
+}
+
+func TestBriefAppreciationDismissedWhileBuildingStillParses(t *testing.T) {
+	old := briefWindowItem(11, SourceConversationText, 10, "I carried your boxes upstairs.")
+	newer := briefWindowItem(12, SourceConversationText, 14, "A later conversation")
+	key, hash := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	memory := BriefAppreciationMemory{Suggestion: BriefThanksSuggestion{Text: "carrying the boxes", Quote: "carried your boxes",
+		Key: key, State: "suggested", PriorThanks: "unknown"}, PeerRef: old.Ref, PeerRawSHA256: hash, ConversationID: 42}
+	archive := &briefFakeArchive{items: []EvidenceItem{old, newer},
+		appreciationPeers: []BriefAppreciationPeer{{Ref: old.Ref, ConversationID: 42, ContributionKey: key,
+			RawSHA256: hash, ExactExcerpt: old.Excerpt, EventTime: old.EventTime}},
+		lastContact: BriefLastContact{MessageID: newer.Ref.MessageID, SourceID: newer.Ref.SourceID}, hasLastContact: true,
+		lateDismissals: map[string]bool{key: true}}
+	request := briefWindowRequest(t)
+	request.Previous = &BriefBoundary{AppreciationMemory: []BriefAppreciationMemory{memory}}
+	request.MaxItems = 2
+	window, err := BuildBriefWindow(t.Context(), archive, request)
+	require.NoError(t, err)
+	require.Equal(t, 2, archive.retiredCalls, "the dismissal lands between the two retirement checks")
+	parsed, err := ParseBrief(briefOutputJSON{}.raw(), window, request.Profile)
 	require.NoError(t, err)
 	assert.Empty(t, parsed.Output.ThanksSuggestions)
 }

@@ -372,6 +372,11 @@ func BuildBriefWindow(
 		return BriefWindow{}, fmt.Errorf("load appreciation retirement: %w", err)
 	}
 	peers = slices.DeleteFunc(peers, func(peer BriefAppreciationPeer) bool { return retired[peer.ContributionKey] })
+	// A carried-over suggestion dismissed since it was loaded leaves with its
+	// peer context; parsing would otherwise require context the packet lacks.
+	request.retainedAppreciations = slices.DeleteFunc(request.retainedAppreciations, func(suggestion BriefThanksSuggestion) bool {
+		return retired[suggestion.Key]
+	})
 	owners, err := archive.PersonSweepAppreciationOwners(ctx, request.PersonID, peers, request.Profile, request.ThroughSequence, request.MaxItems)
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("load appreciation owner context: %w", err)
