@@ -145,8 +145,8 @@
         if (viewError) showFlash(viewError, { tone: 'danger', durationMs: 8000 });
         if (decision && !decision.ok && decision.kind === 'merge_required') flashDecisionError('Resolve the possible duplicate before logging out.');
         if (viewError || (decision && !decision.ok)) return;
-      } while (shellData.hasPendingDeletes);
-      if (!exploreState.holdNavigation({ workspace: 'everything' }, onLogout)) onLogout();
+      } while (shellData.hasPendingDeletes || directoryReviewController.pending);
+      if (!exploreState.holdNavigation({ workspace: 'everything' }, () => void leave())) onLogout();
     };
     if (!exploreState.holdNavigation({ workspace: 'everything' }, () => void leave())) void leave();
   }
