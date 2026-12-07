@@ -151,3 +151,12 @@ func TestPstArchiveFingerprint(t *testing.T) {
 	require.NoError(err, "fingerprint C")
 	assert.Equal(fpA, fpC, "same bytes should fingerprint the same")
 }
+
+func TestPstFolderKeysKeepFolderOmissionsApart(t *testing.T) {
+	// Messages unreadable in "Archive#subfolders" and subfolders unreadable in "Archive".
+	messages := pstFolderKey("Top/Archive#subfolders")
+	subfolders := pstFolderKey("Top/Archive") + "#subfolders"
+	if messages == subfolders {
+		t.Fatalf("both omissions use ID %q", messages)
+	}
+}

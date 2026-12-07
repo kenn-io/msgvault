@@ -372,9 +372,9 @@ func importPstWithBatchSize(
 		return nil
 	}, func(entry pstreader.FolderEntry, row int, err error) {
 		if row < 0 {
-			omit(folderPrefix+entry.Path+"#subfolders", "pst_subfolders_unreadable", folderWhere(entry.Path))
+			omit(folderPrefix+pstFolderKey(entry.Path)+"#subfolders", "pst_subfolders_unreadable", folderWhere(entry.Path))
 		} else {
-			omit(fmt.Sprintf("%s%s#subfolder-%d", folderPrefix, entry.Path, row), "pst_subfolder_unreadable",
+			omit(fmt.Sprintf("%s%s#subfolder-%d", folderPrefix, pstFolderKey(entry.Path), row), "pst_subfolder_unreadable",
 				fmt.Sprintf("%s › subfolder %d", folderWhere(entry.Path), row+1))
 		}
 		log.Warn("read subfolders failed", "path", entry.Path, "row", row, "error", err)
@@ -668,7 +668,7 @@ func importPstWithBatchSize(
 
 		msgIter, err := folder.GetMessageIterator()
 		if err != nil {
-			omit(folderPrefix+entry.Path, "pst_folder_unreadable", folderWhere(entry.Path))
+			omit(folderPrefix+pstFolderKey(entry.Path), "pst_folder_unreadable", folderWhere(entry.Path))
 			log.Warn("get message iterator failed", "path", entry.Path, "error", err)
 			continue
 		}
@@ -784,7 +784,7 @@ func importPstWithBatchSize(
 		}
 
 		if err := msgIter.Err(); err != nil {
-			omit(folderPrefix+fr.Entry.Path, "pst_folder_unreadable", folderWhere(fr.Entry.Path))
+			omit(folderPrefix+pstFolderKey(fr.Entry.Path), "pst_folder_unreadable", folderWhere(fr.Entry.Path))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
 		}
 	}
@@ -888,6 +888,13 @@ var pstOmissionReasons = map[string]string{
 	"pst_folders_unreadable":      "couldn't read its folders",
 	"pst_subfolders_unreadable":   "couldn't read its subfolders",
 	"pst_subfolder_unreadable":    "couldn't read the folder",
+}
+
+// pstFolderKey escapes "#" in a folder path, which omission IDs use to
+// name what failed, so a folder named "Archive#subfolders" can't share an ID
+// with Archive's subfolders.
+func pstFolderKey(path string) string {
+	return strings.NewReplacer("%", "%25", "#", "%23").Replace(path)
 }
 
 // pstFolderName drops the root folder and top-of-store levels every PST mail folder path starts with.
