@@ -286,16 +286,33 @@ func importPstWithBatchSize(
 		}
 	}
 	retryArchive := len(unresolvedHere) > 0
+	earlierOmission := func(msgID string) bool {
+		_, message := unresolvedHere[msgID]
+		_, attachments := unresolvedHere[msgID+"#attachments"]
+		return message || attachments
+	}
 	var (
 		hardErrors        bool
 		checkpointBlocked bool
+		// incompleteRead notes a read error that left an archived message alone.
+		// The archive still wasn't read cleanly, so earlier omissions stay.
+		incompleteRead bool
 	)
-	reported := make(map[string]bool)
+	reported, resolved := make(map[string]bool), make(map[string]bool)
+	// Every summary lists the earlier omissions this run didn't settle, including an interrupted run's.
+	defer func() {
+		for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
+			if item := unresolvedHere[id]; !reported[id] && !resolved[id] {
+				summary.NotImported = append(summary.NotImported, item.ErrorMessage+": "+pstOmissionReasons[store.UnresolvedBaseKind(item.ErrorKind)])
+			}
+		}
+	}()
 	omit := func(id, kind, where string) {
 		cp.ErrorsCount++
 		summary.Errors++
 		summary.NotImported = append(summary.NotImported, where+": "+pstOmissionReasons[kind])
 		reported[id] = true
+		kind = failureKind(kind, unresolvedHere[id].ErrorKind)
 		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: where}); err != nil {
 			// Sources can't show it, so the run fails.
 			hardErrors = true
@@ -446,7 +463,13 @@ func importPstWithBatchSize(
 					existingID, exists = one[p.SourceMsgID]
 				}
 			}
-			if exists && !retryArchive {
+			// A retry imports archived messages again, except one that reads
+			// short now and was complete, so its archived copy isn't cut down.
+			retry := retryArchive && (p.AttachmentKind == "" || earlierOmission(p.SourceMsgID))
+			if exists && !retry {
+				if p.AttachmentKind != "" {
+					incompleteRead = true
+				}
 				if err := recordPstMessageHeadersByID(ctx, st, src.ID, existingID, p.Raw); err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
@@ -491,7 +514,7 @@ func importPstWithBatchSize(
 					lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log)
 			}
 			if err != nil {
-				omit(p.SourceMsgID, "pst_ingest", p.Where)
+				omit(p.SourceMsgID, importErrorKind("pst", err), p.Where)
 				log.Warn("failed to ingest message", "source_msg_id", p.SourceMsgID, "error", err)
 				checkpointBlocked = true
 				hardErrors = true
@@ -594,17 +617,19 @@ func importPstWithBatchSize(
 			// An archived copy needs nothing from a message that can't be read
 			// now, unless it still misses content from an earlier import.
 			archivedComplete := func() bool {
-				_, earlier := unresolvedHere[sourceMsgID]
-				_, earlierAttachments := unresolvedHere[sourceMsgID+"#attachments"]
-				if earlier || earlierAttachments {
+				if earlierOmission(sourceMsgID) {
 					return false
 				}
 				found, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{sourceMsgID})
 				_, ok := found[sourceMsgID]
-				return err == nil && ok
+				if err == nil && ok {
+					incompleteRead = true
+					return true
+				}
+				return false
 			}
 
-			attachments, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
+			attachments, err := readPstAttachments(msg, opts.MaxMessageBytes)
 			attachmentKind := ""
 			if errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
 				attachmentKind = "pst_attachments_too_large"
@@ -690,19 +715,19 @@ func importPstWithBatchSize(
 		return summary, nil
 	}
 	// A complete, error-free import of every folder settles the archive's
-	// earlier omissions. Otherwise they stay listed with this run's.
-	complete := !summary.WasResumed && len(skipFolders) == 0 && summary.Errors == 0 && !hardErrors
-	for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
-		item := unresolvedHere[id]
-		if complete {
-			err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusResolved})
-			if err == nil {
+	// earlier omissions, once the storage their missing content needs is on.
+	// Otherwise they stay listed with this run's.
+	if !summary.WasResumed && len(skipFolders) == 0 && summary.Errors == 0 && !hardErrors && !incompleteRead {
+		for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
+			if !settlesOnRetry(unresolvedHere[id].ErrorKind, opts.RemoteImages, opts.AttachmentsDir) {
 				continue
 			}
-			log.Warn("failed to resolve pst omission", "error", err)
-		}
-		if !reported[id] {
-			summary.NotImported = append(summary.NotImported, item.ErrorMessage+": "+pstOmissionReasons[store.UnresolvedBaseKind(item.ErrorKind)])
+			err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusResolved})
+			if err != nil {
+				log.Warn("failed to resolve pst omission", "error", err)
+				continue
+			}
+			resolved[id] = true
 		}
 	}
 	finalMsg := fmt.Sprintf("folders:%d messages:%d", summary.FoldersImported, summary.MessagesProcessed)
@@ -743,15 +768,21 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 	return nil
 }
 
+// readPstAttachments lets tests fail attachment reads, which a sound PST fixture can't.
+var readPstAttachments = pstreader.ReadAttachments
+
 // pstOmissionReasons gives the reason the import summary shows for each omission kind.
 var pstOmissionReasons = map[string]string{
-	"pst_ingest":                 "couldn't save the message",
-	"pst_build_failed":           "couldn't convert the message",
-	"pst_too_large":              "the message is over the size limit",
-	"pst_attachments_too_large":  "some attachments are over the size limit",
-	"pst_attachments_unreadable": "couldn't read the attachments",
-	"pst_folder_unreadable":      "couldn't read the folder's messages",
-	"pst_subfolders_unreadable":  "couldn't read its subfolders",
+	"pst_ingest":                  "couldn't save the message",
+	"pst_attachment":              "couldn't save the attachments",
+	"pst_remote_image":            "couldn't save the remote images",
+	"pst_attachment_remote_image": "couldn't save the attachments and remote images",
+	"pst_build_failed":            "couldn't convert the message",
+	"pst_too_large":               "the message is over the size limit",
+	"pst_attachments_too_large":   "some attachments are over the size limit",
+	"pst_attachments_unreadable":  "couldn't read the attachments",
+	"pst_folder_unreadable":       "couldn't read the folder's messages",
+	"pst_subfolders_unreadable":   "couldn't read its subfolders",
 }
 
 // pstFolderName drops the root folder and top-of-store levels every PST mail folder path starts with.

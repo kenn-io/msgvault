@@ -94,7 +94,7 @@ func importErrorKind(prefix string, err error) string {
 	if prefix == "directory" {
 		return "directory_ingest_error"
 	}
-	return "mbox_ingest"
+	return prefix + "_ingest"
 }
 
 func ingestRawMessage(

@@ -77,8 +77,9 @@ matches the checkpointed archive.
 When the importer leaves out a message, a message's attachments, or a folder,
 the summary lists each one under "Not imported" with the reason, and Sources
 shows them until a complete, error-free run of the same PST that skips no
-folders and doesn't resume. While any remain, that run imports the PST's
-archived messages again too.
+folders and doesn't resume. Missing attachments also need that run to save
+attachments, so not with `--no-attachments`. While any remain, that run
+imports the PST's archived messages again too, except ones archived complete.
 
 The importer keeps existing transport threading headers and fills in missing
 `Message-ID`, `In-Reply-To`, and `References` fields from the PST's stored

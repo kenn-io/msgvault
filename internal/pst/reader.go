@@ -169,14 +169,13 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 		return nil
 	}
 
-	subFolders, err := folder.GetSubFolders()
+	subFolders, err := readSubFolders(folder)
 	if err != nil {
 		// Some PST variants (e.g. 32-bit) can fail to read sub-folder
-		// metadata; report it and keep walking sibling folders.
+		// metadata; report it and keep walking the folders that read.
 		if skipped != nil {
 			skipped(entry, err)
 		}
-		return nil
 	}
 	for i := range subFolders {
 		if err := walkFoldersRecursive(&subFolders[i], path, fn, skipped); err != nil {
@@ -184,6 +183,64 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 		}
 	}
 	return nil
+}
+
+// readSubFolders reads each subfolder entry on its own, where go-pst's
+// GetSubFolders drops every entry when one fails to decode.
+func readSubFolders(folder *pstlib.Folder) ([]pstlib.Folder, error) {
+	table, err := folder.GetSubFoldersTableContext()
+	if err != nil {
+		return nil, fmt.Errorf("subfolder table: %w", err)
+	}
+	return collectSubFolders(len(table.Properties), func(i int) (pstlib.Folder, error) {
+		return decodeSubFolder(folder.File, &table, table.Properties[i])
+	})
+}
+
+// collectSubFolders returns the entries that decode, and an error naming each
+// one that doesn't.
+func collectSubFolders(n int, decode func(i int) (pstlib.Folder, error)) ([]pstlib.Folder, error) {
+	var (
+		folders []pstlib.Folder
+		errs    error
+	)
+	for i := range n {
+		folder, err := decode(i)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("subfolder %d: %w", i, err))
+			continue
+		}
+		folders = append(folders, folder)
+	}
+	return folders, errs
+}
+
+// decodeSubFolder decodes one subfolder table row the way go-pst's
+// GetSubFolders does.
+func decodeSubFolder(file *pstlib.File, table *pstlib.TableContext, row []pstlib.Property) (pstlib.Folder, error) {
+	folder := pstlib.Folder{File: file}
+	for _, property := range row {
+		reader, err := table.GetPropertyReader(property)
+		if err != nil {
+			return pstlib.Folder{}, fmt.Errorf("property reader: %w", err)
+		}
+		switch property.ID {
+		case 12289:
+			folder.Name, err = reader.GetString()
+		case 26610:
+			var id int32
+			id, err = reader.GetInteger32()
+			folder.Identifier = pstlib.Identifier(id)
+		case 13826:
+			folder.MessageCount, err = reader.GetInteger32()
+		case 13834:
+			folder.HasSubFolders, err = reader.GetBoolean()
+		}
+		if err != nil {
+			return pstlib.Folder{}, fmt.Errorf("property %d: %w", property.ID, err)
+		}
+	}
+	return folder, nil
 }
 
 // ExtractMessage extracts email properties from a pstlib.Message.

@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -14,17 +15,19 @@ import (
 // pstMessageIngester stores a new PST message and then records the threading
 // facts that ReconcilePstEmailThreadsContext reads when the import finishes.
 func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
-	ingest := rawMessageIngester(images, rules)
+	ingest := strictRawMessageIngester(images, rules)
 	return func(
 		ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string,
 		labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
 		log *slog.Logger,
 	) error {
-		if err := ingest(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID,
-			rawHash, raw, fallbackDate, log); err != nil {
+		err := ingest(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID,
+			rawHash, raw, fallbackDate, log)
+		// A retryable failure comes after the message is saved, so its headers still count.
+		if err != nil && !isEmlxRetryable(err) {
 			return err
 		}
-		return recordPstMessageHeaders(ctx, st, sourceID, sourceMsgID, raw)
+		return errors.Join(err, recordPstMessageHeaders(ctx, st, sourceID, sourceMsgID, raw))
 	}
 }
 

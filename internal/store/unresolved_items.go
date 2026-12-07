@@ -42,6 +42,7 @@ var unresolvedCauses = map[string]string{
 	"remote_image_error": UnresolvedCauseAttachments, "attachment_remote_image_error": UnresolvedCauseAttachments,
 	"directory_remote_image": UnresolvedCauseAttachments, "mbox_remote_image": UnresolvedCauseAttachments,
 	"directory_attachment_remote_image": UnresolvedCauseAttachments, "mbox_attachment_remote_image": UnresolvedCauseAttachments,
+	"pst_attachment": UnresolvedCauseAttachments, "pst_remote_image": UnresolvedCauseAttachments, "pst_attachment_remote_image": UnresolvedCauseAttachments,
 }
 
 // HasMailImportsContext reports whether a source holds MBOX, EML, or Maildir

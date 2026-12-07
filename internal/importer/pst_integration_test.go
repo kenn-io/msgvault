@@ -518,6 +518,12 @@ func TestImportPst_RetrySettlesAttachmentOmissionAndKeepsLabels(t *testing.T) {
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	messageID := pstOmission(t, st, summary.SourceID, "#attachments", "pst_attachments_unreadable")
+
+	// Without attachment storage, the missing attachments stay missing.
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Equal([]string{"earlier: couldn't read the attachments"}, rerun.NotImported)
+	opts.AttachmentsDir = t.TempDir()
 	var archivedID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = ?`, messageID).Scan(&archivedID))
 	label, err := st.EnsureLabel(t.Context(), summary.SourceID, "Kept", "Kept", "user")
@@ -525,7 +531,7 @@ func TestImportPst_RetrySettlesAttachmentOmissionAndKeepsLabels(t *testing.T) {
 	require.NoError(st.AddMessageLabels(t.Context(), archivedID, []int64{label}))
 
 	// The rerun imports the archived message again, reading its attachments.
-	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	rerun, err = ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Empty(rerun.NotImported)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
@@ -596,4 +602,86 @@ func TestImportPst_UnrecordedOmissionStillListed(t *testing.T) {
 	require.NoError(err)
 	require.Len(summary.NotImported, 1)
 	require.True(summary.HardErrors, "an omission Sources can't show fails the run")
+}
+
+func TestImportPst_RetryKeepsCompleteArchivedCopy(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+	rawLength := func() (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT length(r.raw_data) FROM messages m JOIN message_raw r ON r.message_id = m.id WHERE m.subject = 'IMPORTANT: Support portal downtime for maintenance'`).Scan(&n))
+		return n
+	}
+	before := rawLength()
+
+	// The attachments the archived copy has now fail to read.
+	readPstAttachments = func(msg *pstlib.Message, maxBytes int64) ([]pstreader.AttachmentEntry, error) {
+		attachments, err := pstreader.ReadAttachments(msg, maxBytes)
+		if err == nil && len(attachments) > 0 {
+			return nil, errors.New("attachment table damaged")
+		}
+		return attachments, err
+	}
+	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Equal([]string{"earlier: couldn't save the message"}, rerun.NotImported)
+	require.Equal(before, rawLength())
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages, "a short read keeps earlier omissions")
+}
+
+func TestImportPst_AttachmentStorageFailureIsOmission(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	notADir := filepath.Join(t.TempDir(), "attachments")
+	require.NoError(os.WriteFile(notADir, nil, 0o600))
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: notADir}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the attachments`}, summary.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Len(unresolved.Groups, 1)
+	require.Equal(store.UnresolvedCauseAttachments, unresolved.Groups[0].Cause)
+
+	opts.AttachmentsDir = t.TempDir()
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Empty(rerun.NotImported)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
+}
+
+func TestImportPst_InterruptedRunListsEarlierOmissions(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupted, err := importPstWithBatchSize(ctx, st, pstPath, PstImportOptions{
+		Identifier: "support@hackingteam.com",
+		NoResume:   true,
+		IngestFunc: func(
+			ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string,
+			labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
+			log *slog.Logger,
+		) error {
+			cancel()
+			return nil
+		},
+	}, 1)
+	require.NoError(err)
+	require.Equal([]string{"earlier: couldn't save the message"}, interrupted.NotImported)
 }
