@@ -4000,6 +4000,100 @@ it('asks before logging out when Settings is edited while a saved-view deletion 
   } finally { rendered.unmount(); state.destroy(); }
 });
 
+it('settles a deletion staged during the second Settings prompt before logout', async () => {
+  const width = window.innerWidth;
+  window.innerWidth = 480;
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const deletions: number[] = [];
+  const settingsClient = settingsLeaveClient();
+  const client = createAPIClient((input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && /\/saved-views\/(3|4)$/.test(path)) {
+      const id = Number(path.split('/').at(-1));
+      deletions.push(id);
+      return new Promise<Response>(resolve => { if (id === 3) finishFirst = resolve; else finishSecond = resolve; });
+    }
+    if (path.endsWith('/settings')) return settingsClient.fetch(input, init);
+    if (path.endsWith('/saved-views')) return Promise.resolve(Response.json({ saved_views: [view(3, 'Project notes'), view(4, 'Budget threads')] }));
+    if (path.endsWith('/operations/status')) return Promise.resolve(Response.json({ lanes: lanes() }));
+    if (path.endsWith('/sources/status')) return Promise.resolve(Response.json({ sources: [] }));
+    return Promise.resolve(Response.json(exploreResponse()));
+  });
+  const state = new ExploreState(null);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, settings: settingsWithLeaveGuard(client), onLogout });
+  try {
+    await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open navigation' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(deletions).toEqual([3]));
+    await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+    finishFirst(new Response(null, { status: 204 }));
+    await screen.findByRole('button', { name: 'Discard and leave' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Budget threads actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await screen.findByText('Deleted Budget threads');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
+    await waitFor(() => expect(deletions).toEqual([3, 4]));
+    expect(onLogout).not.toHaveBeenCalled();
+    finishSecond(new Response(null, { status: 204 }));
+    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+  } finally {
+    finishFirst?.(new Response(null, { status: 204 }));
+    finishSecond?.(new Response(null, { status: 204 }));
+    rendered.unmount(); state.destroy(); window.innerWidth = width;
+  }
+});
+
+it('settles a second duplicate decision queued during submission before logout', async () => {
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const decisions: number[] = [];
+  const secondPair = { ...pair, id: 18, review_token: 'review-18' };
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const url = new URL(request.url), path = url.pathname;
+    if (/\/(17|18)\/review\/reject$/.test(path)) {
+      const id = Number(path.split('/').at(-3));
+      decisions.push(id);
+      return new Promise<Response>(resolve => { if (id === 17) finishFirst = resolve; else finishSecond = resolve; });
+    }
+    if (path.endsWith('/identity/match-candidates')) return Response.json({ candidates: [pair, secondPair], limit: Number(url.searchParams.get('limit')), offset: 0 });
+    if (/\/participants\/(1|2)$/.test(path)) return Response.json({ id: Number(path.split('/').at(-1)), display_label: 'Synthetic person', identifiers: [], activity_count: 3 });
+    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [] });
+    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
+    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(null);
+  state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  try {
+    await screen.findAllByRole('button', { name: 'Keep separate' });
+    await fireEvent.click(within(document.getElementById('duplicate-17')!).getByRole('button', { name: 'Keep separate' }));
+    await fireEvent.click(within(document.getElementById('duplicate-18')!).getByRole('button', { name: 'Keep separate' }));
+    await waitFor(() => expect(decisions).toEqual([17]));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    finishFirst(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
+    await waitFor(() => expect(decisions).toEqual([17, 18]));
+    expect(onLogout).not.toHaveBeenCalled();
+    finishSecond(Response.json({ candidate: { ...secondPair, state: 'rejected' }, identity_revision: 2, cache_state: 'ready' }));
+    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+  } finally {
+    finishFirst?.(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
+    finishSecond?.(Response.json({ candidate: { ...secondPair, state: 'rejected' }, identity_revision: 2, cache_state: 'ready' }));
+    rendered.unmount(); state.destroy();
+  }
+});
+
 it('blocks logout when a duplicate decision fails', async () => {
   let finish!: (response: Response) => void;
   const decision = new Promise<Response>(resolve => { finish = resolve; });
