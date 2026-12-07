@@ -293,7 +293,7 @@ Use these read tools to inspect
 
 | Tool | Use |
 |---|---|
-| `get_meeting_context` | Export selected meeting IDs as JSON or Markdown; transcript opt-in and byte budget |
+| `get_meeting_context` | Export selected meeting IDs as JSON or Markdown, or one meeting as SRT/VTT; transcript opt-in and byte budget |
 | `get_meeting_record` | Read linked notes and calendar copies from a meeting or occurrence |
 | `suggest_meeting_links` | Find overlapping meeting notes and calendar events to link |
 | `list_meeting_action_items` | Read source action status, explicit assignees, coverage, and source links |
@@ -309,6 +309,12 @@ For example, call `list_meeting_action_items` with:
   "assignee_email": "alex@example.com"
 }
 ```
+
+For subtitles, call `get_meeting_context` with
+`{"message_ids":[42],"format":"vtt","max_bytes":4096}`. SRT/VTT require daemon
+API schema 5.66.0, include transcript evidence automatically, and apply the
+budget to complete subtitle output only. See [subtitle timing and format
+limits](meetings.md#export-subtitles).
 
 You can also call `get_meeting_context` with `{"message_ids":[42],"format":"json"}`
 (adding `"include_transcript":true` only when needed) or `get_meeting_metrics`

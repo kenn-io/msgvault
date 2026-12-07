@@ -117,6 +117,21 @@ later fills in the times. Note matches, calendar candidate reads, and
 recurrence steps share one request work limit; exceeding it returns
 `query_too_broad`.
 
+## Export subtitles
+
+Format `srt` or `vtt` exports one meeting's transcript with recording-relative
+cue times and speaker labels. It needs exactly one meeting ID, includes the
+transcript without opting in, and the byte budget limits the complete output.
+Subtitle formats require daemon API schema 5.66.0 or newer.
+
+Omi, Pocket, and Twenty meetings export when every cue has a start and end and
+the recording start is known: Omi's `started_at`, Pocket's `recorded_at` or
+`recording.recording_at`, or Twenty's `recording.startedAt`. Calendar,
+creation, and message dates don't substitute. Other sources and missing times
+return an error. SRT trims each line and refuses speech containing tags,
+override commands, or timing lines, which players reinterpret. Use WebVTT for
+that speech. WebVTT preserves retained indentation and escapes text and labels.
+
 ## Export context and read follow-ups
 
 You can export a structured context packet for one or more meetings from

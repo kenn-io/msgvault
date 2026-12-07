@@ -475,7 +475,8 @@ import (
 // 5.60.0 adds unresolved mail by cause to source status.
 // 5.61.0 adds PST import omissions to source status: folders and attachments_too_large causes, from_pst, and imports_need_attachments.
 // 5.62.0 includes Discord package skips in the source summary.
-const APISchemaVersion = "5.62.0"
+// 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
+const APISchemaVersion = "5.66.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
