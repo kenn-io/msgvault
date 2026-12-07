@@ -670,9 +670,11 @@ definitions are system-owned and cannot be deleted, though you can edit their
 labels, descriptions, and display order. Sensitive fields are not searchable and
 stay out of provider inference unless a provider profile opts in. The seeded
 descriptive fields, including `ask_me_about` and `how_we_met`, accept up to 280
-characters per value. Pronouns accepts up to 64 characters, while the private `notes` field is a separate multiline
-text field. Older 120-character descriptive-field limits widen on the next store
-open.
+characters per value. Pronouns accepts up to 64 characters, while the private
+`notes` field is a separate multiline text field. Older 120-character
+descriptive-field limits widen on the next store open. If an archive already has
+a custom `pronouns` field, that field and its values stay intact, and the system
+field appears as `Pronouns (system)`.
 
 | Slug | Label | Type | Cardinality | Sensitive | Behavior |
 |---|---|---|---|---|---|
