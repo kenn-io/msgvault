@@ -3651,10 +3651,15 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 		releaseReadSnapshot(r)
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		w.Header().Set("X-Msgvault-Content-Hash", contentHash)
-		w.WriteHeader(http.StatusOK)
-		_, copyErr := io.Copy(w, reader)
+		var copyErr error
+		if reader == io.Reader(rc) && size >= 0 {
+			copyErr = serveDownload(w, r, rc, size, contentHash)
+		} else {
+			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+			w.WriteHeader(http.StatusOK)
+			_, copyErr = io.Copy(w, reader)
+		}
 		if err := errors.Join(copyErr, rc.Close()); err != nil {
 			s.logger.Error("failed to write CLI attachment", "content_hash", contentHash, "error", err)
 		}
@@ -3706,6 +3711,12 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Msgvault-Content-Hash", contentHash)
+	if info, err := f.Stat(); err == nil && reader == io.Reader(f) {
+		if err := serveDownload(w, r, f, info.Size(), contentHash); err != nil {
+			s.logger.Error("failed to write CLI attachment", "content_hash", contentHash, "error", err)
+		}
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, reader); err != nil {
 		s.logger.Error("failed to write CLI attachment", "content_hash", contentHash, "error", err)

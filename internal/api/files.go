@@ -928,9 +928,8 @@ func (s *Server) handleGetFileContent(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", contentDisposition(file.Filename))
-	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, copyErr := io.Copy(w, content)
+	copyErr := serveDownload(w, r, content, length, file.ContentHash)
 	if err := errors.Join(copyErr, content.Close()); err != nil {
 		s.logger.Error("failed to stream file", "error", err, "file_id", id)
 	}

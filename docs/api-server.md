@@ -179,7 +179,10 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.57.0**.
+it is separate from the binary release version. The current schema is **5.59.0**.
+
+Schema 5.59.0 serves [byte ranges](#download-byte-ranges) of attachment and
+file content, so a client can continue a download that broke.
 
 Schema 5.57.0 lets agents with `search.read` read the
 [message change feed](#get-apiv1messageschanges) for their granted sources.
@@ -2322,6 +2325,29 @@ An invalid hash returns `400`; a hash with no attachment row, or content that
 is no longer available, returns `404`. The generated Go client's
 `GetAttachmentContent` wrapper verifies the returned bytes against the
 requested hash before returning them.
+
+#### Byte ranges {#download-byte-ranges}
+
+Starting in schema 5.59.0, this endpoint, `GET /api/v1/files/{id}/content`,
+and `GET /api/v1/cli/attachment` accept a `Range` header with one byte range.
+The response is `206 Partial Content` with `Content-Range`. A range that
+starts at or past the end returns `416`. A request with several ranges gets
+the whole content.
+
+Each response carries the content hash as its `ETag`. To continue a download
+that broke, send the bytes you still need with that tag in `If-Range`:
+
+```bash
+curl -H "X-API-Key: $MSGVAULT_API_KEY" \
+  -H "Range: bytes=1048576-" -H "If-Range: \"$HASH\"" \
+  --output rest.bin \
+  "http://localhost:8080/api/v1/attachments/$HASH/content"
+```
+
+If the content behind the URL is no longer the one you started with, the
+daemon ignores the range and sends the whole content with `200`. `curl -C -`
+resumes the same way. Callers whose attachment text is masked for lack of
+`verification.read` always receive the whole response.
 
 ---
 

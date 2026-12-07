@@ -4430,10 +4430,17 @@ func (s *Server) handleGetAttachmentContent(w http.ResponseWriter, r *http.Reque
 		filename = verification.Masked
 	}
 	w.Header().Set("Content-Disposition", contentDisposition(filename))
-	w.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	_, copyErr := io.Copy(w, reader)
+	var copyErr error
+	if reader == io.Reader(content) {
+		copyErr = serveDownload(w, r, content, contentLength, hash)
+	} else {
+		// The bytes a caller without verification.read receives are not the
+		// stored content, so they have no ranges to resume from.
+		w.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
+		_, copyErr = io.Copy(w, reader)
+	}
 	if err := errors.Join(copyErr, content.Close()); err != nil {
 		// Status and headers are already committed, so only logging is possible.
 		s.logger.Error("failed to stream attachment", "error", err, "hash", hash)
