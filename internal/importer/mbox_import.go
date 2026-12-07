@@ -28,6 +28,8 @@ import (
 type MboxImportOptions struct {
 	// Export identifies the original export when mboxPath is an extracted member.
 	Export string
+	// Member is mboxPath's path inside the Export ZIP.
+	Member string
 	// SourceType is the sources.source_type value (e.g. "mbox" or "hey").
 	SourceType string
 
@@ -233,11 +235,11 @@ func ImportMbox(
 	if ident != cpFile {
 		fileLabel += ", " + filepath.Base(cpFile)
 	}
-	// A ZIP member is named by its ZIP path and member name, since its
+	// A ZIP member is named by its ZIP path and member path, since its
 	// extracted path changes when the ZIP is replaced.
 	itemFile := cpFile
 	if ident != cpFile {
-		itemFile = ident + "!" + filepath.Base(cpFile)
+		itemFile = ident + "!" + cmp.Or(opts.Member, filepath.Base(cpFile))
 	}
 	itemPrefix := "mbox:" + itemFile + "#"
 	unresolvedBefore, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, src.ID)

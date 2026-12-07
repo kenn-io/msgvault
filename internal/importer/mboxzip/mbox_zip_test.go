@@ -1,6 +1,7 @@
 package mboxzip
 
 import (
+	"archive/zip"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -57,4 +58,30 @@ func TestResolveMboxExport_StandardExtensionsStillWork(t *testing.T) {
 			assert.Equal(t, abs, files[0])
 		})
 	}
+}
+
+func TestMboxMembersNameExtractedFiles(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "export.zip")
+	f, err := os.Create(zipPath)
+	require.NoError(t, err)
+	zw := zip.NewWriter(f)
+	for _, name := range []string{"Inbox/mail.mbox", "Sent/mail.mbox"} {
+		w, err := zw.Create(name)
+		require.NoError(t, err)
+		_, err = w.Write([]byte(validMbox))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	require.NoError(t, f.Close())
+
+	files, err := ResolveMboxExport(zipPath, filepath.Join(dir, "data"), slog.Default())
+	require.NoError(t, err)
+	members, err := MboxMembers(zipPath)
+	require.NoError(t, err)
+	var got []string
+	for _, file := range files {
+		got = append(got, members[filepath.Base(file)])
+	}
+	assert.ElementsMatch(t, []string{"Inbox/mail.mbox", "Sent/mail.mbox"}, got)
 }

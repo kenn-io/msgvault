@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -122,6 +124,13 @@ Examples:
 		if err != nil {
 			return err
 		}
+		// Sources names a ZIP's failures by the member's path inside it.
+		var members map[string]string
+		if strings.EqualFold(filepath.Ext(exportPath), ".zip") {
+			if members, err = mboxzip.MboxMembers(exportPath); err != nil {
+				return err
+			}
+		}
 
 		var (
 			totalProcessed     int64
@@ -143,6 +152,7 @@ Examples:
 		for i, mboxPath := range mboxFiles {
 			summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
 				Export:             exportPath,
+				Member:             members[filepath.Base(mboxPath)],
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,

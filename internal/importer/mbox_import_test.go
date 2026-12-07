@@ -996,16 +996,25 @@ func TestImportMbox_RepairedZipSettlesOnlyItsOwnFailure(t *testing.T) {
 		require.NoError(os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: "+strings.Repeat("x", 200)+"\n\nBody\n"), 0o600))
 	}
-	opts := MboxImportOptions{Identifier: "me@example.com", Export: filepath.Join(tmp, "export.zip"), MaxMessageBytes: 64}
+	opts := MboxImportOptions{Identifier: "me@example.com", Export: filepath.Join(tmp, "export.zip"), Member: "Inbox/mail.mbox", MaxMessageBytes: 64}
 	summary, err := ImportMbox(t.Context(), st, oldMember, opts)
 	require.NoError(err)
 	otherOpts := MboxImportOptions{Identifier: opts.Identifier, MaxMessageBytes: 64}
 	_, err = ImportMbox(t.Context(), st, other, otherOpts)
 	require.NoError(err)
 	opts.MaxMessageBytes = 0
+	// A member with the same file name at another path leaves the failure.
+	opts.Member = "Sent/mail.mbox"
 	_, err = ImportMbox(t.Context(), st, newMember, opts)
 	require.NoError(err)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Equal(int64(2), unresolved.Messages)
+	// The same member from a replaced ZIP settles only its own failure.
+	opts.Member = "Inbox/mail.mbox"
+	_, err = ImportMbox(t.Context(), st, newMember, opts)
+	require.NoError(err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
 	require.Equal(int64(1), unresolved.Messages)
 	require.Equal([]string{"other.mbox, message 1"}, unresolved.Groups[0].Examples)
