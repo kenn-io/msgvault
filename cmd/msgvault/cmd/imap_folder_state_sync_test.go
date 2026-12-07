@@ -979,16 +979,24 @@ func TestApplyIMAPMailboxDeltas_SettlesFailuresForDeletedMessages(t *testing.T) 
 	for _, item := range []struct{ id, kind string }{
 		{"INBOX|2", "fetch_error"}, {"INBOX|4", "fetch_error"},
 		{"INBOX|5", "attachment_error"}, {"Archive|9", "fetch_error"},
+		{"All Mail|7", "fetch_error"}, {"Renumbered|8", "fetch_error"},
 	} {
 		require.NoError(st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: failed, SourceMessageID: item.id, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: item.kind}))
 	}
 	require.NoError(st.FailSync(failed, "completed with 4 errors"))
+	require.NoError(st.UpsertIMAPFolderStates(src.ID, []store.IMAPFolderState{
+		{Mailbox: "All Mail", UIDValidity: 17, UIDNext: 8},
+		{Mailbox: "Renumbered", UIDValidity: 3, UIDNext: 9},
+	}))
 
 	summary := completedIMAPSyncSummary(t, st, src)
-	require.NoError(applyIMAPMailboxDeltas(t.Context(), st, src, summary.SyncRunID, []imaplib.MailboxDelta{{
-		Mailbox: "INBOX",
-		State:   imaplib.FolderState{UIDValidity: 17, UIDNext: 6, KnownUIDs: []uint32{2, 3, 5}},
-	}}, nil, true))
+	// A rebuilt snapshot in the same UIDVALIDITY epoch still confirms deletion;
+	// a new epoch renumbers UIDs, so it confirms nothing.
+	require.NoError(applyIMAPMailboxDeltas(t.Context(), st, src, summary.SyncRunID, []imaplib.MailboxDelta{
+		{Mailbox: "INBOX", State: imaplib.FolderState{UIDValidity: 17, UIDNext: 6, KnownUIDs: []uint32{2, 3, 5}}},
+		{Mailbox: "All Mail", Reset: true, State: imaplib.FolderState{UIDValidity: 17, UIDNext: 8, KnownUIDs: []uint32{1}}},
+		{Mailbox: "Renumbered", Reset: true, State: imaplib.FolderState{UIDValidity: 4, UIDNext: 9, KnownUIDs: []uint32{1}}},
+	}, nil, true))
 
 	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
 	require.NoError(err)
@@ -996,5 +1004,5 @@ func TestApplyIMAPMailboxDeltas_SettlesFailuresForDeletedMessages(t *testing.T) 
 	for _, item := range items {
 		ids = append(ids, item.SourceMessageID)
 	}
-	assert.ElementsMatch(t, []string{"INBOX|2", "INBOX|5", "Archive|9"}, ids)
+	assert.ElementsMatch(t, []string{"INBOX|2", "INBOX|5", "Archive|9", "Renumbered|8"}, ids)
 }

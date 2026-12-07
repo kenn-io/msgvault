@@ -575,6 +575,16 @@ func applyIMAPMailboxDeltas(
 	for mailbox := range byMailbox {
 		return fmt.Errorf("IMAP membership observation for mailbox %q has no mailbox delta", mailbox)
 	}
+	// A rebuilt snapshot in the saved UIDVALIDITY epoch still names the same
+	// messages; a new epoch renumbers them.
+	prior, err := s.GetIMAPFolderStates(src.ID)
+	if err != nil {
+		return fmt.Errorf("load IMAP folder states: %w", err)
+	}
+	epochs := make(map[string]uint32, len(prior))
+	for _, state := range prior {
+		epochs[state.Mailbox] = state.UIDValidity
+	}
 	apply := s.ApplyIMAPMailboxDeltasForSyncContext
 	if scannedOnly {
 		apply = s.ApplyIMAPScannedMailboxDeltasForSyncContext
@@ -585,7 +595,8 @@ func applyIMAPMailboxDeltas(
 	// A failed download whose message a complete scan no longer finds is gone.
 	scanned := make(map[string][]uint32, len(deltas))
 	for _, delta := range deltas {
-		if delta.State.KnownUIDs != nil && !delta.Reset {
+		epoch, saved := epochs[delta.Mailbox]
+		if delta.State.KnownUIDs != nil && (!delta.Reset || saved && epoch == delta.State.UIDValidity) {
 			scanned[delta.Mailbox] = delta.State.KnownUIDs
 		}
 	}
