@@ -372,7 +372,8 @@ func TestImportEMLDirResumeBlockedByNewMailbox(t *testing.T) {
 				if change == "added" {
 					wantCount = 3
 					assert.Equal(t, int64(2), resumed.MessagesAdded)
-					assert.Equal(t, int64(1), resumed.MessagesSkipped)
+					// A root with a failure imports its archived mail again.
+					assert.Equal(t, int64(1), resumed.MessagesUpdated)
 				} else {
 					assert.Equal(t, int64(1), resumed.MessagesAdded)
 				}
@@ -717,6 +718,9 @@ func TestImportRenamedMaildirFileKeepsAttachmentFailure(t *testing.T) {
 		return unresolved.Messages
 	}
 	require.EqualValues(t, 1, run(blocked))
+	// A later import can't read the file, replacing the attachment failure.
+	_, err := ImportMaildir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.com", NoResume: true, MaxMessageBytes: 1})
+	require.NoError(t, err)
 	// A mail client marks the message read, renaming its file.
 	require.NoError(t, os.Rename(original, filepath.Join(root, "cur", "one:2,S")))
 	require.EqualValues(t, 1, run(blocked))

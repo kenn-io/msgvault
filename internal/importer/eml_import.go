@@ -207,17 +207,15 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
 	}
 	pending := make(map[string]string)
-	// While an archived message under this root misses attachments or
-	// images, every archived message is imported again, so a mail client
-	// renaming the file can't hide the gap.
-	retryArchived := false
 	for _, item := range unresolved {
 		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
 		if err == nil && filepath.IsAbs(item.SourceMessageID) && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
 			pending[item.SourceMessageID] = item.ErrorKind
-			retryArchived = retryArchived || missingContentKinds[item.ErrorKind]
 		}
 	}
+	// While this root has failures, every archived message under it is
+	// imported again, so a mail client renaming a file can't hide a gap.
+	retryArchived := len(pending) > 0
 	imagesOwed, err := owedImages(ownershipCtx, st, source.ID, opts.RemoteImages)
 	if err != nil {
 		return nil, err
@@ -442,9 +440,6 @@ func finishRawDirectory(st *store.Store, syncID int64, summary *EMLImportSummary
 }
 
 var errMessageTooLarge = errors.New("message exceeds the size limit")
-
-// missingContentKinds name failures where the message is archived without all its content.
-var missingContentKinds = map[string]bool{"directory_attachment": true, "directory_remote_image": true}
 
 func readEMLFile(path string, maxBytes int64) ([]byte, error) {
 	file, err := os.Open(path)
