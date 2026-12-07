@@ -167,8 +167,8 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		// A PST message missing attachments counts once, in each cause and in
 		// all; a folder isn't a message.
 		id := item.SourceMessageID
-		if strings.HasPrefix(item.ErrorKind, "pst_attachments_") {
-			id = strings.TrimSuffix(id, "#attachments")
+		if strings.HasPrefix(item.ErrorKind, "pst_") {
+			id = strings.TrimSuffix(strings.TrimSuffix(id, "#attachments"), "#saving")
 		}
 		if !counted[[2]string{cause, id}] {
 			counted[[2]string{cause, id}] = true

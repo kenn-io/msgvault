@@ -291,7 +291,8 @@ func importPstWithBatchSize(
 	earlierOmission := func(msgID string) bool {
 		_, message := unresolvedHere[msgID]
 		_, attachments := unresolvedHere[msgID+"#attachments"]
-		return message || attachments
+		_, saving := unresolvedHere[msgID+"#saving"]
+		return message || attachments || saving
 	}
 	var (
 		hardErrors        bool
@@ -418,8 +419,9 @@ func importPstWithBatchSize(
 		RawHash     string
 		SourceMsgID string
 		Where       string
-		// AttachmentKind names attachments left out of Raw, recorded once the message is saved.
+		// AttachmentKind names attachments left out of Raw, recorded before the message is saved.
 		AttachmentKind string
+		HasAttachments bool
 		FallbackDate   time.Time
 		LabelID        int64
 		FolderIndex    int
@@ -541,9 +543,50 @@ func importPstWithBatchSize(
 				checkpointBlocked = true
 				continue
 			}
+			// Saving a message stores its attachments and images after it
+			// commits. Record that work as pending first, so a save whose
+			// failure can't be recorded still shows in Sources and is retried.
+			savingID := p.SourceMsgID + "#saving"
+			saving := ""
+			if err == nil && opts.AttachmentsDir != "" {
+				switch {
+				case p.HasAttachments && opts.RemoteImages != nil:
+					saving = "pst_attachment_remote_image"
+				case p.HasAttachments:
+					saving = "pst_attachment"
+				case opts.RemoteImages != nil:
+					saving = "pst_remote_image"
+				}
+			}
+			if saving != "" {
+				if recErr := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: savingID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: failureKind(saving, unresolvedHere[savingID].ErrorKind), ErrorMessage: p.Where}); recErr != nil {
+					log.Warn("failed to record pending pst content", "error", recErr)
+					cp.ErrorsCount++
+					summary.Errors++
+					summary.NotImported = append(summary.NotImported, p.Where+": "+pstOmissionReasons["pst_ingest"])
+					reported[savingID] = true
+					checkpointBlocked = true
+					hardErrors = true
+					continue
+				}
+			}
+			// settleSaving clears the pending work once it's done or recorded
+			// as an omission. One left from an earlier import waits for a
+			// complete import, like any omission.
+			settleSaving := func() {
+				if _, earlier := unresolvedHere[savingID]; saving == "" || earlier {
+					return
+				}
+				if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: savingID, Phase: "ingest", Status: store.SyncRunItemStatusResolved}); err != nil {
+					log.Warn("failed to clear pending pst content", "error", err)
+				}
+			}
 			if err == nil {
 				err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir,
 					lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log)
+			}
+			if err == nil {
+				settleSaving()
 			}
 			if err != nil {
 				log.Warn("failed to ingest message", "source_msg_id", p.SourceMsgID, "error", err)
@@ -553,6 +596,7 @@ func importPstWithBatchSize(
 					cp.ErrorsCount++
 					summary.Errors++
 					incompleteRead = true
+					settleSaving()
 					if !isEmlxRetryable(err) {
 						checkpointBlocked = true
 						hardErrors = true
@@ -560,7 +604,9 @@ func importPstWithBatchSize(
 					continue
 				}
 				// A message saved without its attachments still needs them.
-				omit(p.SourceMsgID, failureKind(importErrorKind("pst", err), p.AttachmentKind), p.Where)
+				if omit(p.SourceMsgID, failureKind(importErrorKind("pst", err), p.AttachmentKind), p.Where) {
+					settleSaving()
+				}
 				checkpointBlocked = true
 				hardErrors = true
 				continue
@@ -720,6 +766,7 @@ func importPstWithBatchSize(
 				SourceMsgID:    sourceMsgID,
 				Where:          where,
 				AttachmentKind: attachmentKind,
+				HasAttachments: len(attachments) > 0,
 				FallbackDate:   fallbackDate,
 				LabelID:        labelID,
 				FolderIndex:    fi,

@@ -1072,3 +1072,49 @@ func TestImportPst_ResumeRevisitsUnrecordedOmission(t *testing.T) {
 	require.NoError(err)
 	require.EqualValues(1, unresolved.Messages)
 }
+
+func TestImportPst_UnrecordedStorageFailureIsRetried(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	// Attachment files can't be written, and neither can the omission that reports it.
+	notADir := filepath.Join(t.TempDir(), "attachments")
+	require.NoError(os.WriteFile(notADir, nil, 0o600))
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' AND NEW.source_message_id NOT LIKE '%#saving' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(err)
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: notADir}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages, "Sources shows the unfinished save")
+
+	// Once storage and the ledger work, the next import saves the attachments.
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_omission`)
+	require.NoError(err)
+	opts.AttachmentsDir = t.TempDir()
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Empty(rerun.NotImported)
+	var stored int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_message_id = ?`, supportImportantID).Scan(&stored))
+	require.Equal(2, stored)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
+}
+
+func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(err)
+	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
+	require.NoError(err)
+	require.True(summary.HardErrors)
+	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the message`}, summary.NotImported)
+	var saved int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&saved))
+	require.Zero(saved)
+}

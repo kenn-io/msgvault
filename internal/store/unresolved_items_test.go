@@ -170,3 +170,16 @@ func TestSummarizeUnresolvedCountsPstMessageOncePerCause(t *testing.T) {
 	}, summary.Groups)
 	assert.Equal(t, int64(1), summary.Messages)
 }
+
+func TestSummarizeUnresolvedCountsPendingPstSaveAsItsMessage(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(t, err)
+	for _, id := range []string{"pst-a-1", "pst-a-1#saving"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "pst_attachment", ErrorMessage: `a.pst › "Pics" in Inbox`}))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}}}, summary.Groups)
+	assert.Equal(t, int64(1), summary.Messages)
+}
