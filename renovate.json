@@ -17,7 +17,7 @@
   "packageRules": [
     {
       "matchManagers": ["bun"],
-      "matchPackageNames": ["!@kenn-io/kit-ui"],
+      "matchPackageNames": ["!kenn-io/kit-ui"],
       "enabled": false
     },
     {
