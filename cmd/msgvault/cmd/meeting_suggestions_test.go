@@ -34,7 +34,7 @@ func TestMeetingSuggestionsCLI(t *testing.T) {
 			r := require.New(t)
 			client := &suggestionCLIClient{}
 			command := newMeetingsCommand()
-			command.SetContext(replacingCLIGraph(t.Context(), graphValue[meetingCommandClient](client)))
+			command.SetContext(replacingCLIGraph(t.Context(), graphValue[meetingSuggestionClient](client)))
 			var out bytes.Buffer
 			command.SetOut(&out)
 			args := []string{"suggest", "msg:3"}

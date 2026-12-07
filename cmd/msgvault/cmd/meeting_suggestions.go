@@ -30,11 +30,7 @@ func newMeetingSuggestionsCommand() *cobra.Command {
 		if err != nil {
 			return usageErr(cmd, err)
 		}
-		return withMeetingClient(cmd.Context(), func(ctx context.Context, client meetingCommandClient) error {
-			backend, ok := client.(meetingSuggestionClient)
-			if !ok {
-				return errors.New("meeting suggestions are unavailable")
-			}
+		return withClient(cmd.Context(), func(ctx context.Context, backend meetingSuggestionClient) error {
 			page, err := backend.SuggestMeetingLinks(ctx, ref, limit)
 			if err != nil {
 				return err
@@ -55,7 +51,7 @@ func newMeetingSuggestionsCommand() *cobra.Command {
 				return fmt.Errorf("flush suggestions: %w", err)
 			}
 			return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), page.Unexpandable)
-		})
+		}, openErrorf("open daemon: %w"))
 	}
 	return command
 }

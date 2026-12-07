@@ -21,6 +21,9 @@ func TestCLIGraphProvidesEveryCallType(t *testing.T) {
 		cliProviders,
 		fx.Invoke(func(
 			daemonCall, ingestStore, writableStore, readOnlyStore, initializedStore,
+			calendarEventsClient, meetingCommandClient, meetingDecisionClientBackend, meetingSuggestionClient,
+			messageArchiveBackend, messageTagBackend,
+			personFilesClient, codexEnrollBackend,
 			personTiersCommandStore, personSweepCommandStore, personProviderStore, personProviderCheckStore,
 		) {
 		}),

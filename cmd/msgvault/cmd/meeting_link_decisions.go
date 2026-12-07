@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -32,11 +31,7 @@ func newMeetingDecisionCommand(decision string) *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			return withMeetingClient(cmd.Context(), func(ctx context.Context, client meetingCommandClient) error {
-				backend, ok := client.(meetingDecisionClientBackend)
-				if !ok {
-					return errors.New("meeting decisions are unavailable")
-				}
+			return withClient(cmd.Context(), func(ctx context.Context, backend meetingDecisionClientBackend) error {
 				result, err := backend.DecideMeetingLink(ctx, left, right, decision)
 				if err != nil {
 					return err
@@ -50,7 +45,7 @@ func newMeetingDecisionCommand(decision string) *cobra.Command {
 					return fmt.Errorf("write meeting choice: %w", err)
 				}
 				return nil
-			})
+			}, openErrorf("open daemon: %w"))
 		},
 	}
 }

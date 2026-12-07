@@ -32,7 +32,7 @@ func TestMeetingDecisionCLIOutput(t *testing.T) {
 	} {
 		client := &meetingDecisionClient{}
 		command := newMeetingsCommand()
-		command.SetContext(replacingCLIGraph(t.Context(), graphValue[meetingCommandClient](client)))
+		command.SetContext(replacingCLIGraph(t.Context(), graphValue[meetingDecisionClientBackend](client)))
 		var out bytes.Buffer
 		command.SetOut(&out)
 		command.SetArgs([]string{tc.action, "msg:3", "evt:7@20270314"})
