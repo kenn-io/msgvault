@@ -147,8 +147,38 @@ func TestRunServeStopEndsAReadStillRunningAfterTheGracePeriod(t *testing.T) {
 
 func TestRunServeStopLetsAnArchiveOperationFinish(t *testing.T) {
 	cfg := serveTestConfig(t)
+	oldGrace := serveReadGrace
+	serveReadGrace = time.Millisecond
+	t.Cleanup(func() { serveReadGrace = oldGrace })
+	// A read that only ends when the grace period for reads has passed.
+	reading, readEnded := make(chan struct{}), make(chan struct{})
+	engine := &querytest.MockEngine{GetMessageFunc: func(ctx context.Context, _ int64) (*query.MessageDetail, error) {
+		close(reading)
+		<-ctx.Done()
+		close(readEnded)
+		return nil, ctx.Err()
+	}}
+	oldPrepare := prepareServeAnalyticsEngine
+	prepareServeAnalyticsEngine = func(context.Context, *config.Config, *store.Store, startupCacheBuildIntent) (query.Engine, string, startupCacheBuildOutcome, bool, error) {
+		return engine, api.AnalyticsModeSQL, startupCacheBuildOutcomeNone, false, nil
+	}
+	t.Cleanup(func() { prepareServeAnalyticsEngine = oldPrepare })
 	stop, done := startServeForTest(t, cfg)
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.APIPort)
+	go func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/api/v1/messages/1", nil)
+		if err != nil {
+			return
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case <-reading:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow(t, "the read never reached the engine")
+	}
 
 	// The request holds the operation gate while the daemon reads its body.
 	body, send := io.Pipe()
@@ -171,6 +201,12 @@ func TestRunServeStopLetsAnArchiveOperationFinish(t *testing.T) {
 	}, serveLifecycleTestTimeout, 10*time.Millisecond, "the request never took the operation gate")
 
 	stop()
+	// The operation outlasts the grace period that ends reads.
+	select {
+	case <-readEnded:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow(t, "the grace period for reads never ended")
+	}
 	_, err = send.Write([]byte(`{"name":"kept","canonical_state":{"query":"invoice","search_mode":"full_text","presentation":"table"},"schema_version":1}`))
 	require.NoError(t, err)
 	require.NoError(t, send.Close())
@@ -296,4 +332,32 @@ func TestRunServeStopsWithTheFailureOfAWorkerThatPanics(t *testing.T) {
 	held, lockErr := daemonOwnerLockHeld(cfg.Data.DataDir)
 	require.NoError(t, lockErr)
 	assert.False(t, held, "the stopped daemon kept the archive")
+}
+
+func TestRunServeReleasesTheArchiveWhenTheAPICannotStartDuringAnArchiveUpgrade(t *testing.T) {
+	cfg := serveTestConfig(t)
+	oldTimeout := serveStopTimeout
+	serveStopTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { serveStopTimeout = oldTimeout })
+	listenFailure := errors.New("injected listener failure")
+	oldStart := startServeAPIServer
+	startServeAPIServer = func(*api.Server, net.Listener) error { return listenFailure }
+	t.Cleanup(func() { startServeAPIServer = oldStart })
+	oldSchema := prepareServeSchema
+	prepareServeSchema = func(ctx context.Context, s *store.Store) (func(context.Context) error, error) {
+		if _, err := oldSchema(ctx, s); err != nil {
+			return nil, err
+		}
+		return func(context.Context) error { return nil }, nil
+	}
+	t.Cleanup(func() { prepareServeSchema = oldSchema })
+	cmd := &cobra.Command{Use: serveCmd.Use}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+
+	err := runServe(cmd, nil)
+
+	require.ErrorIs(t, err, listenFailure)
+	held, lockErr := daemonOwnerLockHeld(cfg.Data.DataDir)
+	require.NoError(t, lockErr)
+	assert.False(t, held, "the failed daemon kept the archive")
 }

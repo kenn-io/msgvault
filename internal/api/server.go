@@ -1303,11 +1303,30 @@ func readOnlyRequest(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	case http.MethodPost:
+		if _, pattern := selfGatedPostRoutes().Handler(r); pattern != "" {
+			return false
+		}
 		return r.URL.Path == queryEndpointPath || r.URL.Path == archiveQueryEndpointPath || readOnlyPostRouteRequest(r)
 	default:
 		return false
 	}
 }
+
+// selfGatedPostRoutes matches the POST routes that skip the operation gate
+// in the middleware because their handler takes it for the requests that
+// change something. Shutdown cannot tell those requests from previews, so it
+// ends none of them.
+var selfGatedPostRoutes = sync.OnceValue(func() *http.ServeMux {
+	mux := http.NewServeMux()
+	for _, pattern := range []string{
+		"/api/v1/messages/{id}/tags",
+		"/api/v1/messages/{id}/archive",
+		"/api/v1/sources/{source_id}/account-attribution/repair",
+	} {
+		mux.Handle("POST "+pattern, http.NotFoundHandler())
+	}
+	return mux
+})
 
 func (s *Server) timeoutMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

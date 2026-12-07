@@ -392,6 +392,9 @@ type serveArchiveUpgrade struct {
 	policyReady chan struct{}
 	// waiting are the workers that start when the upgrade finishes.
 	waiting []func()
+	// releaseGate gives up the operation gate the upgrade holds from the
+	// moment the daemon starts. It does nothing when the gate is not held.
+	releaseGate func()
 }
 
 // after adds a worker that has nothing to do until the upgrade has finished.
@@ -458,6 +461,7 @@ func provideServeStore(
 	// close by routing the legacy migration exclusively post-source-create.
 	upgrade := &serveArchiveUpgrade{
 		finish: finishUpgrade, ready: make(chan struct{}), policyReady: make(chan struct{}),
+		releaseGate: func() {},
 	}
 	if finishUpgrade != nil {
 		upgrade.pending.Store(true)
@@ -637,6 +641,7 @@ func provideServeSchedulers(in serveSchedulerParams) (daemonSchedulers, error) {
 		// Stopping cancels the running jobs. The worker returns once they
 		// have, so a job that ignores cancellation is named at the deadline.
 		<-ctx.Done()
+		fmt.Println("Waiting for running syncs to complete...")
 		<-serveSchedulers{sched, mediaSched}.Stop().Done()
 	})
 	return daemonSchedulers{jobs: sched, media: mediaSched, accounts: count}, nil
@@ -939,21 +944,16 @@ func holdArchiveUpgrade(
 	if upgrade.finish == nil {
 		return
 	}
-	release := func() {}
-	lc.Append(fx.StartStopHook(
-		func(ctx context.Context) error {
-			held, ok := gate.BeginLabeledWorkContext(ctx, "archive upgrade")
-			if !ok {
-				return context.Cause(ctx)
-			}
-			release = stdsync.OnceFunc(held)
-			return nil
-		},
-		// The worker has been joined; this covers a start that never ran it.
-		func() { release() },
-	))
+	lc.Append(fx.StartHook(func(ctx context.Context) error {
+		held, ok := gate.BeginLabeledWorkContext(ctx, "archive upgrade")
+		if !ok {
+			return context.Cause(ctx)
+		}
+		upgrade.releaseGate = stdsync.OnceFunc(held)
+		return nil
+	}))
 	workers.Go("archive-upgrade", func() {
-		runArchiveUpgrade(life.ctx, upgrade.finish, s.SchemaWriteReady, gate, func() { release() }, idle,
+		runArchiveUpgrade(life.ctx, upgrade.finish, s.SchemaWriteReady, gate, func() { upgrade.releaseGate() }, idle,
 			&upgrade.pending, &upgrade.failed, upgrade.ready, launch.logger)
 		select {
 		case <-upgrade.ready:
@@ -1071,6 +1071,7 @@ type serveDaemonParams struct {
 	Workers   *lifecycle.Workers
 	Listener  serveListener
 	Ownership *serveOwnership
+	Upgrade   *serveArchiveUpgrade
 	Gate      *api.SerialOperationGate
 	// The schedulers start and stop in a worker.
 	Schedulers daemonSchedulers
@@ -1143,6 +1144,9 @@ func serveDaemon(in serveDaemonParams) {
 	// have been joined when this hook runs. It is the last check before the
 	// components they wrote through are released.
 	in.Lifecycle.Append(fx.StopHook(func(ctx context.Context) error {
+		// The upgrade worker gives the gate up when it returns. This is for a
+		// daemon that stopped before the worker started.
+		in.Upgrade.releaseGate()
 		if err := in.Gate.Wait(ctx); err != nil {
 			label, _, _ := in.Gate.Holder()
 			return fmt.Errorf("archive operation %q did not finish: %w", label, err)

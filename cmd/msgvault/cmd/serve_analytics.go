@@ -14,13 +14,12 @@ import (
 )
 
 // daemonAnalyticsInitHandle tracks the background cache maintenance started
-// after the HTTP listener is accepting requests. Its fatal channel is only
-// used for required DuckDB initialization failures; automatic mode keeps its
-// initial SQL engine when maintenance fails.
+// after the HTTP listener is accepting requests. Err reports a required
+// DuckDB initialization that failed, once done is closed; automatic mode
+// keeps its initial SQL engine when maintenance fails.
 type daemonAnalyticsInitHandle struct {
 	started chan struct{}
 	done    chan struct{}
-	fatal   chan error
 
 	mu  sync.Mutex
 	err error
@@ -34,7 +33,6 @@ func newDaemonAnalyticsInitHandle() *daemonAnalyticsInitHandle {
 	return &daemonAnalyticsInitHandle{
 		started: make(chan struct{}),
 		done:    make(chan struct{}),
-		fatal:   make(chan error, 1),
 	}
 }
 
@@ -89,13 +87,6 @@ func (h *daemonAnalyticsInitHandle) WaitContext(ctx context.Context) bool {
 	}
 }
 
-func (h *daemonAnalyticsInitHandle) Fatal() <-chan error {
-	if h == nil {
-		return nil
-	}
-	return h.fatal
-}
-
 func (h *daemonAnalyticsInitHandle) setError(err error) {
 	if h == nil || err == nil {
 		return
@@ -103,10 +94,6 @@ func (h *daemonAnalyticsInitHandle) setError(err error) {
 	h.mu.Lock()
 	h.err = err
 	h.mu.Unlock()
-	select {
-	case h.fatal <- err:
-	default:
-	}
 }
 
 func (h *daemonAnalyticsInitHandle) setSwapped(engine query.Engine) {
@@ -341,7 +328,12 @@ func closeDaemonAnalyticsEngines(initialEngine query.Engine, initializer *daemon
 	select {
 	case <-initializer.done:
 	default:
-		return errors.New("analytics initialization is still running")
+		select {
+		case <-initializer.started:
+			return errors.New("analytics initialization is still running")
+		default:
+			// The daemon stopped before the initializer ran.
+		}
 	}
 	initializer.mu.Lock()
 	cacheEngine := initializer.cacheEngine

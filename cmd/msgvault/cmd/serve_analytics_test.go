@@ -421,31 +421,39 @@ func (e *closeOrderAnalyticsEngine) Close() error {
 	return e.close()
 }
 
+// A daemon that stops before its workers start, such as one whose startup
+// failed, never runs the initializer.
+func TestCloseDaemonAnalyticsEnginesClosesTheEngineOfAnInitializerThatNeverRan(t *testing.T) {
+	var closed bool
+	engine := &closeOrderAnalyticsEngine{
+		MockEngine: &querytest.MockEngine{},
+		close:      func() error { closed = true; return nil },
+	}
+
+	require.NoError(t, closeDaemonAnalyticsEngines(engine, newDaemonAnalyticsInitHandle()))
+
+	assert.True(t, closed)
+}
+
 func TestCloseDaemonAnalyticsEnginesRequiresInitializerCompletion(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	var httpShutdown bool
-	var workerDone bool
 	var closed bool
 	engine := &closeOrderAnalyticsEngine{
 		MockEngine: &querytest.MockEngine{},
 		close: func() error {
-			if !httpShutdown || !workerDone {
-				return errors.New("analytics engine closed before lifecycle barriers")
-			}
 			closed = true
 			return nil
 		},
 	}
 	h := newDaemonAnalyticsInitHandle()
+	close(h.started)
 
 	err := closeDaemonAnalyticsEngines(engine, h)
 	require.Error(err)
 	assert.False(closed)
 
 	close(h.done)
-	httpShutdown = true
-	workerDone = true
 	require.NoError(closeDaemonAnalyticsEngines(engine, h))
 	assert.True(closed)
 }

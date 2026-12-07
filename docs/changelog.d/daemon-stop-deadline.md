@@ -5,5 +5,5 @@
   the daemon exit with an error without closing the archive database.
 - Stopping the daemon while an import, sync, or other archive operation runs
   now waits for that operation under one 30-minute deadline and exits cleanly
-  when it finishes. Before, the daemon reported a shutdown error after about 30
-  seconds even when the operation succeeded.
+  when it finishes. Before, the daemon reported a shutdown error even when the
+  operation succeeded.

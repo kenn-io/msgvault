@@ -764,6 +764,14 @@ return a structured `503` during automatic cache maintenance; inspect its
 cache and retry without user action. To skip automatic startup maintenance, set
 `auto_build_cache = false`.
 
+### Requests during a daemon stop
+
+A stopping daemon refuses new archive operations with `503`. A request that
+changes the archive and is already running finishes; the daemon waits up to 30
+minutes for it. A request that only reads has 10 seconds to finish and is then
+ended, which the client sees as a failed request to retry against the next
+daemon. Read-only commands run through `POST /api/v1/cli/run` are not ended.
+
 ## Quick start
 
 Add a `[server]` section to your `config.toml`:

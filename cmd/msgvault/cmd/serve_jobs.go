@@ -95,8 +95,7 @@ func registerServeJobs(kinds []serveJobs, sched, mediaSched *scheduler.Scheduler
 func synctechSMSJobs(p serveJobParams) serveJobs {
 	cfg, logger, state, s, attachmentMaint := p.Launch.cfg, p.Launch.logger, p.Launch.state, p.Store, p.Attachments
 	return serveJobs{kind: "synctech-sms", register: func(sched, mediaSched *scheduler.Scheduler) error {
-		for _, src := range cfg.ScheduledSynctechSMSSources() {
-			source := src
+		for _, source := range cfg.ScheduledSynctechSMSSources() {
 			// The job name must match the store identity (OwnerPhone) that
 			// synctechsms.Importer uses for GetOrCreateSource, so
 			// api.SchedulerJobNameForSource can find this job from a source
@@ -189,8 +188,7 @@ func gcalJobs(p serveJobParams) serveJobs {
 			}
 		}
 
-		for _, src := range cfg.ScheduledGCalSources() {
-			source := src
+		for _, source := range cfg.ScheduledGCalSources() {
 			// The job name is keyed on the normalized account email so it
 			// matches every per-calendar store source's identity
 			// ("<accountEmail>/<calendarID>", see internal/calsync/calsync.go
@@ -492,8 +490,7 @@ func pocketJobs(p serveJobParams) serveJobs {
 				logger.Warn("pocket source is enabled but has no schedule; the daemon will not sync it", "source", src.Identifier)
 			}
 		}
-		for _, src := range cfg.ScheduledPocketSources() {
-			source := src
+		for _, source := range cfg.ScheduledPocketSources() {
 			jobName, _ := api.SchedulerJobNameForSource(pocket.SourceType, source.Identifier)
 			if err := sched.AddJob(scheduler.Job{
 				Name: jobName, Schedule: source.Schedule,
@@ -522,8 +519,7 @@ func omiJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "0 */6 * * *") on the [[omi]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledOmiSources() {
-			source := src
+		for _, source := range cfg.ScheduledOmiSources() {
 			if err := registerScheduledOmiJob(sched, state, s, source); err != nil {
 				logger.Error("failed to schedule omi source", "source", source.Identifier, "error", err)
 			} else {
@@ -544,8 +540,7 @@ func granolaJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "0 */6 * * *") on the [[granola]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledGranolaSources() {
-			source := src
+		for _, source := range cfg.ScheduledGranolaSources() {
 			// Already matches the store identity (config Identifier ==
 			// GetOrCreateSource identifier); routed through the shared helper
 			// so registration and api.sourceStatus can never drift.
@@ -580,8 +575,7 @@ func circlebackJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "30 */6 * * *") on the [[circleback]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledCirclebackSources() {
-			source := src
+		for _, source := range cfg.ScheduledCirclebackSources() {
 			// Already matches the store identity (config Identifier ==
 			// GetOrCreateSource identifier); routed through the shared helper
 			// so registration and api.sourceStatus can never drift.
@@ -616,8 +610,7 @@ func plaudJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "30 */6 * * *") on the [[plaud]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledPlaudSources() {
-			source := src
+		for _, source := range cfg.ScheduledPlaudSources() {
 			jobName, ok := api.SchedulerJobNameForSource(plaud.SourceType, source.Identifier)
 			if !ok {
 				logger.Error("no scheduler job mapping for plaud source", "source", source.Identifier)
@@ -649,8 +642,7 @@ func notionMeetingsJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "15 */6 * * *") on the [[notion_meetings]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledNotionMeetingsSources() {
-			source := src
+		for _, source := range cfg.ScheduledNotionMeetingsSources() {
 			jobName, ok := api.SchedulerJobNameForSource(notionmeetings.SourceType, source.Identifier)
 			if !ok {
 				logger.Error("no scheduler job mapping for notion meeting source", "source", source.Identifier)
@@ -682,8 +674,7 @@ func twilioJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "15 */6 * * *") on the [[twilio]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledTwilioSources() {
-			source := src
+		for _, source := range cfg.ScheduledTwilioSources() {
 			jobName, ok := api.SchedulerJobNameForSource(twilio.SourceType, source.Identifier)
 			if !ok {
 				logger.Error("no scheduler job mapping for twilio source", "source", source.Identifier)
@@ -717,8 +708,7 @@ func blandJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "15 */6 * * *") on the [[bland]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledBlandSources() {
-			source := src
+		for _, source := range cfg.ScheduledBlandSources() {
 			jobName, ok := api.SchedulerJobNameForSource(bland.SourceType, source.Identifier)
 			if !ok {
 				logger.Error("no scheduler job mapping for bland source", "source", source.Identifier)
@@ -752,8 +742,7 @@ func muesliJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "*/30 * * * *") on the [[muesli]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledMuesliSources() {
-			source := src
+		for _, source := range cfg.ScheduledMuesliSources() {
 			jobName, ok := api.SchedulerJobNameForSource(muesli.SourceType, source.Identifier)
 			if !ok {
 				logger.Error("no scheduler job mapping for muesli source", "source", source.Identifier)
@@ -785,8 +774,7 @@ func hexJobs(p serveJobParams) serveJobs {
 					"hint", `set a cron schedule (e.g. "*/30 * * * *") on the [[hex]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledHexSources() {
-			source := src
+		for _, source := range cfg.ScheduledHexSources() {
 			jobName, ok := api.SchedulerJobNameForSource(hex.SourceType, source.Identifier)
 			if !ok {
 				logger.Error("no scheduler job mapping for hex source", "source", source.Identifier)
@@ -817,8 +805,7 @@ func twentyJobs(p serveJobParams) serveJobs {
 					"source", src.Identifier, "hint", `set schedule on the [[twenty]] entry`)
 			}
 		}
-		for _, src := range cfg.ScheduledTwentySources() {
-			source := src
+		for _, source := range cfg.ScheduledTwentySources() {
 			jobName, ok := api.SchedulerJobNameForSource(sourceTypeTwenty, source.Identifier)
 			if !ok {
 				logger.Error("no scheduler job mapping for Twenty source", "source", source.Identifier)

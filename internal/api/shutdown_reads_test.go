@@ -14,14 +14,13 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 )
 
-func TestShutdownEndsAReadStillRunningAfterTheGracePeriod(t *testing.T) {
+func TestShutdownEndsAQueryInFlight(t *testing.T) {
 	t.Parallel()
 	started := make(chan struct{})
 	ended := make(chan error, 1)
 	srv := NewServerWithOptions(ServerOptions{
-		Config:            &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Logger:            testLogger(),
-		ShutdownReadGrace: time.Millisecond,
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Logger: testLogger(),
 		SQLQueryRunner: func(ctx context.Context, _ string, _ bool) (*query.QueryResult, *CacheBuildAccepted, error) {
 			close(started)
 			<-ctx.Done() // a runaway query that only stops on cancellation
@@ -56,24 +55,31 @@ func TestShutdownEndsAReadStillRunningAfterTheGracePeriod(t *testing.T) {
 
 func TestShutdownLeavesARequestThatMayChangeTheArchive(t *testing.T) {
 	t.Parallel()
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Logger: testLogger(),
-	})
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	ended := make(chan error, 1)
-	handler := srv.shutdownReadsMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		close(entered)
-		<-release
-		ended <- r.Context().Err()
-	}))
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(`{}`))
-	go handler.ServeHTTP(httptest.NewRecorder(), req)
-	<-entered
+	// The tag and archive routes skip the operation gate for previews and
+	// change the mailbox in their handler.
+	for _, path := range []string{"/api/v1/cli/run", "/api/v1/messages/7/tags", "/api/v1/messages/7/archive"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			srv := NewServerWithOptions(ServerOptions{
+				Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+				Logger: testLogger(),
+			})
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			ended := make(chan error, 1)
+			handler := srv.shutdownReadsMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-release
+				ended <- r.Context().Err()
+			}))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(`{}`))
+			go handler.ServeHTTP(httptest.NewRecorder(), req)
+			<-entered
 
-	require.NoError(t, srv.Shutdown(t.Context()))
-	close(release)
+			require.NoError(t, srv.Shutdown(t.Context()))
+			close(release)
 
-	assert.NoError(t, <-ended, "shutdown ended a request whose caller is waiting on its result")
+			assert.NoError(t, <-ended, "shutdown ended a request whose caller is waiting on its result")
+		})
+	}
 }
