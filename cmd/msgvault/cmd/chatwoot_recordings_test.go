@@ -98,8 +98,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			cfg.Chatwoot[0].MaxMediaMB = 1
 			fixture := purgeMediaFixture{store: st, config: cfg}
 			run := func(arg string) {
-				command := newPurgeExcludedMediaLocalCmd(fixture.deps())
-				command.SetContext(fixture.archive(t))
+				command := fixture.command(t)
 				command.SetOut(io.Discard)
 				command.SetErr(io.Discard)
 				command.SetArgs([]string{arg})

@@ -9,24 +9,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-type conversationPolicyDeps struct {
-	config func(context.Context) *config.Config
-}
-
 func newPolicyCmd() *cobra.Command {
-	cmd := newPolicyLocalCmd(conversationPolicyDeps{
-		config: func(ctx context.Context) *config.Config {
-			if state := invocationFromContext(ctx); state != nil {
-				return state.cfg
-			}
-			return nil
-		},
-	})
+	cmd := newPolicyLocalCmd()
 	for _, child := range cmd.Commands() {
 		local := child.RunE
 		child.RunE = func(cmd *cobra.Command, args []string) error {
@@ -47,7 +35,7 @@ type conversationPolicyView struct {
 	Staged           bool                    `json:"staged"`
 }
 
-func newPolicyLocalCmd(deps conversationPolicyDeps) *cobra.Command {
+func newPolicyLocalCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "policy", Short: "Show room tiers and overrides"}
 	cmd.AddCommand(&cobra.Command{
 		Use: "list", Short: "List rooms, effective tiers and overrides as JSON", Args: cobra.NoArgs,
@@ -110,7 +98,7 @@ func newPolicyLocalCmd(deps conversationPolicyDeps) *cobra.Command {
 				}
 				ctx := cmd.Context()
 				return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st ingestStore) error {
-					cfg := deps.config(ctx)
+					cfg, _ := invocationConfigLogger(invocationFromContext(ctx))
 					if err := initializeConversationPolicy(ctx, st.Store, cfg, time.Now()); err != nil {
 						return err
 					}

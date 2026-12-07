@@ -144,11 +144,11 @@ func (f *discordCLIServer) requestURIs() []string {
 	return append([]string(nil), f.requests...)
 }
 
-// discordArchiveContext hands a Discord command st as its archive, opened
-// either way the commands ask for it.
+// discordArchiveContext hands a Discord command that adds messages st as its
+// archive.
 func discordArchiveContext(t *testing.T, st *store.Store) context.Context {
 	t.Helper()
-	return replacingCLIGraph(t.Context(), graphValue(ingestStore{st}), graphValue(readOnlyStore{st}))
+	return replacingCLIGraph(t.Context(), graphValue(ingestStore{st}))
 }
 
 func testDiscordCommandDeps(t *testing.T, tokensDir, baseURL string) discordCommandDeps {

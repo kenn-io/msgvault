@@ -30,13 +30,11 @@ func TestDaemonCLIPolicyMutationFencesVectorPublication(t *testing.T) {
 		childStore, err := store.OpenForTest(t.Context(), path)
 		requirements.NoError(err)
 		defer func() { require.NoError(t, childStore.Close()) }()
-		command := newPolicyLocalCmd(conversationPolicyDeps{
-			config: func(context.Context) *config.Config { return cfg },
-		})
+		command := newPolicyLocalCmd()
 		command.SetArgs([]string{"set", "1", "room", "full"})
 		command.SetOut(io.Discard)
 		command.SetErr(io.Discard)
-		ctx := replacingCLIGraph(t.Context(), graphValue(ingestStore{childStore}))
+		ctx := replacingCLIGraph(testInvocationContext(t.Context(), cfg, invocationOptions{}), graphValue(ingestStore{childStore}))
 		if os.Getenv("MSGVAULT_TEST_POLICY_BLOCKED") == "1" {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the parent holds the real archive policy read fence

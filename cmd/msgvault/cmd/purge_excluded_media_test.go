@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
@@ -119,6 +120,14 @@ func (f purgeMediaFixture) archive(t *testing.T) context.Context {
 	return replacingCLIGraph(t.Context(), graphValue(initializedStore{f.store}))
 }
 
+// command builds the purge command over the fixture's config and store.
+func (f purgeMediaFixture) command(t *testing.T) *cobra.Command {
+	t.Helper()
+	command := newPurgeExcludedMediaLocalCmd(f.deps())
+	command.SetContext(f.archive(t))
+	return command
+}
+
 func (f purgeMediaFixture) state(t *testing.T, attachmentID int64) attachmentpolicy.DownloadState {
 	t.Helper()
 	var state sql.NullString
@@ -136,8 +145,7 @@ func TestPurgeExcludedMediaDryRunAndApplyPreservesSharedBlob(t *testing.T) {
 			assert := assert.New(t)
 			f := newPurgeMediaFixture(t, sourceType)
 
-			dryRun := newPurgeExcludedMediaLocalCmd(f.deps())
-			dryRun.SetContext(f.archive(t))
+			dryRun := f.command(t)
 			var dryOutput bytes.Buffer
 			dryRun.SetOut(&dryOutput)
 			dryRun.SetErr(&dryOutput)
@@ -148,8 +156,7 @@ func TestPurgeExcludedMediaDryRunAndApplyPreservesSharedBlob(t *testing.T) {
 			assert.Equal(attachmentpolicy.StateStored, f.state(t, f.retainedID))
 			assert.FileExists(f.fullPath)
 
-			apply := newPurgeExcludedMediaLocalCmd(f.deps())
-			apply.SetContext(f.archive(t))
+			apply := f.command(t)
 			var applyOutput bytes.Buffer
 			apply.SetOut(&applyOutput)
 			apply.SetErr(&applyOutput)
@@ -162,8 +169,7 @@ func TestPurgeExcludedMediaDryRunAndApplyPreservesSharedBlob(t *testing.T) {
 
 			f.config.Beeper.MediaScope = string(attachmentpolicy.ScopeNone)
 			f.config.Inline.MediaScope = string(attachmentpolicy.ScopeNone)
-			removeLast := newPurgeExcludedMediaLocalCmd(f.deps())
-			removeLast.SetContext(f.archive(t))
+			removeLast := f.command(t)
 			removeLast.SetOut(&bytes.Buffer{})
 			removeLast.SetErr(&bytes.Buffer{})
 			removeLast.SetArgs([]string{"--yes"})
@@ -217,8 +223,7 @@ func TestPurgeExcludedMatrixMediaAfterAllToDirectScopeChange(t *testing.T) {
 	_, err = f.store.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = REPLACE(source_attachment_id, 'beeper:', 'matrix:')`)
 	req.NoError(err)
 	run := func() {
-		command := newPurgeExcludedMediaLocalCmd(f.deps())
-		command.SetContext(f.archive(t))
+		command := f.command(t)
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
 		command.SetArgs([]string{"--yes"})
@@ -248,8 +253,7 @@ func TestPurgeExcludedMediaPreservesBlobReferencedByThumbnail(t *testing.T) {
 		RETURNING id
 	`), "thumbnail-only", f.contentHash, f.contentPath, f.retainedID).Scan(&f.retainedID))
 
-	command := newPurgeExcludedMediaLocalCmd(f.deps())
-	command.SetContext(f.archive(t))
+	command := f.command(t)
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--yes"})
@@ -263,8 +267,7 @@ func TestPurgeExcludedMediaRefusalLeavesArchiveUnchanged(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newPurgeMediaFixture(t, sourceTypeBeeper)
-	command := newPurgeExcludedMediaLocalCmd(f.deps())
-	command.SetContext(f.archive(t))
+	command := f.command(t)
 	var output bytes.Buffer
 	command.SetIn(strings.NewReader("n\n"))
 	command.SetOut(&output)
@@ -305,8 +308,7 @@ func TestPurgeExcludedMediaRetriesAndContinuesLooseBlobCleanup(t *testing.T) {
 	assert.FileExists(f.fullPath)
 	assert.NoFileExists(orphanFullPath, "cleanup continues after an individual removal failure")
 
-	retry := newPurgeExcludedMediaLocalCmd(f.deps())
-	retry.SetContext(f.archive(t))
+	retry := f.command(t)
 	retry.SetOut(&bytes.Buffer{})
 	retry.SetErr(&bytes.Buffer{})
 	retry.SetArgs([]string{"--yes"})
@@ -563,8 +565,7 @@ func TestChatwootPurgeResolvesAccountPolicyAndSharedMeetings(t *testing.T) {
 				assert.False(ok)
 			}
 			run := func() {
-				command := newPurgeExcludedMediaLocalCmd(f.deps())
-				command.SetContext(f.archive(t))
+				command := f.command(t)
 				command.SetOut(&bytes.Buffer{})
 				command.SetErr(&bytes.Buffer{})
 				command.SetArgs([]string{"--yes"})
@@ -572,8 +573,7 @@ func TestChatwootPurgeResolvesAccountPolicyAndSharedMeetings(t *testing.T) {
 			}
 			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE attachments SET attachment_state = ? WHERE id IN (?, ?)`), state, f.excludedID, f.retainedID)
 			require.NoError(err)
-			dryRun := newPurgeExcludedMediaLocalCmd(f.deps())
-			dryRun.SetContext(f.archive(t))
+			dryRun := f.command(t)
 			dryRun.SetOut(&bytes.Buffer{})
 			dryRun.SetErr(&bytes.Buffer{})
 			dryRun.SetArgs([]string{"--dry-run"})

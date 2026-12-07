@@ -47,19 +47,19 @@ Examples:
 					sum, err := open.importer.BackfillMedia(ctx, opts)
 					if ctx.Err() != nil {
 						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run backfill-beeper-media to resume (idempotent).")
-						return rebuildCacheAfterWrite(ctx, open.dbPath, state)
+						return rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
 					}
 					if err != nil {
 						return errors.Join(
 							fmt.Errorf("beeper media backfill failed for %s: %w", accountID, err),
-							rebuildCacheAfterWrite(ctx, open.dbPath, state),
+							rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state),
 						)
 					}
 					writeBeeperMediaBackfillSummary(cmd.OutOrStdout(), accountID, sum)
 					writeBeeperRunFailures(ctx, cmd.OutOrStdout(), open.store, sum, accountID, "backfill-beeper-media")
 				}
 
-				return rebuildCacheAfterWrite(ctx, open.dbPath, state)
+				return rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
 			})
 		},
 	}

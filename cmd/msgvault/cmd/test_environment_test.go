@@ -57,8 +57,7 @@ func TestCLITestsDoNotPurgeCallerAttachments(t *testing.T) {
 		hash := strings.Repeat("ab", 32)
 		path := seedAttachmentFile(t, cfg.AttachmentsDir(), hash[:2]+"/"+hash, "test-owned orphan")
 		fixture := purgeMediaFixture{store: testutil.NewTestStore(t), config: cfg}
-		command := newPurgeExcludedMediaLocalCmd(fixture.deps())
-		command.SetContext(fixture.archive(t))
+		command := fixture.command(t)
 		command.SetOut(io.Discard)
 		command.SetErr(io.Discard)
 		command.SetArgs([]string{"--yes"})

@@ -77,7 +77,7 @@ Examples:
 
 				// Successful accounts' messages must reach the analytics cache
 				// regardless of interruptions or per-account failures.
-				cacheErr := rebuildCacheAfterManualSync(open.dbPath, state)
+				cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
 				if ctx.Err() != nil {
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-beeper to resume.")
 					return cacheErr
@@ -431,7 +431,6 @@ type beeperImport struct {
 	importer   *beeper.Importer
 	store      *store.Store
 	accountIDs []string
-	dbPath     string
 }
 
 // withBeeperImporter performs the shared beeper-command prologue: open the
@@ -460,7 +459,7 @@ func withBeeperImporterMode(ctx context.Context, flagAccounts []string, state *i
 		}
 		return body(beeperImport{
 			importer: beeper.NewImporter(s, beeperClient(cfg, token)), store: s,
-			accountIDs: accountIDs, dbPath: cfg.DatabaseDSN(),
+			accountIDs: accountIDs,
 		})
 	}
 	if writable {

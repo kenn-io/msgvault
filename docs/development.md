@@ -741,12 +741,13 @@ run by `go.kenn.io/kit/lifecycle`. Never call fx's own `Start`, `Stop`, or
 - **Commands** (`cmd/msgvault/cmd/cli_graph.go`): a command validates its
   arguments, then calls `withDaemon` for a daemon connection or `withArchive`
   for the archive database opened one of four ways. A command can ask for
-  its own interface instead, which `cliProviders` lists as a view of the
-  connection or the database. The connection or database is closed when the
+  its own interface instead: call `withClient` for part of the daemon
+  connection, or `withArchive` for part of the database, and add the
+  interface to `cliProviders`. The connection or database is closed when the
   body returns. Checks that must fail before anything connects go before
-  that call. A test hands a command its own value through the context with
-  `replacingCLIGraph`. A function that returns the open connection to its
-  caller keeps calling the opener directly.
+  that call. A function that returns the open connection to its caller keeps
+  calling the opener directly. A test hands a command its own value through
+  the context with `replacingCLIGraph`.
 - **Scheduled jobs** (`cmd/msgvault/cmd/serve_jobs.go`): add a job kind as one
   constructor and one line in `serveJobKinds`.
 

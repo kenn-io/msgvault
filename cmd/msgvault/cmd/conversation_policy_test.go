@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -25,9 +24,6 @@ func TestPolicyListReportsEnforcedState(t *testing.T) {
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.ConversationPolicy.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: "policy-cli-account", ConversationID: "room", Tier: conversationpolicy.Full}}
 	var readOpens, writeOpens int
-	deps := conversationPolicyDeps{
-		config: func(context.Context) *config.Config { return cfg },
-	}
 	ctx := replacingCLIGraph(testInvocationContext(t.Context(), cfg, invocationOptions{}),
 		graphBuild(func() (readOnlyStore, error) {
 			readOpens++
@@ -40,7 +36,7 @@ func TestPolicyListReportsEnforcedState(t *testing.T) {
 	)
 	run := func(args ...string) (string, error) {
 		readOpens, writeOpens = 0, 0
-		cmd := newPolicyLocalCmd(deps)
+		cmd := newPolicyLocalCmd()
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)

@@ -25,7 +25,6 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/pkg/client/generated"
-	"go.uber.org/fx"
 )
 
 const (
@@ -62,22 +61,19 @@ type personProviderCheckStore interface {
 	HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 }
 
-// providePersonProviderCheckStore opens the archive for reading. Selecting a
+// openPersonProviderCheckStore opens the archive for reading. Selecting a
 // profile runs outside the daemon and takes no writer lock, so it works while
 // a daemon owns the archive. The schema version is not checked.
-func providePersonProviderCheckStore(
-	ctx context.Context, state *invocation, lc fx.Lifecycle,
-) (personProviderCheckStore, error) {
+func openPersonProviderCheckStore(ctx context.Context, state *invocation) (*store.Store, func(), error) {
 	currentCfg, _ := invocationConfigLogger(state)
 	if currentCfg == nil {
-		return nil, &openError{errors.New("configuration is unavailable")}
+		return nil, nil, errors.New("configuration is unavailable")
 	}
 	st, err := store.OpenReadOnlyContext(ctx, currentCfg.DatabaseDSN())
 	if err != nil {
-		return nil, &openError{err}
+		return nil, nil, err
 	}
-	lc.Append(fx.StopHook(func() { _ = st.Close() }))
-	return st, nil
+	return st, func() { _ = st.Close() }, nil
 }
 
 type personProviderChecker interface {
