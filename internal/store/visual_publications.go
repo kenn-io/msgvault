@@ -1040,6 +1040,13 @@ func visualOwnerContextChanged(q querier, claim VisualWorkClaim) (bool, error) {
 	return stamp != claim.ContentStamp, nil
 }
 
+// VisualOwnerChangedAfter reports whether the attachment change journal holds
+// an entry for the owner's message after sourceFence. Prepare, commit, and
+// reject refuse a claim fenced before such an entry.
+func (s *Store) VisualOwnerChangedAfter(ctx context.Context, owner VisualOwner, sourceFence int64) (bool, error) {
+	return visualOwnerChangedAfter(boundQuerier{ctx: ctx, q: s.db}, owner, sourceFence)
+}
+
 func visualOwnerChangedAfter(q querier, owner VisualOwner, sourceFence int64) (bool, error) {
 	var changed bool
 	err := q.QueryRow(`SELECT EXISTS (
