@@ -10,7 +10,6 @@
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
-  import CommandLine from './CommandLine.svelte';
   import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
   let { client, source, syncing = false, starting = false, notice, onSync, onRestart, onclose, onOpenSettings }: {
@@ -126,7 +125,7 @@
       {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">
         <span class="muted">{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-        {#if command}<CommandLine {command} />{/if}
+        {#if command}<span class="muted">Run <code>{command}</code> to sync.</span>{/if}
       </section>
     {/if}
     {#if mail}
