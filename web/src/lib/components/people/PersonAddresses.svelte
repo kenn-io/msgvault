@@ -172,7 +172,7 @@
           {@const label = identifier.service_label || (identifier.type === 'email' ? 'Email' : identifier.type === 'phone' ? 'Phone' : 'Address')}
           <DetailRow label={label === text.title ? undefined : label}>
             <div class="identity" role="group" aria-label={`Identity ${chipName}`}>
-              {#if !opaque && !distinct}<CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} wrap />{/if}
+              {#if !opaque && !distinct}<div class="visible-address"><CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} wrap /></div>{/if}
               <Disclosure variant="plain" open={!!expanded[identityKey]} ontoggle={(open) => { expanded[identityKey] = open; }}>
                 {#snippet summary()}{!opaque && !distinct ? 'Details' : text.title}{/snippet}
                 {#if distinct && expanded[identityKey]}<div class="revealed"><CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} wrap /></div>{/if}
@@ -238,12 +238,12 @@
   p { margin: 0; }
   .identities, .identifiers, .identity { min-width: 0; }
   .identifiers { display: grid; }
-  .identity > :global(.kit-copy-value-wrap) { max-width: calc(100% - 14px - var(--space-3) + var(--space-2) + 1px); margin-left: calc(14px + var(--space-3) - var(--space-2) - 1px); }
-  .revealed > :global(.kit-copy-value-wrap) { max-width: calc(100% + var(--space-2) + 1px); margin-left: calc(-1 * (var(--space-2) + 1px)); }
+  .visible-address { max-width: calc(100% - 14px - var(--space-3) + var(--space-2) + 1px); margin-left: calc(14px + var(--space-3) - var(--space-2) - 1px); }
+  .revealed { max-width: calc(100% + var(--space-2) + 1px); margin-left: calc(-1 * (var(--space-2) + 1px)); }
   /* The row's own bottom padding ends an open disclosure; its content adds none. */
   .identity :global(.kit-disclosure--plain > .kit-disclosure__content) { padding-bottom: 0; }
   /* A visible address's chip is the row's first line: 20 of text, 2 of padding and 1 of border on each side. Center the actions on it. */
-  .identifiers :global(.detail-row:has(> .value > .identity > .kit-copy-value-wrap) > .actions) { margin-top: calc((var(--type-body-line) + 6px - var(--control-h)) / 2); }
+  .identifiers :global(.detail-row:has(> .value > .identity > .visible-address) > .actions) { margin-top: calc((var(--type-body-line) + 6px - var(--control-h)) / 2); }
   .chip-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
   .unlink-error { color: var(--text-danger); }
   /* On a phone the label goes above, so a long address gets the label column's width. */
