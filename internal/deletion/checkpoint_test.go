@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,39 +21,36 @@ func TestExecutor_CheckpointWritesGrowLinearly(t *testing.T) {
 		t.Run(fmt.Sprintf("fail=%v", fail), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			ns := []int{100, 1000}
-			if testing.Short() {
-				ns = ns[:1]
-			}
+			tc := NewTestContext(t)
+			tc.Exec.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+			m := tc.CreateManifest("linear checkpoints", msgIDs(8))
+			path := filepath.Join(tc.Mgr.InProgressDir(), m.ID+".json")
+			var claimed os.FileInfo
 			var sizes []int64
-			for _, n := range ns {
-				tc := NewTestContext(t)
-				m := tc.CreateManifest("linear checkpoints", msgIDs(n))
-				path := filepath.Join(tc.Mgr.InProgressDir(), m.ID+".json")
-				var claimed os.FileInfo
-				var journalSize int64
-				tc.MockAPI.BeforeTrash = func(string) error {
-					info, err := os.Stat(path)
-					require.NoError(err)
-					if claimed == nil {
-						claimed = info
-					}
-					assert.True(os.SameFile(claimed, info) && claimed.Size() == info.Size(), "checkpoint rewrote the manifest")
-					if journal, err := os.Stat(journalPath(path)); err == nil {
-						journalSize = journal.Size()
-					}
-					if fail {
-						return errors.New("provider failure")
-					}
-					return nil
+			tc.MockAPI.BeforeTrash = func(string) error {
+				info, err := os.Stat(path)
+				require.NoError(err)
+				if claimed == nil {
+					claimed = info
 				}
-				require.NoError(tc.ExecuteWithOpts(m.ID, trashOpts(1)))
-				require.Positive(journalSize)
-				sizes = append(sizes, journalSize)
+				assert.True(os.SameFile(claimed, info) && claimed.Size() == info.Size(), "checkpoint rewrote the manifest")
+				if len(sizes) > 0 {
+					journal, err := os.Stat(journalPath(path))
+					require.NoError(err)
+					sizes = append(sizes, journal.Size())
+				} else {
+					sizes = append(sizes, 0)
+				}
+				if fail {
+					return errors.New("provider failure")
+				}
+				return nil
 			}
-			if len(sizes) == 2 {
-				assert.Greater(sizes[1], 9*sizes[0])
-				assert.Less(sizes[1], 12*sizes[0])
+			require.NoError(tc.ExecuteWithOpts(m.ID, trashOpts(1)))
+			require.Len(sizes, 8)
+			assert.Positive(sizes[1])
+			for i := 2; i < len(sizes); i++ {
+				assert.Equal(sizes[1], sizes[i]-sizes[i-1], "checkpoint %d grew", i)
 			}
 		})
 	}
