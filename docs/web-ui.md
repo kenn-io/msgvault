@@ -394,6 +394,7 @@ never merges records only because their display names match. Select any person
 to see their activity across email, chat, calendar events, and meeting notes,
 along with their associated files. Message filters continue to scope both
 Messages and Files.
+On touch devices, use Call, Message, or Email below a person’s name to contact them.
 
 The People workspace lists either **People** or **Domains**. You can narrow the
 list with the global **Search people** field, **Filter**, and sort. The one-way
