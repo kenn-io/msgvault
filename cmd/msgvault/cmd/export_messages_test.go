@@ -47,15 +47,15 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 		t, st, source.ID, conversationID, "message", start, "Complete body <safe>&",
 	)
 
+	// The archive the command opens for itself refuses writes.
 	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
-	deps := defaultExportMessagesDeps()
-	reader, cleanup, err := deps.openStore(ctx)
-	require.NoError(err)
-	t.Cleanup(cleanup)
-	_, err = reader.DB().ExecContext(ctx, `INSERT INTO sources (source_type, identifier) VALUES ('text', 'unexpected-write')`)
-	require.ErrorContains(err, "readonly")
+	require.NoError(withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, reader readOnlyStore) error {
+		_, err := reader.DB().ExecContext(ctx, `INSERT INTO sources (source_type, identifier) VALUES ('text', 'unexpected-write')`)
+		require.ErrorContains(err, "readonly")
+		return nil
+	}))
 
-	cmd := newExportMessagesLocalCmd(deps)
+	cmd := newExportMessagesLocalCmd()
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(io.Discard)
@@ -111,11 +111,8 @@ func TestExportMessagesCommandNormalizesFilters(t *testing.T) {
 	_, err = st.GetOrCreateSource("fixture", "beta")
 	require.NoError(err)
 
-	cmd := newExportMessagesLocalCmd(exportMessagesDeps{
-		openStore: func(context.Context) (*store.Store, func(), error) {
-			return st, func() {}, nil
-		},
-	})
+	cmd := newExportMessagesLocalCmd()
+	cmd.SetContext(replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st})))
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(io.Discard)
@@ -199,11 +196,8 @@ func TestExportMessagesCommandRejectsPreflightErrorsWithoutOutput(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			st := testutil.NewTestStore(t)
-			cmd := newExportMessagesLocalCmd(exportMessagesDeps{
-				openStore: func(context.Context) (*store.Store, func(), error) {
-					return st, func() {}, nil
-				},
-			})
+			cmd := newExportMessagesLocalCmd()
+			cmd.SetContext(replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st})))
 			var output bytes.Buffer
 			cmd.SetOut(&output)
 			cmd.SetErr(io.Discard)
@@ -241,11 +235,8 @@ func TestExportMessagesCommandOmitsCompletionAfterStreamFailure(t *testing.T) {
 		t, st, source.ID, conversationID, "message", start, "body",
 	)
 
-	cmd := newExportMessagesLocalCmd(exportMessagesDeps{
-		openStore: func(context.Context) (*store.Store, func(), error) {
-			return st, func() {}, nil
-		},
-	})
+	cmd := newExportMessagesLocalCmd()
+	cmd.SetContext(replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st})))
 	writer := &failAfterFirstExportWrite{}
 	cmd.SetOut(writer)
 	cmd.SetErr(io.Discard)
@@ -317,15 +308,13 @@ func TestExportMessagesStreamsFromRemoteServer(t *testing.T) {
 			HomeDir: t.TempDir(),
 			Remote:  config.RemoteConfig{APIKey: "synthetic-reader-key"},
 		})
-		return run(newExportMessagesCmd(exportMessagesDeps{}), ctx, args...)
+		return run(newExportMessagesCmd(), ctx, args...)
 	}
 
 	selected := append(append([]string(nil), window...), "--source", "text:archive")
 	remoteOutput, err := remote(selected...)
 	require.NoError(err, "a read-only remote client key can export")
-	localOutput, err := run(newExportMessagesLocalCmd(exportMessagesDeps{
-		openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil },
-	}), t.Context(), selected...)
+	localOutput, err := run(newExportMessagesLocalCmd(), replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st})), selected...)
 	require.NoError(err)
 	assert.Equal(localOutput, remoteOutput, "remote export matches local export byte for byte")
 
@@ -451,7 +440,8 @@ func TestExportMessagesCommandPersonScopeUsesBoundParticipants(t *testing.T) {
 		t.Run(selector, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			cmd := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil }})
+			cmd := newExportMessagesLocalCmd()
+			cmd.SetContext(replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st})))
 			var output bytes.Buffer
 			cmd.SetOut(&output)
 			cmd.SetErr(io.Discard)
@@ -500,7 +490,7 @@ func TestExportMessagesRequiredBoundsBeforeDaemonAccess(t *testing.T) {
 			configPath := filepath.Join(home, "config.toml")
 			require.NoError(os.WriteFile(configPath, []byte("[remote]\nurl = \""+server.URL+"\"\nallow_insecure = true\n"), 0o600))
 			root := newRootCommand()
-			root.AddCommand(newExportMessagesCmd(defaultExportMessagesDeps()))
+			root.AddCommand(newExportMessagesCmd())
 			var output bytes.Buffer
 			root.SetOut(&output)
 			root.SetErr(&output)
@@ -515,10 +505,11 @@ func TestExportMessagesRequiredBoundsBeforeDaemonAccess(t *testing.T) {
 				require.ErrorIs(err, os.ErrNotExist)
 			}
 			opened := false
-			local := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) {
+			local := newExportMessagesLocalCmd()
+			local.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (readOnlyStore, error) {
 				opened = true
-				return nil, nil, errors.New("unexpected store access")
-			}})
+				return readOnlyStore{}, errors.New("unexpected store access")
+			})))
 			local.SetOut(io.Discard)
 			local.SetErr(io.Discard)
 			local.SetArgs(append([]string{}, test.args...))
@@ -546,9 +537,8 @@ func TestExportMessagesCommandConcurrentParticipantMerge(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ?`), oldID, source.ID)
 	require.NoError(err)
 
-	cmd := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) {
-		return st, func() {}, nil
-	}})
+	cmd := newExportMessagesLocalCmd()
+	cmd.SetContext(replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st})))
 	var output bytes.Buffer
 	merged := false
 	cmd.SetOut(optimizeStreamWriter(func(p []byte) (int, error) {
@@ -591,12 +581,13 @@ func TestExportMessagesUnicodeThroughDaemonCLI(t *testing.T) {
 	conversation := insertExportMessagesConversation(t, st, source.ID, "conversation", "Example")
 	body := strings.Repeat("x", 33000) + "é界😀"
 	insertExportMessagesMessage(t, st, source.ID, conversation, "message", start, body)
-	command := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil }})
+	command := newExportMessagesLocalCmd()
+	command.SetContext(replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st})))
 	var native bytes.Buffer
 	command.SetOut(&native)
 	command.SetErr(io.Discard)
 	command.SetArgs([]string{"--start", start.Format(time.RFC3339), "--end", start.Add(time.Hour).Format(time.RFC3339)})
-	require.NoError(t, command.ExecuteContext(t.Context()))
+	require.NoError(t, command.Execute())
 
 	// Split inside each Unicode character in the native JSONL, deterministically.
 	raw := native.Bytes()

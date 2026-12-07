@@ -49,7 +49,21 @@ var cliProviders = fx.Provide(
 	provideStore(openWritableStoreAndInitForInvocation, func(s *store.Store) writableStore { return writableStore{s} }),
 	provideStore(openReadOnlyStoreForInvocation, func(s *store.Store) readOnlyStore { return readOnlyStore{s} }),
 	provideStore(openInitializedStoreForInvocation, func(s *store.Store) initializedStore { return initializedStore{s} }),
+	// The part of the daemon connection one command uses. A command asks for
+	// its own interface with withClient, and a test replaces that value.
+	daemonView(func(c *daemonclient.Client) calendarEventsClient { return c }),
 )
+
+// daemonView provides the daemon connection as the interface C, which names
+// the calls one command makes.
+func daemonView[C any](view func(*daemonclient.Client) C) func(daemonCall) C {
+	return func(call daemonCall) C { return view(call.client) }
+}
+
+// cliGraphOverrides is the context key of options added after the providers.
+// Tests use it to hand a command a value in place of a daemon connection or
+// an open archive.
+type cliGraphOverrides struct{}
 
 // openError is the error that kept a call value from opening. It tells a
 // failed open apart from the error of a command body.
@@ -112,6 +126,13 @@ func withDaemon(ctx context.Context, body func(context.Context, daemonCall) erro
 	return runCall(ctx, nil, body, opts)
 }
 
+// withClient runs body with the daemon connection as the interface C, and
+// closes the connection when body returns. It returns the error that kept
+// the connection from opening, or body's error.
+func withClient[C any](ctx context.Context, body func(context.Context, C) error, opts ...callOption) error {
+	return runCall(ctx, nil, body, opts)
+}
+
 // withArchive runs body with the archive database opened the way S names,
 // and closes the database when body returns. It returns the error that kept
 // the database from opening, or body's error.
@@ -124,10 +145,14 @@ func runCall[P any](ctx context.Context, state *invocation, body func(context.Co
 	for _, opt := range opts {
 		opt(&settings)
 	}
-	err := lifecycle.OneShot(ctx, body,
+	graph := []fx.Option{
 		fx.Supply(fx.Annotate(ctx, fx.As(new(context.Context))), state, settings.intent),
 		cliProviders,
-	)
+	}
+	if overrides, ok := ctx.Value(cliGraphOverrides{}).(fx.Option); ok {
+		graph = append(graph, overrides)
+	}
+	err := lifecycle.OneShot(ctx, body, graph...)
 	failure, failed := errors.AsType[*openError](err)
 	switch {
 	case !failed:

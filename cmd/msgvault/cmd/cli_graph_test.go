@@ -66,3 +66,27 @@ func TestWithArchiveReportsAFailedOpenWithoutRunningTheBody(t *testing.T) {
 	require.ErrorIs(t, named, fs.ErrNotExist, "the wrapped failure lost its cause")
 	assert.False(t, ran, "the body ran without an archive")
 }
+
+// replacingCLIGraph returns a context in which a command's call builds its
+// graph with opts added after the providers.
+func replacingCLIGraph(ctx context.Context, opts ...fx.Option) context.Context {
+	return context.WithValue(ctx, cliGraphOverrides{}, fx.Options(opts...))
+}
+
+// graphValue hands a command value in place of the one the CLI graph would
+// build. The provider it replaces does not run, so nothing connects or opens.
+func graphValue[T any](value T) fx.Option {
+	return fx.Decorate(func() T { return value })
+}
+
+// graphBuild builds T with build in place of the CLI graph's provider. An
+// error it returns is the error that kept the call from opening.
+func graphBuild[T any](build func() (T, error)) fx.Option {
+	return fx.Decorate(func() (T, error) {
+		value, err := build()
+		if err != nil {
+			return value, &openError{err}
+		}
+		return value, nil
+	})
+}

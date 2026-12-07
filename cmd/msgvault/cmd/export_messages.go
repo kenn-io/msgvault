@@ -10,12 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/export"
-	"go.kenn.io/msgvault/internal/store"
 )
-
-type exportMessagesDeps struct {
-	openStore func(context.Context) (*store.Store, func(), error)
-}
 
 type exportMessagesOptions struct {
 	PersonID     int64
@@ -26,14 +21,8 @@ type exportMessagesOptions struct {
 	Sources      []string
 }
 
-func defaultExportMessagesDeps() exportMessagesDeps {
-	return exportMessagesDeps{openStore: func(ctx context.Context) (*store.Store, func(), error) {
-		return openReadOnlyStoreForInvocation(ctx, invocationFromContext(ctx))
-	}}
-}
-
-func newExportMessagesCmd(deps exportMessagesDeps) *cobra.Command {
-	cmd := newExportMessagesLocalCmd(deps)
+func newExportMessagesCmd() *cobra.Command {
+	cmd := newExportMessagesLocalCmd()
 	runLocal := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if isDaemonCLISubprocess() {
@@ -48,7 +37,7 @@ func newExportMessagesCmd(deps exportMessagesDeps) *cobra.Command {
 	return cmd
 }
 
-func newExportMessagesLocalCmd(deps exportMessagesDeps) *cobra.Command {
+func newExportMessagesLocalCmd() *cobra.Command {
 	opts := exportMessagesOptions{Format: "jsonl"}
 	cmd := &cobra.Command{
 		Use:   "export-messages",
@@ -67,7 +56,7 @@ nothing), or --person-id from 'msgvault person list'.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runExportMessages(cmd, deps, opts)
+			return runExportMessages(cmd, opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.Start, "start", "", "inclusive RFC3339 lower bound (required)")
@@ -85,29 +74,20 @@ nothing), or --person-id from 'msgvault person list'.`,
 	return cmd
 }
 
-func runExportMessages(
-	cmd *cobra.Command,
-	deps exportMessagesDeps,
-	_ exportMessagesOptions,
-) error {
+func runExportMessages(cmd *cobra.Command, _ exportMessagesOptions) error {
 	request, err := exportMessagesRequestFromFlags(cmd)
 	if err != nil {
 		return err
 	}
-	if deps.openStore == nil {
-		return errors.New("open message archive is not configured")
-	}
-	st, cleanup, err := deps.openStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	messages, err := export.OpenMessages(cmd.Context(), st, request)
-	if err != nil {
-		return err
-	}
-	defer messages.Close()
-	return messages.Write(cmd.OutOrStdout(), Version)
+	ctx := cmd.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st readOnlyStore) error {
+		messages, err := export.OpenMessages(ctx, st.Store, request)
+		if err != nil {
+			return err
+		}
+		defer messages.Close()
+		return messages.Write(cmd.OutOrStdout(), Version)
+	})
 }
 
 // exportMessagesRequestFromFlags validates the flags before any archive access.
@@ -193,5 +173,5 @@ func (l *lastLineWriter) Write(p []byte) (int, error) {
 }
 
 func init() {
-	rootCmd.AddCommand(newExportMessagesCmd(defaultExportMessagesDeps()))
+	rootCmd.AddCommand(newExportMessagesCmd())
 }

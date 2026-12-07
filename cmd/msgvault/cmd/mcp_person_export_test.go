@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -160,14 +159,12 @@ func TestMCPPersonExportCapsEncodedSDKResponse(t *testing.T) {
 	insertExportMessagesMessage(t, st, source.ID, conversation, "message", startTime, strings.Repeat("c", 258800))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ?`), participant, source.ID)
 	requirements.NoError(err)
-	command := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) {
-		return st, func() {}, nil
-	}})
+	command := newExportMessagesLocalCmd()
 	var native bytes.Buffer
 	command.SetOut(&native)
 	command.SetErr(io.Discard)
 	command.SetArgs([]string{"--start", start, "--end", end, "--person-id", strconv.FormatInt(person.ID, 10)})
-	requirements.NoError(command.ExecuteContext(t.Context()))
+	requirements.NoError(command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue(readOnlyStore{st}))))
 	stdoutEvent := `{"type":"stdout","data":` + strconv.Quote(native.String()) + `}`
 	server, _ := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
 		assertions.Equal([]string{

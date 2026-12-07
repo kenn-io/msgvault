@@ -61,7 +61,8 @@ func TestCalendarEventsCommand(t *testing.T) {
 					root.RemoveCommand(child)
 				}
 			}
-			root.AddCommand(newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) { return fake, func() {}, nil }))
+			root.AddCommand(newCalendarEventsCommand())
+			root.SetContext(replacingCLIGraph(t.Context(), graphValue[calendarEventsClient](fake)))
 			var out, stderr bytes.Buffer
 			root.SetOut(&out)
 			root.SetErr(&stderr)
@@ -123,7 +124,8 @@ func TestCalendarEventsHelpOmitsLiveOnlyFlags(t *testing.T) {
 
 func TestCalendarEventsRFC3339Bounds(t *testing.T) {
 	fake := &calendarEventsFakeClient{}
-	cmd := newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) { return fake, func() {}, nil })
+	cmd := newCalendarEventsCommand()
+	cmd.SetContext(replacingCLIGraph(t.Context(), graphValue[calendarEventsClient](fake)))
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"--from", "2027-03-01T12:00:00-05:00", "--to", "2027-03-02T12:00:00-05:00"})
@@ -140,7 +142,8 @@ func TestCalendarEventsDateBoundsSkippedMidnight(t *testing.T) {
 	time.Local = zone
 	t.Cleanup(func() { time.Local = previous })
 	fake := &calendarEventsFakeClient{}
-	cmd := newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) { return fake, func() {}, nil })
+	cmd := newCalendarEventsCommand()
+	cmd.SetContext(replacingCLIGraph(t.Context(), graphValue[calendarEventsClient](fake)))
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetArgs([]string{"--from", "2018-11-04", "--to", "2018-11-05"})
 	require.NoError(cmd.Execute())
@@ -162,14 +165,17 @@ func TestCalendarEventsInvalidBounds(t *testing.T) {
 		{"local to", []string{"--from", "2027-03-02", "--to", "2027-03-03T17:00"}, "--to: use YYYY-MM-DD or RFC3339 with an offset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) {
-				require.FailNow(t, "invalid bounds reached daemon")
-				return nil, nil, nil
-			})
+			connected := false
+			cmd := newCalendarEventsCommand()
+			cmd.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (calendarEventsClient, error) {
+				connected = true
+				return &calendarEventsFakeClient{}, nil
+			})))
 			cmd.SetOut(&bytes.Buffer{})
 			cmd.SetErr(&bytes.Buffer{})
 			cmd.SetArgs(tc.args)
 			require.ErrorContains(t, cmd.Execute(), tc.want)
+			assert.False(t, connected, "invalid bounds reached the daemon")
 		})
 	}
 }
@@ -221,7 +227,8 @@ func TestCalendarEventsSkippedMidnightWindow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			cmd := newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) { return client, func() {}, nil })
+			cmd := newCalendarEventsCommand()
+			cmd.SetContext(replacingCLIGraph(t.Context(), graphValue[calendarEventsClient](client)))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"--from", tc.from, "--to", tc.to, "--json"})
@@ -285,7 +292,8 @@ func TestCalendarEventsSkippedDateWindow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			cmd := newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) { return client, func() {}, nil })
+			cmd := newCalendarEventsCommand()
+			cmd.SetContext(replacingCLIGraph(t.Context(), graphValue[calendarEventsClient](client)))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&bytes.Buffer{})
