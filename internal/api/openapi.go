@@ -471,7 +471,8 @@ import (
 // 5.56.0 adds owner-only Hex meeting imports and optional separate recording track uploads.
 // 5.57.0 admits search.read agent grants to the message change feed for their granted sources.
 // 5.58.0 adds provider Inbox and read filters to Explore and saved views.
-const APISchemaVersion = "5.58.0"
+// 5.59.0 adds CardDAV approval state fencing and retained-connection reads.
+const APISchemaVersion = "5.59.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

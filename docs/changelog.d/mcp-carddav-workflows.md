@@ -1,0 +1,3 @@
+### New features
+
+- MCP owners can inspect CardDAV connections, books, sync runs and conflicts, and approve book-role changes, conflict resolution and unpublication. Sync and status can select a named connection when the daemon supports it. CardDAV writes require per-call approval, and a book-role change, conflict resolution or unpublication is refused if the roles, write target, conflict version or publication book it was approved against changed. Standalone `msgvault mcp` needs `--allow-carddav-writes`, plus `--http-allow-writes` for HTTP. Native `msgvault serve` needs `--mcp-allow-writes` and `--mcp-allow-carddav-writes` on `/mcp/writes`. Both HTTP paths require protocol `2026-07-28` or newer.

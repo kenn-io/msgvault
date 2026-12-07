@@ -156,6 +156,9 @@ func (s *Store) RefreshCardDAVConflictLocalIntentContext(ctx context.Context, pe
 		if err != nil {
 			return err
 		}
+		if !cardDAVConflictReviewRevisionMatches(source.Conflict, pending.ExpectedConflictReviewRevision) {
+			return ErrCardDAVConflictStale
+		}
 		var intent cardDAVConflictIntentV1
 		if err = json.Unmarshal(source.Conflict.LocalMutationIntent, &intent); err != nil {
 			return err

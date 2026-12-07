@@ -90,11 +90,21 @@ type CardDAVBookRoles struct {
 	IsLookupSource bool
 }
 
+// CardDAVBookRoleExpectation is the state a role change was approved against:
+// the book's subscription and lookup roles, and the write-target book ID, or
+// zero when there is none.
+type CardDAVBookRoleExpectation struct {
+	IsSubscribed      bool
+	IsLookupSource    bool
+	WriteTargetBookID int64
+}
+
 var (
 	ErrCardDAVAddressBookNotFound     = errors.New("CardDAV address book not found")
 	ErrCardDAVWriteTargetSubscribed   = errors.New("CardDAV write target must remain subscribed")
 	ErrCardDAVReadOnlyAddressBook     = errors.New("CardDAV address book is read-only")
 	ErrCardDAVRoleChangePending       = errors.New("CardDAV role change would strand remote ownership or intent")
+	ErrCardDAVRolesChanged            = errors.New("CardDAV address book roles changed since they were read")
 	ErrCardDAVCredentialChangePending = errors.New("CardDAV credential change blocked by pending remote-first state")
 	ErrCardDAVIdentityChangeOwned     = errors.New("CardDAV identity change blocked by owned remote state")
 )
@@ -530,9 +540,10 @@ func (s *Store) ListCardDAVAddressBooksContext(ctx context.Context, accountID in
 
 // SetCardDAVBookRolesContext applies one complete role state. The account row
 // serializes write-target swaps, while sync revisions fence pulls and pending
-// writes prepared against the previous state.
+// writes prepared against the previous state. A non-nil expected refuses with
+// ErrCardDAVRolesChanged, before any change, unless the roles still match it.
 func (s *Store) SetCardDAVBookRolesContext(
-	ctx context.Context, bookID int64, roles CardDAVBookRoles,
+	ctx context.Context, bookID int64, roles CardDAVBookRoles, expected *CardDAVBookRoleExpectation,
 ) error {
 	if bookID <= 0 {
 		return ErrCardDAVAddressBookNotFound
@@ -547,11 +558,13 @@ func (s *Store) SetCardDAVBookRolesContext(
 		// A target switch can affect a book owned by another connection. Lock
 		// every affected account before its books, in ID order, so publication
 		// cannot create protected work between this check and the role update.
+		// An expectation names the current target, so it locks that book too.
+		lockTarget := roles.IsWriteTarget || expected != nil
 		accounts, err := tx.QueryContext(ctx, `SELECT id FROM carddav_accounts
 			WHERE EXISTS (SELECT 1 FROM carddav_address_books
 				WHERE account_id = carddav_accounts.id AND
 				(id = ? OR (? AND is_write_target = TRUE)))
-			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, roles.IsWriteTarget)
+			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, lockTarget)
 		if err != nil {
 			return fmt.Errorf("lock CardDAV account roles: %w", err)
 		}
@@ -565,17 +578,22 @@ func (s *Store) SetCardDAVBookRolesContext(
 		if err := errors.Join(accounts.Err(), accounts.Close()); err != nil {
 			return fmt.Errorf("close CardDAV account role locks: %w", err)
 		}
-		books, err := tx.QueryContext(ctx, `SELECT id FROM carddav_address_books
+		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target FROM carddav_address_books
 			WHERE id = ? OR (? AND is_write_target = TRUE)
-			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, roles.IsWriteTarget)
+			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, lockTarget)
 		if err != nil {
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
 		}
+		var currentTarget int64
 		for books.Next() {
 			var id int64
-			if err := books.Scan(&id); err != nil {
+			var target bool
+			if err := books.Scan(&id, &target); err != nil {
 				_ = books.Close()
 				return fmt.Errorf("read CardDAV address book role lock: %w", err)
+			}
+			if target {
+				currentTarget = id
 			}
 		}
 		if err := errors.Join(books.Err(), books.Close()); err != nil {
@@ -594,6 +612,11 @@ func (s *Store) SetCardDAVBookRolesContext(
 				return ErrCardDAVAddressBookNotFound
 			}
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
+		}
+		if expected != nil && (current.IsSubscribed != expected.IsSubscribed ||
+			current.IsLookupSource != expected.IsLookupSource ||
+			currentTarget != expected.WriteTargetBookID) {
+			return ErrCardDAVRolesChanged
 		}
 		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||
 			cardDAVCapabilityDenied(canUpdate) || cardDAVCapabilityDenied(canDelete)) {

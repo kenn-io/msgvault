@@ -27,7 +27,7 @@ func (m *cardDAVManagerOperations) SetBookRoles(ctx context.Context, id int64, r
 	m.controller.saveLock().Lock()
 	defer m.controller.saveLock().Unlock()
 	return m.controller.store.SetCardDAVBookRolesContext(ctx, id, store.CardDAVBookRoles{
-		IsWriteTarget: roles.WriteTarget, IsSubscribed: roles.Subscribed, IsLookupSource: roles.LookupSource})
+		IsWriteTarget: roles.WriteTarget, IsSubscribed: roles.Subscribed, IsLookupSource: roles.LookupSource}, roles.Expected)
 }
 
 func (m *cardDAVManagerOperations) forBook(ctx context.Context, id int64) (CardDAVOperations, error) {
@@ -88,15 +88,15 @@ func (m *cardDAVManagerOperations) PublishReviewedPerson(ctx context.Context, id
 	return service.PublishReviewedPerson(ctx, id, token)
 }
 
-func (m *cardDAVManagerOperations) UnpublishPerson(ctx context.Context, id int64) error {
+func (m *cardDAVManagerOperations) UnpublishPersonFromBook(ctx context.Context, id, expectedBookID int64) error {
 	service, err := m.forPerson(ctx, id)
 	if err != nil {
 		return err
 	}
-	return service.UnpublishPerson(ctx, id)
+	return service.UnpublishPersonFromBook(ctx, id, expectedBookID)
 }
 
-func (m *cardDAVManagerOperations) ResolveConflict(ctx context.Context, id int64, choice carddav.ResolutionChoice) error {
+func (m *cardDAVManagerOperations) ResolveConflictAtRevision(ctx context.Context, id int64, choice carddav.ResolutionChoice, expectedRevision *int64) error {
 	conflict, err := m.controller.store.GetCardDAVConflictContext(ctx, id)
 	if err != nil {
 		return err
@@ -105,5 +105,5 @@ func (m *cardDAVManagerOperations) ResolveConflict(ctx context.Context, id int64
 	if err != nil {
 		return err
 	}
-	return service.ResolveConflict(ctx, id, choice)
+	return service.ResolveConflictAtRevision(ctx, id, choice, expectedRevision)
 }

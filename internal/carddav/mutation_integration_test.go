@@ -1054,3 +1054,146 @@ func addProjectedEmail(t *testing.T, st *store.Store, personID int64) {
 	})
 	require.NoError(t, err)
 }
+
+func TestUnpublishFromApprovedBookRefusesRepublishedPerson(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, approved := seededMutationServiceForServer(t, server)
+	allowed := true
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+		Books: []store.CardDAVDiscoveredBook{
+			{CanonicalURL: approved.CanonicalURL, DisplayName: "Personal", SupportsMultiget: true, CanCreate: &allowed},
+			{CanonicalURL: server.URL + "/books/work/", DisplayName: "Work", SupportsMultiget: true, CanCreate: &allowed},
+		},
+	})
+	require.NoError(err)
+	require.Len(books, 2)
+	require.Equal(approved.ID, books[0].ID)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+
+	// The owner approves unpublishing from Personal. Meanwhile another client
+	// unpublishes, moves the write target to Work, and publishes there.
+	require.NoError(service.UnpublishPerson(t.Context(), personID))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}, nil))
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	fixture.mu.Lock()
+	deletes := fixture.deletes
+	fixture.mu.Unlock()
+
+	require.ErrorIs(service.UnpublishPersonFromBook(t.Context(), personID, approved.ID), store.ErrCardDAVPublicationChanged)
+	fixture.mu.Lock()
+	assert.Equal(deletes, fixture.deletes)
+	fixture.mu.Unlock()
+	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.NoError(err)
+	assert.Equal(books[1].ID, publication.AddressBookID)
+	assert.True(publication.Desired)
+
+	require.NoError(service.UnpublishPersonFromBook(t.Context(), personID, books[1].ID))
+	fixture.mu.Lock()
+	assert.Equal(deletes+1, fixture.deletes)
+	fixture.mu.Unlock()
+}
+
+func TestUnpublishFromApprovedBookRefusesWriteTargetDrift(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, approved := seededMutationServiceForServer(t, server)
+	allowed := true
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+		Books: []store.CardDAVDiscoveredBook{
+			{CanonicalURL: approved.CanonicalURL, DisplayName: "Personal", SupportsMultiget: true, CanCreate: &allowed},
+			{CanonicalURL: server.URL + "/books/work/", DisplayName: "Work", SupportsMultiget: true, CanCreate: &allowed},
+		},
+	})
+	require.NoError(err)
+	require.Len(books, 2)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.NoError(err)
+	require.Equal(approved.ID, publication.AddressBookID)
+
+	// The write target cannot move while the publication still names it.
+	require.ErrorIs(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}, nil), store.ErrCardDAVRoleChangePending)
+
+	// Below the service check, the locked prepare refuses an approval that
+	// names a book other than the publication's.
+	_, err = st.PrepareCardDAVPublicationContext(t.Context(), store.CardDAVPublicationPlan{
+		PersonID: personID, AddressBookID: approved.ID, Href: publication.Href, ExpectedAddressBookID: books[1].ID,
+	})
+	require.ErrorIs(err, store.ErrCardDAVPublicationChanged)
+	fixture.mu.Lock()
+	deletes := fixture.deletes
+	fixture.mu.Unlock()
+	require.NoError(service.UnpublishPersonFromBook(t.Context(), personID, approved.ID))
+	fixture.mu.Lock()
+	assert.Equal(deletes+1, fixture.deletes)
+	fixture.mu.Unlock()
+}
+
+func TestKeepLocalConflictResolutionRefusesStaleReviewRevisionWithoutRemoteWrite(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, book := seededMutationServiceForServer(t, server)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	href := book.CanonicalURL + "person.vcf"
+	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+	require.NoError(err)
+	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
+	require.NoError(err)
+	localBody := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Alice Local\r\nEND:VCARD\r\n")
+	remoteV1 := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Alice Remote One\r\nEND:VCARD\r\n")
+	remoteV2 := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Alice Remote Two\r\nEND:VCARD\r\n")
+	fixture.mu.Lock()
+	fixture.etag = `"remote-2"`
+	fixture.body = remoteV2
+	fixture.mu.Unlock()
+	capture := store.CardDAVConflictCapture{
+		AddressBookID: book.ID, Href: href, ExpectedMappingRevision: mapping.MappingRevision,
+		BaseLocalHash: mapping.LocalHash, LocalHash: snapshot.Fingerprint,
+		BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag,
+		RemoteETag: `"remote-1"`, LocalBody: localBody, RemoteBody: remoteV1,
+	}
+	approved, err := st.RecordCardDAVConflictContext(t.Context(), capture)
+	require.NoError(err)
+	capture.ExpectedMappingRevision = approved.MappingRevision
+	capture.RemoteETag = `"remote-2"`
+	capture.RemoteBody = remoteV2
+	current, err := st.RecordCardDAVConflictContext(t.Context(), capture)
+	require.NoError(err)
+	require.Equal(approved.ID, current.ID)
+	require.NotEqual(approved.ReviewRevision, current.ReviewRevision)
+
+	fixture.mu.Lock()
+	putsBefore, deletesBefore := fixture.puts, fixture.deletes
+	fixture.mu.Unlock()
+	err = service.ResolveConflictAtRevision(t.Context(), current.ID, ResolutionKeepLocal, &approved.ReviewRevision)
+	require.ErrorIs(err, store.ErrCardDAVConflictStale)
+	fixture.mu.Lock()
+	assert.Equal(putsBefore, fixture.puts)
+	assert.Equal(deletesBefore, fixture.deletes)
+	fixture.mu.Unlock()
+
+	require.NoError(service.ResolveConflictAtRevision(t.Context(), current.ID, ResolutionKeepLocal, &current.ReviewRevision))
+	fixture.mu.Lock()
+	assert.Equal(putsBefore+1, fixture.puts)
+	assert.Equal(deletesBefore, fixture.deletes)
+	fixture.mu.Unlock()
+}

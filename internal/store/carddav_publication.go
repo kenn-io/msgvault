@@ -20,6 +20,7 @@ const (
 var (
 	ErrCardDAVPublicationNotFound = errors.New("CardDAV publication not found")
 	ErrCardDAVPublicationPending  = errors.New("CardDAV publication mutation is pending")
+	ErrCardDAVPublicationChanged  = errors.New("CardDAV publication changed since it was read")
 	ErrCardDAVPublicationMismatch = errors.New("CardDAV canonical resource does not match publication intent")
 	ErrCardDAVResourceAmbiguous   = errors.New("multiple CardDAV resources are mapped to this person")
 	ErrCardDAVNoWriteTarget       = errors.New("CardDAV write target is unavailable")
@@ -46,6 +47,9 @@ type CardDAVPublicationPlan struct {
 	OutgoingBody             []byte
 	OutgoingSemanticHash     string
 	LocalHash                string
+	// ExpectedAddressBookID, when nonzero, refuses the plan unless both the
+	// person's publication and the plan's write-target book are that book.
+	ExpectedAddressBookID int64
 }
 
 type CardDAVPublication struct {
@@ -73,6 +77,12 @@ type CardDAVPublication struct {
 	RecoveryOnly              bool
 	Noop                      bool
 	ResolutionConflictID      int64
+	// ExpectedConflictReviewRevision, when set, is the conflict revision an
+	// owner approved; recovery refuses any other. It is never stored.
+	ExpectedConflictReviewRevision *int64
+	// ExpectedAddressBookID, when nonzero, is the book an owner approved
+	// unpublishing from; recovery refuses any other. It is never stored.
+	ExpectedAddressBookID int64
 }
 
 // CardDAVPublicationStateSource contains only the safe fields needed to derive
@@ -197,6 +207,10 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		current, err := getCardDAVPublicationFrom(ctx, tx, plan.PersonID, s.dialect.SelectForUpdate())
 		if err != nil && !errors.Is(err, ErrCardDAVPublicationNotFound) {
 			return err
+		}
+		if plan.ExpectedAddressBookID != 0 && (err != nil ||
+			current.AddressBookID != plan.ExpectedAddressBookID || plan.AddressBookID != plan.ExpectedAddressBookID) {
+			return ErrCardDAVPublicationChanged
 		}
 		if err == nil && current.PendingOperation != "" {
 			if review != nil {
@@ -458,8 +472,11 @@ func (s *Store) GetCardDAVPublicationStateSourceContext(
 	return source, err
 }
 
+// RefreshCardDAVPublicationFenceContext refuses with
+// ErrCardDAVPublicationChanged, before any change, when expectedAddressBookID
+// is nonzero and the pending publication is in another book.
 func (s *Store) RefreshCardDAVPublicationFenceContext(
-	ctx context.Context, personID int64,
+	ctx context.Context, personID, expectedAddressBookID int64,
 ) (*CardDAVPublication, error) {
 	identity, err := s.GetCardDAVPublicationContext(ctx, personID)
 	if err != nil {
@@ -470,6 +487,9 @@ func (s *Store) RefreshCardDAVPublicationFenceContext(
 		current, err := s.lockCardDAVPublicationOperationTx(ctx, tx, personID, identity.AddressBookID)
 		if err != nil {
 			return err
+		}
+		if expectedAddressBookID != 0 && current.AddressBookID != expectedAddressBookID {
+			return ErrCardDAVPublicationChanged
 		}
 		if current.PendingOperation == "" {
 			return ErrCardDAVPublicationNotFound

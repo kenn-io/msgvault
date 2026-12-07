@@ -28,6 +28,9 @@ type OperationResult struct {
 	MediaType string
 	Output    any
 	IsError   bool
+	// Text overrides the default JSON text content with a fixed public message.
+	// Adapters must never populate Text from raw provider diagnostics.
+	Text string
 	// ETag is adapter metadata. It is exposed only by an owning typed projection.
 	ETag string
 }
@@ -49,6 +52,7 @@ const (
 	OperationFamilyAttributes OperationFamily = "attributes"
 	OperationFamilyBriefs     OperationFamily = "briefs"
 	OperationFamilySweep      OperationFamily = "sweep"
+	OperationFamilyCardDAV    OperationFamily = "carddav"
 )
 
 type operationalDefinition struct {
@@ -65,7 +69,7 @@ type chunkedOperation struct {
 // Roots are built once, independent of capability combinations. Selecting any
 // subset retains pointer identity for the official SDK's shared schema cache.
 var fixedOperationalDefinitions = sync.OnceValue(func() []operationalDefinition {
-	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), personBriefOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions(), enrichmentSettingsDefinitions(), peopleSweepDefinitions())
+	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), personBriefOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions(), enrichmentSettingsDefinitions(), peopleSweepDefinitions(), cardDAVOperationalDefinitions())
 })
 
 func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefinition {
@@ -93,7 +97,7 @@ func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefini
 
 func newOperationalDefinition(name, description string, family OperationFamily, input, output *jsonschema.Schema, writes bool) operationalDefinition {
 	definition := toolDefinition{name: name, description: description, inputSchema: input, outputSchema: operationalOutputSchema(output), annotations: toolAnnotations(!writes)}
-	openWorld := writes && (family == OperationFamilySources || family == OperationFamilyImports || family == OperationFamilySweep)
+	openWorld := writes && (family == OperationFamilySources || family == OperationFamilyImports || family == OperationFamilySweep || (family == OperationFamilyCardDAV && name != "update_carddav_book_roles"))
 	definition.annotations.OpenWorldHint = &openWorld
 	return operationalDefinition{definition: definition, family: family, writes: writes}
 }
@@ -203,6 +207,9 @@ func operationalToolResponse(name string, result *OperationResult, err error) (*
 		return nil, jsonErr
 	}
 	response.isError = result.IsError
+	if result.Text != "" {
+		response.text = result.Text
+	}
 	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
 		response.text = local.Error()
 	}

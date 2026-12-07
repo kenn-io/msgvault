@@ -177,6 +177,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 
 	require.ErrorIs(err, wantErr)
 	assert.ElementsMatch([]mcpserver.OperationFamily{
+		mcpserver.OperationFamilyCardDAV,
 		mcpserver.OperationFamilyRecords,
 		mcpserver.OperationFamilyLoops,
 		mcpserver.OperationFamilyImports,

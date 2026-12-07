@@ -286,6 +286,13 @@ false. Only one book across all connections can be the write target. If
 publications, pending writes, or conflicts still depend on a book, msgvault
 rejects incompatible role changes until you resolve those dependencies.
 
+An API client can send `expected` with
+`PATCH /api/v1/carddav/books/{id}`: the book's current `subscribed` and
+`lookup_source` roles and the current `write_target_book_id` (`0` when there
+is none). If any of them changed since the client read them, the daemon makes
+no change and returns `409 carddav_roles_changed`. This needs API schema
+5.59.0 or newer.
+
 ## Connect cards to archived identities
 
 After upgrading to a version with participant binding, the next CardDAV sync
@@ -577,6 +584,20 @@ comparison. For contacts with an active publication, a remote choice that would
 restore a protected value or cannot be rendered safely leaves the conflict
 unresolved, and an unresolved conflict prevents conflicting publication work
 from proceeding.
+
+The conflict detail includes `review_revision`, which advances whenever a sync
+or retry replaces what the conflict compares. An API client can send it as
+`expected_review_revision` with
+`POST /api/v1/carddav/conflicts/{id}/resolve`. If the conflict changed since
+the client read it, the daemon makes no change and returns
+`409 carddav_conflict_stale`. This needs API schema 5.59.0 or newer.
+
+`DELETE /api/v1/carddav/publications/{person_id}` likewise accepts
+`expected_address_book_id`, the book the client saw the person published in.
+The daemon then deletes the remote contact only from that book, and only while
+it is still the write target. Otherwise it returns
+`409 carddav_publication_changed`, after possibly finishing an earlier pending
+publication for that person.
 
 When a card's name comes from the display name, `keep_remote` handles it as
 follows:

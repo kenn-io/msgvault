@@ -49,6 +49,7 @@ type ConflictListItem struct {
 type ConflictDetail struct {
 	ID                 int64
 	AddressBook        AddressBookIdentity
+	ReviewRevision     int64
 	Status             store.CardDAVConflictStatus
 	Resolution         store.CardDAVConflictResolution
 	Base               ContactSummary
