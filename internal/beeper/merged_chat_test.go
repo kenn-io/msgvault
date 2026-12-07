@@ -387,10 +387,10 @@ func TestMergedChatIncrementalReconcileAndReactions(t *testing.T) {
 
 	// Verify reaction landed on whatsapp's message 400.
 	var reactionCount int
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*) FROM reactions r
 		JOIN messages m ON m.id = r.message_id
-		WHERE m.source_id = ? AND m.source_message_id = '400'`, wa1.SourceID).Scan(&reactionCount))
+		WHERE m.source_id = ? AND m.source_message_id = '400'`), wa1.SourceID).Scan(&reactionCount))
 	assertions.Equal(1, reactionCount)
 }
 
@@ -450,9 +450,9 @@ func TestMergedChatTailScanIgnoresOtherAccountHistory(t *testing.T) {
 		requirements.NoError(merr)
 		var runID int64
 		requirements.NoError(st.DB().QueryRowContext(t.Context(),
-			`SELECT id FROM sync_runs WHERE source_id = ? AND status = 'completed' ORDER BY id DESC LIMIT 1`, srcID).Scan(&runID))
+			st.Rebind(`SELECT id FROM sync_runs WHERE source_id = ? AND status = 'completed' ORDER BY id DESC LIMIT 1`), srcID).Scan(&runID))
 		_, uerr := st.DB().ExecContext(t.Context(),
-			`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`, blob, runID)
+			st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, runID)
 		requirements.NoError(uerr)
 	}
 
@@ -558,7 +558,7 @@ func TestMergedChatReanchorMatchesAccountMessagesOnly(t *testing.T) {
 
 	var ids []string
 	rows, err := st.DB().QueryContext(t.Context(),
-		`SELECT source_message_id FROM messages WHERE source_id = ? ORDER BY source_message_id`, waSum.SourceID)
+		st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? ORDER BY source_message_id`), waSum.SourceID)
 	requirements.NoError(err)
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
