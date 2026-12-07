@@ -19,7 +19,7 @@ export function mailtoHref(value: string): string | null {
 function routeValues(points?: PersonContactPoint[], identifiers?: PersonIdentifier[]) {
   const saved = points?.filter(p => p.address_kind === 'phone' || p.address_kind === 'email') ?? [];
   if (saved.length) {
-    return saved.map(p => ({ kind: p.address_kind, value: p.original_value, normalized: p.normalization === 'phone_e164' ? p.normalized_value : undefined }));
+    return saved.map(p => ({ kind: p.address_kind, value: p.original_value, normalized: p.normalization === 'phone_e164' || p.normalization === 'by_address_kind' ? p.normalized_value : undefined }));
   }
   return (identifiers ?? []).map(i => ({ kind: i.type, value: i.value, normalized: undefined }));
 }
@@ -31,9 +31,10 @@ export function contactRoutes(points?: PersonContactPoint[], identifiers?: Perso
   }
   for (const { kind, value, normalized } of routeValues(points, identifiers)) {
     if (kind === 'phone') {
-      const phone = dialTarget(value, normalized);
+      const extension = value.trim().match(/^(tel:[^;]+)(;ext=\d+)$/i);
+      const phone = dialTarget(extension?.[1] ?? value, normalized);
       if (phone) {
-        add(routes.call, value, `tel:${phone}`);
+        add(routes.call, value, `tel:${phone}${extension?.[2] ?? ''}`);
         add(routes.message, value, `sms:${phone}`);
       }
     } else if (kind === 'email') add(routes.email, value, mailtoHref(value));
