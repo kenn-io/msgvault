@@ -47,4 +47,27 @@ describe('browser session controller', () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(session.authMode).toBe('required');
   });
+  it('keeps a new login when an old archive request returns unauthorized', async () => {
+    let resolveArchive!: (response: Response) => void;
+    const archiveResponse = new Promise<Response>((resolve) => {
+      resolveArchive = resolve;
+    });
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input as Request;
+      if (new URL(request.url).pathname === '/api/v1/messages') return archiveResponse;
+      if (request.method === 'GET') return sessionResponse('session', 'old-token');
+      if (request.method === 'DELETE') return new Response(null, { status: 204 });
+      return sessionResponse('session', 'new-token');
+    });
+    const session = createSessionController(fetchFn);
+    await session.bootstrap();
+    const archiveRequest = session.client.fetch('/api/v1/messages');
+    expect(await session.logout()).toBe(true);
+    expect(await session.login('example-key')).toBe(true);
+
+    resolveArchive(Response.json({ error: 'unauthorized' }, { status: 401 }));
+    expect((await archiveRequest).status).toBe(401);
+    expect(session.authMode).toBe('session');
+    expect(session.csrfToken).toBe('new-token');
+  });
 });
