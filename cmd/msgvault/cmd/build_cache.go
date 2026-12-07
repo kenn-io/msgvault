@@ -2257,7 +2257,7 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 			identityColumns("recipient_type", "email_address")},
 		{"message_labels", "SELECT message_id, label_id FROM message_labels" + childFilter("message_labels"),
 			"types={'message_id': 'BIGINT', 'label_id': 'BIGINT'}", nil},
-		{"mailbox_state", s.mailboxStateSelectSQL(""),
+		{"mailbox_state", s.mailboxStateSelectSQL("", afterMessageIDs["mailbox_state"]),
 			"types={'message_id': 'BIGINT', 'inbox_state': 'VARCHAR', 'read_state': 'VARCHAR'}", nil},
 		{tableAttachments, attachmentQuery + childFilter(tableAttachments),
 			"types={'id': 'BIGINT', 'message_id': 'BIGINT', 'size': 'BIGINT', 'filename': 'VARCHAR', 'mime_type': 'VARCHAR', 'attachment_metadata': 'VARCHAR'}", nil},

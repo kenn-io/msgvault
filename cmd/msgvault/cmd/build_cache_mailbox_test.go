@@ -177,3 +177,69 @@ func TestBuildCacheRefreshesMailboxStateAfterLabelAdoption(t *testing.T) {
 		})
 	}
 }
+
+// An incremental build that appends new messages also replaces the cached
+// state of an older message whose provider state changed in the same window.
+func TestBuildCacheReplacesMailboxStateWithNewMessages(t *testing.T) {
+	for _, csv := range []string{"", "1"} {
+		t.Run(map[string]string{"": "scanner", "1": "csv"}[csv], func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", csv)
+			root := t.TempDir()
+			path := filepath.Join(root, "archive.db")
+			st, err := store.Open(path)
+			requirements.NoError(err)
+			t.Cleanup(func() { _ = st.Close() })
+			requirements.NoError(st.InitSchema())
+			src, err := st.GetOrCreateSource("gmail", "gmail@example.test")
+			requirements.NoError(err)
+			conv, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Mailbox fixture")
+			requirements.NoError(err)
+			var labels []int64
+			for _, name := range []string{"INBOX", "UNREAD"} {
+				label, err := st.EnsureLabel(t.Context(), src.ID, name, name, "system")
+				requirements.NoError(err)
+				labels = append(labels, label)
+			}
+			unread := labels[1]
+			addUnread := func(sourceMessageID string, day int) int64 {
+				id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, SourceMessageID: sourceMessageID, ConversationID: conv, MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2026, 1, day, 12, 0, 0, 0, time.UTC), Valid: true}})
+				requirements.NoError(err)
+				_, err = st.ReconcileMessageLabels(t.Context(), id, labels, true)
+				requirements.NoError(err)
+				return id
+			}
+			inboxUnread := func() []int64 {
+				t.Helper()
+				engine, err := query.NewDuckDBEngine(t.Context(), filepath.Join(root, "analytics"), path, st.DB())
+				requirements.NoError(err)
+				defer func() { _ = engine.Close() }()
+				page, err := engine.Explore(t.Context(), query.ExploreRequest{Context: query.Context{InboxStates: []string{"inbox"}, ReadStates: []string{"unread"}}})
+				requirements.NoError(err)
+				var ids []int64
+				for _, row := range page.Rows {
+					requirements.NotNil(row.AnchorMessageID)
+					ids = append(ids, *row.AnchorMessageID)
+				}
+				return ids
+			}
+			analytics := filepath.Join(root, "analytics")
+			first := addUnread("mail-1", 1)
+			_, err = buildCache(t.Context(), path, analytics, true)
+			requirements.NoError(err)
+			assertions.ElementsMatch([]int64{first}, inboxUnread())
+
+			second := addUnread("mail-2", 2)
+			_, err = buildCache(t.Context(), path, analytics, false)
+			requirements.NoError(err)
+			assertions.ElementsMatch([]int64{first, second}, inboxUnread(), "appending keeps older state")
+
+			requirements.NoError(st.RemoveMessageLabels(t.Context(), first, []int64{unread}))
+			third := addUnread("mail-3", 3)
+			_, err = buildCache(t.Context(), path, analytics, false)
+			requirements.NoError(err)
+			assertions.ElementsMatch([]int64{second, third}, inboxUnread(), "a journaled change replaces older state")
+		})
+	}
+}

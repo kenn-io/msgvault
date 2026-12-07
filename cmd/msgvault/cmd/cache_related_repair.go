@@ -179,7 +179,7 @@ func exportRelatedDatasets(
 		dataset   string
 		selectSQL string
 	}{
-		{"mailbox_state", snapshot.mailboxStateExportSQL(lastMessageID)},
+		{"mailbox_state", snapshot.mailboxStateExportSQL(afterMessageIDs["mailbox_state"], lastMessageID)},
 		{tableLabels, `SELECT id, COALESCE(` + snapshot.textSQL("name") + `, '') AS name
 			FROM sqlite_db.labels`},
 		{"message_recipients", fmt.Sprintf(`SELECT mr.message_id, mr.participant_id,
