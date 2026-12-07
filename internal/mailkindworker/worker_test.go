@@ -114,6 +114,7 @@ func TestMailKindWorkerMixedFormatsExcludeHTMLHistory(t *testing.T) {
 	for _, tc := range []struct{ name, html, excerpt string }{
 		{"authored and omitted", `<p>Current purchase note</p><blockquote>Private history</blockquote><div class="gmail_signature">Private signature</div>`, "Current purchase note"},
 		{"all omitted", `<div class="gmail_quote">Private history</div><div class="gmail_signature">Private signature</div>`, ""},
+		{"nested outlook reply", `<div><p>Current purchase note</p><div><div id="divRplyFwdMsg">From: Sender</div></div><p>Private history</p></div><p>Private signature</p>`, "Current purchase note"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, cfg, _, id := mailKindFixture(t, true)

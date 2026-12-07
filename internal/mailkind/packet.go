@@ -154,8 +154,14 @@ func htmlText(body string) (string, bool) {
 	var b strings.Builder
 	nodes := 0
 	complete := true
+	// Outlook's reply marker starts quoted history, which runs to the end of
+	// the document even when the marker sits inside wrapper elements.
+	quoted := false
 	var walk func(*html.Node, int)
 	walk = func(n *html.Node, depth int) {
+		if quoted {
+			return
+		}
 		nodes++
 		if nodes > 16384 || depth > 128 {
 			complete = false
@@ -176,12 +182,9 @@ func htmlText(body string) (string, bool) {
 		if n.Type == html.TextNode {
 			b.WriteString(n.Data)
 		}
-	children:
-		for child := n.FirstChild; child != nil && complete; child = child.NextSibling {
+		for child := n.FirstChild; child != nil && complete && !quoted; child = child.NextSibling {
 			for _, attr := range child.Attr {
-				if attr.Key == "id" && attr.Val == "divRplyFwdMsg" {
-					break children // Outlook's flat reply marker quotes the remaining siblings.
-				}
+				quoted = quoted || attr.Key == "id" && attr.Val == "divRplyFwdMsg"
 			}
 			walk(child, depth+1)
 		}

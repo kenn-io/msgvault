@@ -29,6 +29,7 @@ func TestBuildPacketProjection(t *testing.T) {
 func TestBuildPacketHTMLAndBounds(t *testing.T) {
 	for _, tc := range []struct{ name, body, excerpt string }{
 		{"flat outlook", `<p>Current note</p><div id="divRplyFwdMsg">From: Sender<br>Sent: Tuesday</div><p>Old note</p>`, "Current note"},
+		{"nested outlook", `<div><p>Current note</p><div><p>Lead</p><div><div id="divRplyFwdMsg">From: Sender</div></div><p>Old note</p></div><p>Older note</p></div><p>Oldest note</p>`, "Current note Lead"},
 		{"omitted blockquote boundary", `Alpha<blockquote>old</blockquote>Beta`, "Alpha Beta"},
 		{"omitted quote class boundary", `Alpha<span class="gmail_quote">old</span>Beta`, "Alpha Beta"},
 		{"inline word", `<p>Pur<b>chase</b></p>`, "Purchase"},
