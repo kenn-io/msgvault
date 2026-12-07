@@ -1346,6 +1346,12 @@ func (s *Server) readOnlyRequest(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	case http.MethodPost:
+		if isNativeMCPPath(r.URL.Path) {
+			// An MCP request carries tool calls, which the daemon runs as
+			// requests of their own. Each of those is classified when it
+			// runs, so a tool that changes the archive still ends at once.
+			return true
+		}
 		if _, pattern := selfGatedPostRoutes().Handler(r); pattern != "" {
 			return false
 		}
