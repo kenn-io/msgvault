@@ -226,7 +226,7 @@
   p { margin: 0; }
   .identities, .identifiers, .identity { min-width: 0; }
   .identifiers { display: grid; }
-  .identity :global(.kit-copy-value-wrap) { margin-left: calc(-1 * (var(--space-2) + 1px)); }
+  .identity :global(.kit-copy-value-wrap) { max-width: calc(100% - 14px - var(--space-3) + var(--space-2) + 1px); margin-left: calc(14px + var(--space-3) - var(--space-2) - 1px); }
   .identity :global(.kit-copy-value) { height: auto; white-space: normal; }
   .identity :global(.kit-copy-value__value) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .identity :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) { flex: none; white-space: nowrap; }

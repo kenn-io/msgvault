@@ -193,6 +193,13 @@ test('linked addresses keep long values and unlink controls visible on a phone',
   expect(geometry.buttonRight).toBeLessThanOrEqual(geometry.viewport);
   expect(geometry.textRight).toBeLessThanOrEqual(geometry.buttonRight);
   expect(geometry.textHeight).toBeGreaterThan(geometry.lineHeight);
+  const alignment = await group.evaluate(element => {
+    const text = element.querySelector('.kit-copy-value__value')!.getBoundingClientRect();
+    const summary = Array.from(element.querySelectorAll('summary')).find(item => item.textContent?.includes('Alternate account'))!;
+    const chevron = summary.querySelector('.kit-disclosure__chevron')!.getBoundingClientRect();
+    return Math.abs(text.left - chevron.right - parseFloat(getComputedStyle(summary).gap));
+  });
+  expect(alignment).toBeLessThanOrEqual(1);
   await expect(group.getByText('hidden.address@example.com', { exact: true })).toHaveCount(0);
 });
 
