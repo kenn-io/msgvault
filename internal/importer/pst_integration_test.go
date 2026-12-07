@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	pstreader "go.kenn.io/msgvault/internal/pst"
+	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -840,4 +841,95 @@ func TestImportPst_UnrecordedAttachmentOmissionLeavesMessageForLater(t *testing.
 	var attachments int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT attachment_count FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&attachments))
 	require.Equal(2, attachments)
+}
+
+// threadPstChain ingests every message, giving three of them a reply chain
+// A → B → C that names only each message's parent.
+func threadPstChain(fail string) func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+	chain := map[string]string{
+		"pst-e892af7026d8-2097188": "Message-ID: <a@chain.test>\r\n",
+		"pst-e892af7026d8-2097252": "Message-ID: <b@chain.test>\r\nIn-Reply-To: <a@chain.test>\r\n",
+		"pst-e892af7026d8-2097284": "Message-ID: <c@chain.test>\r\nIn-Reply-To: <b@chain.test>\r\n",
+	}
+	ingest := pstMessageIngester(nil, nil)
+	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		if sourceMsgID == fail {
+			return errors.New("disk full")
+		}
+		if headers, ok := chain[sourceMsgID]; ok {
+			var kept [][]byte
+			for _, line := range bytes.SplitAfter(raw, []byte("\n")) {
+				lower := bytes.ToLower(line)
+				if !bytes.HasPrefix(lower, []byte("message-id:")) && !bytes.HasPrefix(lower, []byte("in-reply-to:")) && !bytes.HasPrefix(lower, []byte("references:")) {
+					kept = append(kept, line)
+				}
+			}
+			raw = append([]byte(headers), bytes.Join(kept, nil)...)
+		}
+		return ingest(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+	}
+}
+
+func TestImportPst_FailedRetryKeepsThreads(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, IngestFunc: threadPstChain("")}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	conversations := func() (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&n))
+		return n
+	}
+	require.Equal(1, conversations())
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+
+	// The retry saves the chain again, then fails on another message.
+	opts.IngestFunc = threadPstChain(supportImportantID)
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.True(rerun.HardErrors)
+	require.Equal(1, conversations())
+}
+
+func TestImportPst_ImageNeedLastsUntilImagesCanBeSaved(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true,
+		IngestFunc: failIngestOf(supportImportantID, emlxRetryable(&remoteImageCompletionError{errors.New("image host unavailable")}))}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	// A later failure of another kind keeps the image need.
+	opts.IngestFunc, opts.MaxMessageBytes = nil, 4096
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	opts.MaxMessageBytes = 0
+
+	images, attachments := remoteimage.NewFetcher(), t.TempDir()
+	for _, settings := range []struct {
+		name   string
+		images *remoteimage.Fetcher
+		dir    string
+	}{
+		{"image archiving off", nil, attachments},
+		{"attachment storage off", images, ""},
+	} {
+		opts.RemoteImages, opts.AttachmentsDir = settings.images, settings.dir
+		rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+		require.NoError(err, settings.name)
+		require.Len(rerun.NotImported, 1, settings.name)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(err)
+		require.EqualValues(1, unresolved.Messages, settings.name)
+		require.True(unresolved.PendingImages, settings.name)
+	}
+
+	opts.RemoteImages, opts.AttachmentsDir = images, attachments
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Empty(rerun.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
 }

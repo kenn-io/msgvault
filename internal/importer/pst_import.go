@@ -747,6 +747,11 @@ func importPstWithBatchSize(
 	}
 	finalMsg := fmt.Sprintf("folders:%d messages:%d", summary.FoldersImported, summary.MessagesProcessed)
 	if hardErrors {
+		// Thread what this run saved, since saving a message again can move
+		// it out of a conversation an earlier import joined.
+		if err := finishPstThreads(ctx, st, src.ID); err != nil {
+			log.Warn("failed to thread pst messages", "error", err)
+		}
 		// Keep the run's error count with the last safe cursor, so Sources
 		// shows a partial import rather than a failed one.
 		if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
