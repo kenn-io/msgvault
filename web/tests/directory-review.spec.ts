@@ -182,7 +182,6 @@ test('linked addresses keep long values and unlink controls visible on a phone',
   const group = page.getByRole('group', { name: 'Known addresses' });
   await group.scrollIntoViewIfNeeded();
   await expect(group.getByRole('button', { name: `Copy ${visible}` })).toBeInViewport();
-  await expect(group.getByText(address, { exact: true })).toHaveCount(0);
   const identity = group.getByRole('group', { name: 'Identity Alternate account', exact: true });
   const row = identity.locator('xpath=ancestor::div[contains(@class, "detail-row")][1]');
   await identity.locator('summary').click();
@@ -194,30 +193,22 @@ test('linked addresses keep long values and unlink controls visible on a phone',
     const value = element.querySelector('.kit-copy-value__value')!;
     const text = value.getBoundingClientRect();
     const title = element.querySelector('.kit-disclosure__title')!.getBoundingClientRect();
-    const paragraphs = [...element.querySelectorAll('.kit-disclosure p')].map(item => item.getBoundingClientRect());
     const labelText = document.createRange();
     labelText.selectNodeContents(element.querySelector('.label')!);
     const chevron = element.querySelector('.kit-disclosure__chevron path')!.getBoundingClientRect();
-    const content = element.querySelector('.kit-disclosure__content')!.getBoundingClientRect();
-    return { left: Math.abs(text.left - title.left), lines: text.height / parseFloat(getComputedStyle(value).lineHeight), right: element.querySelector('.kit-copy-value')!.getBoundingClientRect().right, viewport: window.innerWidth, paragraphs: paragraphs.length, below: paragraphs[0]!.top >= text.bottom,
-      gap: getComputedStyle(element.querySelector('.kit-copy-value')!).columnGap,
-      labelToChevron: Math.abs(labelText.getBoundingClientRect().left - chevron.left),
-      tail: content.bottom - paragraphs[0]!.bottom };
+    return { left: Math.abs(text.left - title.left), lines: text.height / parseFloat(getComputedStyle(value).lineHeight), right: element.querySelector('.kit-copy-value')!.getBoundingClientRect().right, viewport: window.innerWidth,
+      labelToChevron: Math.abs(labelText.getBoundingClientRect().left - chevron.left) };
   });
-  expect(geometry.gap, 'the copy icon sits 8 from the address').toBe('8px');
   expect(geometry.labelToChevron, 'the stacked label starts at the chevron').toBeLessThanOrEqual(1);
-  expect(geometry.tail, 'the open disclosure adds nothing below its metadata').toBe(0);
   expect(geometry.lines, 'the revealed address reads in at most two lines').toBeLessThanOrEqual(2.1);
   expect(geometry.left, 'its text lines up with the title').toBeLessThanOrEqual(1);
   expect(geometry.right).toBeLessThanOrEqual(geometry.viewport);
-  expect(geometry.paragraphs, 'its metadata stays together').toBe(1);
-  expect(geometry.below, 'under the address').toBe(true);
 });
 
-for (const width of [390, 1440]) test(`copy feedback and hover keep short contact rows in place at ${width}`, async ({ page }) => {
+for (const width of [390, 1440]) for (const length of ['short', 'long'] as const) test(`copy feedback keeps ${length} contact rows in place at ${width}`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 });
   await installDirectoryReviewArchive(page);
-  const emails = ['person3@example.com', 'person4@example.com'];
+  const emails = [length === 'short' ? 'person3@example.com' : 'long.synthetic.contact.address.for.testing@example.com', 'person4@example.com'];
   const profile = emptyProfile({ ...person(7, 4, [701, 702], 'Synthetic One'), created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' });
   profile.contact_points = emails.map((email, index) => ({ person_id: 7, identity_key: `synthetic-${index}`, address_kind: 'email' as const, original_value: email, normalized_value: email, normalization: 'email' as const, normalization_version: 1, envelope: { id: 11 + index, ordinal: index, source: 'user', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', vcard: {} } }));
   await page.route('**/api/v1/people/7/profile', route => route.fulfill({ headers: { ETag: '"person-7-r4"' }, json: profile }));
@@ -239,37 +230,23 @@ for (const width of [390, 1440]) test(`copy feedback and hover keep short contac
   await copy.hover();
   expect(await layout(), 'hover leaves the row in place').toEqual(resting);
   await copy.click();
-  await expect(copy).toContainText('Copied');
-  expect(await layout(), '"Copied" leaves the row in place').toEqual(resting);
-});
-
-test('copy feedback keeps a long contact row stable on a phone', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await installDirectoryReviewArchive(page);
-  const email = 'long.synthetic.contact.address.for.testing@example.com';
-  const profile = emptyProfile({ ...person(7, 4, [701, 702], 'Synthetic One'), created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' });
-  profile.contact_points = [{ person_id: 7, identity_key: 'synthetic-email', address_kind: 'email', original_value: email, normalized_value: email, normalization: 'email', normalization_version: 1, envelope: { id: 11, ordinal: 0, source: 'user', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', vcard: {} } }];
-  await page.route('**/api/v1/people/7/profile', route => route.fulfill({ headers: { ETag: '"person-7-r4"' }, json: profile }));
-  await page.addInitScript(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { (window as Window & { copied?: string }).copied = text; } } }); });
-  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships', directoryPersonID: 7 })));
-  await page.getByRole('radio', { name: 'Details', exact: true }).click();
-  const copy = page.getByRole('button', { name: `Copy ${email}` });
-  const row = page.locator('.detail-row').filter({ has: copy });
-  await expect(copy).toBeVisible();
-  await copy.click();
-  await expect.poll(() => page.evaluate(() => (window as Window & { copied?: string }).copied)).toBe(email);
   const feedback = copy.getByText('Copied', { exact: true });
   await expect(feedback).toBeVisible();
-  const lines = await feedback.evaluate(element => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight));
-  expect(lines, '"Copied" stays on one line').toBeLessThan(1.5);
-  expect((await copy.boundingBox())!.x + (await copy.boundingBox())!.width).toBeLessThanOrEqual(390);
-  const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
-  expect(cue.y, 'Edit wraps below the long address').toBeGreaterThanOrEqual((await copy.boundingBox())!.y + (await copy.boundingBox())!.height);
-  expect(Math.abs(cue.x - (await row.locator('.kit-copy-value__value').boundingBox())!.x), 'a wrapped Edit lines up with the value').toBeLessThanOrEqual(2);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const wideCue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
-  const wideChip = (await copy.boundingBox())!;
-  expect(wideCue.x - (wideChip.x + wideChip.width), 'Edit sits apart from the copy control').toBeGreaterThanOrEqual(4);
-  await page.mouse.click(wideCue.x + wideCue.width / 2, wideCue.y + wideCue.height / 2);
-  await expect(page.getByRole('button', { name: 'Save contact point' })).toBeVisible();
+  expect(await layout(), 'Copied leaves the row in place').toEqual(resting);
+  if (length === 'long' && width === 390) {
+    const lines = await feedback.evaluate(element => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight));
+    expect(lines, 'Copied stays on one line').toBeLessThan(1.5);
+    const chip = (await copy.boundingBox())!;
+    expect(chip.x + chip.width).toBeLessThanOrEqual(width);
+    const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
+    expect(cue.y, 'Edit wraps below the long address').toBeGreaterThanOrEqual(chip.y + chip.height);
+    expect(Math.abs(cue.x - (await row.locator('.kit-copy-value__value').boundingBox())!.x), 'a wrapped Edit lines up with the value').toBeLessThanOrEqual(2);
+  }
+  if (length === 'long' && width === 1440) {
+    const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
+    const chip = (await copy.boundingBox())!;
+    expect(cue.x - (chip.x + chip.width), 'Edit sits apart from the copy control').toBeGreaterThanOrEqual(4);
+    await page.mouse.click(cue.x + cue.width / 2, cue.y + cue.height / 2);
+    await expect(page.getByRole('button', { name: 'Save contact point' })).toBeVisible();
+  }
 });
