@@ -209,6 +209,9 @@ func (s *Store) MergeSourcesContext(ctx context.Context, req MergeSourcesRequest
    history_only = TRUE, merged_into_source_id = excluded.merged_into_source_id, retired_at = excluded.retired_at`, req.FromSourceID, req.IntoSourceID); err != nil {
 			return fmt.Errorf("retire merged source: %w", err)
 		}
+		if err := s.invalidateEmailPushBinding(ctx, tx, req.FromSourceID); err != nil {
+			return err
+		}
 		for _, sourceID := range []int64{req.FromSourceID, req.IntoSourceID} {
 			if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
 				return err
