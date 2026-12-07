@@ -192,6 +192,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/signalandroid \
+	./internal/signalexport \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \

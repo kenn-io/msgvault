@@ -122,6 +122,7 @@ var topLevelCommandGroups = map[string]string{
 	"import-messenger":         helpGroupImport,
 	"import-pst":               helpGroupImport,
 	"import-signal":            helpGroupImport,
+	"import-signal-export":     helpGroupImport,
 	"import-slackdump":         helpGroupImport,
 	"import-discord-package":   helpGroupImport,
 	"import-linkedin":          helpGroupImport,

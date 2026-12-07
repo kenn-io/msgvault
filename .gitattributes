@@ -30,3 +30,6 @@ internal/mcp/assets/*.png binary
 # git archive, and so GitHub's tag tarballs, write the commit hash and time
 # into this file; see sourceArchive in version.go.
 cmd/msgvault/cmd/source_archive.txt export-subst
+
+# Signal media fixtures use the plaintext hash of the exact archived bytes.
+internal/signalexport/testdata/native-v1/files/** -text

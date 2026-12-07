@@ -311,6 +311,7 @@ var nativeRouteNetworks = map[string]string{
 	"telegram":          "telegram",
 	"telegram_sync":     "telegram",
 	"line":              "line",
+	"signal_export":     "signal",
 	"whatsapp":          "whatsapp",
 	"signal":            "signal",
 	sourceTypeSlack:     sourceTypeSlack,

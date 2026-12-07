@@ -478,6 +478,7 @@ func attachmentProducingCommand(args []string) bool {
 		"import-signal",
 		"import-slackdump",
 		"import-telegram",
+		"import-signal-export",
 		"import-x",
 		"import-synctech-sms",
 		"import-whatsapp":

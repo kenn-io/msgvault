@@ -185,6 +185,6 @@ var KnownMessageTypes = []string{
 	"x_dm",
 	"tiktok_export",
 	"linkedin",
-	"feed_item",
 	"signal",
+	"feed_item",
 }

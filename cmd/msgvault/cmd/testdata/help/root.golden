@@ -140,6 +140,7 @@ Import local exports:
   import-pst             Import a PST (Outlook) archive into msgvault
   import-reddit          Import a Reddit account-data export
   import-signal          Import a decrypted Signal Android backup
+  import-signal-export   Import a Signal readable export
   import-slackdump       Import a Slackdump export
   import-synctech-sms    Import SMS Backup & Restore exports
   import-telegram        Import a Telegram export

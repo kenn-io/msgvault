@@ -785,7 +785,7 @@ func personSweepAuthorship(
 func personSweepAuthenticatedSenderSourceTypes() []string {
 	return []string{"apple_messages", "beeper", "discord", "discord_package", "facebook_messenger",
 		"google_messages", "imazing_csv", "imessage", "inline", "line", "matrix", "reddit", "signal", "slack", "slackdump",
-		"synctech-sms", "synctech_sms", "teams", "telegram", "telegram_sync", "whatsapp"}
+		"synctech-sms", "synctech_sms", "teams", "telegram", "telegram_sync", "signal_export", "whatsapp"}
 }
 
 // personSweepSourceAuthenticatesSender is the Go twin of the SQL authorship

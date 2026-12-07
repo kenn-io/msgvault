@@ -1838,6 +1838,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-linkedin",
 		"import-line",
 		"import-x",
+		"import-signal-export",
 		"import-synctech-sms",
 		"import-whatsapp",
 		"list-deletions",
