@@ -218,15 +218,23 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		if closeErr != nil {
 			return nil, fmt.Errorf("graph %s %s: close body: %w", method, reqURL, closeErr)
 		}
+		type errorNode struct {
+			Code       string     `json:"code"`
+			InnerError *errorNode `json:"innererror,case:ignore"`
+		}
 		var graphError struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
+			Error errorNode `json:"error"`
 		}
 		if resp.StatusCode >= http.StatusBadRequest {
 			_ = json.Unmarshal(body, &graphError)
 		}
-		expired := graphError.Error.Code == "syncStateNotFound"
+		expired := false
+		for node := &graphError.Error; node != nil; node = node.InnerError {
+			if node.Code == "syncStateNotFound" {
+				expired = true
+				break
+			}
+		}
 		switch {
 		case ok(resp.StatusCode):
 			if maxBytes > 0 && int64(len(body)) > maxBytes {
