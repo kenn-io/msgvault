@@ -2278,7 +2278,7 @@ var exclusiveLockTables = []string{
 	// Scoped writes fence sync_runs first. Source-first sync transactions take
 	// lockSyncMaintenanceGate before their source lock, so maintenance waits
 	// here without holding tables those transactions still need.
-	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "conversation_participants",
+	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "conversation_gtd", "conversation_participants",
 	"messages", "provider_mailbox_observations", "message_recipients", "message_labels", "message_bodies", "message_raw", "voice_transcripts", "email_calendar_pending",
 	// Recording reconciliation and visual publication transactions take the
 	// sync_runs gate before child writes (including FK checks on messages).
