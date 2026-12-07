@@ -673,7 +673,7 @@ func TestImportOtherPathLeavesFailure(t *testing.T) {
 			if format == "maildir" {
 				importDir = ImportMaildir
 				email.Maildir(t, mailbox)
-				original, renamed = filepath.Join(mailbox, "cur", "one:2,"), filepath.Join(mailbox, "cur", "one:2,S")
+				original, renamed = filepath.Join(mailbox, "cur", "one"), filepath.Join(mailbox, "cur", "two")
 			} else {
 				require.NoError(t, os.MkdirAll(mailbox, 0o700))
 			}

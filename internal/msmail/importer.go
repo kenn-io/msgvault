@@ -121,9 +121,13 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	if err != nil {
 		return sum, fmt.Errorf("list unresolved messages: %w", err)
 	}
+	// Only Microsoft message failures; a file import may share the source.
 	unresolved := make(map[string]bool, len(failures))
 	for _, item := range failures {
-		unresolved[item.SourceMessageID] = true
+		switch item.ErrorKind {
+		case "msmail_download", "msmail_attachment", "ingest_error":
+			unresolved[item.SourceMessageID] = true
+		}
 	}
 	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, retried: map[string]bool{}, unresolved: unresolved}
 	folders, err := c.ListFolders(ctx)

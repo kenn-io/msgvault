@@ -91,3 +91,17 @@ func TestSummarizeUnresolvedKeepsImageGuidanceAfterAnotherFailure(t *testing.T) 
 	assert.True(t, summary.PendingImages)
 	assert.Equal(t, store.UnresolvedCauseTooLarge, summary.Groups[0].Cause)
 }
+
+func TestSummarizeUnresolvedKeepsFileFailuresThroughIncrementalSync(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-eml")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "/mail/a.eml", Phase: "ingest", Status: "error", ErrorKind: "directory_attachment"}))
+	require.NoError(t, f.Store.FailSync(run, "completed with 1 errors"))
+	incremental, err := f.Store.StartSync(f.Source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CompleteSync(incremental, ""))
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Messages, "an incremental sync rereads no file")
+}

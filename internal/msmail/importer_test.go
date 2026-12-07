@@ -801,6 +801,24 @@ func TestImportStoredMessageSettlesFailureWithoutRetryMarker(t *testing.T) {
 	assert.Zero(t, unresolvedTotal(t, st))
 }
 
+// A file import's failure on the same source stays listed through Microsoft syncs.
+func TestImportLeavesFileImportFailures(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	var sourceID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
+	run, err := st.StartSync(sourceID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: `mbox:"/mail/export.mbox"#1`, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_too_large"}))
+	require.NoError(t, st.FailSync(run, "completed with 1 errors"))
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors)
+	assert.Equal(t, int64(1), unresolvedTotal(t, st))
+}
+
 // A download failure without a retry marker settles when the download finds the message gone.
 func TestImportMarkerlessFailureSettlesWhenDownloadFindsMessageGone(t *testing.T) {
 	st := testutil.NewTestStore(t)
