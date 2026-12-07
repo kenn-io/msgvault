@@ -177,6 +177,10 @@ func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary
 		for _, line := range summary.NotImported {
 			_, _ = fmt.Fprintf(out, "    %s\n", line)
 		}
+		// A resumed or partial run never clears these, so say how to retry them.
+		if ctx.Err() == nil {
+			_, _ = fmt.Fprintln(out, "  To retry these, fix the cause and import the PST again with --no-resume and no --skip-folder.")
+		}
 	}
 	_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))
 }

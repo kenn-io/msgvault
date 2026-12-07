@@ -244,6 +244,7 @@ func TestImportPstFailurePrintsWhatWasNotImported(t *testing.T) {
 	require.Error(err)
 	assert.Contains(stdout.String(), "Import failed.")
 	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
+	assert.Contains(stdout.String(), "import the PST again with --no-resume and no --skip-folder")
 }
 
 func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
@@ -283,4 +284,5 @@ func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
 	err = importPstCmd.RunE(cmd, []string{"archive@example.com", pstPath})
 	require.ErrorContains(err, "post-source-create migrations")
 	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
+	assert.Contains(stdout.String(), "import the PST again with --no-resume and no --skip-folder")
 }

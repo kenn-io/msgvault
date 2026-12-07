@@ -1154,9 +1154,11 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 	if status == SyncRunItemStatusError {
 		// Recognize the synthetic marker text without hiding genuine
 		// failures, even if a later attempt repaired the files.
+		// A PST import's pending save ("#saving") is no failure once it settles.
 		query += ` AND NOT (
-			COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
-			AND COALESCE(error_message, '') = ?
+			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
+			  AND COALESCE(error_message, '') = ?
+			  OR source_message_id LIKE '%#saving')
 			AND EXISTS (
 				SELECT 1 FROM sync_run_items settled
 				JOIN sync_runs settled_run ON settled_run.id = settled.sync_run_id

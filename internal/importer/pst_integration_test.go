@@ -1118,3 +1118,16 @@ func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&saved))
 	require.Zero(saved)
 }
+
+func TestImportPst_SettledPendingSavesAreNoFailures(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
+	require.NoError(err)
+	require.Empty(summary.NotImported)
+	var run int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`, summary.SourceID).Scan(&run))
+	failed, err := st.ListSyncRunItemsContext(t.Context(), run, store.SyncRunItemStatusError, store.SyncRunItemErrorDisplayLimit)
+	require.NoError(err)
+	require.Empty(failed, "Sources lists no failed items after a clean import")
+}
