@@ -987,3 +987,40 @@ func TestImportPst_InterruptedRetryKeepsThreads(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&conversations))
 	require.Equal(1, conversations)
 }
+
+func TestImportPst_ResumedImportKeepsOmissions(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+
+	// A retry saves progress, then is interrupted.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ingest, calls := pstMessageIngester(nil, nil), 0
+	_, err = importPstWithBatchSize(ctx, st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, CheckpointInterval: 1,
+		IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+			if calls++; calls == 3 {
+				cancel()
+			}
+			return ingest(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+		}}, 1)
+	require.NoError(err)
+
+	// Resuming reads only the rest of the archive, so the omission stays.
+	resumed, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", CheckpointInterval: 1})
+	require.NoError(err)
+	require.True(resumed.WasResumed)
+	require.Equal([]string{"earlier: couldn't save the message"}, resumed.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages)
+
+	_, err = ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
+	require.NoError(err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
+}
