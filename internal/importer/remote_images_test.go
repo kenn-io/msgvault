@@ -313,3 +313,40 @@ func TestImportMboxRetryKeepsArchivedImageCount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, archived, count())
 }
+
+func TestImportMboxRemoteImageFailureStaysUnresolved(t *testing.T) {
+	st, tmp := openTestStore(t)
+	var failing atomic.Bool
+	failing.Store(true)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+	}))
+	defer upstream.Close()
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nTo: b@example.com\nSubject: Chart\nContent-Type: text/html\n\n<img src=\"http://images.example/chart\">\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, RemoteImages: fetcher, AttachmentsDir: filepath.Join(tmp, "attachments")}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"export.mbox, message 1"}}}, unresolved.Groups)
+
+	failing.Store(false)
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
+}

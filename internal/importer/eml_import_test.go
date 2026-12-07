@@ -661,3 +661,39 @@ func TestImportEMLAndMaildirAttachmentRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestImportOtherPathLeavesFailure(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		t.Run(format, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "export")
+			mailbox := filepath.Join(root, "Inbox.mailbox")
+			original, renamed := filepath.Join(mailbox, "1.eml"), filepath.Join(mailbox, "2.eml")
+			importDir := ImportEMLDir
+			if format == "maildir" {
+				importDir = ImportMaildir
+				email.Maildir(t, mailbox)
+				original, renamed = filepath.Join(mailbox, "cur", "one:2,"), filepath.Join(mailbox, "cur", "one:2,S")
+			} else {
+				require.NoError(t, os.MkdirAll(mailbox, 0o700))
+			}
+			writeTestEML(t, original, "One")
+			count := func(opts EMLImportOptions) int64 {
+				t.Helper()
+				opts.Identifier, opts.NoResume = "me@example.test", true
+				summary, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+				require.NoError(t, err)
+				return unresolved.Messages
+			}
+			require.EqualValues(t, 1, count(EMLImportOptions{IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+				return errors.New("disk full")
+			}}))
+			require.NoError(t, os.Rename(original, renamed))
+			require.EqualValues(t, 1, count(EMLImportOptions{}), "the same mail at another path leaves the failure")
+			require.NoError(t, os.Rename(renamed, original))
+			require.Zero(t, count(EMLImportOptions{}))
+		})
+	}
+}
