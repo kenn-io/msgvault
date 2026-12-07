@@ -1,11 +1,11 @@
-# syntax=docker/dockerfile:1.28
+# syntax=docker/dockerfile:1.29
 # Runtime for the Web UI documentation captures. build-generated-assets.sh
 # passes the @playwright/test version from web/package.json, so the image's
 # Chromium matches it. Go and Bun come from their official images at the
 # versions go.mod and package.json pin.
 ARG PLAYWRIGHT_VERSION
 FROM golang:1.27.4-bookworm AS go
-FROM oven/bun:1.4.4 AS bun
+FROM oven/bun:1.4.5 AS bun
 
 FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble
 
