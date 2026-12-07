@@ -241,6 +241,7 @@ func ImportMbox(
 	itemPrefix := "mbox:" + itemFile + "#"
 	failed := make(map[string]bool)
 	failedPositions := make(map[int64]bool)
+	persistedFailures := make(map[int64]bool)
 	archivedHashes := make(map[string]bool)
 	readErrors := false
 	recordItem := func(id, status, kind string, seq int64) {
@@ -258,6 +259,8 @@ func ImportMbox(
 		}
 		if err := st.RecordSyncRunItemContext(ownershipCtx, item); err != nil {
 			log.Warn("failed to record mbox item", "error", err)
+		} else if status == store.SyncRunItemStatusError && seq > 0 {
+			persistedFailures[seq] = true
 		}
 	}
 
@@ -616,8 +619,19 @@ func ImportMbox(
 		}
 		identity, hash, hasHash := strings.Cut(item.SourceMessageID, "#sha256=")
 		settled := hasHash && archivedHashes[hash]
+		transferred := false
+		if !hasHash && ident != cpFile {
+			if index := strings.LastIndexByte(identity, '#'); index >= 0 {
+				seq, seqErr := strconv.ParseInt(identity[index+1:], 10, 64)
+				if seqErr == nil && persistedFailures[seq] {
+					cursor, cursorErr := st.SyncRunCursor(ctx, item.SyncRunID)
+					var previous mboxCheckpoint
+					transferred = cursorErr == nil && json.Unmarshal([]byte(cursor), &previous) == nil && identity[:index] == "mbox:"+previous.File && sameMboxExport(previous, ident, cpFile) && filepath.Base(previous.File) == filepath.Base(cpFile)
+				}
+			}
+		}
 		if !hasHash && !readErrors {
-			settled = strings.HasPrefix(item.SourceMessageID, itemPrefix)
+			settled = settled || strings.HasPrefix(item.SourceMessageID, itemPrefix)
 			if !settled {
 				cursor, cursorErr := st.SyncRunCursor(ctx, item.SyncRunID)
 				var previous mboxCheckpoint
@@ -628,7 +642,7 @@ func ImportMbox(
 				settled = settled && err == nil && !failedPositions[seq]
 			}
 		}
-		if settled {
+		if settled || transferred {
 			recordItem(item.SourceMessageID, store.SyncRunItemStatusResolved, item.ErrorKind, 0)
 		}
 	}

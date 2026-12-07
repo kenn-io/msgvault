@@ -989,6 +989,69 @@ func TestImportMbox_RepairedZipSettlesOnlyItsOwnFailure(t *testing.T) {
 	require.Equal([]string{"other.mbox, message 1"}, unresolved.Groups[0].Examples)
 }
 
+func TestImportMbox_TransfersPriorZipFailureBeforeCursorCleanup(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	require := require.New(t)
+	tmp := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	oldMember := filepath.Join(tmp, "old", "mail.mbox")
+	newMember := filepath.Join(tmp, "new", "mail.mbox")
+	export := filepath.Join(tmp, "export.zip")
+	for _, path := range []string{oldMember, newMember} {
+		require.NoError(os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: "+strings.Repeat("x", 200)+"\n\nBody\n"), 0o600))
+	}
+	source, err := st.GetOrCreateSource("mbox", "me@example.com")
+	require.NoError(err)
+	run, err := st.StartSync(source.ID, "import-mbox")
+	require.NoError(err)
+	require.NoError(saveMboxCheckpoint(st, run, oldMember, export, &store.Checkpoint{ErrorsCount: 1}))
+	require.NoError(st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "mbox:" + oldMember + "#1", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_too_large"}))
+	require.NoError(st.CompleteSync(run, ""))
+	opts := MboxImportOptions{Identifier: "me@example.com", Export: export, MaxMessageBytes: 64}
+	_, err = ImportMbox(t.Context(), st, oldMember, opts)
+	require.NoError(err)
+	cursor, err := st.SyncRunCursor(t.Context(), run)
+	require.NoError(err)
+	require.Empty(cursor)
+	unresolved, err := st.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(err)
+	require.Len(unresolved, 1)
+	require.Equal("mbox:"+export+"!mail.mbox#1", unresolved[0].SourceMessageID)
+	opts.MaxMessageBytes = 0
+	_, err = ImportMbox(t.Context(), st, newMember, opts)
+	require.NoError(err)
+	unresolved, err = st.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(err)
+	require.Empty(unresolved)
+}
+
+func TestImportMbox_DoesNotTransferPriorZipFailureWhenRecordFails(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	require := require.New(t)
+	tmp := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	member := filepath.Join(tmp, "mail.mbox")
+	export := filepath.Join(tmp, "export.zip")
+	require.NoError(os.WriteFile(member, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: "+strings.Repeat("x", 200)+"\n\nBody\n"), 0o600))
+	source, err := st.GetOrCreateSource("mbox", "me@example.com")
+	require.NoError(err)
+	run, err := st.StartSync(source.ID, "import-mbox")
+	require.NoError(err)
+	require.NoError(saveMboxCheckpoint(st, run, member, export, &store.Checkpoint{ErrorsCount: 1}))
+	oldID := "mbox:" + member + "#1"
+	require.NoError(st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: oldID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_too_large"}))
+	require.NoError(st.CompleteSync(run, ""))
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_failure BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'test failure'); END`)
+	require.NoError(err)
+	_, err = ImportMbox(t.Context(), st, member, MboxImportOptions{Identifier: "me@example.com", Export: export, MaxMessageBytes: 64})
+	require.NoError(err)
+	unresolved, err := st.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(err)
+	require.Len(unresolved, 1)
+	require.Equal(oldID, unresolved[0].SourceMessageID)
+}
+
 func TestImportMbox_ArchivedHashSettlesFailureFromAnotherFile(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
