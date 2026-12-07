@@ -1,0 +1,1 @@
+Cancel running archive operations when the daemon stops and end reads, with their connection, after the read grace.

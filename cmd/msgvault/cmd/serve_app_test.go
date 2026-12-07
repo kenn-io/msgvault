@@ -8,7 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,11 +73,16 @@ func TestRunServeRunsNoWorkerWhenTheAPICannotStart(t *testing.T) {
 // startServeForTest runs the daemon on a temporary archive and returns once
 // it serves. stop asks it to stop; done carries what the serve command
 // returned.
-func startServeForTest(t *testing.T, cfg *config.Config) (stop context.CancelFunc, done <-chan error) {
+// startServeForTest runs the daemon until stop is called. The daemon writes
+// what it tells the user to out, when one is given.
+func startServeForTest(t *testing.T, cfg *config.Config, out ...io.Writer) (stop context.CancelFunc, done <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	cmd := &cobra.Command{Use: serveCmd.Use}
+	for _, w := range out {
+		cmd.SetOut(w)
+	}
 	cmd.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
 	result := make(chan error, 1)
 	go func() { result <- runServe(cmd, nil) }()
@@ -145,43 +153,21 @@ func TestRunServeStopEndsAReadStillRunningAfterTheGracePeriod(t *testing.T) {
 	assert.False(t, held, "the stopped daemon kept the archive")
 }
 
-func TestRunServeStopLetsAnArchiveOperationFinish(t *testing.T) {
+// A stop used to wait for an archive operation to finish, for up to thirty
+// minutes. An operation whose client never finished sending its request held
+// the daemon for all of that time.
+func TestRunServeStopEndsAnArchiveOperationWithoutWaitingForIt(t *testing.T) {
 	cfg := serveTestConfig(t)
 	oldGrace := serveReadGrace
 	serveReadGrace = time.Millisecond
 	t.Cleanup(func() { serveReadGrace = oldGrace })
-	// A read that only ends when the grace period for reads has passed.
-	reading, readEnded := make(chan struct{}), make(chan struct{})
-	engine := &querytest.MockEngine{GetMessageFunc: func(ctx context.Context, _ int64) (*query.MessageDetail, error) {
-		close(reading)
-		<-ctx.Done()
-		close(readEnded)
-		return nil, ctx.Err()
-	}}
-	oldPrepare := prepareServeAnalyticsEngine
-	prepareServeAnalyticsEngine = func(context.Context, *config.Config, *store.Store, startupCacheBuildIntent) (query.Engine, string, startupCacheBuildOutcome, bool, error) {
-		return engine, api.AnalyticsModeSQL, startupCacheBuildOutcomeNone, false, nil
-	}
-	t.Cleanup(func() { prepareServeAnalyticsEngine = oldPrepare })
 	stop, done := startServeForTest(t, cfg)
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.APIPort)
-	go func() {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/api/v1/messages/1", nil)
-		if err != nil {
-			return
-		}
-		if resp, err := http.DefaultClient.Do(req); err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-	select {
-	case <-reading:
-	case <-time.After(serveLifecycleTestTimeout):
-		require.FailNow(t, "the read never reached the engine")
-	}
 
-	// The request holds the operation gate while the daemon reads its body.
+	// The request holds the operation gate while the daemon reads its body,
+	// and the body never ends.
 	body, send := io.Pipe()
+	t.Cleanup(func() { _ = send.Close() })
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/api/v1/saved-views", body)
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
@@ -201,18 +187,34 @@ func TestRunServeStopLetsAnArchiveOperationFinish(t *testing.T) {
 	}, serveLifecycleTestTimeout, 10*time.Millisecond, "the request never took the operation gate")
 
 	stop()
-	// The operation outlasts the grace period that ends reads.
-	select {
-	case <-readEnded:
-	case <-time.After(serveLifecycleTestTimeout):
-		require.FailNow(t, "the grace period for reads never ended")
-	}
-	_, err = send.Write([]byte(`{"name":"kept","canonical_state":{"query":"invoice","search_mode":"full_text","presentation":"table"},"schema_version":1}`))
-	require.NoError(t, err)
-	require.NoError(t, send.Close())
 
-	assert.Equal(t, http.StatusCreated, <-status, "the stop ended an archive operation its caller was waiting on")
 	require.NoError(t, serveStopped(t, done))
+	// The client is still sending its body. It learns the result once it
+	// stops.
+	require.NoError(t, send.Close())
+	assert.NotEqual(t, http.StatusCreated, <-status, "the operation the stop ended reported success")
+	held, err := daemonOwnerLockHeld(cfg.Data.DataDir)
+	require.NoError(t, err)
+	assert.False(t, held, "the stopped daemon kept the archive")
+}
+
+// lockedOutput collects what the daemon prints from several goroutines.
+type lockedOutput struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (o *lockedOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.text.Write(p)
+	return len(p), nil
+}
+
+func (o *lockedOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.String()
 }
 
 func TestRunServeNamesWhatIsStillRunningAtTheStopDeadline(t *testing.T) {
@@ -220,9 +222,9 @@ func TestRunServeNamesWhatIsStillRunningAtTheStopDeadline(t *testing.T) {
 		t.Skip("the daemon keeps the archive open, which blocks removing the test directory")
 	}
 	cfg := serveTestConfig(t)
-	oldTimeout := serveStopTimeout
-	serveStopTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { serveStopTimeout = oldTimeout })
+	oldTimeout, oldReport := serveStopTimeout, serveStopReportAfter
+	serveStopTimeout, serveStopReportAfter = 200*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { serveStopTimeout, serveStopReportAfter = oldTimeout, oldReport })
 	running, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	oldVector := newServeVectorInit
@@ -234,7 +236,8 @@ func TestRunServeNamesWhatIsStillRunningAtTheStopDeadline(t *testing.T) {
 		}}
 	}
 	t.Cleanup(func() { newServeVectorInit = oldVector })
-	stop, done := startServeForTest(t, cfg)
+	var printed lockedOutput
+	stop, done := startServeForTest(t, cfg, &printed)
 	select {
 	case <-running:
 	case <-time.After(serveLifecycleTestTimeout):
@@ -245,9 +248,20 @@ func TestRunServeNamesWhatIsStillRunningAtTheStopDeadline(t *testing.T) {
 	err := serveStopped(t, done)
 
 	require.ErrorContains(t, err, "vector-init")
+	// The user learns that the archive was left open, and what releases it.
+	require.ErrorContains(t, err, "the archive was not closed")
+	require.ErrorContains(t, err, fmt.Sprintf("released when this process (pid %d) exits", os.Getpid()))
 	held, lockErr := daemonOwnerLockHeld(cfg.Data.DataDir)
 	require.NoError(t, lockErr)
 	assert.True(t, held, "the daemon released the archive while a worker could still be using it")
+	// Before the deadline, the daemon says what the stop is waiting for.
+	var waiting string
+	for line := range strings.SplitSeq(printed.String(), "\n") {
+		if strings.HasPrefix(line, "Still stopping") {
+			waiting = line
+		}
+	}
+	assert.Contains(t, waiting, "vector-init")
 }
 
 // backgroundTask reads one background task from the daemon's health report.

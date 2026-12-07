@@ -179,7 +179,11 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.60.0**.
+it is separate from the binary release version. The current schema is **5.61.0**.
+
+Schema 5.61.0 changes what a client sees [during a daemon stop](#requests-during-a-daemon-stop):
+the daemon cancels a running request that changes the archive, and ends
+read-only commands and blocked connections after 10 seconds.
 
 Schema 5.60.0 lists the daemon's background tasks in
 [authenticated health](#health-background-tasks).
@@ -766,11 +770,16 @@ cache and retry without user action. To skip automatic startup maintenance, set
 
 ### Requests during a daemon stop
 
-A stopping daemon refuses new archive operations with `503`. A request that
-changes the archive and is already running finishes; the daemon waits up to 30
-minutes for it. A request that only reads has 10 seconds to finish and is then
-ended, which the client sees as a failed request to retry against the next
-daemon. Read-only commands run through `POST /api/v1/cli/run` are not ended.
+A stopping daemon refuses new archive operations with `503`. It cancels a
+request that changes the archive and is already running, such as an import, a
+sync, or a deletion run. The client sees a failed request. The run saved its
+progress, so the same request to the next daemon continues it.
+
+A request that only reads has 10 seconds to finish and is then ended, which
+the client sees as a failed request to retry against the next daemon. This
+includes a read-only command run through `POST /api/v1/cli/run`. A download
+that the stop ended can continue from the bytes already received with a
+[byte range](#download-byte-ranges).
 
 ## Quick start
 
@@ -1318,7 +1327,7 @@ remote-client, and source-scoped callers get `status` without the list.
 
 #### Background tasks {#health-background-tasks}
 
-Starting in schema 5.58.0, `GET /api/v1/health` with the full API key lists the
+Starting in schema 5.60.0, `GET /api/v1/health` with the full API key lists the
 daemon's background tasks in `background`:
 
 ```json

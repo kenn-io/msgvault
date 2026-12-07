@@ -473,7 +473,8 @@ import (
 // 5.58.0 adds provider Inbox and read filters to Explore and saved views.
 // 5.59.0 serves byte ranges of attachment and file content.
 // 5.60.0 lists the daemon's background tasks and their states in owner health.
-const APISchemaVersion = "5.60.0"
+// 5.61.0 cancels running archive operations when the daemon stops, and ends read-only CLI runs and blocked connections after the read grace.
+const APISchemaVersion = "5.61.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

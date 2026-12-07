@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	stdsync "sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/embedlocal"
@@ -50,13 +52,13 @@ import (
 // response.
 //
 // Shutdown has one deadline, serveStopTimeout. The first stop hook refuses
-// new archive operations, cancels every worker and scheduled job, ends the
-// read requests still running after serveReadGrace, and joins the request
-// handlers. The next joins the workers. The
-// rest release resources. A request or worker still running at the deadline
-// is named in the error, and no later hook runs: the archive database and
-// daemon ownership stay as they are until the process exits, because the
-// straggler may still be using them.
+// new archive operations, cancels every worker, scheduled job and archive
+// operation a client asked for, ends the read requests still running after
+// serveReadGrace, and joins the request handlers. The next joins the
+// workers. The rest release resources. A request or worker still running at
+// the deadline is named in the error, and no later hook runs: the archive
+// database and daemon ownership stay as they are until the process exits,
+// because the straggler may still be using them.
 
 // serveFlags is the command that asked for the daemon.
 type serveFlags struct {
@@ -84,13 +86,19 @@ type serveLifetime struct {
 	cancel context.CancelFunc
 }
 
-// serveExit records the failure that stops a running daemon.
+// serveExit records the failure that stops a running daemon, and reports on
+// a stop that takes long.
 type serveExit struct {
 	shutdown fx.Shutdowner
 	logger   *slog.Logger
 	out      io.Writer
 	mu       stdsync.Mutex
 	err      error
+	// stopReport says what a slow stop is waiting for. Nil until a stop
+	// begins.
+	stopReport *time.Timer
+	// holdsArchive is true from the claim of the archive until its release.
+	holdsArchive atomic.Bool
 }
 
 func provideServeExit(launch serveLaunch, shutdown fx.Shutdowner) *serveExit {
@@ -108,11 +116,41 @@ func (e *serveExit) fail(err error) {
 	_ = e.shutdown.Shutdown()
 }
 
+// reportSlowStop prints what the stop is still waiting for, once, if the
+// daemon has not stopped after serveStopReportAfter. waiting returns the
+// names of what is running then.
+func (e *serveExit) reportSlowStop(waiting func() []string) {
+	after := serveStopReportAfter
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stopReport = time.AfterFunc(after, func() {
+		names := waiting()
+		if len(names) == 0 {
+			_, _ = fmt.Fprintf(e.out, "Still stopping after %s: waiting for API requests to end.\n", after)
+			return
+		}
+		_, _ = fmt.Fprintf(e.out, "Still stopping after %s: waiting for %s.\n", after, strings.Join(names, ", "))
+	})
+}
+
 // result is what the serve command returns once the daemon has stopped.
 // stopErr is a start or a shutdown that failed, which outranks the failure
 // that began the shutdown.
 func (e *serveExit) result(stopErr error) error {
+	e.mu.Lock()
+	if e.stopReport != nil {
+		e.stopReport.Stop()
+	}
+	e.mu.Unlock()
 	if stopErr != nil {
+		if e.holdsArchive.Load() {
+			// The stop gave up on something that may still use the archive,
+			// so nothing was released. The user needs to know that the
+			// archive was left open on purpose, and what frees it if this
+			// process does not exit.
+			stopErr = fmt.Errorf("%w; the archive was not closed because that work may still use it, and it is released when this process (pid %d) exits",
+				stopErr, os.Getpid())
+		}
 		e.logger.Error("daemon stopped with an error", "error", stopErr)
 		return stopErr
 	}
@@ -332,13 +370,14 @@ func provideServeListener(launch serveLaunch, life *serveLifetime, lc fx.Lifecyc
 // lock, the write lock, and the runtime record that advertises the listener
 // and the startup phase.
 func provideServeOwnership(
-	launch serveLaunch, life *serveLifetime, listener serveListener, workers *lifecycle.Workers, lc fx.Lifecycle,
+	launch serveLaunch, life *serveLifetime, listener serveListener, workers *lifecycle.Workers, exit *serveExit, lc fx.Lifecycle,
 ) (*serveOwnership, error) {
 	cfg, logger := launch.cfg, launch.logger
 	ownership, err := claimServeOwnership(life.ctx, cfg, listener.bindAddr, listener.port, Version)
 	if err != nil {
 		return nil, fmt.Errorf("claim daemon ownership: %w", err)
 	}
+	exit.holdsArchive.Store(true)
 	_ = os.Remove(restartPortPath(cfg.Data.DataDir))
 	if !cfg.Server.HasCredentialSource() && !cfg.Server.AllowInsecure && cfg.Server.AuthenticationKey() != "" {
 		logger.Info("Server API credential is persisted", "path", cfg.ServerKeyFilePath())
@@ -353,6 +392,7 @@ func provideServeOwnership(
 		if err := ownership.Close(); err != nil {
 			logger.Warn("release daemon ownership failed", "error", err)
 		}
+		exit.holdsArchive.Store(false)
 	}))
 	return ownership, nil
 }
@@ -631,6 +671,11 @@ func provideServeSchedulers(in serveSchedulerParams) (daemonSchedulers, error) {
 		return daemonSchedulers{}, err
 	}
 	in.Workers.Go("scheduler", func() {
+		// Stopping cancels the running jobs. The worker returns once they
+		// have, so a job that ignores cancellation is named at the deadline.
+		// Deferred, so a worker that panics still cancels the jobs it
+		// started before the daemon closes the archive under them.
+		defer func() { <-serveSchedulers{sched, mediaSched}.Stop().Done() }()
 		sched.Start()
 		startSQLiteMaintenanceJob(sched, s, logger)
 		mediaSched.Start()
@@ -638,11 +683,8 @@ func provideServeSchedulers(in serveSchedulerParams) (daemonSchedulers, error) {
 			fmt.Printf("  %s: next sync at %s\n", status.Email, status.NextRun.Local().Format("2006-01-02 15:04:05"))
 		}
 		fmt.Println()
-		// Stopping cancels the running jobs. The worker returns once they
-		// have, so a job that ignores cancellation is named at the deadline.
 		<-ctx.Done()
 		fmt.Println("Waiting for running syncs to complete...")
-		<-serveSchedulers{sched, mediaSched}.Stop().Done()
 	})
 	return daemonSchedulers{jobs: sched, media: mediaSched, accounts: count}, nil
 }
@@ -1155,19 +1197,35 @@ func serveDaemon(in serveDaemonParams) {
 	}))
 	in.Workers.Attach(in.Lifecycle)
 	in.Lifecycle.Append(fx.StopHook(func(ctx context.Context) error {
+		in.Exit.reportSlowStop(func() []string { return stillRunning(in.Workers, in.Gate) })
 		return drainServe(ctx, in.Launch.cmd.OutOrStdout(), in.Gate, in.Life.cancel, in.Server, served, in.CacheJobs)
 	}))
 }
 
+// stillRunning names what a stopping daemon is waiting for: the archive
+// operation that holds the gate, and the background tasks that have not
+// returned.
+func stillRunning(workers *lifecycle.Workers, gate *api.SerialOperationGate) []string {
+	var names []string
+	if label, _, busy := gate.Holder(); busy {
+		names = append(names, label)
+	}
+	for _, worker := range workers.Snapshot() {
+		if worker.State == lifecycle.WorkerRunning {
+			names = append(names, worker.Name)
+		}
+	}
+	return names
+}
+
 // drainServe is the first step of a daemon stop. It refuses new archive
-// operations, tells the workers and the scheduled jobs to stop, and waits
-// for the request handlers. A request that only reads has serveReadGrace to
-// finish and is then ended.
+// operations, tells the workers and the scheduled jobs to stop, and shuts
+// the API server down, which waits for the request handlers.
 //
-// An archive operation a client asked for is not cancelled. It runs to its
-// end, and the stop deadline is how long it has: its caller is still
-// waiting on the result, and shutdown does not get to decide that a
-// half-finished import or deletion run is acceptable.
+// The server cancels an archive operation a client asked for at once. An
+// import, a sync or a deletion run saves its progress and its caller runs it
+// again, so a stop does not wait for one to finish. A request that only
+// reads has serveReadGrace to finish and is then ended.
 func drainServe(
 	ctx context.Context, out io.Writer, gate *api.SerialOperationGate, cancel context.CancelFunc,
 	server *api.Server, served <-chan struct{}, cacheJobs *cacheBuildJobs,
@@ -1176,7 +1234,7 @@ func drainServe(
 	cancel()
 	_, _ = fmt.Fprintln(out, "Shutting down API server...")
 	if label, _, busy := gate.Holder(); busy {
-		_, _ = fmt.Fprintf(out, "Waiting for %s to complete...\n", label)
+		_, _ = fmt.Fprintf(out, "Cancelling %s...\n", label)
 	}
 	if err := server.Shutdown(ctx); err != nil {
 		return fmt.Errorf("API requests did not finish: %w", err)

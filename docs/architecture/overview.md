@@ -148,20 +148,25 @@ Authenticated health lists each background task and its state, including a
 task that waits for another and why. A task that fails stops the daemon with
 an error that names it.
 
-A stopping daemon has one deadline of 30 minutes, counted from the stop
+A stopping daemon has one deadline of 60 seconds, counted from the stop
 request. In order, the daemon:
 
-1. Refuses new archive operations and cancels background work and scheduled
-   jobs. A read request in flight has 10 seconds to finish and is then ended.
-2. Waits for an archive operation a client requested, such as an import, a
-   sync, or a deletion run. Such an operation is not cancelled.
+1. Refuses new archive operations and cancels everything it runs: background
+   work, scheduled jobs, and an archive operation a client requested, such as
+   an import, a sync, or a deletion run. A cancelled run saves its progress,
+   and running the same command again continues it.
+2. Gives a read request in flight 10 seconds to finish. It then ends every
+   request still running and breaks its connection, so a client that has
+   stopped reading or sending cannot hold the stop.
 3. Waits for every background task to return.
 4. Closes the analytics engines, the archive, and releases ownership.
 
-A step that passes the deadline is named in the error, and no later step runs.
-The archive then stays open and owned until the process exits, so nothing is
-closed under work that may still be using it. `msgvault daemon stop` waits 15
-seconds past the deadline before it ends the process.
+After 10 seconds the daemon prints what it is still waiting for. A step that
+passes the deadline is named in the error, and no later step runs. The archive
+then stays open and owned until the process exits, so nothing is closed under
+work that may still be using it. The error says so, and that the archive is
+released when the process exits. `msgvault daemon stop` waits 15 seconds past
+the deadline before it ends the process.
 
 ### Archive records and derived indexes have different lifetimes
 

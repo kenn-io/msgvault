@@ -2015,33 +2015,33 @@ func TestDescribeDaemonStopWaitWithOperation(t *testing.T) {
 		Busy:      true,
 		Label:     "background embedding work",
 		StartedAt: &startedAt,
-	}, 31*time.Minute)
+	}, 75*time.Second)
 
 	assert.Contains(out, "pid 4242")
-	assert.Contains(out, "background embedding work")
+	assert.Contains(out, "cancelling background embedding work")
 	assert.Contains(out, "running for 14m")
-	assert.Contains(out, "31m0s")
+	assert.Contains(out, "1m15s")
 	assert.Contains(out, "Ctrl+C")
 }
 
 func TestDescribeDaemonStopWaitWithoutOperation(t *testing.T) {
 	assert := assert.New(t)
 
-	out := describeDaemonStopWait(4242, nil, 31*time.Minute)
+	out := describeDaemonStopWait(4242, nil, 75*time.Second)
 
-	assert.NotContains(out, "finishing")
-	assert.Contains(out, "Waiting up to 31m0s")
+	assert.NotContains(out, "cancelling")
+	assert.Contains(out, "Waiting up to 1m15s")
 	assert.Contains(out, "pid 4242")
 }
 
 func TestDescribeDaemonStopWaitWithGenericBusyOperation(t *testing.T) {
 	assert := assert.New(t)
 
-	out := describeDaemonStopWait(4242, &api.OperationHealth{Busy: true}, 31*time.Minute)
+	out := describeDaemonStopWait(4242, &api.OperationHealth{Busy: true}, 75*time.Second)
 
 	assert.Contains(out, "pid 4242")
-	assert.Contains(out, "finishing an archive operation")
-	assert.Contains(out, "Waiting up to 31m0s")
+	assert.Contains(out, "cancelling an archive operation")
+	assert.Contains(out, "Waiting up to 1m15s")
 }
 
 func TestWaitForDaemonExitWithProgressExplainsLongStops(t *testing.T) {

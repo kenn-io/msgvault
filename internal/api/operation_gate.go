@@ -614,7 +614,7 @@ func operationGateRequest(r *http.Request, auth requestAuthentication) (bool, st
 		}
 		return true, label, nil
 	}
-	if r.URL.Path == "/api/v1/cli/run" {
+	if r.URL.Path == cliRunEndpointPath {
 		label, skip, err := cliRunGateDecision(r, auth)
 		if err != nil {
 			return false, "", err
@@ -705,32 +705,64 @@ func IsCLIRunEmbeddingsBuild(args []string) bool {
 	}
 }
 
-func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label string, skip bool, err error) {
+// cliRunEndpointPath runs a CLI command in a child process of the daemon.
+const cliRunEndpointPath = "/api/v1/cli/run"
+
+// peekCLIRunArgs returns the command a CLI run request asks for and restores
+// the body, so the handler reads the same bytes. The arguments are nil when
+// the body is not a request the handler can decode.
+func peekCLIRunArgs(r *http.Request) ([]string, error) {
 	if r == nil || r.Body == nil {
-		return "", false, nil
+		return nil, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, cliRunGateInspectionMaxBytes+1))
+	original := r.Body
+	body, err := io.ReadAll(io.LimitReader(original, cliRunGateInspectionMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	// What was read, then what was not: a body over the limit stays whole
+	// for a caller that goes on to serve it.
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(body), original), original}
+	if len(body) > cliRunGateInspectionMaxBytes {
+		return nil, errCLIRunGateInspectionBodyTooLarge
+	}
+	var req struct {
+		Args []string `json:"args"`
+	}
+	// A body that does not decode has no arguments, even when some decoded
+	// before the error. The handler reports the decode error to the client.
+	if json.Unmarshal(body, &req) != nil {
+		req.Args = nil
+	}
+	return req.Args, nil
+}
+
+// cliRunReadOnlyRequest reports whether a CLI run request asks for a command
+// that only reads.
+func cliRunReadOnlyRequest(r *http.Request) bool {
+	args, err := peekCLIRunArgs(r)
+	return err == nil && len(args) > 0 && cliRunReadOnlyCommands[cliRunCommandWords(args)]
+}
+
+func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label string, skip bool, err error) {
+	args, err := peekCLIRunArgs(r)
 	if err != nil {
 		return "", false, err
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	if len(body) > cliRunGateInspectionMaxBytes {
-		return "", false, errCLIRunGateInspectionBodyTooLarge
 	}
 
 	// An unparseable body stays gated with a generic label; the handler
 	// produces the real decode error for the client.
-	var req struct {
-		Args []string `json:"args"`
-	}
-	if json.Unmarshal(body, &req) == nil && len(req.Args) > 0 {
+	if len(args) > 0 {
 		// Delegated callers are admitted by the same command and permission
 		// predicate as the handler, so rejected work never takes a gate slot.
-		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
+		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(args, auth.Grant) {
 			return "", true, nil
 		}
-		command := cliRunCommandWords(req.Args)
-		if cliRunReadOnlyCommands[command] || cliRunSelfGatedCommands[command] || IsCLIRunEmbeddingsOptimize(req.Args) || IsCLIRunEmbeddingsBuild(req.Args) {
+		command := cliRunCommandWords(args)
+		if cliRunReadOnlyCommands[command] || cliRunSelfGatedCommands[command] || IsCLIRunEmbeddingsOptimize(args) || IsCLIRunEmbeddingsBuild(args) {
 			return "", true, nil
 		}
 		if command != "" {

@@ -33,15 +33,14 @@ const (
 )
 
 // serveStopTimeout is the one deadline a stopping daemon has, counted from
-// the stop request. Workers and scheduled jobs are cancelled at once, and a
-// read request still running after serveReadGrace is ended. The rest of the
-// time is for an archive operation a client asked for (an import, a sync, a
-// deletion run, an embedding build), which is not cancelled and runs to its
-// end. A daemon
-// with something still running at the deadline exits with an error that
-// names it and releases nothing, because the straggler may still be using
-// the archive. Variable only so tests can shorten it.
-var serveStopTimeout = 30 * time.Minute
+// the stop request. Everything the daemon runs is cancelled: workers,
+// scheduled jobs and archive operations a client asked for at once, and a
+// read request when serveReadGrace has passed. The rest of the time is for
+// cancelled work to save its progress and return. A daemon with something
+// still running at the deadline exits with an error that names it and
+// releases nothing, because the straggler may still be using the archive.
+// Variable only so tests can shorten it.
+var serveStopTimeout = 60 * time.Second
 
 // serveReadGrace is how long a read in flight has to finish once the daemon
 // begins to stop. It is part of the stop deadline, not added to it.
@@ -51,6 +50,10 @@ var serveReadGrace = api.DefaultShutdownReadGrace
 // daemon: the daemon's own deadline, and time for the process to exit after
 // it.
 func serveStopGraceTimeout() time.Duration { return serveStopTimeout + 15*time.Second }
+
+// serveStopReportAfter is how long a stopping daemon is silent before it
+// says what it is still waiting for. Variable only so tests can shorten it.
+var serveStopReportAfter = 10 * time.Second
 
 // serveStopQuietWindow is how long `daemon stop` waits silently before
 // explaining what the daemon is still doing; serveStopProgressInterval paces
@@ -841,14 +844,14 @@ func describeDaemonStopWait(pid int, op *api.OperationHealth, grace time.Duratio
 	var b strings.Builder
 	if op != nil && op.Label != "" {
 		if op.StartedAt != nil {
-			fmt.Fprintf(&b, "msgvault (pid %d) is finishing %s (running for %s) before exiting.\n",
+			fmt.Fprintf(&b, "msgvault (pid %d) is cancelling %s (running for %s) before exiting.\n",
 				pid, op.Label, time.Since(*op.StartedAt).Round(time.Second))
 		} else {
-			fmt.Fprintf(&b, "msgvault (pid %d) is finishing %s before exiting.\n",
+			fmt.Fprintf(&b, "msgvault (pid %d) is cancelling %s before exiting.\n",
 				pid, op.Label)
 		}
 	} else if op != nil && op.Busy {
-		fmt.Fprintf(&b, "msgvault (pid %d) is finishing an archive operation before exiting.\n",
+		fmt.Fprintf(&b, "msgvault (pid %d) is cancelling an archive operation before exiting.\n",
 			pid)
 	}
 	fmt.Fprintf(&b, "Waiting up to %s for msgvault (pid %d) to exit; "+

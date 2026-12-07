@@ -328,9 +328,13 @@ type Server struct {
 	accountRepairs            map[int64]*accountAttributionRepairJob
 	importContext             context.Context
 	cancelImports             context.CancelFunc
-	// readsContext ends when shutdown stops waiting for reads in flight.
-	readsContext        context.Context
-	cancelReads         context.CancelCauseFunc
+	// operationsContext ends when shutdown begins. A request that may change
+	// the archive runs under it.
+	operationsContext context.Context
+	cancelOperations  context.CancelCauseFunc
+	// graceContext ends when shutdown stops waiting for reads in flight.
+	graceContext        context.Context
+	cancelGrace         context.CancelCauseFunc
 	shutdownReadGrace   time.Duration
 	importMu            sync.Mutex
 	importsClosed       bool
@@ -689,7 +693,8 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		fastmailInventoryFactory = provideridentity.NewFastmailInventory
 	}
 	importContext, cancelImports := context.WithCancel(context.Background())
-	readsContext, cancelReads := context.WithCancelCause(context.Background())
+	operationsContext, cancelOperations := context.WithCancelCause(context.Background())
+	graceContext, cancelGrace := context.WithCancelCause(context.Background())
 	s := &Server{
 		cfg:                       opts.Config,
 		senderAuthPins:            opts.Config.SenderAuth.Pins(),
@@ -723,8 +728,10 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		operationHistoryReader:    opts.OperationHistoryReader,
 		importContext:             importContext,
 		cancelImports:             cancelImports,
-		readsContext:              readsContext,
-		cancelReads:               cancelReads,
+		operationsContext:         operationsContext,
+		cancelOperations:          cancelOperations,
+		graceContext:              graceContext,
+		cancelGrace:               cancelGrace,
 		shutdownReadGrace:         cmp.Or(opts.ShutdownReadGrace, DefaultShutdownReadGrace),
 		statsSnapshots:            snapshotCache[*StoreStats]{logger: opts.Logger},
 		virtualAccountSnapshots: snapshotCache[map[int64][]store.VirtualAccount]{
@@ -846,7 +853,7 @@ func (s *Server) setupRouter() http.Handler {
 	// unauthenticated requests do not register as waiters.
 	var h http.Handler = mux
 	h = s.analyticsEngineMiddleware(h)
-	h = s.shutdownReadsMiddleware(h)
+	h = s.shutdownRequestsMiddleware(h)
 	h = operationGateMiddlewareWithUpgradeFailed(s.operationGate, s.requestGateEligible, s.archiveUpgradeFailedFunc)(h)
 	h = s.cardDAVUpgradePauseMiddleware(h)
 	h = s.csrfMiddleware(h)
@@ -1016,12 +1023,14 @@ func (s *Server) StartOnListener(ln net.Listener) error {
 
 // Shutdown gracefully shuts down the server.
 func (s *Server) Shutdown(ctx context.Context) error {
-	// A read in flight gets the grace period to finish. Once shutdown stops
-	// waiting, no read has a caller left to answer.
-	readGrace := time.AfterFunc(s.shutdownReadGrace, func() { s.cancelReads(errServerShuttingDown) })
+	// A request that may change the archive ends now. A read in flight gets
+	// the grace period to finish. Once shutdown stops waiting, no read has a
+	// caller left to answer.
+	s.cancelOperations(errServerShuttingDown)
+	readGrace := time.AfterFunc(s.shutdownReadGrace, func() { s.cancelGrace(errServerShuttingDown) })
 	defer func() {
 		readGrace.Stop()
-		s.cancelReads(errServerShuttingDown)
+		s.cancelGrace(errServerShuttingDown)
 	}()
 	s.importMu.Lock()
 	s.importsClosed = true
@@ -1270,41 +1279,79 @@ func serveWithProtectiveRequestDeadline(
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
-// errServerShuttingDown is the cause of a read that shutdown ended.
+// errServerShuttingDown is the cause of a request that shutdown ended.
 var errServerShuttingDown = errors.New("server is shutting down")
 
 // DefaultShutdownReadGrace is how long a read in flight has to finish once
 // the server shuts down.
 const DefaultShutdownReadGrace = 10 * time.Second
 
-// shutdownReadsMiddleware ends a request that only reads once a shutdown has
-// waited the grace period for it: any GET, an analytical POST route, or a SQL
-// query. Shutdown waits for every handler. A read admitted before the
-// shutdown usually finishes in that time. One that does not, such as a
-// runaway query, has nothing to finish and would hold a stopping daemon
-// until its deadline. To the handler this is the same as its client going
-// away. Every other request is left to finish, because its caller is
-// waiting on a change to the archive.
-func (s *Server) shutdownReadsMiddleware(next http.Handler) http.Handler {
+// shutdownRequestsMiddleware ends the requests in flight when the server
+// shuts down, so that none of them holds a stopping daemon. Shutdown waits
+// for every handler.
+//
+// A request that may change the archive is cancelled at once: an import, a
+// sync, a deletion run, or any other change. It saves its progress where it
+// keeps any, and its caller runs it again.
+//
+// A request that only reads has the grace period to finish: any GET, an
+// analytical POST route, a SQL query, or a command that only reads. One
+// still running then is cancelled.
+//
+// Cancelling does not end a handler that is blocked on its connection, for
+// example in a write to a client that has stopped reading. So when the grace
+// period ends, every request still running also has its connection reads
+// and writes ended. A cancelled change has until then to tell its client
+// what it saved.
+//
+// To the handler each of these is the same as its client going away.
+func (s *Server) shutdownRequestsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !readOnlyRequest(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
-		defer context.AfterFunc(s.readsContext, func() { cancel(context.Cause(s.readsContext)) })()
+		if !s.readOnlyRequest(r) {
+			defer context.AfterFunc(s.operationsContext, func() { cancel(errServerShuttingDown) })()
+		}
+		// The connection serves another request once this handler returns, so
+		// the deadlines must not be set after that.
+		var connection sync.Mutex
+		returned := false
+		stop := context.AfterFunc(s.graceContext, func() {
+			cancel(errServerShuttingDown)
+			connection.Lock()
+			defer connection.Unlock()
+			if returned {
+				return
+			}
+			controller := http.NewResponseController(w)
+			err := errors.Join(controller.SetReadDeadline(time.Now()), controller.SetWriteDeadline(time.Now()))
+			if err != nil && !errors.Is(err, http.ErrNotSupported) {
+				s.logger.Warn("failed to end a request's connection at shutdown", "path", r.URL.Path, "error", err)
+			}
+		})
+		defer func() {
+			stop()
+			connection.Lock()
+			returned = true
+			connection.Unlock()
+		}()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func readOnlyRequest(r *http.Request) bool {
+// readOnlyRequest reports whether shutdown gives the request the grace
+// period for reads.
+func (s *Server) readOnlyRequest(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	case http.MethodPost:
 		if _, pattern := selfGatedPostRoutes().Handler(r); pattern != "" {
 			return false
+		}
+		if r.URL.Path == cliRunEndpointPath {
+			// Only a caller the handler will accept has its body inspected.
+			return s.requestGateEligible(r) && cliRunReadOnlyRequest(r)
 		}
 		return r.URL.Path == queryEndpointPath || r.URL.Path == archiveQueryEndpointPath || readOnlyPostRouteRequest(r)
 	default:
@@ -1315,7 +1362,7 @@ func readOnlyRequest(r *http.Request) bool {
 // selfGatedPostRoutes matches the POST routes that skip the operation gate
 // in the middleware because their handler takes it for the requests that
 // change something. Shutdown cannot tell those requests from previews, so it
-// ends none of them.
+// ends all of them at once, as it ends a change.
 var selfGatedPostRoutes = sync.OnceValue(func() *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
