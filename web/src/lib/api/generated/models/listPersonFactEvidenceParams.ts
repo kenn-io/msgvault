@@ -19,4 +19,8 @@ export type ListPersonFactEvidenceParams = {
    * Restrict to one evidence row
    */
   evidence_id?: number;
+  /**
+   * Exclude evidence linked to sensitive or retired targets
+   */
+  visible_only?: boolean;
 };

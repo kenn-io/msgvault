@@ -270,6 +270,8 @@ backend checks for action permissions, source scope, and sender identity, and
 | `close_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `reopen_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `snooze_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
+| `set_person_fact_pin` | person_fact_write | `--allow-person-fact-writes` | owner-only |
+| `set_person_tracking` | person_fact_write | `--allow-person-fact-writes` | owner-only |
 | `merge_person` | person_merge | `--allow-person-merges` | owner-only |
 | `create_person` | profile_write | `--allow-profile-writes` | owner-only |
 | `promote_person` | profile_write | `--allow-profile-writes` | owner-only |
@@ -348,6 +350,8 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_people_sweep_history` | read | — | owner-only |
 | `list_person_attributes` | read | — | owner-only |
 | `list_person_brief_versions` | read | — | owner-only |
+| `list_person_fact_claims` | read | — | owner-only |
+| `list_person_fact_pins` | read | — | owner-only |
 | `list_saved_views` | read | — | owner-only |
 | `list_source_status` | read | — | owner-only |
 | `list_thread` | read | — | message.read |

@@ -1281,6 +1281,20 @@ For `run_people_sweep`, standalone `msgvault mcp` needs `--allow-sweep-writes`; 
 
 Each run requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`; `person_id` and `backstop` are optional. A run naming `person_id` processes only that tracked person. Without it, the run first queues due work for every tracked person, and `backstop` makes that work due now; later scheduled sweeps continue it. The approval shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment; providers can also use stored credentials or no credentials. MCP does not forward credentials. `provider_changed`, `invalid_limit`, `person_not_tracked`, and `people_sweep_disabled` mean the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
 
+## Person facts
+
+On unreleased `main`, an owner-connected assistant can read fact claims and pins, and change pins and tracking. Delegated sessions get none of these tools. A tool appears only
+when the daemon offers its route.
+
+Use `list_person_fact_claims`, `list_person_fact_pins`, `set_person_fact_pin`, and `set_person_tracking` for these operations.
+
+- Build `target` as `kind:key:revision` from a claim's `target`. Evidence and decisions require a target. If there are no claims, use `msgvault person facts catalog` to find target keys and revisions.
+- Use `msgvault person facts evidence-status <person-id>` to inspect evidence support history.
+- If a read that accepts `limit` returns `operation_response_limit_exceeded`, retry with a smaller `limit`.
+- Claims, evidence, and decisions for sensitive attributes are omitted, as are rows for targets no longer in the active catalog and evidence shared with such a claim. A claim's `evidence_ids` may list IDs missing from `evidence`. Use `msgvault person facts claims`, `msgvault person facts evidence`, and `msgvault person facts decisions` in the CLI to see them. Each included list is a separate page with the same filters and may not cover every claim reference. `next_offset` is present when any returned list was full; call again with that offset until it is absent.
+- Pins for sensitive or retired targets are hidden from MCP. Use `msgvault person facts unpin <person-id> <kind> <key>` to unpin them in the CLI.
+- Writes require `--allow-person-fact-writes` and explicit client confirmation for each call; the client is responsible for user approval. The person must be tracked to set a pin. If a write reports `operation_may_have_completed: true`, call `list_person_fact_pins` or `get_person_profile` before retrying.
+
 ## Write controls
 
 On unreleased `main`, owner sessions can read person attributes and definitions. Notes edits go
@@ -1300,6 +1314,7 @@ Enable only the write categories your assistant session needs:
 | Structured person profile patches | `--allow-curated-writes` | `--http-allow-writes --allow-curated-writes` |
 | Person attributes and attribute definitions | `--allow-attribute-writes` | `--http-allow-writes --allow-attribute-writes` |
 | Person brief enrollment | `--allow-brief-writes` | `--http-allow-writes --allow-brief-writes` |
+| Person fact pins and tracking | `--allow-person-fact-writes` | `--http-allow-writes --allow-person-fact-writes` |
 | Open-loop done, snooze, and reopen | `--allow-loop-writes` | `--http-allow-writes --allow-loop-writes` |
 | Historical imports | `--allow-import-writes` | `--http-allow-writes --allow-import-writes`, protocol `2026-07-28` or newer |
 | Source sync and Slack selection | `--allow-source-writes` | `--http-allow-writes --allow-source-writes` |
@@ -1431,6 +1446,7 @@ msgvault mcp --http 8080
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved edits to existing enrichment provider enabled state and numeric limits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-import-writes` | `false` | Expose bounded historical import creation with per-call confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |

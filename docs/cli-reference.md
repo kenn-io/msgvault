@@ -5865,6 +5865,7 @@ msgvault mcp [flags]
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved existing enrichment provider policy edits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. See [write controls](usage/chat.md#write-controls). |
 | `--confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Grants no tools; HTTP writes still require `--http-allow-writes`. |
@@ -6038,6 +6039,7 @@ owner bearer key; native MCP never allows keyless access.
 | `--mcp-allow-sweep-writes` | `false` | On unreleased `main`, enable approved people sweep runs. |
 | `--mcp-allow-attribute-writes` | `false` | On unreleased `main`, enable person attribute and definition writes that require client confirmation. |
 | `--mcp-allow-brief-writes` | `false` | On unreleased `main`, enable approved person brief enrollment changes. |
+| `--mcp-allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. |
 | `--mcp-allow-loop-writes` | `false` | Enable approved open-loop done, snooze, and reopen decisions. |
 | `--mcp-allow-enrichment-settings-writes` | `false` | On unreleased `main`, enable approved existing enrichment provider policy edits. |
 | `--mcp-confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Writes still require `--mcp-allow-writes`. |

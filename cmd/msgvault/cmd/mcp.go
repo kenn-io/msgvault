@@ -46,6 +46,7 @@ var mcpAllowImportWrites bool
 var mcpAllowAttributeWrites bool
 var mcpAllowCuratedWrites bool
 var mcpAllowBriefWrites bool
+var mcpAllowPersonFactWrites bool
 var serveMCPHTTPWithOptions = mcpserver.ServeHTTPWithOptions
 
 var mcpCmd = &cobra.Command{
@@ -579,6 +580,8 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 	flags.BoolVar(bind(&mcpAllowAttributeWrites), prefix+"allow-attribute-writes", false,
 		"Expose person attribute and definition writes. Each call requires client confirmation; HTTP also requires the general write opt-in.")
 	flags.BoolVar(bind(&mcpAllowBriefWrites), prefix+"allow-brief-writes", false, "Allow approved person brief enrollment changes")
+	flags.BoolVar(bind(&mcpAllowPersonFactWrites), prefix+"allow-person-fact-writes", false,
+		"Expose person fact pin and tracking writes; each call requires confirmation.")
 	flags.BoolVar(bind(&mcpAllowLoopWrites), prefix+"allow-loop-writes", false,
 		"Allow approved open-loop done, snooze, and reopen decisions")
 	flags.BoolVar(bind(&mcpAllowEnrichmentSettingsWrites), prefix+"allow-enrichment-settings-writes", false,
@@ -614,6 +617,9 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-brief-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyBriefs)
+	}
+	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-person-fact-writes"); enabled {
+		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyPersonFacts)
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-loop-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyLoops)
