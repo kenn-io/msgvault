@@ -231,7 +231,6 @@
         {onOpenMeeting}
         {client}
         conversationId={conversationID}
-        paneTitle={title}
         anchorId={threadAnchorId}
         titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? threadAnchorId}
         bind:anchorTitle
@@ -333,17 +332,13 @@
     gap: var(--field-gap);
   }
 
-  /* The title wraps rather than clipping: message cards omit a subject that
-   * repeats it, so this is the only place the full subject appears. A subject
-   * longer than the cap scrolls inside the title, so the body keeps its space. */
   .pane-title {
     min-width: min(8rem, 100%);
-    max-height: min(8lh, 30svh);
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    overflow: hidden;
     color: var(--text-primary);
     font-size: var(--font-size-sm);
-    overflow-wrap: anywhere;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .pane-meta {
@@ -366,6 +361,15 @@
   .reading-pane--back .pane-heading {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .reading-pane--back .pane-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .pane-body {
