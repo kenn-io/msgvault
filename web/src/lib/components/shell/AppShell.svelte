@@ -141,7 +141,7 @@
     const leave = () => void Promise.all([shellData.settleDeletes(), directoryReviewController.settleDecision()]).then(([viewError, decision]) => {
       if (viewError) showFlash(viewError, { tone: 'danger', durationMs: 8000 });
       if (decision && !decision.ok && decision.kind === 'merge_required') flashDecisionError('Resolve the possible duplicate before logging out.');
-      if (!viewError && (!decision || decision.ok)) onLogout();
+      if (!viewError && (!decision || decision.ok) && !exploreState.holdNavigation({ workspace: 'everything' }, onLogout)) onLogout();
     });
     if (!exploreState.holdNavigation({ workspace: 'everything' }, leave)) leave();
   }

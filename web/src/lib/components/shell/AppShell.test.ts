@@ -3898,6 +3898,31 @@ it.each([
   } finally { rendered.unmount(); state.destroy(); }
 });
 
+it('asks before logging out when Settings is edited while a saved-view deletion settles', async () => {
+  let finish!: (response: Response) => void;
+  const deletion = new Promise<Response>(resolve => { finish = resolve; });
+  const archive = duplicateReviewArchive([view(3, 'Project notes')], deletion);
+  const settingsClient = settingsLeaveClient();
+  const client = createAPIClient((input, init) => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    return path.endsWith('/settings') ? settingsClient.fetch(input, init) : archive.client.fetch(input, init);
+  });
+  const state = new ExploreState(null);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, settings: settingsWithLeaveGuard(client), onLogout });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(onLogout).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+    finish(new Response(null, { status: 204 }));
+    await screen.findByRole('button', { name: 'Stay' });
+    expect(onLogout).not.toHaveBeenCalled();
+  } finally { rendered.unmount(); state.destroy(); }
+});
+
 it.each([true, false])('waits for a duplicate decision before logging out (success: %s)', async success => {
   let finish!: (response: Response) => void;
   const decision = new Promise<Response>(resolve => { finish = resolve; });
