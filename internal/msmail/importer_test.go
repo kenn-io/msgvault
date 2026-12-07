@@ -838,6 +838,28 @@ func TestImportAttachmentFailureOutlivesRemovedMessage(t *testing.T) {
 	assert.Equal(t, int64(1), unresolvedTotal(t, st))
 }
 
+// A failure for a message removed from the archive settles once the provider removes it too.
+func TestImportAttachmentFailureSettlesWhenLocallyRemovedMessageIsGone(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	f.attachDir = filepath.Join(blocker, "attachments") // cannot be created
+	f.withAttachment["m1"] = true
+	f.put("m1", "inbox")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), unresolvedTotal(t, st))
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM messages WHERE source_message_id = 'm1'`)
+	require.NoError(t, err)
+	f.remove("m1")
+	for range 2 {
+		_, err = f.sync(t, st)
+		require.NoError(t, err)
+		assert.Zero(t, unresolvedTotal(t, st))
+	}
+}
+
 // A new message whose attachment cannot be written is downloaded again on the
 // next sync, even though a walk skips known messages.
 func TestImportNewMessageAttachmentWriteFails(t *testing.T) {
