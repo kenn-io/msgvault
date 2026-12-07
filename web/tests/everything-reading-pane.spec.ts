@@ -1,7 +1,7 @@
 import { stubOperationStatus } from './kit-ui';
 import { recordingMessage, recordingTranscript, recordingSearchHit, recordingSearchReport } from '../src/lib/archive/recording-fixtures.test-support';
 import { sourceGroup } from '../src/lib/explore/fixtures.test-support';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/saved-views', route => route.fulfill({ json: { saved_views: [] } }));
@@ -650,28 +650,33 @@ test('keeps the message time clear of the menu beside a long sender on a phone',
   expect(timeBox.x + timeBox.width <= menuBox.x || timeBox.y >= menuBox.y + menuBox.height).toBe(true);
 });
 
+async function openLongSubject(page: Page, subject: string) {
+  const message = {
+    ...recordingMessage,
+    id: 42, conversation_id: 7, subject, body: 'Please send the revised budget.',
+    from: 'mira@example.com', to: ['team@example.com'],
+    sent_at: '2026-07-18T12:00:00Z', message_type: 'email', has_attachments: false, attachments: []
+  };
+  await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
+  await page.route('**/api/v1/explore', route => route.fulfill({ json: {
+    rows: [{ ...entry(42), title: subject, conversation_id: 7, anchor_message_id: 42 }],
+    total_count: 1, cache_revision: 'fixture', search_provenance: {}
+  } }));
+  await page.route('**/api/v1/conversations/7?*', route => route.fulfill({ json: {
+    id: 7, messages: [message], anchor_id: 42, has_before: false, has_after: false, total: 1
+  } }));
+  await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
+  await page.getByRole('grid', { name: 'Messages results' }).getByText(subject, { exact: true }).click();
+  const reading = page.getByRole('complementary', { name: `Reading pane: ${subject}` });
+  const card = reading.getByRole('article', { name: 'Message 42' });
+  return { reading, card };
+}
+
 for (const viewport of [{ name: 'desktop', width: 1280, height: 844 }, { name: 'phone', width: 390, height: 844 }]) {
   test(`shows a long subject in full in the ${viewport.name} pane title when the card omits it`, async ({ page }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     const subject = `Quarterly garden budget review with the revised planting schedule, supplier quotes, volunteer rota, irrigation repairs, ${'and shared notes from every working group, '.repeat(3)}due by the final deadline of Friday 18 July`;
-    const message = {
-      ...recordingMessage,
-      id: 42, conversation_id: 7, subject, body: 'Please send the revised budget.',
-      from: 'mira@example.com', to: ['team@example.com'],
-      sent_at: '2026-07-18T12:00:00Z', message_type: 'email', has_attachments: false, attachments: []
-    };
-    await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
-    await page.route('**/api/v1/explore', route => route.fulfill({ json: {
-      rows: [{ ...entry(42), title: subject, conversation_id: 7, anchor_message_id: 42 }],
-      total_count: 1, cache_revision: 'fixture', search_provenance: {}
-    } }));
-    await page.route('**/api/v1/conversations/7?*', route => route.fulfill({ json: {
-      id: 7, messages: [message], anchor_id: 42, has_before: false, has_after: false, total: 1
-    } }));
-    await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
-    await page.getByRole('grid', { name: 'Messages results' }).getByText(subject, { exact: true }).click();
-    const reading = page.getByRole('complementary', { name: `Reading pane: ${subject}` });
-    const card = reading.getByRole('article', { name: 'Message 42' });
+    const { reading, card } = await openLongSubject(page, subject);
     await expect(card.getByRole('button', { name: 'Collapse message 42 from mira@example.com' })).toHaveText('');
     const title = reading.locator('.pane-title');
     await expect(title).toHaveText(subject);
@@ -687,6 +692,40 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 844 }, { name: '
     expect(fit.clippedX).toBe(false);
     expect(fit.clippedY).toBe(false);
     expect(fit.lines).toBeGreaterThan(1);
+  });
+}
+
+for (const viewport of [{ name: 'desktop', width: 1280, height: 844 }, { name: 'phone', width: 390, height: 844 }]) {
+  test(`keeps the ${viewport.name} message body visible under a subject taller than the pane`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const subject = 'Garden budget and planting schedule notes from every working group, '.repeat(70).slice(0, 4096).trimEnd();
+    const { reading, card } = await openLongSubject(page, subject);
+    const title = reading.locator('.pane-title');
+    await expect(title).toHaveText(subject);
+    await expect(card.getByText('Please send the revised budget.')).toBeVisible();
+    const layout = await reading.evaluate(pane => {
+      const title = pane.querySelector<HTMLElement>('.pane-title')!;
+      const body = pane.querySelector<HTMLElement>('.pane-body')!;
+      const text = Array.from(body.querySelectorAll<HTMLElement>('*')).find(node => node.childElementCount === 0 && node.textContent === 'Please send the revised budget.')!;
+      title.scrollTop = title.scrollHeight;
+      const paneBox = pane.getBoundingClientRect();
+      const bodyBox = body.getBoundingClientRect();
+      const textBox = text.getBoundingClientRect();
+      return {
+        overflowY: getComputedStyle(title).overflowY,
+        scrollable: title.scrollHeight > title.clientHeight,
+        scrolledToEnd: Math.abs(title.scrollTop + title.clientHeight - title.scrollHeight) <= 1,
+        subjectTallerThanPane: title.scrollHeight > paneBox.height,
+        bodyShare: bodyBox.height / paneBox.height,
+        textInsideBody: textBox.top >= bodyBox.top && textBox.bottom <= bodyBox.bottom
+      };
+    });
+    expect(layout.overflowY).toBe('auto');
+    expect(layout.subjectTallerThanPane).toBe(true);
+    expect(layout.scrollable).toBe(true);
+    expect(layout.scrolledToEnd).toBe(true);
+    expect(layout.bodyShare).toBeGreaterThan(0.4);
+    expect(layout.textInsideBody).toBe(true);
   });
 }
 

@@ -334,9 +334,13 @@
   }
 
   /* The title wraps rather than clipping: message cards omit a subject that
-   * repeats it, so this is the only place the full subject appears. */
+   * repeats it, so this is the only place the full subject appears. A subject
+   * longer than the cap scrolls inside the title, so the body keeps its space. */
   .pane-title {
     min-width: min(8rem, 100%);
+    max-height: min(8lh, 30svh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     color: var(--text-primary);
     font-size: var(--font-size-sm);
     overflow-wrap: anywhere;
