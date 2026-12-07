@@ -1,2 +1,3 @@
-/* The app owns the chosen color scheme, including native controls. */
+/* The app owns the chosen color scheme, including native controls; src/styles/layers.css
+ * orders the pdfjs layer ahead of kit.tokens so kit-ui's color-scheme still wins. */
 @import 'pdfjs-dist/web/pdf_viewer.css' layer(pdfjs);
