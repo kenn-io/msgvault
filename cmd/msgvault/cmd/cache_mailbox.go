@@ -26,5 +26,11 @@ func (s *cacheSourceSnapshot) mailboxStateExportSQL(after, through int64) string
 	if s.csvSnapshot {
 		projection = "SELECT * FROM sqlite_db.mailbox_state"
 	}
-	return fmt.Sprintf("SELECT CAST(message_id AS BIGINT) AS message_id,inbox_state,read_state FROM (%s) state WHERE message_id<=%d UNION ALL SELECT 0, 'unknown', 'unknown'", projection, through)
+	export := fmt.Sprintf("SELECT CAST(message_id AS BIGINT) AS message_id,inbox_state,read_state FROM (%s) state WHERE message_id<=%d", projection, through)
+	if after > 0 {
+		return export
+	}
+	// A full export always holds one placeholder row, so the dataset stays
+	// readable when no message has provider state. Appended shards add none.
+	return export + " UNION ALL SELECT 0, 'unknown', 'unknown'"
 }
