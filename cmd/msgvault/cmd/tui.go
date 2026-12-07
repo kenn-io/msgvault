@@ -88,6 +88,10 @@ HTTP Mode:
 		if err != nil {
 			return fmt.Errorf("read --local flag: %w", err)
 		}
+		// A flag conflict is reported before the UI takes the terminal.
+		if err := tuiLocalConflict(state, local); err != nil {
+			return err
+		}
 		// The UI draws before it has a daemon: connecting can start one, and
 		// that takes long enough to look like a hang on a blank terminal.
 		connecting := &tuiConnecting{target: "the local msgvault daemon"}
@@ -356,14 +360,22 @@ func openTUIBackend(ctx context.Context) (*tuiBackend, error) {
 	return openTUIBackendWithLocal(ctx, forceLocalTUI)
 }
 
+// tuiLocalConflict rejects --local together with a named remote.
+func tuiLocalConflict(state *invocation, local bool) error {
+	if local && state.options.remoteName != "" {
+		return errors.New("--local and --remote are incompatible")
+	}
+	return nil
+}
+
 func openTUIBackendWithLocal(ctx context.Context, forceLocal bool) (*tuiBackend, error) {
 	if forceLocal {
 		inv := invocationFromContext(ctx)
 		if inv == nil {
 			return nil, errors.New("configuration is unavailable")
 		}
-		if inv.options.remoteName != "" {
-			return nil, errors.New("--local and --remote are incompatible")
+		if err := tuiLocalConflict(inv, forceLocal); err != nil {
+			return nil, err
 		}
 		local := *inv
 		local.options.useLocal = true
