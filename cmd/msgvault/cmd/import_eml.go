@@ -186,7 +186,7 @@ func printNotImported(ctx context.Context, out io.Writer, st *store.Store, sourc
 	var lines []string
 	for _, item := range items {
 		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
-		if cause, ok := notImportedCauses[item.ErrorKind]; ok && err == nil && filepath.IsLocal(rel) {
+		if cause, ok := notImportedCauses[store.UnresolvedBaseKind(item.ErrorKind)]; ok && err == nil && filepath.IsLocal(rel) {
 			lines = append(lines, fmt.Sprintf("  %s: %s", rel, cause))
 		}
 	}

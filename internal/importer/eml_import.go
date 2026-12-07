@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,8 +140,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	// Absolute file paths name failures in Sources.
 	mailboxes, err := layout.discover(absRoot)
 	discoveryErr := err
-	// A missing root can still settle the failures recorded under it.
-	if err != nil && !errors.Is(err, eml.ErrNoMailboxes) && !errors.Is(err, maildir.ErrNoMailboxes) && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !errors.Is(err, eml.ErrNoMailboxes) && !errors.Is(err, maildir.ErrNoMailboxes) {
 		return nil, fmt.Errorf("discover directory mailboxes: %w", err)
 	}
 	summary := &EMLImportSummary{MailboxesTotal: len(mailboxes)}
@@ -200,9 +197,12 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.WasResumed = true
 		}
 	}
+	if discoveryErr != nil && !summary.WasResumed {
+		return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
+	}
 	// A file under this root that an earlier run failed stays unresolved
-	// until an import of this root stores it or finds it gone. pending maps
-	// each such file to its failure kind.
+	// until an import reads and stores it cleanly. pending maps each such
+	// file to its failure kind.
 	unresolved, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, source.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
@@ -213,17 +213,6 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		if err == nil && filepath.IsAbs(item.SourceMessageID) && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
 			pending[item.SourceMessageID] = item.ErrorKind
 		}
-	}
-	// While this root has failures, every archived message under it is
-	// imported again, so a mail client renaming a file can't hide a gap.
-	retryArchived := len(pending) > 0
-	contentOwed, err := owedContent(ownershipCtx, st, source.ID, slices.Collect(maps.Keys(pending)), opts.RemoteImages, opts.AttachmentsDir)
-	if err != nil {
-		return nil, err
-	}
-	// A root with no mail left can still settle its earlier failures.
-	if discoveryErr != nil && !summary.WasResumed && len(pending) == 0 {
-		return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
 	}
 	rederive.Heal(ctx, slog.Default(), st, source)
 	syncID, err = execution.StartSyncContext(ownershipCtx, "import-"+layout.sourceType, "")
@@ -244,6 +233,9 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		saved.FailedFiles = make(map[string]bool)
 	}
 	recordFile := func(filename, status, kind string) error {
+		if status == store.SyncRunItemStatusError {
+			kind = failureKind(kind, pending[filename])
+		}
 		delete(pending, filename)
 		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: filename, Phase: "ingest", Status: status, ErrorKind: kind}); err != nil {
 			failSync(err.Error())
@@ -324,7 +316,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 				failSync(err.Error())
 				return nil, fmt.Errorf("check existing directory message: %w", err)
 			}
-			if messageID, ok := existing[sourceMessageID]; ok && pending[filename] == "" && !retryArchived {
+			if messageID, ok := existing[sourceMessageID]; ok && pending[filename] == "" {
 				if err := st.AddMessageLabels(ctx, messageID, labelIDs); err != nil {
 					failSync(err.Error())
 					return nil, fmt.Errorf("add directory label to existing message: %w", err)
@@ -372,7 +364,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			}
 
 			delete(saved.FailedFiles, filename)
-			if pending[filename] != "" && !contentOwed[filename] {
+			if kind := pending[filename]; kind != "" && settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
 				if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
 					return nil, err
 				}
@@ -395,25 +387,6 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		summary.MailboxesImported++
 	}
 
-	// A failed file that is gone no longer counts as an error. Its renamed
-	// copy, if any, was imported again above and recorded its own outcome,
-	// unless image archiving is off and the copy still lacks its images.
-	for filename := range saved.FailedFiles {
-		if pending[filename] == "" {
-			pending[filename] = "directory_failed"
-		}
-	}
-	for filename := range pending {
-		if contentOwed[filename] {
-			continue
-		}
-		if _, err := os.Lstat(filename); errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {
-			delete(saved.FailedFiles, filename)
-			if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
-				return nil, err
-			}
-		}
-	}
 	summary.Duration = time.Since(started)
 	summary.Errors = int64(len(saved.FailedFiles))
 	summary.HardErrors = summary.Errors > 0

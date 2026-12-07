@@ -372,8 +372,7 @@ func TestImportEMLDirResumeBlockedByNewMailbox(t *testing.T) {
 				if change == "added" {
 					wantCount = 3
 					assert.Equal(t, int64(2), resumed.MessagesAdded)
-					// A root with a failure imports its archived mail again.
-					assert.Equal(t, int64(1), resumed.MessagesUpdated)
+					assert.Equal(t, int64(1), resumed.MessagesSkipped)
 				} else {
 					assert.Equal(t, int64(1), resumed.MessagesAdded)
 				}
@@ -417,16 +416,16 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				require.True(t, first.HardErrors)
 				require.NoError(t, os.RemoveAll(mailbox))
 				opts.MaxMessageBytes, opts.IngestFunc = 0, nil
-				// A failed file that is gone no longer fails the run.
-				resumed, err := importDir(t.Context(), st, root, opts)
-				require.NoError(t, err)
-				assert.True(t, resumed.WasResumed)
-				assert.False(t, resumed.HardErrors)
-				assert.Zero(t, resumed.Errors)
-				unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), resumed.SourceID)
-				require.NoError(t, err)
-				groups := unresolvedSummary.Groups
-				assert.Empty(t, groups)
+				for range 2 {
+					resumed, err := importDir(t.Context(), st, root, opts)
+					require.NoError(t, err)
+					assert.True(t, resumed.WasResumed)
+					assert.True(t, resumed.HardErrors)
+					assert.Equal(t, int64(1), resumed.Errors)
+					latest, err := st.GetLatestSync(resumed.SourceID)
+					require.NoError(t, err)
+					assert.Equal(t, store.SyncStatusFailed, latest.Status)
+				}
 				if format == "maildir" {
 					email.Maildir(t, mailbox)
 				} else {
@@ -435,6 +434,7 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				writeTestEML(t, message, "One")
 				recovered, err := importDir(t.Context(), st, root, opts)
 				require.NoError(t, err)
+				assert.True(t, recovered.WasResumed)
 				assert.False(t, recovered.HardErrors)
 				assert.Equal(t, int64(1), recovered.MessagesAdded)
 			})
@@ -660,73 +660,4 @@ func TestImportEMLAndMaildirAttachmentRecovery(t *testing.T) {
 			require.Equal(t, 1, count)
 		})
 	}
-}
-
-func TestImportEmptiedRootSettlesMissingFailures(t *testing.T) {
-	for _, format := range []string{"eml", "maildir"} {
-		t.Run(format, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			root := filepath.Join(tmp, "export")
-			mailbox := filepath.Join(root, "Inbox.mailbox")
-			message := filepath.Join(mailbox, "1.eml")
-			importDir := ImportEMLDir
-			if format == "maildir" {
-				importDir = ImportMaildir
-				email.Maildir(t, mailbox)
-				message = filepath.Join(mailbox, "new", "one")
-			} else {
-				require.NoError(t, os.MkdirAll(mailbox, 0o700))
-			}
-			writeTestEML(t, message, "One")
-			opts := EMLImportOptions{Identifier: "me@example.test", NoResume: true, MaxMessageBytes: 1}
-			first, err := importDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			for _, removed := range []string{mailbox, root} {
-				writeTestEML(t, message, "One")
-				_, err = importDir(t.Context(), st, root, opts)
-				require.NoError(t, err)
-				require.NoError(t, os.RemoveAll(removed))
-				_, err = importDir(t.Context(), st, root, opts)
-				require.NoError(t, err, removed)
-				unresolved, err := st.SummarizeUnresolved(t.Context(), first.SourceID)
-				require.NoError(t, err)
-				assert.Empty(t, unresolved.Groups, removed)
-				if format == "maildir" {
-					email.Maildir(t, mailbox)
-				} else {
-					require.NoError(t, os.MkdirAll(mailbox, 0o700))
-				}
-			}
-		})
-	}
-}
-
-func TestImportRenamedMaildirFileKeepsAttachmentFailure(t *testing.T) {
-	st, dir := openTestStore(t)
-	raw := email.NewMessage().From("a@example.com").To("b@example.com").Subject("attachment").Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment")).Bytes()
-	root := filepath.Join(dir, "Maildir")
-	email.Maildir(t, root)
-	original := filepath.Join(root, "cur", "one:2,")
-	require.NoError(t, os.WriteFile(original, raw, 0o600))
-	blocked := filepath.Join(dir, "blocked")
-	require.NoError(t, os.WriteFile(blocked, []byte("x"), 0o600))
-	run := func(attachments string) int64 {
-		s, err := ImportMaildir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.com", AttachmentsDir: attachments, NoResume: true})
-		require.NoError(t, err)
-		unresolved, err := st.SummarizeUnresolved(t.Context(), s.SourceID)
-		require.NoError(t, err)
-		return unresolved.Messages
-	}
-	require.EqualValues(t, 1, run(blocked))
-	// A later import can't read the file, replacing the attachment failure.
-	_, err := ImportMaildir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.com", NoResume: true, MaxMessageBytes: 1})
-	require.NoError(t, err)
-	// A mail client marks the message read, renaming its file.
-	require.NoError(t, os.Rename(original, filepath.Join(root, "cur", "one:2,S")))
-	require.EqualValues(t, 1, run(blocked))
-	require.EqualValues(t, 1, run(""), "an import without attachment storage keeps the failure")
-	require.Zero(t, run(filepath.Join(dir, "attachments")))
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM attachments").Scan(&count))
-	assert.Equal(t, 1, count)
 }

@@ -57,32 +57,38 @@ type attachmentCompletionError struct{ error }
 
 type remoteImageCompletionError struct{ error }
 
-// owedContent returns the given items still missing images or attachments
-// that this import can't retry, because image archiving or attachment
-// storage is off. Such items stay unresolved.
-func owedContent(ctx context.Context, st *store.Store, sourceID int64, ids []string, images *remoteimage.Fetcher, attachmentsDir string) (map[string]bool, error) {
-	owed := make(map[string]bool)
-	if images != nil && attachmentsDir != "" {
-		return owed, nil
+// failureKind returns kind, extended with the content an earlier failure
+// of the same item left missing, so the item keeps needing that content
+// through later failures of other kinds. For example, an image failure
+// followed by a size failure records "directory_too_large+remote_image".
+func failureKind(kind, previous string) string {
+	for _, need := range []string{"attachment", "remote_image"} {
+		if strings.Contains(previous, need) && !strings.Contains(kind, need) {
+			kind += "+" + need
+		}
 	}
-	missingImages, missingAttachments, err := st.ContentDebts(ctx, sourceID, ids)
-	if err != nil {
-		return nil, err
+	return kind
+}
+
+// settlesOnRetry reports whether a clean import settles an item with the
+// given failure kind: missing images need image archiving and attachment
+// storage, and missing attachments need attachment storage.
+func settlesOnRetry(kind string, images *remoteimage.Fetcher, attachmentsDir string) bool {
+	if strings.Contains(kind, "remote_image") && (images == nil || attachmentsDir == "") {
+		return false
 	}
-	for id := range missingImages {
-		owed[id] = images == nil
-	}
-	for id := range missingAttachments {
-		owed[id] = owed[id] || attachmentsDir == ""
-	}
-	return owed, nil
+	return !strings.Contains(kind, "attachment") || attachmentsDir != ""
 }
 
 func importErrorKind(prefix string, err error) string {
-	if _, missing := errors.AsType[*remoteImageCompletionError](err); missing {
+	_, missingImages := errors.AsType[*remoteImageCompletionError](err)
+	_, missingAttachments := errors.AsType[*attachmentCompletionError](err)
+	switch {
+	case missingImages && missingAttachments:
+		return prefix + "_attachment_remote_image"
+	case missingImages:
 		return prefix + "_remote_image"
-	}
-	if _, incomplete := errors.AsType[*attachmentCompletionError](err); incomplete {
+	case missingAttachments:
 		return prefix + "_attachment"
 	}
 	if prefix == "directory" {

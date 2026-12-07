@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/testutil/email"
 )
 
 func TestImportEmlxRemoteImageFailureIsWarning(t *testing.T) {
@@ -183,51 +182,6 @@ func TestImportEMLRemoteImageFailureStaysUnresolved(t *testing.T) {
 	assert.Empty(t, unresolved.Groups)
 }
 
-func TestImportImageFailureNeedsImageArchiving(t *testing.T) {
-	imageFailure := func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
-		return &remoteImageCompletionError{errors.New("image host unavailable")}
-	}
-	for _, tc := range []struct {
-		name   string
-		change func(t *testing.T, st *store.Store, root, message string)
-	}{
-		{"deleted file", func(t *testing.T, _ *store.Store, _, message string) {
-			t.Helper()
-			require.NoError(t, os.Remove(message))
-		}},
-		{"renamed file", func(t *testing.T, _ *store.Store, _, message string) {
-			t.Helper()
-			require.NoError(t, os.Rename(message, message+"S"))
-		}},
-		{"another failure in between", func(t *testing.T, st *store.Store, root, _ string) {
-			t.Helper()
-			_, err := ImportMaildir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.test", NoResume: true, MaxMessageBytes: 1})
-			require.NoError(t, err)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			root := filepath.Join(tmp, "Maildir")
-			email.Maildir(t, root)
-			message := filepath.Join(root, "cur", "one:2,")
-			writeTestEML(t, message, "Chart")
-			summary, err := ImportMaildir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.test", NoResume: true, IngestFunc: imageFailure})
-			require.NoError(t, err)
-			tc.change(t, st, root, message)
-			count := func(opts EMLImportOptions) int64 {
-				opts.Identifier, opts.NoResume = "me@example.test", true
-				_, err := ImportMaildir(t.Context(), st, root, opts)
-				require.NoError(t, err)
-				unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
-				require.NoError(t, err)
-				return unresolved.Messages
-			}
-			require.EqualValues(t, 1, count(EMLImportOptions{}), "an import without image archiving keeps the failure")
-			require.Zero(t, count(EMLImportOptions{RemoteImages: remoteimage.NewFetcher(), AttachmentsDir: filepath.Join(tmp, "attachments")}))
-		})
-	}
-}
-
 func TestImportMboxImageFailureSurvivesAnotherFailure(t *testing.T) {
 	st, tmp := openTestStore(t)
 	path := filepath.Join(tmp, "export.mbox")
@@ -277,4 +231,34 @@ func TestRawImportCancelledDuringImageDownloadKeepsImageFailure(t *testing.T) {
 	err = strictRawMessageIngester(fetcher, nil)(ctx, st, src.ID, "user@example.com", t.TempDir(), nil, "message", "hash", raw, time.Time{}, slog.Default())
 	require.Error(t, err)
 	assert.Equal(t, "directory_remote_image", importErrorKind("directory", err))
+}
+
+func TestImportContentFailureNeedsStorageThroughLaterFailures(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "export")
+	mailbox := filepath.Join(root, "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	writeTestEML(t, filepath.Join(mailbox, "1.eml"), "Chart")
+	unresolved := func(opts EMLImportOptions) store.UnresolvedSummary {
+		t.Helper()
+		opts.Identifier, opts.NoResume = "me@example.test", true
+		summary, err := ImportEMLDir(t.Context(), st, root, opts)
+		require.NoError(t, err)
+		got, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(t, err)
+		return got
+	}
+	// Attachments and images both fail, then a later import can't read the file.
+	unresolved(EMLImportOptions{IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+		return errors.Join(&attachmentCompletionError{errors.New("disk full")}, &remoteImageCompletionError{errors.New("image host unavailable")})
+	}})
+	got := unresolved(EMLImportOptions{MaxMessageBytes: 1})
+	require.Equal(t, store.UnresolvedCauseTooLarge, got.Groups[0].Cause)
+	assert.True(t, got.PendingImages, "the file still needs its images")
+
+	attachments := filepath.Join(tmp, "attachments")
+	require.EqualValues(t, 1, unresolved(EMLImportOptions{}).Messages, "a clean read without image archiving or attachment storage")
+	require.EqualValues(t, 1, unresolved(EMLImportOptions{RemoteImages: remoteimage.NewFetcher()}).Messages, "a clean read without attachment storage")
+	require.EqualValues(t, 1, unresolved(EMLImportOptions{AttachmentsDir: attachments}).Messages, "a clean read without image archiving")
+	assert.Empty(t, unresolved(EMLImportOptions{RemoteImages: remoteimage.NewFetcher(), AttachmentsDir: attachments}).Groups)
 }

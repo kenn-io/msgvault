@@ -81,7 +81,7 @@ func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 
 func TestSummarizeUnresolvedKeepsImageGuidanceAfterAnotherFailure(t *testing.T) {
 	f := storetest.New(t)
-	for _, kind := range []string{"directory_remote_image", "directory_too_large"} {
+	for _, kind := range []string{"directory_remote_image", "directory_too_large+remote_image"} {
 		run := f.StartSync()
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "/mail/a.eml", Phase: "ingest", Status: "error", ErrorKind: kind}))
 		require.NoError(t, f.Store.FailSync(run, "completed with 1 errors"))

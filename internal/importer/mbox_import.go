@@ -248,20 +248,20 @@ func ImportMbox(
 	}
 	// While this file has failures, every archived message in it is
 	// imported again, so a clean read proves the file complete.
-	unresolvedHere := make(map[string]bool)
+	// unresolvedHere maps each failure in this file to its kind.
+	unresolvedHere := make(map[string]string)
 	for _, item := range unresolvedBefore {
 		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
-			unresolvedHere[item.SourceMessageID] = true
+			unresolvedHere[item.SourceMessageID] = item.ErrorKind
 		}
 	}
-	retryArchived := len(unresolvedHere) > 0
-	contentOwed, err := owedContent(ownershipCtx, st, src.ID, slices.Collect(maps.Keys(unresolvedHere)), opts.RemoteImages, opts.AttachmentsDir)
-	if err != nil {
-		return summary, err
-	}
+	retryFile := len(unresolvedHere) > 0
 	recordItem := func(id, status, kind string, seq int64) error {
 		if err := startRun(); err != nil {
 			return err
+		}
+		if status == store.SyncRunItemStatusError {
+			kind = failureKind(kind, unresolvedHere[id])
 		}
 		item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status, ErrorKind: kind}
 		if seq > 0 {
@@ -448,7 +448,7 @@ func ImportMbox(
 				}
 			}
 
-			if exists && !retryArchived {
+			if exists && !retryFile {
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -633,11 +633,11 @@ func ImportMbox(
 	if flushPending() {
 		return summary, runErr
 	}
-	// A read of the whole file with no errors settles every earlier failure
-	// in it, except missing images while image archiving is off.
+	// A read of the whole file with no errors settles its earlier failures,
+	// once the storage their missing content needs is on.
 	if summary.Errors == 0 {
-		for id := range unresolvedHere {
-			if contentOwed[id] {
+		for id, kind := range unresolvedHere {
+			if !settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
 				continue
 			}
 			if err := recordItem(id, store.SyncRunItemStatusResolved, "", 0); err != nil {
