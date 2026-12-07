@@ -215,3 +215,74 @@ func TestRelayedSenderNameSearch(t *testing.T) {
 		}
 	}
 }
+
+// Name fragments read From rows and participants through the metadata
+// trigram indexes; results must equal a full comparison of every row.
+func TestSenderSearchIndexedFragments(t *testing.T) {
+	t.Parallel()
+	db := metadataSearchDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO participants(id,email_address,display_name,phone_number) VALUES
+ (10,'dana@example.org','Dana Quill',NULL),
+ (11,'author@example.org','Relay Writer',NULL),
+ (12,'lee@example.org','Lee',NULL),
+ (13,NULL,'Chat Friend','+15550002222'),
+ (14,'other@example.org','Other Person',NULL);
+ INSERT INTO messages(id,conversation_id,source_id,message_type,source_message_id,subject,snippet,sent_at,sender_id) VALUES
+ (10,1,1,'email','sender-10','participant name','x','2024-02-01',10),
+ (11,1,1,'email','sender-11','header-only name','x','2024-02-02',14),
+ (12,1,1,'email','sender-12','relayed header name','x','2024-02-03',11),
+ (13,1,1,'email','sender-13','relayed participant name','x','2024-02-04',11),
+ (14,1,1,'email','sender-14','relayed envelope','x','2024-02-05',11),
+ (15,1,1,'email','sender-15','literal wildcard name','x','2024-02-06',12),
+ (16,1,1,'email','sender-16','direct chat sender','x','2024-02-07',13),
+ (17,1,1,'email','sender-17','envelope without relay','x','2024-02-08',14);
+ INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name,email_address,is_relayed) VALUES
+ (10,10,'from','Dana Quill','dana@example.org',FALSE),
+ (11,14,'from','Éric Header','other@example.org',FALSE),
+ (12,11,'from','Via Gateway','gateway@relay.example',TRUE),
+ (13,11,'from','','list@relay.example',TRUE),
+ (14,11,'from','','quillpost@relay.example',TRUE),
+ (15,12,'from','Lee_100%','lee@example.org',FALSE),
+ (17,14,'from','Other Person','quillmail@example.org',FALSE),
+ (10,14,'to','Dana Recipient','other@example.org',FALSE);`)
+	require.NoError(t, err)
+	indexed := NewSQLiteEngine(db)
+	scan := NewEngineWithDialect(db, metadataScanDialect{})
+	for _, tc := range []struct {
+		query string
+		want  []int64
+	}{
+		{"from:quill", []int64{10, 14}},
+		{`from:"dana quill"`, []int64{10}},
+		{"from:ÉRIC", []int64{11}},
+		{"from:gateway", []int64{12}},
+		{"from:writer", []int64{12, 13, 14}},
+		{`from:e_100%`, []int64{15}},
+		{"from:e_1", []int64{15}},
+		{"from:0002222", []int64{16}},
+		{"from:friend", []int64{16}},
+		{"from:ee", []int64{15}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			q := search.Parse(tc.query)
+			for _, engine := range []*SQLiteEngine{indexed, scan} {
+				rows, err := engine.Search(t.Context(), q, 100, 0)
+				require.NoError(err)
+				ids := make([]int64, 0, len(rows))
+				for _, row := range rows {
+					ids = append(ids, row.ID)
+				}
+				assert.ElementsMatch(tc.want, ids)
+			}
+			conditions, args, join := indexed.buildSearchQueryParts(t.Context(), q)
+			plan := dbtest.ExplainQueryPlan(t, db, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
+			if len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
+				assert.NotContains(plan, "recipients_metadata_fts")
+				return
+			}
+			assert.Contains(plan, "recipients_metadata_fts VIRTUAL TABLE INDEX")
+			assert.NotRegexp(`(?m)^SCAN (?:mr2|p2)\b`, plan)
+		})
+	}
+}

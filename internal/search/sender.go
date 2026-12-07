@@ -47,31 +47,84 @@ func senderCondition(operator, pattern string, metadata bool, lower func(string)
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
+// SenderIndex narrows a from: name fragment to the rows a substring index
+// may match. Given the lowercased fragment, it returns subqueries yielding
+// candidate message_recipients and participants ids, the one argument each
+// subquery binds, and false when the index cannot serve the fragment.
+type SenderIndex func(fragment string) (recipients, participants string, arg any, ok bool)
+
 // SenderLookup matches one from: value through From rows and direct senders.
 // Both forms bind identical arguments so adaptive search can switch between them.
 // Callers supply trusted table references and the outer message alias.
 func SenderLookup(value string, lower func(string) string, messages, recipients, participants, alias string) (condition, matching string, args []any) {
 	operator, pattern, metadata := senderMatch(value)
-	participant, participantArgs := senderCondition(operator, pattern, metadata, lower)
-	args = append(args, participantArgs...)
-	address := "mr2.email_address"
-	envelope := lower("COALESCE(("+address+"), '')") + ` LIKE ? ESCAPE '\'`
-	if operator == "=" {
-		envelope = "LOWER(" + address + ") = ?"
-	}
-	from := `EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
+	participant, _ := senderCondition(operator, pattern, metadata, lower)
+	envelope := senderEnvelope(operator, lower)
+	condition = `(EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
   WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + participant + ` AND NOT mr2.is_relayed)`
-	args = append([]any{pattern}, args...)
-	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from'
-  AND mr2.participant_id IN (SELECT p2.id FROM ` + participants + ` p2 WHERE ` + participant + `) AND NOT mr2.is_relayed`
 	if metadata {
-		header := `(` + lower("COALESCE(mr2.display_name, '')") + ` LIKE ? ESCAPE '\' OR ` + lower("COALESCE(p2.display_name, '')") + ` LIKE ? ESCAPE '\')`
-		from += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + header + `)`
-		matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.recipient_type = 'from' AND ` + header
+		condition += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + senderHeader(lower) + `)`
+	}
+	condition += ` OR EXISTS (SELECT 1 FROM ` + participants + ` p2 WHERE p2.id = ` + alias + `.sender_id AND ` + participant + `)` + ` AND ` + identityindex.RelayAbsentExpr(alias+".id", recipients) + `)`
+	matching, args = SenderMatching(value, lower, messages, recipients, participants, nil)
+	return condition, matching, args
+}
+
+// SenderMatching returns the message ids one from: value matches, as a union
+// for "m.id IN (...)". With a nil index it binds SenderLookup's arguments.
+// A name fragment otherwise compares every From row's envelope address and
+// header name and every participant; an index that serves the fragment
+// restricts those comparisons to its candidates.
+func SenderMatching(value string, lower func(string) string, messages, recipients, participants string, index SenderIndex) (matching string, args []any) {
+	operator, pattern, metadata := senderMatch(value)
+	participant, participantArgs := senderCondition(operator, pattern, metadata, lower)
+	envelope := senderEnvelope(operator, lower)
+	if metadata && index != nil {
+		if recipientIDs, participantIDs, arg, ok := index(normalizeAddr(value)); ok {
+			participant = `p2.id IN (` + participantIDs + `) AND ` + participant
+			participantArgs = append([]any{arg}, participantArgs...)
+			// Participant names cover relayed rows in the last arm; the second covers the rest.
+			name := lower("COALESCE(mr2.display_name, '')") + ` LIKE ? ESCAPE '\'`
+			participantName := lower("COALESCE(p2.display_name, '')") + ` LIKE ? ESCAPE '\'`
+			matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND ((mr2.is_relayed AND ` + envelope + `) OR ` + name + `)
+UNION ` + senderParticipantRows(recipients, participants, participant) + `
+UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed
+  AND mr2.participant_id IN (SELECT p2.id FROM ` + participants + ` p2 WHERE p2.id IN (` + participantIDs + `) AND ` + participantName + `)`
+			args = append([]any{arg, pattern, pattern}, participantArgs...)
+			args = append(args, arg, pattern)
+			return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+		}
+	}
+	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
+	args = append([]any{pattern}, participantArgs...)
+	if metadata {
+		matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.recipient_type = 'from' AND ` + senderHeader(lower)
 		args = append(args, pattern, pattern)
 	}
-	condition = `(` + from + ` OR EXISTS (SELECT 1 FROM ` + participants + ` p2 WHERE p2.id = ` + alias + `.sender_id AND ` + participant + `)` + ` AND ` + identityindex.RelayAbsentExpr(alias+".id", recipients) + `)`
+	return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+}
+
+// senderParticipantRows selects the non-relayed From rows of matching participants.
+func senderParticipantRows(recipients, participants, participant string) string {
+	return `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from'
+  AND mr2.participant_id IN (SELECT p2.id FROM ` + participants + ` p2 WHERE ` + participant + `) AND NOT mr2.is_relayed`
+}
+
+// senderDirect adds messages whose direct sender matches and that record no relay.
+func senderDirect(matching string, args []any, messages, recipients, participants, participant string, participantArgs []any) (string, []any) {
 	matching += ` UNION SELECT ms.id FROM ` + messages + ` ms WHERE ms.sender_id IN (SELECT p2.id FROM ` + participants + ` p2 WHERE ` + participant + `)` + ` AND ` + identityindex.RelayAbsentExpr("ms.id", recipients)
-	args = append(args, participantArgs...)
-	return condition, matching, args
+	return matching, append(args, participantArgs...)
+}
+
+// senderEnvelope compares the address a relayed From row recorded.
+func senderEnvelope(operator string, lower func(string) string) string {
+	if operator == "=" {
+		return "LOWER(mr2.email_address) = ?"
+	}
+	return lower("COALESCE((mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
+}
+
+// senderHeader matches the From name a message recorded or its participant's name.
+func senderHeader(lower func(string) string) string {
+	return `(` + lower("COALESCE(mr2.display_name, '')") + ` LIKE ? ESCAPE '\' OR ` + lower("COALESCE(p2.display_name, '')") + ` LIKE ? ESCAPE '\')`
 }
