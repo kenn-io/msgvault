@@ -1534,6 +1534,7 @@ func (s *Store) GetMessageRecipientsContext(
 type ChangedMessage struct {
 	SenderID            int64
 	IsFromMe            bool
+	DirectionUnknown    bool // the source could not say who sent the message
 	ID                  int64
 	SourceID            int64
 	SourceMessageID     string
@@ -1671,7 +1672,7 @@ const changedMessagesSelect = `
 	       deleted_at, deleted_from_source_at, content_changed_at,
 	       COALESCE(sender_id, (SELECT mr.participant_id FROM message_recipients mr
 	           WHERE mr.message_id = messages.id AND mr.recipient_type = 'from'
-	           ORDER BY mr.id LIMIT 1), 0), COALESCE(is_from_me,FALSE)
+	           ORDER BY mr.id LIMIT 1), 0), COALESCE(is_from_me,FALSE), is_from_me IS NULL
 	FROM messages
 	WHERE content_changed_at >= ?`
 
@@ -1828,6 +1829,7 @@ func (s *Store) ListChangedMessages(
 			&contentChangedAt,
 			&m.SenderID,
 			&m.IsFromMe,
+			&m.DirectionUnknown,
 		); err != nil {
 			return ChangedMessagePage{}, fmt.Errorf("scan changed message: %w", err)
 		}

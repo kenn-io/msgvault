@@ -56,6 +56,7 @@ func TestChangesFilterMatchesAllDimensions(t *testing.T) {
 		{"other source", store.ChangedMessage{SenderID: 10, SourceID: 3, ConversationID: 8}, false},
 		{"other conversation", store.ChangedMessage{SenderID: 10, SourceID: 1, ConversationID: 9}, false},
 		{"outgoing", store.ChangedMessage{SenderID: 10, SourceID: 1, ConversationID: 8, IsFromMe: true}, false},
+		{"unknown direction", store.ChangedMessage{SenderID: 10, SourceID: 1, ConversationID: 8, DirectionUnknown: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, f.matches(tc.row)) })
 	}

@@ -506,12 +506,9 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 		case m.Sender.IsOwner:
 			m.Direction = DirectionOutbound
 		case c.SourceDirectionUnknown:
-			// The source could not say who sent it, so neither side owes a
-			// reply on its account. Only a sender linked to you, matched
-			// above or by the classifier, makes it outbound.
-			if m.Direction != DirectionOutbound {
-				m.Direction = DirectionObserved
-			}
+			// ClassifyActivityCandidate keeps a message of unknown direction
+			// observed unless its sender is you, so the inbound fallbacks
+			// below must not override it.
 		case recipientIsOwner && m.Direction == DirectionObserved:
 			m.Direction = DirectionInbound
 		case c.ConversationType == "direct_chat" && m.Direction == DirectionObserved:

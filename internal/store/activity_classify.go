@@ -39,6 +39,13 @@ func ClassifyActivityCandidate(
 	}
 
 	result.Direction, result.OwnerAddress = activityDirection(candidate.SourceIsFromMe, counterparts)
+	if candidate.SourceDirectionUnknown && result.Direction != DirectionOutbound {
+		// The source could not say who sent the message, so only a sender
+		// confirmed as you gives it a direction. Being a member of the chat
+		// says nothing about who wrote it: the message stays shared
+		// participation rather than incoming contact.
+		result.Direction, result.OwnerAddress = DirectionObserved, ""
+	}
 	if result.Direction != DirectionObserved && candidate.SourceID > 0 {
 		sourceID := candidate.SourceID
 		result.OwnerSourceID = &sourceID
