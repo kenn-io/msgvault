@@ -654,8 +654,7 @@ func TestImportEMLDirUnresolvedFilesSettle(t *testing.T) {
 		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"2.eml"}},
 	}, groups)
 
-	// A run that stores one file and finds the other gone settles both.
-	require.NoError(os.Remove(unreadable))
+	// A successful retry settles both failures.
 	opts.MaxMessageBytes, opts.IngestFunc = 0, nil
 	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "MailMate"), opts)
 	require.NoError(err)
@@ -663,4 +662,52 @@ func TestImportEMLDirUnresolvedFilesSettle(t *testing.T) {
 	require.NoError(err)
 	groups = unresolvedSummary.Groups
 	require.Empty(groups)
+}
+
+func TestImportEMLAndMaildirAttachmentRecovery(t *testing.T) {
+	for _, kind := range []string{"eml", "maildir"} {
+		t.Run(kind, func(t *testing.T) {
+			st, dir := openTestStore(t)
+			raw := email.NewMessage().From("a@example.com").To("b@example.com").Subject("attachment").Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment")).Bytes()
+			path := filepath.Join(dir, "input")
+			if kind == "eml" {
+				path += ".mailbox"
+			}
+			switch kind {
+			case "eml":
+				require.NoError(t, os.Mkdir(path, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(path, "one.eml"), raw, 0600))
+			case "maildir":
+				require.NoError(t, os.MkdirAll(filepath.Join(path, "cur"), 0700))
+				require.NoError(t, os.Mkdir(filepath.Join(path, "new"), 0700))
+				require.NoError(t, os.Mkdir(filepath.Join(path, "tmp"), 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(path, "cur", "one:2,S"), raw, 0600))
+			}
+			bad := filepath.Join(dir, "blocked")
+			require.NoError(t, os.WriteFile(bad, []byte("x"), 0600))
+			run := func(attachments string) int64 {
+				opts := EMLImportOptions{Identifier: "me@example.com", AttachmentsDir: attachments, NoResume: true}
+				if kind == "maildir" {
+					s, err := ImportMaildir(t.Context(), st, path, opts)
+					require.NoError(t, err)
+					return s.SourceID
+				}
+				s, err := ImportEMLDir(t.Context(), st, path, opts)
+				require.NoError(t, err)
+				return s.SourceID
+			}
+			id := run(bad)
+			unresolved, err := st.SummarizeUnresolved(t.Context(), id)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, unresolved.Messages)
+			require.Equal(t, store.UnresolvedCauseAttachments, unresolved.Groups[0].Cause)
+			run(filepath.Join(dir, "attachments"))
+			unresolved, err = st.SummarizeUnresolved(t.Context(), id)
+			require.NoError(t, err)
+			require.Zero(t, unresolved.Messages)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM attachments").Scan(&count))
+			require.Equal(t, 1, count)
+		})
+	}
 }

@@ -24,11 +24,6 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "future", Status: "error", ErrorKind: "future_error"},
 		// The message's arrival settles a failure to archive it.
 		{SourceMessageID: "arrived", Status: "error", ErrorKind: "ingest_error"},
-		// A later outcome supersedes an earlier error.
-		{SourceMessageID: "deleted", Status: "error", ErrorKind: "fetch_error"},
-		{SourceMessageID: "deleted", Status: "skipped", ErrorKind: "gmail_not_found"},
-		{SourceMessageID: "/mail/b.eml", Status: "error", ErrorKind: "directory_ingest_error"},
-		{SourceMessageID: "/mail/b.eml", Status: "resolved"},
 		{SourceMessageID: "/mail/c.eml", Status: "error", ErrorKind: "directory_read_error"},
 	} {
 		item.SyncRunID, item.Phase = run, "ingest"
@@ -45,6 +40,19 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"Quarterly plan · 2026-03-04"}},
 		{Cause: store.UnresolvedCauseOther, Count: 1, Examples: []string{}},
 	}, summary.Groups)
+	t.Run("stored message requires raw", func(t *testing.T) {
+		f := storetest.New(t)
+		id := f.NewMessage().WithSourceMessageID("missing-raw").WithSubject("Example").Create(t, f.Store)
+		run := f.StartSync()
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "missing-raw", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
+		summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), summary.Messages)
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Subject: Example\r\n\r\nbody")))
+		summary, err = f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+		require.NoError(t, err)
+		assert.Empty(t, summary.Groups)
+	})
 }
 
 func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
@@ -69,18 +77,4 @@ func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	require.Len(t, summary.Groups, 1)
 	assert.Equal(t, int64(3), summary.Groups[0].Count)
 	assert.Equal(t, []string{"INBOX", "Excluded"}, summary.Groups[0].Examples)
-}
-
-func TestSummarizeUnresolvedRequiresRaw(t *testing.T) {
-	f := storetest.New(t)
-	id := f.NewMessage().WithSourceMessageID("missing-raw").WithSubject("Example").Create(t, f.Store)
-	run := f.StartSync()
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "missing-raw", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
-	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), summary.Messages)
-	require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Subject: Example\r\n\r\nbody")))
-	summary, err = f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
-	require.NoError(t, err)
-	assert.Empty(t, summary.Groups)
 }

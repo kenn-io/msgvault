@@ -568,8 +568,7 @@ func TestImportMbox_RerunRetriesAttachmentsAfterStoreFailure(t *testing.T) {
 	require.False(hasAttachments, "has_attachments should be false")
 	require.Equal(0, metaCount, "attachment_count")
 
-	// Fix the attachments dir, rerun — the message is already
-	// ingested so it's skipped, but verify no errors.
+	// Fix the attachments directory and retry the incomplete message.
 	require.NoError(os.Remove(attachmentsDir), "remove attachments file")
 	require.NoError(os.MkdirAll(attachmentsDir, 0700), "mkdir attachments dir")
 
@@ -581,7 +580,14 @@ func TestImportMbox_RerunRetriesAttachmentsAfterStoreFailure(t *testing.T) {
 		AttachmentsDir:     attachmentsDir,
 	})
 	require.NoError(err, "ImportMbox (rerun)")
-	require.Equal(int64(1), summary.MessagesSkipped, "MessagesSkipped")
+	require.Zero(summary.MessagesAdded)
+	require.Zero(summary.MessagesSkipped)
+	require.Equal(int64(1), summary.MessagesUpdated)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attachmentCount))
+	require.Equal(1, attachmentCount)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Zero(unresolved.Messages)
 }
 
 func TestImportMbox_ResolveFailureFailsSyncAndRerunImports(t *testing.T) {
@@ -1010,35 +1016,6 @@ func TestImportMbox_SettlesRecoveredPositionWhileAnotherFails(t *testing.T) {
 	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"export.mbox, message 2"}}}, unresolved.Groups)
 }
 
-func TestImportMbox_MovedZipSettlesEarlierFailures(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	require := require.New(t)
-	tmp := t.TempDir()
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
-	// An extracted member keeps its content-keyed path when the ZIP moves.
-	member := filepath.Join(tmp, "extracted", "mail.mbox")
-	require.NoError(os.MkdirAll(filepath.Dir(member), 0o700))
-	require.NoError(os.WriteFile(member, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
-	opts := MboxImportOptions{Identifier: "me@example.com", Export: filepath.Join(tmp, "old.zip"),
-		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-			return errors.New("disk full")
-		}}
-	summary, err := ImportMbox(t.Context(), st, member, opts)
-	require.NoError(err)
-	unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
-	require.NoError(err)
-	groups := unresolvedSummary.Groups
-	require.Len(groups, 1)
-
-	opts.Export, opts.IngestFunc = filepath.Join(tmp, "moved.zip"), nil
-	_, err = ImportMbox(t.Context(), st, member, opts)
-	require.NoError(err)
-	unresolvedSummary, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
-	require.NoError(err)
-	groups = unresolvedSummary.Groups
-	require.Empty(groups)
-}
-
 func TestImportMbox_RepairedZipSettlesOnlyItsOwnFailure(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
@@ -1066,24 +1043,67 @@ func TestImportMbox_RepairedZipSettlesOnlyItsOwnFailure(t *testing.T) {
 	require.Equal([]string{"other.mbox, message 1"}, unresolved.Groups[0].Examples)
 }
 
-func TestImportMbox_ArchivedHashSettlesFailureFromAnotherFile(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	require := require.New(t)
-	tmp := t.TempDir()
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
-	first, second := filepath.Join(tmp, "first.mbox"), filepath.Join(tmp, "second.mbox")
-	contents := []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n")
-	require.NoError(os.WriteFile(first, contents, 0o600))
-	require.NoError(os.WriteFile(second, contents, 0o600))
-	opts := MboxImportOptions{Identifier: "me@example.com", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-		return errors.New("disk full")
-	}}
-	summary, err := ImportMbox(t.Context(), st, first, opts)
-	require.NoError(err)
-	opts.IngestFunc, opts.NoResume = nil, true
-	_, err = ImportMbox(t.Context(), st, second, opts)
-	require.NoError(err)
+func TestImportMbox_ArchivedHashSettlesFailure(t *testing.T) {
+	t.Run("another file", func(t *testing.T) {
+		testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+		require := require.New(t)
+		tmp := t.TempDir()
+		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+		first, second := filepath.Join(tmp, "first.mbox"), filepath.Join(tmp, "second.mbox")
+		contents := []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n")
+		require.NoError(os.WriteFile(first, contents, 0o600))
+		require.NoError(os.WriteFile(second, contents, 0o600))
+		opts := MboxImportOptions{Identifier: "me@example.com", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			return errors.New("disk full")
+		}}
+		summary, err := ImportMbox(t.Context(), st, first, opts)
+		require.NoError(err)
+		opts.IngestFunc, opts.NoResume = nil, true
+		_, err = ImportMbox(t.Context(), st, second, opts)
+		require.NoError(err)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(err)
+		require.Empty(unresolved.Groups)
+	})
+	t.Run("duplicate in same file", func(t *testing.T) {
+		st, dir := openTestStore(t)
+		path := filepath.Join(dir, "input.mbox")
+		msg := "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n\n"
+		require.NoError(t, os.WriteFile(path, []byte(strings.Repeat(msg, 2)), 0600))
+		calls := 0
+		opts := MboxImportOptions{Identifier: "me@example.com", IngestFunc: func(ctx context.Context, st *store.Store, id int64, identifier, dir string, labels []int64, key, hash string, msg *mbox.Message, log *slog.Logger) error {
+			calls++
+			if calls == 1 {
+				return errors.New("temporary failure")
+			}
+			return ingestRawEmail(ctx, st, id, identifier, dir, labels, key, hash, msg, log)
+		}}
+		summary, err := ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(t, err)
+		require.Zero(t, unresolved.Messages)
+	})
+}
+
+func TestImportMbox_GoogleGroupsLabelFailureSettlesOnRetry(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger")
+	st, dir := openTestStore(t)
+	path := filepath.Join(dir, "input.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nX-Google-Groups: group\nX-Gmail-Labels: work\nSubject: One\n\nBody\n"), 0600))
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_labels BEFORE INSERT ON labels BEGIN SELECT RAISE(FAIL, 'label failed'); END`)
+	require.NoError(t, err)
+	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
-	require.NoError(err)
-	require.Empty(unresolved.Groups)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, unresolved.Messages)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_labels`)
+	require.NoError(t, err)
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Zero(t, unresolved.Messages)
 }

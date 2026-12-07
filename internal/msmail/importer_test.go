@@ -989,7 +989,11 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err := f.sync(t, st)
 			require.NoError(err)
 			assert.Equal(1, sum.Errors)
-			assert.Equal(map[bool]int64{false: 1, true: 0}[archived], unresolvedTotal(t, st), "an older copy of the message is archived")
+			wantUnresolved := int64(1)
+			if archived {
+				wantUnresolved = 0
+			}
+			assert.Equal(wantUnresolved, unresolvedTotal(t, st), "an older copy of the message is archived")
 			assert.Equal("Archive", state(t, st)["good2"])
 			assert.Equal("Inbox", state(t, st)["good1"])
 

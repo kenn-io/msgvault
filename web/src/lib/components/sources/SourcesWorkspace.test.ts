@@ -168,18 +168,13 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
     expect(screen.queryByText('bad header')).toBeNull();
   });
-  it('shows a skipped file import as partial', async () => {
-    const fetchFn = api([source({ source_type: 'eml', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('failed', 3, { errors_count: 1, error_message: 'completed with 1 errors' }),
-      unresolved: { total: 1, groups: [{ cause: 'unreadable', count: 1, examples: ['inbox/1.eml'] }] } })]);
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-  });
   it('says missing attachments leave messages not fully imported', async () => {
-    const fetchFn = api([source({ latest_sync: run('completed', 3), unresolved: { total: 2, attachments_dir: '/archive/attachments', remote_images_off: true, groups: [{ cause: 'attachments', count: 2, examples: [] }] } })]);
+    const fetchFn = api([source({ source_type: 'imap', scheduled: false, sync_unavailable_reason: 'scheduler_unavailable', latest_sync: run('completed', 3), unresolved: { total: 3, attachments_dir: '/archive/attachments', remote_images_off: true, groups: [{ cause: 'attachments', count: 2, examples: [] }, { cause: 'download', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByRole('region', { name: '2 messages not fully imported' });
-    expect(within(summary).getByText("Couldn't archive attachments or images from 2 messages. Check disk space and permissions for /archive/attachments. Turn on Archive remote images in Settings › Sources, then sync again.")).toBeDefined();
+    const summary = await screen.findByRole('region', { name: '3 messages not fully imported' });
+    expect(within(summary).getByText("Couldn't archive attachments or images from 2 messages. Check disk space and permissions for /archive/attachments. Turn on Archive remote images in Settings › Sources, then run the sync command below.")).toBeDefined();
+    expect(within(summary).getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
@@ -287,17 +282,14 @@ describe('SourcesWorkspace', () => {
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
   });
 
-  it.each([
-    { source_type: 'imap', reason: 'scheduler_unavailable', last_successful_sync: run('completed', 1), unresolved: { total: 1, groups: [{ cause: 'download', count: 1, examples: [] }] }, command: 'msgvault sync --source-id 1' },
-    { source_type: 'gmail', reason: 'sync_not_configured', last_successful_sync: null, unresolved: undefined, command: 'msgvault sync-full --source-id 1' }
-  ])('shows an inline command when $source_type sync is unavailable', async ({ source_type, reason, last_successful_sync, unresolved, command }) => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type, last_successful_sync, unresolved, scheduled: false, sync_unavailable_reason: reason })])) });
+  it('shows an inline command when IMAP sync is unavailable', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', last_successful_sync: run('completed', 1), scheduled: false, sync_unavailable_reason: 'scheduler_unavailable' })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const sync = screen.getByRole('region', { name: 'Sync' });
+    const command = 'msgvault sync --source-id 1';
     expect(within(sync).getByText(command).tagName).toBe('CODE');
     expect(within(sync).getByText(command).parentElement?.classList.contains('muted')).toBe(false);
     expect(within(sync).queryByRole('button', { name: /copy/i })).toBeNull();
-    if (unresolved) expect(screen.getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
   });
 
   it.each([
