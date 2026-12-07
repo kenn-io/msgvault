@@ -575,10 +575,21 @@ func applyIMAPMailboxDeltas(
 	for mailbox := range byMailbox {
 		return fmt.Errorf("IMAP membership observation for mailbox %q has no mailbox delta", mailbox)
 	}
+	apply := s.ApplyIMAPMailboxDeltasForSyncContext
 	if scannedOnly {
-		return s.ApplyIMAPScannedMailboxDeltasForSyncContext(ctx, src.ID, syncRunID, storeDeltas)
+		apply = s.ApplyIMAPScannedMailboxDeltasForSyncContext
 	}
-	return s.ApplyIMAPMailboxDeltasForSyncContext(ctx, src.ID, syncRunID, storeDeltas)
+	if err := apply(ctx, src.ID, syncRunID, storeDeltas); err != nil {
+		return err
+	}
+	// A failed download whose message a complete scan no longer finds is gone.
+	scanned := make(map[string][]uint32, len(deltas))
+	for _, delta := range deltas {
+		if delta.State.KnownUIDs != nil && !delta.Reset {
+			scanned[delta.Mailbox] = delta.State.KnownUIDs
+		}
+	}
+	return s.SettleGoneIMAPFailuresContext(ctx, src.ID, syncRunID, scanned)
 }
 
 func imapSyncCanCommit(ctx context.Context, summary *gmail.SyncSummary, limit int) bool {

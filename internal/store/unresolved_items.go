@@ -216,3 +216,25 @@ func (s *Store) describeMessages(ctx context.Context, sourceID int64, sourceMess
 	}
 	return descriptions, nil
 }
+
+// SettleGoneIMAPFailuresContext clears download and save failures for IMAP
+// messages that a complete scan no longer finds. scanned maps each mailbox
+// the scan covered to every UID it holds. Mailboxes the scan skipped keep
+// their failures, and so do attachment failures, whose message is archived.
+func (s *Store) SettleGoneIMAPFailuresContext(ctx context.Context, sourceID, syncRunID int64, scanned map[string][]uint32) error {
+	items, err := s.ListUnresolvedSyncItemErrors(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		mailbox, uid, ok := decodeIMAPSourceKey(item.SourceMessageID)
+		uids, covered := scanned[mailbox]
+		if !ok || !covered || !messageErrorKinds[item.ErrorKind] || slices.Contains(uids, uid) {
+			continue
+		}
+		if err := s.RecordSyncRunItemContext(ctx, SyncRunItem{SyncRunID: syncRunID, SourceMessageID: item.SourceMessageID, Phase: "fetch", Status: SyncRunItemStatusSkipped, ErrorKind: "message_gone"}); err != nil {
+			return fmt.Errorf("settle deleted IMAP message: %w", err)
+		}
+	}
+	return nil
+}
