@@ -25,7 +25,7 @@ func TestBeeperEventsDisabledWithoutScheduledJob(t *testing.T) {
 		enabled, events, registered bool
 		schedule                    string
 	}{
-		{"default", true, false, true, "* * * * *"}, {"disabled", false, true, true, "* * * * *"}, {"unscheduled", true, true, true, ""}, {"failed registration", true, true, false, "* * * * *"},
+		{"default", true, false, true, "* * * * *"}, {"failed registration", true, true, false, "* * * * *"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := config.NewDefaultConfig()

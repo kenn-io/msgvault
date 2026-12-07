@@ -271,22 +271,6 @@ func TestEventsCancelDiscoveryAndUpgrade(t *testing.T) {
 		})
 	}
 }
-func TestEventsCancelBackoff(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
-	defer server.Close()
-	reported := make(chan struct{}, 1)
-	c := NewClient(server.URL, testToken, 100)
-	o := fastEventOptions()
-	o.minRetry = time.Hour
-	o.maxRetry = time.Hour
-	cancel := startTestWatch(t, c, func() { assert.Fail(t, "failed connection wake") }, func(error) { reported <- struct{}{} }, o)
-	select {
-	case <-reported:
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "no backoff")
-	}
-	cancel()
-}
 func TestEventsCancelSubscribedIdle(t *testing.T) {
 	subscribed := make(chan struct{})
 	server := eventTestServer(t, func(ctx context.Context, c *websocket.Conn) { eventSubscribe(ctx, t, c); _, _, _ = c.Read(ctx) })

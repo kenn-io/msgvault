@@ -9,13 +9,13 @@ replace github.com/emersion/go-imap/v2 => github.com/mariusvniekerk/go-imap/v2 v
 replace github.com/mattn/go-sqlite3 v1.14.53 => github.com/mattn/go-sqlite3 v1.14.52
 
 require (
-	github.com/adrg/xdg v0.5.3
 	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.1.1
 	charm.land/glamour/v2 v2.0.1
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/BurntSushi/toml v1.6.0
+	github.com/adrg/xdg v0.5.3
 	github.com/asg017/sqlite-vec-go-bindings v0.1.6
 	github.com/aymerick/douceur v0.2.0
 	github.com/cenkalti/backoff/v4 v4.3.0
@@ -23,6 +23,7 @@ require (
 	github.com/charmbracelet/ultraviolet v0.0.0-20261008173134-6b8d4baf91b4
 	github.com/charmbracelet/x/ansi v0.11.10
 	github.com/charmbracelet/x/term v0.2.2
+	github.com/coder/websocket v1.8.15
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/creachadair/tomledit v0.0.29
 	github.com/danielgtaylor/huma/v2 v2.41.0
@@ -77,6 +78,7 @@ require (
 	golang.org/x/time v0.16.0
 	google.golang.org/api v0.316.0
 	gopkg.in/yaml.v3 v3.0.1
+	hegel.dev/go/hegel v0.9.31
 	howett.net/plist v1.0.1
 	maunium.net/go/mautrix v0.32.0
 	pgregory.net/rapid v1.3.0
@@ -108,7 +110,6 @@ require (
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dlclark/regexp2 v1.12.0 // indirect
 	github.com/dnephin/pflag v1.0.7 // indirect
 	github.com/duckdb/duckdb-go-bindings v0.20001.0 // indirect
