@@ -485,23 +485,27 @@ func TestPersonSweepDeletionAndBriefWithoutExtractionCommitsOneGeneration(t *tes
 
 // The source still reads the real archive. It transfers the lease only after
 // a reload can observe the committed status generation, at the phase boundary.
-type leaseLosingFreshnessSource struct{ *store.Store }
+type leaseLosingFreshnessSource struct {
+	peoplesweep.AssemblySource
+
+	store *store.Store
+}
 
 func (s leaseLosingFreshnessSource) LoadPersonFactState(
 	ctx context.Context, personID int64, catalog personfacts.Catalog,
 ) (peoplesweep.PersonFactState, error) {
-	state, err := s.Store.LoadPersonFactState(ctx, personID, catalog)
+	state, err := s.AssemblySource.LoadPersonFactState(ctx, personID, catalog)
 	if err != nil {
 		return state, err
 	}
 	var statuses int
-	if err := s.DB().QueryRowContext(ctx, s.Rebind(`
+	if err := s.store.DB().QueryRowContext(ctx, s.store.Rebind(`
 		SELECT COUNT(*) FROM person_fact_generations WHERE person_id = ? AND provider = ?`),
 		personID, peoplesweep.StatusOnlyProvider).Scan(&statuses); err != nil {
 		return state, err
 	}
 	if statuses > 0 {
-		_, err = s.DB().ExecContext(ctx, s.Rebind(`
+		_, err = s.store.DB().ExecContext(ctx, s.store.Rebind(`
 			UPDATE person_sweep_work SET lease_fence = lease_fence + 1,
 			lease_owner = 'successor-worker' WHERE person_id = ?`), personID)
 	}
@@ -578,7 +582,7 @@ func TestPersonSweepTwoPhaseApplyLeaseLossAbortsBeforeProvider(t *testing.T) {
 	addFreshnessRetractionAndMessage(t, f, worker.Clock())
 	runner := emptyFreshnessRunner()
 	worker.Runner = runner
-	worker.Source = leaseLosingFreshnessSource{Store: f.store}
+	worker.Source = leaseLosingFreshnessSource{AssemblySource: f.store, store: f.store}
 	_, err := worker.Run(t.Context(), peoplesweep.RunRequest{
 		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: f.alicePersonID, Limit: 1,
 	})
@@ -740,7 +744,7 @@ func TestPersonSweepRetractionWithProviderCallCommitsTwoGenerations(t *testing.T
 }
 
 type hookedFreshnessSink struct {
-	*store.Store
+	peoplesweep.ClaimSink
 
 	before func()
 	after  func()
@@ -752,7 +756,7 @@ func (s hookedFreshnessSink) ApplyPersonSweepStatusOnly(
 	if s.before != nil {
 		s.before()
 	}
-	lease, err := s.Store.ApplyPersonSweepStatusOnly(ctx, request)
+	lease, err := s.ClaimSink.ApplyPersonSweepStatusOnly(ctx, request)
 	if err == nil && s.after != nil {
 		s.after()
 	}
@@ -767,7 +771,7 @@ func TestPersonSweepTwoPhaseApplyStaleFenceCommitsNothing(t *testing.T) {
 	addFreshnessRetractionAndMessage(t, f, worker.Clock())
 	runner := emptyFreshnessRunner()
 	worker.Runner = runner
-	worker.Sink = hookedFreshnessSink{Store: f.store, before: func() {
+	worker.Sink = hookedFreshnessSink{ClaimSink: f.store, before: func() {
 		_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 			UPDATE person_sweep_work SET lease_fence = lease_fence + 1,
 			lease_owner = 'successor-worker' WHERE person_id = ?`), f.alicePersonID)
@@ -796,7 +800,7 @@ func TestPersonSweepTwoPhaseApplyChangedRangeDefersProvider(t *testing.T) {
 	addFreshnessRetractionAndMessage(t, f, worker.Clock())
 	runner := emptyFreshnessRunner()
 	worker.Runner = runner
-	worker.Sink = hookedFreshnessSink{Store: f.store, after: func() {
+	worker.Sink = hookedFreshnessSink{ClaimSink: f.store, after: func() {
 		messageID := f.insertMessage(t, "M3", "chat", f.aliceID, worker.Clock())
 		addSweepBody(t, f, messageID, "I have another update")
 	}}
@@ -858,7 +862,7 @@ func TestPersonSweepForcedBriefChangedRangeReturnsDeferredError(t *testing.T) {
 	addFreshnessRetractionAndMessage(t, f, worker.Clock())
 	runner := &scriptedBriefRunner{t: t}
 	worker.Runner, worker.Brief, worker.Archive = runner, f.store, f.store
-	worker.Sink = hookedFreshnessSink{Store: f.store, after: func() {
+	worker.Sink = hookedFreshnessSink{ClaimSink: f.store, after: func() {
 		messageID := f.insertMessage(t, "M3", "chat", f.aliceID, worker.Clock())
 		addSweepBody(t, f, messageID, "I have another update")
 	}}
@@ -882,7 +886,7 @@ func TestPersonSweepDeferralContinuesWithOtherPeople(t *testing.T) {
 	addFreshnessRetractionAndMessage(t, f, worker.Clock())
 	runner := emptyFreshnessRunner()
 	worker.Runner = runner
-	worker.Sink = hookedFreshnessSink{Store: f.store, after: func() {
+	worker.Sink = hookedFreshnessSink{ClaimSink: f.store, after: func() {
 		messageID := f.insertMessage(t, "M3", "chat", f.aliceID, worker.Clock())
 		addSweepBody(t, f, messageID, "The archive changed during the sweep")
 	}}

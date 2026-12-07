@@ -398,7 +398,7 @@ func TestLocalPolicyBlocksActivePublicationOnBoundPerson(t *testing.T) {
 // This wrapper schedules a real revocation at the return boundary of a real claim.
 // It does not replace a store result or bypass the worker's consent checks.
 type revokeAfterClaimStore struct {
-	*store.Store
+	Store
 
 	revoke func() error
 }

@@ -212,7 +212,7 @@ func TestRelationshipReviewHTTPListsStagedValues(t *testing.T) {
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	alice, _ := mustHTTPPersons(t, st)
-	_, err := st.ResolveRelatedValueContext(t.Context(), store.RelatedImport{PersonID: alice, RawValue: "Bob from the gym", RawType: "friend", ValueKind: store.RelatedValueKindText, Source: store.ProvenanceVCardImport, Actor: "system"})
+	_, err := st.Store.ResolveRelatedValueContext(t.Context(), store.RelatedImport{PersonID: alice, RawValue: "Bob from the gym", RawType: "friend", ValueKind: store.RelatedValueKindText, Source: store.ProvenanceVCardImport, Actor: "system"})
 	require.NoError(err)
 	listed := personRequest(t, srv, http.MethodGet, relationshipReviewsPath+"?status=pending", nil, "")
 	require.Equal(http.StatusOK, listed.Code)
@@ -227,9 +227,9 @@ func mustHTTPPersons(t *testing.T, st *stubIdentityCacheStore) (int64, int64) {
 	t.Helper()
 	aliceParticipant := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
 	bobParticipant := st.mustParticipant(t, "bob@example.com", "bob", "example.com")
-	alice, _, err := st.CreatePersonFromParticipant(aliceParticipant)
+	alice, _, err := st.Store.CreatePersonFromParticipant(aliceParticipant)
 	require.NoError(t, err)
-	bob, _, err := st.CreatePersonFromParticipant(bobParticipant)
+	bob, _, err := st.Store.CreatePersonFromParticipant(bobParticipant)
 	require.NoError(t, err)
 	return alice.ID, bob.ID
 }

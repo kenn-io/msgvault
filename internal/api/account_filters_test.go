@@ -211,7 +211,7 @@ func TestAgentAccountCatalogUsesAuthorizationSnapshot(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	paused, resume := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	gate := &agentReadGateStore{Store: st, onSources: func() {
+	gate := &agentReadGateStore{agentReadGateTestStore: st, Store: st, onSources: func() {
 		once.Do(func() {
 			close(paused)
 			<-resume
@@ -237,6 +237,7 @@ func TestAgentAccountCatalogUsesAuthorizationSnapshot(t *testing.T) {
 		return src
 	}
 	granted := addSourceWithMail("granted@example.net")
+	require.NoError(st.AddAccountIdentity(granted.ID, "allowed@example.org", "manual"))
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead},
 		[]agentgrant.SourceRef{{ID: granted.ID, Type: granted.SourceType, Identifier: granted.Identifier}}, time.Time{})
 	require.NoError(err)
@@ -258,5 +259,6 @@ func TestAgentAccountCatalogUsesAuthorizationSnapshot(t *testing.T) {
 
 	w := <-done
 	require.Equal(http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(w.Body.String(), "allowed@example.org", "the catalog read includes virtual accounts from the authorization snapshot")
 	assert.NotContains(w.Body.String(), "private@example.org", "the catalog read sees the authorization snapshot")
 }

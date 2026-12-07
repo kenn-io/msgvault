@@ -27,11 +27,19 @@ type blockingRefreshCall struct {
 	revision atomic.Int64
 }
 
+type controlledIdentityCacheTestStore interface {
+	identityCacheTestStore
+	CLIStore
+	ContextCLIStore
+	SourceIdentityCatalogStore
+}
+
 // controlledIdentityCacheStore wraps a real *store.Store while giving tests
 // deterministic per-call control over RefreshIdentityDatasets.
 type controlledIdentityCacheStore struct {
-	*store.Store
+	controlledIdentityCacheTestStore
 
+	Store   *store.Store
 	calls   chan *blockingRefreshCall
 	active  atomic.Int32
 	maxSeen atomic.Int32
@@ -40,8 +48,9 @@ type controlledIdentityCacheStore struct {
 
 func newControlledIdentityCacheStore(st *store.Store) *controlledIdentityCacheStore {
 	return &controlledIdentityCacheStore{
-		Store: st,
-		calls: make(chan *blockingRefreshCall, 16),
+		controlledIdentityCacheTestStore: st,
+		Store:                            st,
+		calls:                            make(chan *blockingRefreshCall, 16),
 	}
 }
 
@@ -725,8 +734,14 @@ func TestIdentityCacheRefreshShutdownCancelsBlockedRunAndWakesWaiters(t *testing
 	})
 }
 
+type uncancellableIdentityCacheTestStore interface {
+	MessageStore
+	IdentityLinkStore
+	ClusterLookupStore
+}
+
 type uncancellableIdentityCacheStore struct {
-	*store.Store
+	uncancellableIdentityCacheTestStore
 
 	started chan struct{}
 	release chan struct{}
@@ -751,9 +766,9 @@ func TestBackupFreezeReturnsBusyWhenIdentityRefreshIgnoresCancel(t *testing.T) {
 		assert := assert.New(t)
 
 		wrapped := &uncancellableIdentityCacheStore{
-			Store:   st,
-			started: make(chan struct{}),
-			release: make(chan struct{}),
+			uncancellableIdentityCacheTestStore: st,
+			started:                             make(chan struct{}),
+			release:                             make(chan struct{}),
 		}
 		gate := NewSerialOperationGate()
 		srv := NewServerWithOptions(ServerOptions{

@@ -19,7 +19,7 @@ func newPersonAttributeFixture(t *testing.T) (*Server, int64) {
 	t.Helper()
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(t, err)
 	return srv, person.ID
 }
@@ -142,7 +142,7 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	participant := st.mustParticipant(
 		t, "notes-append@example.test", "Notes Person", "example.test",
 	)
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	path := fmt.Sprintf("%s/%d/notes/append", peoplePath, person.ID)
 
@@ -246,10 +246,10 @@ func TestPersonAttributesHTTPPreservesLegacySlugAcrossSeedCollision(t *testing.T
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "slug-collision@example.test", "slug-collision", "example.test")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`
 		DELETE FROM attribute_definitions WHERE universal_id = ?
 	`), store.AttributeUniversalIDLocation)
 	require.NoError(err)
@@ -261,7 +261,7 @@ func TestPersonAttributesHTTPPreservesLegacySlugAcrossSeedCollision(t *testing.T
 	legacy.IsDeletable = true
 	legacyDefinition, err := st.CreateAttributeDefinitionContext(t.Context(), legacy)
 	require.NoError(err)
-	require.NoError(st.InitSchema())
+	require.NoError(st.Store.InitSchema())
 
 	path := personAttributesPath(person.ID) + "/" + store.AttributeSlugLocation
 	written := attributeRequest(t, srv, http.MethodPut, path,
@@ -352,7 +352,7 @@ func TestPersonAttributesHTTPKeepsInactiveDefinitionValuesVisibleAndClearable(t 
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	ctx := t.Context()
 

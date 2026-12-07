@@ -747,7 +747,7 @@ func TestAgentAttachmentCanonicalFallback(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(os.MkdirAll(filepath.Dir(path), 0700))
 	requirements.NoError(os.WriteFile(path, []byte("fallback"), 0600))
-	protected := &agentReadGateStore{Store: st}
+	protected := newAgentReadGateStore(st)
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	defer srv.agentGrants.Close()
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionAttachmentRead}, []agentgrant.SourceRef{{ID: allowed.ID, Type: allowed.SourceType, Identifier: allowed.Identifier}}, time.Time{})
@@ -1174,7 +1174,7 @@ func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
 	requirements.NoError(st.ReplaceMessageRecipients(bID, "to", []int64{participant}, nil))
 	person, _, err := st.CreatePersonFromParticipant(participant)
 	requirements.NoError(err)
-	wrapped := &changeFeedProbeStore{Store: st}
+	wrapped := &changeFeedProbeStore{changeFeedProbeTestStore: st}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner-key", AgentAccess: true}}, Store: wrapped, Logger: testLogger()})
 	srv.changesScanBudget = testScanBudget
 	t.Cleanup(srv.agentGrants.Close)

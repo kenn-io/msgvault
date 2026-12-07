@@ -242,7 +242,7 @@ func TestAgentVerificationUnavailableLoader(t *testing.T) {
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
-	loader := &attachmentBodyLoadCounter{Store: st, loadErr: context.Canceled}
+	loader := &attachmentBodyLoadCounter{attachmentBodyLoadTestStore: st, loadErr: context.Canceled}
 	srv.store = loader
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages", nil)
 	req.Header.Set(apiprotocol.AgentTokenHeader, token)
@@ -290,8 +290,21 @@ func TestAgentVerificationFields(t *testing.T) {
 	}
 }
 
+type attachmentBodyLoadTestStore interface {
+	MessageStore
+	CtxMessageStore
+	CLIStore
+	ContextCLIStore
+	MessageBodyLoader
+	agentReadSnapshotStore
+	ftsSearchReadinessChecker
+	agentGrantSourceResolver
+	operationSourceLister
+	archivedRemoteImageReader
+}
+
 type attachmentBodyLoadCounter struct {
-	*store.Store
+	attachmentBodyLoadTestStore
 
 	calls   int
 	loadErr error
@@ -302,7 +315,7 @@ func (s *attachmentBodyLoadCounter) PopulateMessageBodiesContext(ctx context.Con
 	if s.loadErr != nil {
 		return s.loadErr
 	}
-	return s.Store.PopulateMessageBodiesContext(ctx, messages)
+	return s.attachmentBodyLoadTestStore.PopulateMessageBodiesContext(ctx, messages)
 }
 
 func TestAgentVerificationAttachments(t *testing.T) {
@@ -314,7 +327,7 @@ func TestAgentVerificationAttachments(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	counter := &attachmentBodyLoadCounter{Store: st}
+	counter := &attachmentBodyLoadCounter{attachmentBodyLoadTestStore: st}
 	srv.store = counter
 	requestCount := 0
 	tokens := map[string]string{"owner": "owner"}
@@ -453,7 +466,7 @@ func TestAgentVerificationSharedAttachmentBatches(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	counter := &attachmentBodyLoadCounter{Store: st}
+	counter := &attachmentBodyLoadCounter{attachmentBodyLoadTestStore: st}
 	srv.store = counter
 	body := "Ordinary shared note"
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))

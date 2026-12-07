@@ -28,7 +28,7 @@ func (s *cardDAVBindingOptionsStore) ReconcileCardDAVParticipantBindingsContext(
 func TestCardDAVParticipantBindingHTTPPreviewApplyUndo(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := &cardDAVBindingOptionsStore{stubIdentityCacheStore: &stubIdentityCacheStore{Store: testutil.NewTestStore(t)}}
+	st := &cardDAVBindingOptionsStore{stubIdentityCacheStore: newStubIdentityCacheStore(testutil.NewTestStore(t))}
 	home := t.TempDir()
 	srv := NewServer(&config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}, st, nil, testLogger())
 	call := func(body string) {
@@ -86,7 +86,7 @@ func TestCardDAVMutationRefreshesIdentityCache(t *testing.T) {
 		{"resolve", http.MethodPost, "/api/v1/carddav/conflicts/7/resolve", `{"choice":"keep_local"}`, http.StatusInternalServerError, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := &stubIdentityCacheStore{Store: testutil.NewTestStore(t)}
+			st := newStubIdentityCacheStore(testutil.NewTestStore(t))
 			service := &cardDAVMutationFixture{}
 			if tc.syncFailure {
 				service.syncErr = errors.New("later book failed")

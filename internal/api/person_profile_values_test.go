@@ -380,7 +380,7 @@ func TestGetPersonProfileMediaContentRequiresAuthentication(t *testing.T) {
 	t.Parallel()
 	const apiKey = "profile-media-test-key"
 	st := testutil.NewTestStore(t)
-	wrapped := &stubIdentityCacheStore{Store: st}
+	wrapped := newStubIdentityCacheStore(st)
 	server := NewServer(&config.Config{Server: config.ServerConfig{
 		APIPort: 8080,
 		APIKey:  apiKey,

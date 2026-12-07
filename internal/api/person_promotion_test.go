@@ -85,7 +85,7 @@ func FuzzPersonCreateExplicitDisplayName(f *testing.F) {
 		assert := assert.New(t)
 		require := require.New(t)
 		st := testutil.NewSQLiteTestStore(t)
-		srv := NewServer(&config.Config{}, &stubIdentityCacheStore{Store: st}, nil, testLogger())
+		srv := NewServer(&config.Config{}, newStubIdentityCacheStore(st), nil, testLogger())
 		id, err := st.EnsureParticipant("promotion@example.com", "Observed Example", "example.com")
 		require.NoError(err)
 		body, err := json.Marshal(map[string]any{"participant_id": id, "display_name": name})

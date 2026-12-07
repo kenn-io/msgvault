@@ -17,7 +17,7 @@ func TestPersonTrackingHTTPGetsAndReplacesState(t *testing.T) {
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "tracking@example.test", "Tracking", "example.test")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/tracking", person.ID)
 
@@ -61,7 +61,7 @@ func TestPersonTrackingHTTPValidatesPersonIDAndExistence(t *testing.T) {
 	assert.Contains(missing.Body.String(), "person_profile_not_found")
 
 	participant := st.mustParticipant(t, "null-tracking@example.test", "Null", "example.test")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/tracking", person.ID)
 	tracked := personRequest(t, srv, http.MethodPut, path,

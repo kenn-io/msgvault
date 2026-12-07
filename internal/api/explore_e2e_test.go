@@ -824,12 +824,31 @@ func (e *anchorlessExploreEngine) Explore(ctx context.Context, request query.Exp
 	return result, err
 }
 
-type recordingMessageIdentityStore struct {
-	*store.Store
+type recordingMessageIdentityTestStore interface {
+	MessageStore
+	CtxMessageStore
+	ctxMessageSearcher
+	MessageIdentityStore
+	CLIStore
+	ContextCLIStore
+	fileMetadataCatalog
+	visualRevisionSource
+	ClusterLookupStore
+	PersonProfileStore
+	ConversationPolicyRevision(ctx context.Context) (int64, error)
+}
 
+type recordingMessageIdentityStore struct {
+	recordingMessageIdentityTestStore
+
+	Store        *store.Store
 	resolveCalls int
 	matchCalls   int
 	matchIDs     [][]int64
+}
+
+func newRecordingMessageIdentityStore(st *store.Store) *recordingMessageIdentityStore {
+	return &recordingMessageIdentityStore{recordingMessageIdentityTestStore: st, Store: st}
 }
 
 func (s *recordingMessageIdentityStore) ResolveAccountIdentityContext(
@@ -948,7 +967,7 @@ func newExploreIdentityAPIFixtureWithStore(t *testing.T, st *store.Store) explor
 		{MessageID: 3, Score: .7, Rank: 3},
 	}
 	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
-	recordingStore := &recordingMessageIdentityStore{Store: st}
+	recordingStore := newRecordingMessageIdentityStore(st)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  recordingStore, Engine: engine, HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),

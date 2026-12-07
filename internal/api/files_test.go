@@ -79,8 +79,14 @@ type fileCatalogStore struct {
 	batchIDs   []int64
 }
 
+type clusterFileCatalogStoreBackend interface {
+	MessageStore
+	ClusterLookupStore
+	PersonProfileStore
+}
+
 type clusterFileCatalogStore struct {
-	*store.Store
+	clusterFileCatalogStoreBackend
 
 	files map[int64]store.FileMetadata
 }
@@ -397,7 +403,7 @@ func TestPersonFilesSearchNormalizesDirectionsAndSerializesProvenance(t *testing
 		}},
 		TotalCount: 1, CacheRevision: "cache-person-files",
 	}}
-	catalog := &clusterFileCatalogStore{Store: st, files: map[int64]store.FileMetadata{
+	catalog := &clusterFileCatalogStore{clusterFileCatalogStoreBackend: st, files: map[int64]store.FileMetadata{
 		17: {ID: 17, MessageID: 11, ConversationID: 21, Filename: "photo.png", MimeType: "image/png"},
 	}}
 	srv := NewServerWithOptions(ServerOptions{
@@ -457,7 +463,7 @@ func TestPersonFilesCursorBindsDirectionsAndResolvedCluster(t *testing.T) {
 		Files:      []query.FileRow{{ID: 1, PersonProvenance: &query.PersonFileProvenance{}}},
 		TotalCount: 2, CacheRevision: "cache-person-files",
 	}}
-	catalog := &clusterFileCatalogStore{Store: st, files: map[int64]store.FileMetadata{
+	catalog := &clusterFileCatalogStore{clusterFileCatalogStoreBackend: st, files: map[int64]store.FileMetadata{
 		1: {ID: 1},
 	}}
 	srv := NewServerWithOptions(ServerOptions{

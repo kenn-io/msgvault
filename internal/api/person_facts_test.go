@@ -295,7 +295,7 @@ func TestPersonFactHTTPMapsInvalidMissingConflictAndUnavailable(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NotEmpty(catalog.Targets)
 	conflictPerson := conflicting.mustParticipant(t, "conflict@example.test", "conflict", "example.test")
-	person, _, err := conflicting.CreatePersonFromParticipant(conflictPerson)
+	person, _, err := conflicting.Store.CreatePersonFromParticipant(conflictPerson)
 	requirements.NoError(err)
 	target := catalog.Targets[0]
 	conflict := doRequest(t, conflictServer.Router(), http.MethodPut,
@@ -314,7 +314,7 @@ func TestPersonFactPinHTTPDecodesTargetKeyExactlyOnce(t *testing.T) {
 	t.Parallel()
 	_, wrapped := newIdentityLinkTestServer(t)
 	participantID := wrapped.mustParticipant(t, "encoded@example.test", "encoded", "example.test")
-	person, _, err := wrapped.CreatePersonFromParticipant(participantID)
+	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
 	require.NoError(t, err)
 	target := personfacts.TargetDescriptor{
 		Kind: personfacts.TargetAttribute, Key: "encoded%2Fkey", Revision: "revision-1",
@@ -384,7 +384,7 @@ func newPersonFactAPIFixtureWithoutClaims(
 	t.Helper()
 	srv, wrapped := newIdentityLinkTestServer(t)
 	participantID := wrapped.mustParticipant(t, "facts@example.test", "facts", "example.test")
-	person, _, err := wrapped.CreatePersonFromParticipant(participantID)
+	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
 	require.NoError(t, err)
 	_, err = wrapped.SetPersonTrackingContext(t.Context(), person.ID, true)
 	require.NoError(t, err)

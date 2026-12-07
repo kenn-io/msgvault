@@ -20,7 +20,7 @@ func TestChangesFilteredCursorPagination(t *testing.T) {
 	srv, st := newChangesServer(t)
 	ids := seedChangedMessages(t, st, 3)
 	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", ids...)
-	counted := &countingChangesStore{Store: st}
+	counted := &countingChangesStore{changesFilterTestStore: st}
 	srv.store = counted
 	empty := getChangesPage(t, srv, "/api/v1/messages/changes?source_id=999999")
 	assertions.Empty(empty.Messages)
@@ -146,8 +146,23 @@ func TestChangesPersonMatchesLinkedSenders(t *testing.T) {
 	assertions.Equal(http.StatusNotFound, refused.Code, refused.Body.String())
 }
 
+type changesFilterTestStore interface {
+	MessageStore
+	ArchiveIdentifier
+	ChangedMessageLister
+	PersonProfileStore
+	ClusterLookupStore
+	IdentityLinkStore
+	agentReadSnapshotStore
+	ftsSearchReadinessChecker
+	agentGrantSourceResolver
+	operationSourceLister
+	BeginChangedMessagesReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
+	PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error)
+}
+
 type countingChangesStore struct {
-	*store.Store
+	changesFilterTestStore
 
 	calls int
 	limit int
@@ -156,7 +171,7 @@ type countingChangesStore struct {
 func (s *countingChangesStore) ListChangedMessages(ctx context.Context, since store.ChangedMessagesCursor, limit int) (store.ChangedMessagePage, error) {
 	s.calls++
 	s.limit = limit
-	return s.Store.ListChangedMessages(ctx, since, limit)
+	return s.changesFilterTestStore.ListChangedMessages(ctx, since, limit)
 }
 
 func TestChangesPersonErrorsAreDeclared(t *testing.T) {
@@ -174,7 +189,7 @@ func TestChangesPersonErrorsAreDeclared(t *testing.T) {
 // linkBeforeChangesPage commits an identity link and message immediately before
 // the real store reads the bounded page, without depending on goroutine timing.
 type linkBeforeChangesPage struct {
-	*store.Store
+	changesFilterTestStore
 
 	before func()
 }
@@ -185,7 +200,7 @@ func (s *linkBeforeChangesPage) ListChangedMessages(ctx context.Context, since s
 		s.before = nil
 		before()
 	}
-	return s.Store.ListChangedMessages(ctx, since, limit)
+	return s.changesFilterTestStore.ListChangedMessages(ctx, since, limit)
 }
 
 func TestChangesPersonIncludesIdentityLinkedBeforePage(t *testing.T) {
@@ -200,7 +215,7 @@ func TestChangesPersonIncludesIdentityLinkedBeforePage(t *testing.T) {
 	require.NoError(err)
 
 	var messageID int64
-	srv.store = &linkBeforeChangesPage{Store: st, before: func() {
+	srv.store = &linkBeforeChangesPage{changesFilterTestStore: st, before: func() {
 		_, err := st.LinkParticipants(first, second)
 		require.NoError(err)
 		messageID = seedChangedMessages(t, st, 1)[0]

@@ -11,10 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
-	"go.kenn.io/msgvault/internal/store"
 )
 
-type cursorOnlyAssemblySource struct{ *store.Store }
+type cursorOnlyAssemblySource struct{ peoplesweep.AssemblySource }
 
 func (cursorOnlyAssemblySource) LoadPersonFactState(
 	context.Context, int64, personfacts.Catalog,
@@ -84,7 +83,7 @@ func TestPersonSweepWorkerFilteredNoTextAdvancesCursorAndClearsWork(t *testing.T
 	runner := &noProviderSweepRunner{}
 	ids := []string{"run-cursor-only", "attempt-cursor-only"}
 	worker := peoplesweep.Worker{Config: config, Store: f.store,
-		Source:  cursorOnlyAssemblySource{Store: f.store},
+		Source:  cursorOnlyAssemblySource{AssemblySource: f.store},
 		Context: peoplesweep.NewContextRetriever(f.store), Sink: f.store, Runner: runner,
 		Catalog: f.store, Clock: func() time.Time {
 			return time.Date(2026, 8, 23, 13, 0, 0, 0, time.UTC)

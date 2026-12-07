@@ -20,8 +20,15 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+type personMatchScoringTestStore interface {
+	MessageStore
+	personMatchConsentStore
+	personMatchRunStore
+	IdentityMatchStore
+}
+
 type consentRevokesAfterPreflightStore struct {
-	*store.Store
+	personMatchScoringTestStore
 
 	checks int
 }
@@ -63,7 +70,7 @@ func newScorablePersonMatchCandidate(t *testing.T, st *store.Store) *store.Ident
 }
 
 type secondClaimFailsStore struct {
-	*store.Store
+	personMatchScoringTestStore
 
 	claims int
 }
@@ -73,7 +80,7 @@ func (s *secondClaimFailsStore) ClaimNextIdentityMatchJudgmentContext(ctx contex
 	if s.claims == 2 {
 		return nil, errors.New("database detail: private-claim-failure")
 	}
-	return s.Store.ClaimNextIdentityMatchJudgmentContext(ctx, owner, lease, version...)
+	return s.personMatchScoringTestStore.ClaimNextIdentityMatchJudgmentContext(ctx, owner, lease, version...)
 }
 
 func TestPersonMatchScoringReturnsCompletedResultsAfterClaimFailure(t *testing.T) {
@@ -94,7 +101,7 @@ func TestPersonMatchScoringReturnsCompletedResultsAfterClaimFailure(t *testing.T
 	require.NoError(err)
 	_, _, err = st.GrantPersonMatchConsentContext(t.Context(), disclosure, "fixture_operator", nil)
 	require.NoError(err)
-	srv := NewServer(cfg, &secondClaimFailsStore{Store: st}, nil, testLogger())
+	srv := NewServer(cfg, &secondClaimFailsStore{personMatchScoringTestStore: st}, nil, testLogger())
 	srv.personMatchScoringEndpoint = provider.URL
 	run := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run", []byte(`{"limit":2}`), "")
 	require.Equal(http.StatusOK, run.Code, run.Body.String())
@@ -114,24 +121,24 @@ func TestPersonMatchScoringReturnsCompletedResultsAfterClaimFailure(t *testing.T
 }
 
 type observedScoringMutationsStore struct {
-	*store.Store
+	personMatchScoringTestStore
 
 	beforeMutation func(string)
 }
 
 func (s *observedScoringMutationsStore) EnsurePersonMatchScoringCandidatesContext(ctx context.Context, limit int) (int, error) {
 	s.beforeMutation("discover")
-	return s.Store.EnsurePersonMatchScoringCandidatesContext(ctx, limit)
+	return s.personMatchScoringTestStore.EnsurePersonMatchScoringCandidatesContext(ctx, limit)
 }
 
 func (s *observedScoringMutationsStore) ClaimNextIdentityMatchJudgmentContext(ctx context.Context, owner string, lease time.Duration, version ...string) (*store.IdentityMatchJudgmentLease, error) {
 	s.beforeMutation("claim")
-	return s.Store.ClaimNextIdentityMatchJudgmentContext(ctx, owner, lease, version...)
+	return s.personMatchScoringTestStore.ClaimNextIdentityMatchJudgmentContext(ctx, owner, lease, version...)
 }
 
 func (s *observedScoringMutationsStore) RecordIdentityMatchJudgmentContext(ctx context.Context, lease store.IdentityMatchJudgmentLease, input store.IdentityMatchJudgmentInput) (*store.IdentityMatchJudgment, error) {
 	s.beforeMutation("record")
-	return s.Store.RecordIdentityMatchJudgmentContext(ctx, lease, input)
+	return s.personMatchScoringTestStore.RecordIdentityMatchJudgmentContext(ctx, lease, input)
 }
 
 func TestPersonMatchScoringHoldsOperationGateOnlyForMutations(t *testing.T) {
@@ -141,7 +148,7 @@ func TestPersonMatchScoringHoldsOperationGateOnlyForMutations(t *testing.T) {
 	candidate := newScorablePersonMatchCandidate(t, st)
 	gate := NewSerialOperationGate()
 	var mutations []string
-	observed := &observedScoringMutationsStore{Store: st, beforeMutation: func(operation string) {
+	observed := &observedScoringMutationsStore{personMatchScoringTestStore: st, beforeMutation: func(operation string) {
 		_, _, held := gate.Holder()
 		assert.True(held, "operation gate must cover %s", operation)
 		mutations = append(mutations, operation)
@@ -358,7 +365,7 @@ func TestPersonMatchScoringRunReportsConsentWithdrawal(t *testing.T) {
 	requires.NoError(err)
 	_, _, err = st.GrantPersonMatchConsentContext(t.Context(), disclosure, "fixture_operator", nil)
 	requires.NoError(err)
-	srv := NewServer(cfg, &consentRevokesAfterPreflightStore{Store: st}, nil, testLogger())
+	srv := NewServer(cfg, &consentRevokesAfterPreflightStore{personMatchScoringTestStore: st}, nil, testLogger())
 	run := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run",
 		[]byte(`{"limit":1}`), "")
 	requires.Equal(http.StatusOK, run.Code, run.Body.String())
@@ -419,13 +426,13 @@ func TestPersonMatchScoringBusyMutationsReportOperationInProgress(t *testing.T) 
 // Start draining after the real journal write. The next claim must report busy
 // while preserving the result that already completed.
 type scoringDrainAfterRecordStore struct {
-	*store.Store
+	personMatchScoringTestStore
 
 	gate *SerialOperationGate
 }
 
 func (s scoringDrainAfterRecordStore) RecordIdentityMatchJudgmentContext(ctx context.Context, lease store.IdentityMatchJudgmentLease, input store.IdentityMatchJudgmentInput) (*store.IdentityMatchJudgment, error) {
-	judgment, err := s.Store.RecordIdentityMatchJudgmentContext(ctx, lease, input)
+	judgment, err := s.personMatchScoringTestStore.RecordIdentityMatchJudgmentContext(ctx, lease, input)
 	if err == nil {
 		s.gate.StartDrain()
 	}
@@ -453,7 +460,7 @@ func TestPersonMatchScoringBusyAfterResultPreservesBatch(t *testing.T) {
 	gate := NewSerialOperationGate()
 	// Draining is an existing real gate transition; it rejects the next scoped
 	// mutation while letting the already-recorded result leave the worker.
-	observed := scoringDrainAfterRecordStore{Store: st, gate: gate}
+	observed := scoringDrainAfterRecordStore{personMatchScoringTestStore: st, gate: gate}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: observed, OperationGate: gate, Logger: testLogger()})
 	srv.personMatchScoringEndpoint = provider.URL
 	response := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run", []byte(`{"limit":2}`), "")

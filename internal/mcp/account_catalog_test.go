@@ -19,10 +19,22 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+type catalogStoreBackend interface {
+	api.MessageStore
+	api.CtxMessageStore
+	api.MessageIdentityStore
+	api.CLIStore
+	api.ContextCLIStore
+	api.SourceStatusStore
+	api.SourceIdentityCatalogStore
+	ListVirtualAccountsContext(ctx context.Context) (map[int64][]store.VirtualAccount, error)
+	AccountCatalogRevisionContext(ctx context.Context) (int64, error)
+}
+
 // catalogStore lets a test fail or block the daemon's virtual account
 // catalog refresh while everything else reads the real archive.
 type catalogStore struct {
-	*store.Store
+	catalogStoreBackend
 
 	mu      sync.Mutex
 	fail    bool
@@ -43,7 +55,7 @@ func (s *catalogStore) ListVirtualAccountsContext(ctx context.Context) (map[int6
 			return nil, ctx.Err()
 		}
 	}
-	return s.Store.ListVirtualAccountsContext(ctx)
+	return s.catalogStoreBackend.ListVirtualAccountsContext(ctx)
 }
 
 func TestStaleAccountCatalogNeverRejectsConfirmedAlias(t *testing.T) {
@@ -61,7 +73,7 @@ func TestStaleAccountCatalogNeverRejectsConfirmedAlias(t *testing.T) {
 	})
 	require.NoError(err)
 
-	catalog := &catalogStore{Store: st}
+	catalog := &catalogStore{catalogStoreBackend: st}
 	cfg := &config.Config{}
 	cfg.Data.DataDir = t.TempDir()
 	router := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: catalog, Logger: slog.New(slog.DiscardHandler)}).Router()

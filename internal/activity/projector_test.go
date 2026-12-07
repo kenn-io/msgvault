@@ -482,7 +482,7 @@ func TestProjectorBoundsStaleTokenReloads(t *testing.T) {
 	require := require.New(t)
 	f, _, _ := projectorFixture(
 		t, time.Date(2026, 7, 31, 12, 0, 0, 0, time.UTC), false)
-	stale := &alwaysStaleProjectorStore{Store: f.Store}
+	stale := &alwaysStaleProjectorStore{projectorStore: f.Store}
 	projector, err := NewProjector(stale, Options{
 		Timezone: "UTC", BatchSize: 1,
 	})
@@ -513,7 +513,7 @@ func TestProjectorReloadsAndReclassifiesChangedStaleCandidate(t *testing.T) {
 	require.NoError(err)
 
 	reclassifying := &reclassifyingStaleProjectorStore{
-		Store: f.Store, messageID: messageID,
+		projectorStore: f.Store, Store: f.Store, messageID: messageID,
 	}
 	projector, err := NewProjector(reclassifying, Options{
 		Timezone: "UTC", BatchSize: 1,
@@ -589,7 +589,7 @@ func TestProjectorRepairQueueFailureCannotClearOldContactState(t *testing.T) {
 
 	injected := errors.New("injected projection failure")
 	failing, err := NewProjector(
-		&failingActivityProjectorStore{Store: f.Store, err: injected},
+		&failingActivityProjectorStore{projectorStore: f.Store, err: injected},
 		Options{Timezone: "UTC", BatchSize: 1},
 	)
 	require.NoError(err)
@@ -617,10 +617,11 @@ func TestProjectorPostDrainRepairFailureCannotPublishFreshOldFacts(t *testing.T)
 
 	injected := errors.New("injected post-drain projection failure")
 	racing := &postDrainRepairFailureStore{
-		Store:     f.Store,
-		messageID: messageID,
-		repaired:  time.Date(2026, 8, 2, 14, 0, 0, 0, time.UTC),
-		failure:   injected,
+		projectorStore: f.Store,
+		Store:          f.Store,
+		messageID:      messageID,
+		repaired:       time.Date(2026, 8, 2, 14, 0, 0, 0, time.UTC),
+		failure:        injected,
 	}
 	failing, err := NewProjector(racing, Options{
 		Timezone: "UTC", BatchSize: 1,
@@ -646,7 +647,7 @@ func TestProjectorRestartsWhenAnotherWorkerChangesTimezoneGeneration(t *testing.
 		t.Context(), "America/New_York")
 	require.NoError(err)
 
-	racing := &timezoneRacingProjectorStore{Store: f.Store}
+	racing := &timezoneRacingProjectorStore{projectorStore: f.Store}
 	projector, err := NewProjector(racing, Options{
 		Timezone: "America/New_York", BatchSize: 1,
 	})
@@ -811,7 +812,7 @@ func TestProjectorRestartAfterPartialTimezonePassDoesNotDoubleCount(t *testing.T
 	f, _ := projectorManyFixture(t, 3)
 	injected := errors.New("injected crash")
 	crashing := &failNthActivityProjectorStore{
-		Store: f.Store, failAt: 2, err: injected,
+		projectorStore: f.Store, failAt: 2, err: injected,
 	}
 	projector, err := NewProjector(crashing, Options{
 		Timezone: "UTC", BatchSize: 1,
@@ -849,7 +850,7 @@ func TestProjectorMutationDuringCommitLeavesAndDrainsHigherGeneration(t *testing
 	f, messageID, _ := projectorFixture(
 		t, time.Date(2026, 7, 31, 10, 0, 0, 0, time.UTC), false)
 	projector, err := NewProjector(
-		&mutatingAfterProjectionStore{Store: f.Store, messageID: messageID},
+		&mutatingAfterProjectionStore{projectorStore: f.Store, Store: f.Store, messageID: messageID},
 		Options{Timezone: "UTC", BatchSize: 1},
 	)
 	require.NoError(err)
@@ -875,7 +876,7 @@ func TestProjectorIdentityChangeMidPassRestartsAtNewEpoch(t *testing.T) {
 	_, created, err := f.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	require.True(created)
-	racing := &identityRacingProjectorStore{Store: f.Store}
+	racing := &identityRacingProjectorStore{projectorStore: f.Store, Store: f.Store}
 	projector, err := NewProjector(racing, Options{
 		Timezone: "UTC", BatchSize: 1,
 	})
@@ -911,7 +912,7 @@ func TestProjectorAccountRevisionChangeDuringStaleRecomputeConverges(t *testing.
 	require.NoError(f.Store.MarkAllContactStateDirtyContext(t.Context()))
 
 	racing := &recomputeRevisionRacingStore{
-		Store: f.Store, sourceID: f.Source.ID,
+		projectorStore: f.Store, Store: f.Store, sourceID: f.Source.ID,
 	}
 	projector, err := NewProjector(racing, Options{
 		Timezone: "UTC", BatchSize: 1,
@@ -972,13 +973,13 @@ func TestProjectorBackstopMatchesReverseExactProjection(t *testing.T) {
 }
 
 type failingActivityProjectorStore struct {
-	*store.Store
+	projectorStore
 
 	err error
 }
 
 type alwaysStaleProjectorStore struct {
-	*store.Store
+	projectorStore
 
 	calls atomic.Int64
 	loads atomic.Int64
@@ -999,7 +1000,7 @@ func (s *alwaysStaleProjectorStore) LoadActivityCandidatesByIDContext(
 	messageIDs []int64,
 ) ([]store.ActivityCandidate, error) {
 	s.loads.Add(1)
-	return s.Store.LoadActivityCandidatesByIDContext(ctx, messageIDs)
+	return s.projectorStore.LoadActivityCandidatesByIDContext(ctx, messageIDs)
 }
 
 // activityTouch renders a metadata payload that requeues a message without
@@ -1009,8 +1010,9 @@ func activityTouch(marker string) string {
 }
 
 type reclassifyingStaleProjectorStore struct {
-	*store.Store
+	projectorStore
 
+	Store     *store.Store
 	messageID int64
 	calls     atomic.Int64
 	loads     atomic.Int64
@@ -1026,7 +1028,7 @@ func (s *reclassifyingStaleProjectorStore) ProjectActivityBatchContext(
 	first := false
 	s.once.Do(func() {
 		first = true
-		_, s.err = s.Store.DB().ExecContext(ctx, s.Rebind(`
+		_, s.err = s.Store.DB().ExecContext(ctx, s.Store.Rebind(`
 			UPDATE messages
 			SET deleted_from_source_at = CURRENT_TIMESTAMP
 			WHERE id = ?
@@ -1054,8 +1056,9 @@ func (s *reclassifyingStaleProjectorStore) LoadActivityCandidatesByIDContext(
 }
 
 type postDrainRepairFailureStore struct {
-	*store.Store
+	projectorStore
 
+	Store     *store.Store
 	messageID int64
 	repaired  time.Time
 	once      sync.Once
@@ -1072,7 +1075,7 @@ func (r *postDrainRepairFailureStore) StaleContactStatePersonsContext(
 		return nil, err
 	}
 	r.once.Do(func() {
-		_, r.hookErr = r.Store.DB().ExecContext(ctx, r.Rebind(`
+		_, r.hookErr = r.Store.DB().ExecContext(ctx, r.Store.Rebind(`
 			UPDATE messages SET sent_at = ? WHERE id = ?
 		`), r.repaired, r.messageID)
 		if r.hookErr == nil {
@@ -1097,14 +1100,14 @@ func (f *failingActivityProjectorStore) ProjectActivityBatchContext(
 }
 
 type timezoneRacingProjectorStore struct {
-	*store.Store
+	projectorStore
 
 	once sync.Once
 	err  error
 }
 
 type failNthActivityProjectorStore struct {
-	*store.Store
+	projectorStore
 
 	calls  atomic.Int64
 	failAt int64
@@ -1118,12 +1121,13 @@ func (f *failNthActivityProjectorStore) ProjectActivityBatchContext(
 	if f.calls.Add(1) == f.failAt {
 		return store.ActivityProjectionResult{}, f.err
 	}
-	return f.Store.ProjectActivityBatchContext(ctx, items)
+	return f.projectorStore.ProjectActivityBatchContext(ctx, items)
 }
 
 type mutatingAfterProjectionStore struct {
-	*store.Store
+	projectorStore
 
+	Store     *store.Store
 	messageID int64
 	once      sync.Once
 	err       error
@@ -1138,7 +1142,7 @@ func (m *mutatingAfterProjectionStore) ProjectActivityBatchContext(
 		return result, err
 	}
 	m.once.Do(func() {
-		_, m.err = m.Store.DB().ExecContext(ctx, m.Rebind(`
+		_, m.err = m.Store.DB().ExecContext(ctx, m.Store.Rebind(`
 			UPDATE messages SET metadata = '{"touch":"changed while projecting"}'
 			WHERE id = ?
 		`), m.messageID)
@@ -1147,15 +1151,17 @@ func (m *mutatingAfterProjectionStore) ProjectActivityBatchContext(
 }
 
 type identityRacingProjectorStore struct {
-	*store.Store
+	projectorStore
 
-	once sync.Once
-	err  error
+	Store *store.Store
+	once  sync.Once
+	err   error
 }
 
 type recomputeRevisionRacingStore struct {
-	*store.Store
+	projectorStore
 
+	Store    *store.Store
 	sourceID int64
 	once     sync.Once
 	calls    atomic.Int64
@@ -1172,7 +1178,7 @@ func (r *recomputeRevisionRacingStore) StaleContactStatePersonsContext(
 		return personIDs, err
 	}
 	r.once.Do(func() {
-		r.err = r.AddAccountIdentityContext(
+		r.err = r.Store.AddAccountIdentityContext(
 			ctx,
 			r.sourceID, "recompute-epoch-owner@example.com", "manual")
 	})
@@ -1184,7 +1190,7 @@ func (r *identityRacingProjectorStore) ProjectActivityBatchContext(
 	items []store.ActivityProjection,
 ) (store.ActivityProjectionResult, error) {
 	r.once.Do(func() {
-		r.err = r.AddAccountIdentityContext(
+		r.err = r.Store.AddAccountIdentityContext(
 			ctx,
 			items[0].Token.SourceID, "epoch-race-owner@example.com", "manual")
 	})
@@ -1232,7 +1238,7 @@ func (r *timezoneRacingProjectorStore) ProjectActivityBatchContext(
 	items []store.ActivityProjection,
 ) (store.ActivityProjectionResult, error) {
 	r.once.Do(func() {
-		helper, err := NewProjector(r.Store, Options{
+		helper, err := NewProjector(r.projectorStore, Options{
 			Timezone: "America/New_York", BatchSize: 1,
 		})
 		if err != nil {
@@ -1249,7 +1255,7 @@ func (r *timezoneRacingProjectorStore) ProjectActivityBatchContext(
 	if r.err != nil {
 		return store.ActivityProjectionResult{}, r.err
 	}
-	return r.Store.ProjectActivityBatchContext(ctx, items)
+	return r.projectorStore.ProjectActivityBatchContext(ctx, items)
 }
 
 func projectorFixture(
@@ -1397,7 +1403,7 @@ func TestRevisionReconciliationResumesAcrossBoundedRuns(t *testing.T) {
 	previousCursor := int64(-1)
 	for range 10 {
 		// Reconstruct the projector to prove progress is durable.
-		observed := &recordActivityScanStore{Store: f.Store}
+		observed := &recordActivityScanStore{projectorStore: f.Store, Store: f.Store}
 		p, err := NewProjector(observed, Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 2})
 		require.NoError(err)
 		result, err := p.RunOnce(t.Context())
@@ -1444,7 +1450,7 @@ func TestRevisionReconciliationResumesAcrossIdentityChanges(t *testing.T) {
 			require.NoError(f.Store.AddAccountIdentityContext(t.Context(), f.Source.ID,
 				fmt.Sprintf("alias-%d@example.com", run), "manual"))
 		}
-		observed := &recordActivityScanStore{Store: f.Store}
+		observed := &recordActivityScanStore{projectorStore: f.Store, Store: f.Store}
 		p, err := NewProjector(observed, Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 2})
 		require.NoError(err)
 		_, err = p.RunOnce(t.Context())
@@ -1484,7 +1490,7 @@ func TestRevisionReconciliationFiniteIdentityChurn(t *testing.T) {
 			require.NoError(err)
 			require.Len(candidates, 1)
 			tracing := &finiteRevisionChurnStore{
-				Store:    f.Store,
+				projectorStore: f.Store, Store: f.Store,
 				sourceID: f.Source.ID, firstID: candidates[0].MessageID, maxChanges: changes,
 				freshnessChanges: changes == projectorPassRetries,
 			}
@@ -1533,7 +1539,7 @@ func (s *finiteRevisionChurnStore) SetActivityProjectionCursorContext(ctx contex
 	}
 	if !s.freshnessChanges && pass == "revisions" && afterID == s.firstID && s.changes < s.maxChanges {
 		s.changes++
-		return s.AddAccountIdentityContext(ctx, s.sourceID,
+		return s.Store.AddAccountIdentityContext(ctx, s.sourceID,
 			fmt.Sprintf("churn-%d@example.com", s.changes), "manual")
 	}
 	return nil
@@ -1555,7 +1561,7 @@ func (s *finiteRevisionChurnStore) ScanForActivityProjectionContext(ctx context.
 		s.tailReached = false
 		if s.changes < s.maxChanges {
 			s.changes++
-			if err := s.AddAccountIdentityContext(ctx, s.sourceID,
+			if err := s.Store.AddAccountIdentityContext(ctx, s.sourceID,
 				fmt.Sprintf("churn-%d@example.com", s.changes), "manual"); err != nil {
 				return nil, err
 			}
@@ -1608,7 +1614,7 @@ func TestProjectionYieldsAtBatchBoundary(t *testing.T) {
 	require.NoError(err)
 	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, "yield-alias@example.com", "manual"))
 	ctx, preempt := jobctx.WithPreemption(t.Context())
-	st := &preemptAfterActivityBatchStore{Store: f.Store, preempt: preempt}
+	st := &preemptAfterActivityBatchStore{projectorStore: f.Store, preempt: preempt}
 	p, err := NewProjector(st, Options{Timezone: "UTC", BatchSize: 1})
 	require.NoError(err)
 	result, err := p.RunOnce(ctx)
@@ -1621,13 +1627,13 @@ func TestProjectionYieldsAtBatchBoundary(t *testing.T) {
 }
 
 type preemptAfterActivityBatchStore struct {
-	*store.Store
+	projectorStore
 
 	preempt func()
 }
 
 func (s *preemptAfterActivityBatchStore) ProjectActivityBatchContext(ctx context.Context, items []store.ActivityProjection) (store.ActivityProjectionResult, error) {
-	result, err := s.Store.ProjectActivityBatchContext(ctx, items)
+	result, err := s.projectorStore.ProjectActivityBatchContext(ctx, items)
 	if err == nil {
 		s.preempt()
 	}
@@ -1635,14 +1641,15 @@ func (s *preemptAfterActivityBatchStore) ProjectActivityBatchContext(ctx context
 }
 
 type recordActivityScanStore struct {
-	*store.Store
+	projectorStore
 
+	Store    *store.Store
 	afterIDs []int64
 }
 
 func (s *recordActivityScanStore) ScanForActivityProjectionContext(ctx context.Context, afterID int64, limit int) ([]store.ActivityCandidate, error) {
 	s.afterIDs = append(s.afterIDs, afterID)
-	return s.Store.ScanForActivityProjectionContext(ctx, afterID, limit)
+	return s.projectorStore.ScanForActivityProjectionContext(ctx, afterID, limit)
 }
 
 func TestTimezoneTransitionResumesAcrossIdentityChange(t *testing.T) {
@@ -1658,7 +1665,7 @@ func TestTimezoneTransitionResumesAcrossIdentityChange(t *testing.T) {
 	_, err = limited.RunOnce(t.Context())
 	require.ErrorIs(err, ErrWorkRemaining)
 	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, "tz-alias@example.com", "manual"))
-	observed := &recordActivityScanAllStore{Store: f.Store}
+	observed := &recordActivityScanAllStore{projectorStore: f.Store}
 	resumed, err := NewProjector(observed, Options{Timezone: "America/New_York", BatchSize: 1, MaxBatches: 2})
 	require.NoError(err)
 	_, err = resumed.RunOnce(t.Context())
@@ -1683,14 +1690,14 @@ func TestTimezoneTransitionResumesAcrossIdentityChange(t *testing.T) {
 }
 
 type recordActivityScanAllStore struct {
-	*store.Store
+	projectorStore
 
 	afterIDs []int64
 }
 
 func (s *recordActivityScanAllStore) ScanAllActivityCandidatesContext(ctx context.Context, afterID int64, limit int) ([]store.ActivityCandidate, error) {
 	s.afterIDs = append(s.afterIDs, afterID)
-	return s.Store.ScanAllActivityCandidatesContext(ctx, afterID, limit)
+	return s.projectorStore.ScanAllActivityCandidatesContext(ctx, afterID, limit)
 }
 
 func TestConversationExpansionHonorsPreemptionAndBatchBudget(t *testing.T) {

@@ -41,7 +41,7 @@ func listLoops(t *testing.T, f *storetest.Fixture, at time.Time) []loops.Loop {
 }
 
 type loopBodyCountingStore struct {
-	*store.Store
+	loops.Store
 
 	bodyReads []int64
 }
