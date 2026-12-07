@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -1202,86 +1203,130 @@ func TestSearchMessageBodies_RejectsVectorHybridMode(t *testing.T) {
 }
 
 func TestSearchMessageBodies_HybridUsesDaemonSearcher(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	var gotReq HybridSearchRequest
-	rrf := 0.42
-	engine := &querytest.MockEngine{
-		Accounts: []query.AccountInfo{{ID: 1, Identifier: "alice@example.com"}},
-		GetMessageSummariesByIDsFunc: func(_ context.Context, ids []int64) ([]query.MessageSummary, error) {
-			assert.Equal([]int64{102}, ids, "hydrated ids")
-			return []query.MessageSummary{
-				testutil.NewMessageSummary(102).WithSubject("Second").Build(),
-			}, nil
-		},
-	}
-	h := &handlers{
-		engine: engine,
-		hybridSearcher: hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
-			gotReq = req
-			return &HybridSearchResult{
-				Hits: []HybridSearchHit{
-					{
-						ID: 102, RRFScore: &rrf, SubjectBoosted: true,
-						Matches: []HybridSearchMatch{{Snippet: "quarterly plan", Score: 0.88}},
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		var gotReq HybridSearchRequest
+		rrf := 0.42
+		engine := &querytest.MockEngine{
+			Accounts: []query.AccountInfo{{ID: 1, Identifier: "alice@example.com"}},
+			GetMessageSummariesByIDsFunc: func(_ context.Context, ids []int64) ([]query.MessageSummary, error) {
+				assert.Equal([]int64{102}, ids, "hydrated ids")
+				return []query.MessageSummary{
+					testutil.NewMessageSummary(102).WithSubject("Second").Build(),
+				}, nil
+			},
+		}
+		h := &handlers{
+			engine: engine,
+			hybridSearcher: hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+				gotReq = req
+				return &HybridSearchResult{
+					Hits: []HybridSearchHit{
+						{
+							ID: 102, RRFScore: &rrf, SubjectBoosted: true,
+							Matches: []HybridSearchMatch{{Snippet: "quarterly plan", Score: 0.88}},
+						},
 					},
-				},
-				HasMore:       true,
-				PoolSaturated: true,
-				Accelerator:   "vec1_ivf_opq",
-				TookMS:        12,
-				Timings: HybridSearchTimings{
-					QueryEmbeddingMS: 2,
-					RetrievalMS:      7,
-					HydrationMS:      3,
-				},
-				Generation: hybridGenerationSummary{
-					ID:          7,
-					Model:       "fake",
-					Dimension:   4,
-					Fingerprint: "fake:4",
-					State:       "active",
-				},
-			}, nil
-		}),
-	}
+					HasMore:       true,
+					PoolSaturated: true,
+					Accelerator:   "vec1_ivf_opq",
+					TookMS:        12,
+					Timings: HybridSearchTimings{
+						QueryEmbeddingMS: 2,
+						RetrievalMS:      7,
+						HydrationMS:      3,
+					},
+					Generation: hybridGenerationSummary{
+						ID:          7,
+						Model:       "fake",
+						Dimension:   4,
+						Fingerprint: "fake:4",
+						State:       "active",
+					},
+				}, nil
+			}),
+		}
 
-	resp := runTool[searchMessageBodiesResponse](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
-		"query":     "quarterly plan",
-		"mode":      searchModeHybrid,
-		"account":   "alice@example.com",
-		"limit":     float64(1),
-		"offset":    float64(1),
-		"explain":   true,
-		"min_score": float64(0.75),
+		resp := runTool[searchMessageBodiesResponse](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+			"query":     "quarterly plan",
+			"mode":      searchModeHybrid,
+			"account":   "alice@example.com",
+			"limit":     float64(1),
+			"offset":    float64(1),
+			"explain":   true,
+			"min_score": float64(0.75),
+		})
+
+		assert.Equal("quarterly plan", gotReq.Query, "query")
+		assert.Equal(searchModeHybrid, gotReq.Mode, "mode")
+		assert.Equal("alice@example.com", gotReq.Account, "account")
+		assert.Equal(1, gotReq.Limit, "page limit")
+		assert.Equal(1, gotReq.Offset, "page offset")
+		assert.True(gotReq.IncludeMatches, "include matches")
+		assert.InDelta(0.75, gotReq.MinScore, 0.001, "min score")
+		assert.Equal(searchModeHybrid, resp.Mode, "response mode")
+		assert.Equal("vec1_ivf_opq", resp.Accelerator)
+		assert.True(resp.HasMore, "has_more")
+		require.Len(resp.Data, 1, "data")
+		assert.Equal(int64(102), resp.Data[0].ID, "message id")
+		require.NotNil(resp.Data[0].Score, "score")
+		assert.Equal(&rrf, resp.Data[0].Score.RRF, "rrf")
+		assert.True(resp.Data[0].Score.SubjectBoosted, "subject boosted")
+		require.Len(resp.Data[0].Matches, 1, "matches")
+		assert.Equal("quarterly plan", resp.Data[0].Matches[0].Snippet, "match snippet")
+		require.NotNil(resp.Data[0].Matches[0].Score, "match score")
+		assert.InDelta(0.88, *resp.Data[0].Matches[0].Score, 0.001, "match score")
+		assert.Equal(int64(7), resp.Generation.ID, "generation")
+		assert.Equal(int64(12), resp.TookMS, "total timing")
+		assert.Equal(HybridSearchTimings{
+			QueryEmbeddingMS: 2,
+			RetrievalMS:      7,
+			HydrationMS:      3,
+		}, resp.Timings, "phase timings")
 	})
+}
 
-	assert.Equal("quarterly plan", gotReq.Query, "query")
-	assert.Equal(searchModeHybrid, gotReq.Mode, "mode")
-	assert.Equal("alice@example.com", gotReq.Account, "account")
-	assert.Equal(1, gotReq.Limit, "page limit")
-	assert.Equal(1, gotReq.Offset, "page offset")
-	assert.True(gotReq.IncludeMatches, "include matches")
-	assert.InDelta(0.75, gotReq.MinScore, 0.001, "min score")
-	assert.Equal(searchModeHybrid, resp.Mode, "response mode")
-	assert.Equal("vec1_ivf_opq", resp.Accelerator)
-	assert.True(resp.HasMore, "has_more")
-	require.Len(resp.Data, 1, "data")
-	assert.Equal(int64(102), resp.Data[0].ID, "message id")
-	require.NotNil(resp.Data[0].Score, "score")
-	assert.Equal(&rrf, resp.Data[0].Score.RRF, "rrf")
-	assert.True(resp.Data[0].Score.SubjectBoosted, "subject boosted")
-	require.Len(resp.Data[0].Matches, 1, "matches")
-	assert.Equal("quarterly plan", resp.Data[0].Matches[0].Snippet, "match snippet")
-	require.NotNil(resp.Data[0].Matches[0].Score, "match score")
-	assert.InDelta(0.88, *resp.Data[0].Matches[0].Score, 0.001, "match score")
-	assert.Equal(int64(7), resp.Generation.ID, "generation")
-	assert.Equal(int64(12), resp.TookMS, "total timing")
-	assert.Equal(HybridSearchTimings{
-		QueryEmbeddingMS: 2,
-		RetrievalMS:      7,
-		HydrationMS:      3,
-	}, resp.Timings, "phase timings")
+func TestSearchMessageBodies_HybridViaSearcherAccumulatesLocalTimings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		h := &handlers{
+			engine: &querytest.MockEngine{
+				GetMessageSummariesByIDsFunc: func(_ context.Context, ids []int64) ([]query.MessageSummary, error) {
+					synctest.Sleep(9 * time.Millisecond)
+					return []query.MessageSummary{
+						testutil.NewMessageSummary(ids[0]).WithSubject("Hydrated").Build(),
+					}, nil
+				},
+			},
+			hybridSearcher: hybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
+				synctest.Sleep(5 * time.Millisecond)
+				return &HybridSearchResult{
+					Hits:   []HybridSearchHit{{ID: 102}},
+					TookMS: 12,
+					Timings: HybridSearchTimings{
+						QueryEmbeddingMS: 2,
+						RetrievalMS:      7,
+						HydrationMS:      3,
+					},
+					Generation: hybridGenerationSummary{ID: 7, State: "active"},
+				}, nil
+			}),
+		}
+
+		resp := runTool[searchMessageBodiesResponse](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+			"query": "quarterly plan",
+			"mode":  searchModeHybrid,
+		})
+
+		assert.Equal(int64(14), resp.TookMS, "total timing reflects local elapsed time")
+		assert.Equal(HybridSearchTimings{
+			QueryEmbeddingMS:   2,
+			RetrievalMS:        7,
+			HydrationMS:        12,
+			DaemonForwardingMS: 5,
+		}, resp.Timings, "phase timings accumulate forwarding and fallback hydration")
+	})
 }
 
 func TestSemanticSearchMessages_DaemonIndexStaleKeepsRebuildAdvice(t *testing.T) {
