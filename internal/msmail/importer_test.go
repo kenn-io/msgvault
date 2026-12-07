@@ -801,6 +801,25 @@ func TestImportStoredMessageSettlesFailureWithoutRetryMarker(t *testing.T) {
 	assert.Zero(t, unresolvedTotal(t, st))
 }
 
+// A download failure without a retry marker settles when the download finds the message gone.
+func TestImportMarkerlessFailureSettlesWhenDownloadFindsMessageGone(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	var sourceID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
+	run, err := st.StartSync(sourceID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download"}))
+	require.NoError(t, st.CompleteSync(run, ""))
+	f.put("m1", "inbox")
+	f.goneOnValue["m1"] = true
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, unresolvedTotal(t, st))
+}
+
 // An archived message keeps its attachment failure after the provider removes it.
 func TestImportAttachmentFailureOutlivesRemovedMessage(t *testing.T) {
 	st := testutil.NewTestStore(t)

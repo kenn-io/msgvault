@@ -379,22 +379,14 @@ type expectedMboxFile struct {
 }
 
 // MboxMembers maps each extracted MBOX file name to its path inside the ZIP.
-// A path that names several entries is left out, so its extracted names
-// tell the entries apart.
 func MboxMembers(zipPath string) (map[string]string, error) {
 	files, err := expectedMboxFilesFromZip(zipPath, ".", ExtractLimits{})
 	if err != nil {
 		return nil, err
 	}
-	entries := make(map[string]int, len(files))
-	for _, file := range files {
-		entries[file.Member]++
-	}
 	members := make(map[string]string, len(files))
 	for _, file := range files {
-		if entries[file.Member] == 1 {
-			members[filepath.Base(file.Path)] = file.Member
-		}
+		members[filepath.Base(file.Path)] = file.Member
 	}
 	return members, nil
 }

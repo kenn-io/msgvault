@@ -684,7 +684,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 		retried := s.cursors[retryPrefix+r.msg.ID] != ""
 		if errors.Is(r.err, msgraph.ErrNotFound) {
 			// An archived message keeps an attachment failure after the provider removes it.
-			if retried && r.msg.archiveID == 0 {
+			if (retried || s.unresolved[r.msg.ID]) && r.msg.archiveID == 0 {
 				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {
 					storeErr = err
 					cancel()
