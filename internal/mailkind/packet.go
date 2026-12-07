@@ -1,6 +1,7 @@
 package mailkind
 
 import (
+	"bytes"
 	"mime"
 	"net/mail"
 	"regexp"
@@ -147,15 +148,29 @@ func boundedMasked(value string, limit int) string {
 	return value
 }
 
-// htmlText renders bounded text without resolving links. Explicit quote and
-// signature containers are excluded before main's plain-text segmenter runs.
+// htmlBlocks are the elements a browser starts on a new line.
+var htmlBlocks = []string{"address", "article", "aside", "blockquote", "body", "caption", "center",
+	"dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
+	"form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "html", "li", "main", "menu",
+	"nav", "ol", "p", "pre", "section", "summary", "table", "tbody", "tfoot", "thead", "tr", "ul"}
+
+// htmlText renders bounded text without resolving links, laid out as lines the
+// way a browser shows them, so main's plain-text segmenter can recognize reply
+// headers and attributions. Explicit quote containers are dropped and leave a
+// single ">" line, which marks an attribution line before them as quoted.
 func htmlText(body string) (string, bool) {
 	root, err := html.Parse(strings.NewReader(body))
 	if err != nil {
 		return "", false
 	}
-	var b strings.Builder
-	nodes := 0
+	var out []byte
+	lineBreak := func() {
+		out = bytes.TrimRight(out, " ")
+		if len(out) > 0 && out[len(out)-1] != '\n' {
+			out = append(out, '\n')
+		}
+	}
+	nodes, pre := 0, 0
 	complete := true
 	// Outlook's reply marker starts quoted history, which runs to the end of
 	// the document even when the marker sits inside wrapper elements.
@@ -170,20 +185,58 @@ func htmlText(body string) (string, bool) {
 			complete = false
 			return
 		}
+		block := n.Type == html.ElementNode && slices.Contains(htmlBlocks, n.Data)
 		if n.Type == html.ElementNode {
-			omit := slices.Contains([]string{"head", "script", "style", "template", "title", "blockquote"}, n.Data)
+			omit := slices.Contains([]string{"head", "script", "style", "template", "title"}, n.Data)
+			quote := n.Data == "blockquote"
 			for _, attr := range n.Attr {
 				for class := range strings.FieldsSeq(attr.Val) {
-					omit = omit || attr.Key == "class" && slices.Contains([]string{"gmail_quote", "gmail_signature", "yahoo_quoted", "moz-signature"}, class)
+					omit = omit || attr.Key == "class" && slices.Contains([]string{"gmail_signature", "moz-signature"}, class)
+					quote = quote || attr.Key == "class" && slices.Contains([]string{"gmail_quote", "yahoo_quoted"}, class)
 				}
 			}
-			if omit {
-				b.WriteByte(' ')
+			switch {
+			case quote:
+				lineBreak()
+				out = append(out, ">\n"...)
+				return
+			case omit && block:
+				lineBreak()
+				return
+			case omit:
+				out = append(out, ' ')
+				return
+			case n.Data == "br":
+				out = append(bytes.TrimRight(out, " "), '\n')
 				return
 			}
 		}
-		if n.Type == html.TextNode {
-			b.WriteString(n.Data)
+		if block {
+			lineBreak()
+		}
+		if n.Type == html.TextNode && pre > 0 {
+			out = append(out, n.Data...)
+		} else if n.Type == html.TextNode {
+			// Source whitespace, including newlines, renders as one space.
+			space := func() {
+				if len(out) > 0 && out[len(out)-1] != ' ' && out[len(out)-1] != '\n' {
+					out = append(out, ' ')
+				}
+			}
+			first, _ := utf8.DecodeRuneInString(n.Data)
+			last, _ := utf8.DecodeLastRuneInString(n.Data)
+			if unicode.IsSpace(first) {
+				space()
+			}
+			fields := strings.Fields(n.Data)
+			out = append(out, strings.Join(fields, " ")...)
+			if len(fields) > 0 && unicode.IsSpace(last) {
+				space()
+			}
+		}
+		if n.Type == html.ElementNode && n.Data == "pre" {
+			pre++
+			defer func() { pre-- }()
 		}
 		for child := n.FirstChild; child != nil && complete && !quoted; child = child.NextSibling {
 			for _, attr := range child.Attr {
@@ -191,10 +244,10 @@ func htmlText(body string) (string, bool) {
 			}
 			walk(child, depth+1)
 		}
-		if n.Type == html.ElementNode && slices.Contains([]string{"br", "p", "div", "tr", "li", "hr"}, n.Data) {
-			b.WriteByte('\n')
+		if block {
+			lineBreak()
 		}
 	}
 	walk(root, 0)
-	return b.String(), complete
+	return string(out), complete
 }

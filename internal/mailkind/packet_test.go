@@ -36,6 +36,21 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 		{"signature", `<p>Current note</p><div class="gmail_signature">Private signature</div>`, "Current note"},
 		{"all quoted", `<blockquote>Private history</blockquote>`, ""},
 		{"all omitted", `<div class="gmail_signature">Private signature</div>`, ""},
+		{"outlook header block", "<div class=\"WordSection1\"><p class=\"MsoNormal\">Paid, thanks.</p>\n" +
+			"<div style=\"border:none;border-top:solid #E1E1E1 1.0pt\">\n<p class=\"MsoNormal\"><b>From:</b> Alex &lt;alex@example.test&gt;<br>\n" +
+			"<b>Sent:</b> Monday, December 1, 2026 10:00 AM<br>\n<b>To:</b> Sam &lt;sam@example.test&gt;<br>\n<b>Subject:</b> Invoice</p>\n" +
+			"</div>\n<p class=\"MsoNormal\">Private quoted history</p></div>", "Paid, thanks."},
+		{"outlook header divs", `<div>Paid, thanks.</div><div><b>From:</b> Alex</div><div><b>Sent:</b> Monday, December 1, 2026 10:00 AM</div>` +
+			`<div><b>Subject:</b> Invoice</div><div>Private quoted history</div>`, "Paid, thanks."},
+		{"inline text before outlook header", `Paid, thanks.<div><b>From:</b> Alex<br><b>Sent:</b> Monday, December 1, 2026 10:00 AM<br>` +
+			`<b>Subject:</b> Invoice</div><div>Private quoted history</div>`, "Paid, thanks."},
+		{"gmail quote", `<div dir="ltr">Paid, thanks.</div><br><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">` +
+			`On Mon, Dec 1, 2026 at 10:00 AM Alex &lt;alex@example.test&gt; wrote:<br></div><blockquote class="gmail_quote">Private quoted history</blockquote></div>`, "Paid, thanks."},
+		{"gmail attribution outside quote", `<div dir="ltr">Paid, thanks.</div><div>On Mon, Dec 1, 2026 at 10:00 AM Alex &lt;alex@example.test&gt; wrote:</div>` +
+			`<blockquote class="gmail_quote">Private quoted history</blockquote>`, "Paid, thanks."},
+		{"apple mail quote", `<div>Paid, thanks.</div><div><br><div>On Dec 1, 2026, at 10:00, Alex &lt;alex@example.test&gt; wrote:</div><br>` +
+			`<blockquote type="cite"><div>Private quoted history</div></blockquote></div>`, "Paid, thanks."},
+		{"preformatted", "<pre>Paid\n  12 EUR</pre><p>Thanks</p>", "Paid 12 EUR Thanks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, plain := range []string{"", tc.excerpt + " Private flattened history"} {
