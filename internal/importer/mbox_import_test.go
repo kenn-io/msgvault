@@ -1116,3 +1116,21 @@ func TestImportMbox_ZipFailureNamesMemberPath(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"export.zip › Inbox/mail.mbox, message 1"}, unresolved.Groups[0].Examples)
 }
+
+func TestImportMbox_StandaloneFileCannotClearZipMember(t *testing.T) {
+	st, tmp := openTestStore(t)
+	member := filepath.Join(tmp, "cache", "mail.mbox")
+	standalone := filepath.Join(tmp, "export.zip!Inbox", "mail.mbox")
+	for _, path := range []string{member, standalone} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	}
+	require.NoError(t, os.WriteFile(member, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: "+strings.Repeat("x", 200)+"\n\nBody\n"), 0o600))
+	require.NoError(t, os.WriteFile(standalone, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: Clean\n\nBody\n"), 0o600))
+	summary, err := ImportMbox(t.Context(), st, member, MboxImportOptions{Identifier: "me@example.com", Export: filepath.Join(tmp, "export.zip"), Member: "Inbox/mail.mbox", MaxMessageBytes: 64})
+	require.NoError(t, err)
+	_, err = ImportMbox(t.Context(), st, standalone, MboxImportOptions{Identifier: "me@example.com", NoResume: true})
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, unresolved.Messages)
+}

@@ -182,8 +182,8 @@ The importer accepts:
 
 msgvault extracts ZIP archives to a cache directory and reuses them on later
 runs, so re-importing the same ZIP does not extract it again.
-A ZIP with two entries at the same path is rejected; extract it and import
-each file separately.
+A ZIP with two MBOX entries at the same path is rejected; extract it and
+import each file separately.
 
 ## import-maildir
 

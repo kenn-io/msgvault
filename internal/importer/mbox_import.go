@@ -237,12 +237,12 @@ func ImportMbox(
 		fileLabel += " › " + cmp.Or(opts.Member, filepath.Base(cpFile))
 	}
 	// A ZIP member is named by its ZIP path and member path, since its
-	// extracted path changes when the ZIP is replaced.
-	itemFile := cpFile
+	// extracted path changes when the ZIP is replaced. Quoting keeps a file
+	// whose name looks like a ZIP member apart from it.
+	itemPrefix := "mbox:" + strconv.Quote(cpFile) + "#"
 	if ident != cpFile {
-		itemFile = ident + "!" + cmp.Or(opts.Member, filepath.Base(cpFile))
+		itemPrefix = "mbox-zip:" + strconv.Quote(ident) + strconv.Quote(cmp.Or(opts.Member, filepath.Base(cpFile))) + "#"
 	}
-	itemPrefix := "mbox:" + itemFile + "#"
 	unresolvedBefore, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, src.ID)
 	if err != nil {
 		return summary, fmt.Errorf("list unresolved mbox items: %w", err)
