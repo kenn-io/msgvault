@@ -176,6 +176,14 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't archive attachments or images from 2 messages. Check disk space and permissions for /archive/attachments. Turn on Archive remote images in Settings › Sources, then run the sync command below.")).toBeDefined();
     expect(within(summary).getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
   });
+  it('keeps remote image failure details beside the summary', async () => {
+    const fetchFn = api([source({ source_type: 'gmail', latest_sync: run('completed', 1, { item_errors: [{ source_message_id: 'm', phase: 'fetch', error_kind: 'remote_image_error', error_message: 'image exceeds size limit', created_at: '2026-07-19T10:01:00Z' }] }),
+      unresolved: { total: 1, groups: [{ cause: 'attachments', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(await screen.findByRole('region', { name: '1 message not fully imported' })).toBeDefined();
+    expect(screen.getByText('1 item failed')).toBeDefined();
+  });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
