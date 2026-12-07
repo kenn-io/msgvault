@@ -498,10 +498,10 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 				}
 				s.sum.Deleted++
 			}
-			delete(s.cursors, key)
 			if err := s.record(ctx, id, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {
 				return err
 			}
+			delete(s.cursors, key)
 			continue
 		}
 		if err != nil {
@@ -711,6 +711,8 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			if r.msg.archiveID == 0 {
 				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "ingest_error"); err != nil {
 					storeErr = errors.Join(storeErr, err)
+				} else {
+					s.cursors[retryPrefix+r.msg.ID] = folderID
 				}
 			}
 			cancel()

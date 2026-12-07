@@ -14,7 +14,8 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	f := storetest.New(t)
 	run := f.StartSync()
 	f.NewMessage().WithSourceMessageID("stored").WithSubject("Quarterly plan").WithSentAt(time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC)).Create(t, f.Store)
-	f.NewMessage().WithSourceMessageID("arrived").Create(t, f.Store)
+	arrived := f.NewMessage().WithSourceMessageID("arrived").Create(t, f.Store)
+	require.NoError(t, f.Store.UpsertMessageRaw(arrived, []byte("Subject: arrived\r\n\r\nbody")))
 	for _, item := range []store.SyncRunItem{
 		{SourceMessageID: "/mail/a.eml", Status: "error", ErrorKind: "directory_read_error"},
 		{SourceMessageID: "mbox:/exports/mail.mbox#7", Status: "error", ErrorKind: "mbox_too_large", ErrorMessage: "/exports/mail.mbox, message 7"},
@@ -48,7 +49,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 
 func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	f := newIMAPMembershipFixture(t)
-	f.createMessage(t, "Archive|1", "")
+	archived := f.createMessage(t, "Archive|1", "")
 	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
 		Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 7, UIDNext: 4},
 		Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "INBOX|1", CanonicalSourceMessageID: "Archive|1"}},
@@ -60,7 +61,25 @@ func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	}
 	summary, err := f.store.SummarizeUnresolved(t.Context(), f.source.ID)
 	require.NoError(t, err)
+	assert.Equal(t, int64(3), summary.Messages)
+	require.NoError(t, f.store.UpsertMessageRaw(archived, []byte("Subject: archived\r\n\r\nbody")))
+	summary, err = f.store.SummarizeUnresolved(t.Context(), f.source.ID)
+	require.NoError(t, err)
 	assert.Equal(t, int64(2), summary.Messages)
 	require.Len(t, summary.Groups, 1)
 	assert.Equal(t, int64(2), summary.Groups[0].Count)
+}
+
+func TestSummarizeUnresolvedRequiresRaw(t *testing.T) {
+	f := storetest.New(t)
+	id := f.NewMessage().WithSourceMessageID("missing-raw").WithSubject("Example").Create(t, f.Store)
+	run := f.StartSync()
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "missing-raw", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), summary.Messages)
+	require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Subject: Example\r\n\r\nbody")))
+	summary, err = f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Empty(t, summary.Groups)
 }

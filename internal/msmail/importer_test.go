@@ -659,6 +659,25 @@ func TestImportStoreFailureDoesNotAdvanceCursor(t *testing.T) {
 	assert.Zero(unresolvedTotal(t, st))
 }
 
+func TestImportStoreFailureThenMessageDisappears(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail one insert")
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("m1", "inbox")
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_m1 BEFORE INSERT ON messages
+		WHEN NEW.source_message_id = 'm1' BEGIN SELECT RAISE(ABORT, 'boom'); END`)
+	require.NoError(t, err)
+	_, err = f.sync(t, st)
+	require.Error(t, err)
+	require.Equal(t, int64(1), unresolvedTotal(t, st))
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_m1`)
+	require.NoError(t, err)
+	f.remove("m1")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, unresolvedTotal(t, st))
+}
+
 // A walk after an expired cursor that is interrupted starts over on the next
 // sync, so its end still finds the messages that left during the gap.
 func TestImportInterruptedRewalkStartsOver(t *testing.T) {

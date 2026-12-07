@@ -62,13 +62,20 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	if err != nil {
 		return summary, err
 	}
-	var messageIDs []string
+	var messageIDs, recoveryIDs []string
 	for _, item := range items {
 		messageIDs = append(messageIDs, item.SourceMessageID)
+		if messageErrorKinds[item.ErrorKind] {
+			recoveryIDs = append(recoveryIDs, item.SourceMessageID)
+		}
 	}
 	archived, err := s.MessageExistsBatchContext(ctx, sourceID, messageIDs)
 	if err != nil {
 		return summary, fmt.Errorf("find archived messages: %w", err)
+	}
+	withRaw, err := s.MessageExistsWithRawBatchContext(ctx, sourceID, recoveryIDs)
+	if err != nil {
+		return summary, fmt.Errorf("find archived message originals: %w", err)
 	}
 	// IMAP may archive the same mailbox UID under another source key.
 	source, err := s.GetSourceByIDContext(ctx, sourceID)
@@ -87,13 +94,25 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 				mailboxes[mailbox] = append(mailboxes[mailbox], uint32(n))
 			}
 		}
+		aliasesByID := make(map[string]string)
+		var canonicalIDs []string
 		for mailbox, uids := range mailboxes {
 			aliases, err := s.GetIMAPSourceMessageAliases(sourceID, mailbox, uids)
 			if err != nil {
 				return summary, err
 			}
-			for id := range aliases {
-				archived[id] = 0
+			for id, canonical := range aliases {
+				aliasesByID[id] = canonical
+				canonicalIDs = append(canonicalIDs, canonical)
+			}
+		}
+		canonicalRaw, err := s.MessageExistsWithRawBatchContext(ctx, sourceID, canonicalIDs)
+		if err != nil {
+			return summary, fmt.Errorf("find archived IMAP originals: %w", err)
+		}
+		for id, canonical := range aliasesByID {
+			if _, ok := canonicalRaw[canonical]; ok {
+				withRaw[id] = 0
 			}
 		}
 	}
@@ -102,7 +121,8 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	described := make(map[string]bool)
 	for _, item := range items {
 		_, isArchived := archived[item.SourceMessageID]
-		if isArchived && messageErrorKinds[item.ErrorKind] {
+		_, hasRaw := withRaw[item.SourceMessageID]
+		if hasRaw && messageErrorKinds[item.ErrorKind] {
 			continue
 		}
 		cause := unresolvedCauses[item.ErrorKind]

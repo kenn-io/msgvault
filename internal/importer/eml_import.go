@@ -226,7 +226,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	pending := make(map[string]bool)
 	for _, item := range unresolved {
-		if rel, err := filepath.Rel(absRoot, item.SourceMessageID); err == nil && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
+		if filepath.IsAbs(item.SourceMessageID) && strings.HasPrefix(item.ErrorKind, "directory_") {
 			pending[item.SourceMessageID] = true
 		}
 	}
