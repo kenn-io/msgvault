@@ -658,6 +658,20 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Empty(stateAfterMedia.Anchors, "BackfillMedia must not arm an anchor from another account's message")
 
+	// An interrupted --full sync writes a checkpoint before visiting chats; it
+	// must preserve Merged so a subsequent BackfillMedia still refuses foreign
+	// messages as anchors.
+	f.setChatSearchFailure(true)
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "beeper", Full: true, NoMedia: true})
+	requirements.Error(err)
+	f.setChatSearchFailure(false)
+
+	_, err = imp.BackfillMedia(t.Context(), ImportOptions{AccountID: "beeper", AttachmentsDir: t.TempDir()})
+	requirements.NoError(err)
+	stateAfterFullMedia, err := imp.loadResumeState(t.Context(), sum2.SourceID, false)
+	requirements.NoError(err)
+	assertions.Empty(stateAfterFullMedia.Anchors, "BackfillMedia after failed --full must not arm a foreign anchor")
+
 	// Remove the quiet container's WhatsApp message (ordinary account churn).
 	// Run 3 must still succeed without a false ErrNeedsReanchor pause.
 	f.mu.Lock()

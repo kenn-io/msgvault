@@ -312,6 +312,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			cs := state.EnsureChat(chatID)
 			cs.PendingReplies = previousChat.PendingReplies
 			cs.ReanchorBackfill = previousChat.ReanchorBackfill
+			cs.Merged = previousChat.Merged
 		}
 	}
 	if opts.stopRequested() {
