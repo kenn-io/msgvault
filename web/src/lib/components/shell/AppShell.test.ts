@@ -3647,7 +3647,7 @@ it.each([1024, 480])('asks before logging out with a Settings draft at width %i'
     await logOut();
     expect(onLogout).not.toHaveBeenCalled();
     await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
-    expect(onLogout).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
   } finally {
     rendered.unmount(); state.destroy();
     window.innerWidth = previousWidth;
@@ -3895,6 +3895,29 @@ it.each([
       expect(onLogout).not.toHaveBeenCalled();
       await fireEvent.click(within(error.closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Dismiss' }));
     }
+  } finally { rendered.unmount(); state.destroy(); }
+});
+
+it('settles a duplicate decision queued while a saved-view deletion delays logout', async () => {
+  let finishDelete!: (response: Response) => void;
+  let finishDecision!: (response: Response) => void;
+  const deletion = new Promise<Response>(resolve => { finishDelete = resolve; });
+  const decision = new Promise<Response>(resolve => { finishDecision = resolve; });
+  const { client, server } = duplicateReviewArchive([view(3, 'Project notes')], deletion, decision);
+  const state = new ExploreState(null);
+  state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Keep separate' }));
+    finishDelete(new Response(null, { status: 204 }));
+    await waitFor(() => expect(server.decisions).toHaveLength(1));
+    expect(onLogout).not.toHaveBeenCalled();
+    finishDecision(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
+    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
   } finally { rendered.unmount(); state.destroy(); }
 });
 

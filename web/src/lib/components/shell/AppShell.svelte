@@ -138,12 +138,14 @@
   const exploreState = untrack(() => providedState ?? new ExploreState());
   function logOut(): void {
     if (!onLogout) return;
-    const leave = () => void Promise.all([shellData.settleDeletes(), directoryReviewController.settleDecision()]).then(([viewError, decision]) => {
+    const leave = async () => {
+      const viewError = await shellData.settleDeletes();
+      const decision = await directoryReviewController.settleDecision();
       if (viewError) showFlash(viewError, { tone: 'danger', durationMs: 8000 });
       if (decision && !decision.ok && decision.kind === 'merge_required') flashDecisionError('Resolve the possible duplicate before logging out.');
       if (!viewError && (!decision || decision.ok) && !exploreState.holdNavigation({ workspace: 'everything' }, onLogout)) onLogout();
-    });
-    if (!exploreState.holdNavigation({ workspace: 'everything' }, leave)) leave();
+    };
+    if (!exploreState.holdNavigation({ workspace: 'everything' }, () => void leave())) void leave();
   }
   const reportedWorkspace = $derived(exploreState.current.workspace);
   $effect(() => {
