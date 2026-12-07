@@ -19,12 +19,23 @@ type BatchResult struct {
 	Updated   int
 	Unchanged int
 	Invalid   int
+	// AttachmentsStored counts files newly recorded or replaced;
+	// AttachmentsSkipped counts files that could not be read.
+	AttachmentsStored  int
+	AttachmentsSkipped int
 }
 
 // FileOptions configures ImportFile.
 type FileOptions struct {
-	// Skipped reports a line that was not imported. The import continues
-	// past it.
+	// AttachmentsDir is the archive's attachment store. Lines with
+	// attachments need it.
+	AttachmentsDir string
+	// AttachmentsRoot is the only directory attachment files are read from.
+	// A line naming a file outside it is invalid, so an import file cannot
+	// name other files on the host. Lines with attachments need it.
+	AttachmentsRoot string
+	// Skipped reports a line that was not imported, or an attachment on it
+	// that was not stored. The import continues past both.
 	Skipped func(line int, err error)
 	// SourceDone reports each source's result as it finishes.
 	SourceDone func(source MessageImportSource, result BatchResult)
@@ -38,7 +49,11 @@ type fileSource struct {
 	source   MessageImportSource
 	emails   []string
 	messages []NormalizedRequest
-	invalid  int
+	// files and lines run parallel to messages: each message's attachments
+	// and the line it came from.
+	files   [][]Attachment
+	lines   []int
+	invalid int
 }
 
 // ImportFile imports JSON Lines, one import API request each, and returns the
@@ -47,7 +62,8 @@ type fileSource struct {
 // appearance. Within a source the last display name wins and every account
 // address is confirmed, as posting the lines one by one would. A malformed or
 // invalid line is counted and skipped; when it names a valid source, that
-// source's sync run counts it as an error.
+// source's sync run counts it as an error. A line may list local files to
+// store with its message; they are read only from opts.AttachmentsRoot.
 func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions) (BatchResult, error) {
 	var total BatchResult
 	if i == nil || !i.base.Available() {
@@ -63,6 +79,11 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 			opts.Skipped(line, err)
 		}
 	}
+	files, err := openAttachmentFiles(opts)
+	if err != nil {
+		return total, err
+	}
+	defer files.Close()
 	sources := map[string]*fileSource{}
 	var order []*fileSource
 	reader := bufio.NewReaderSize(r, 64<<10)
@@ -79,7 +100,7 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 		case tooLong:
 			skip(line, apiimport.ValidationError("line is longer than %d bytes", maxLineBytes))
 		case len(text) > 0:
-			if err := addLine(text, sources, &order); err != nil {
+			if err := addLine(text, line, files.dir, sources, &order); err != nil {
 				skip(line, err)
 			}
 		}
@@ -91,10 +112,12 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 		if len(group.messages) == 0 {
 			continue
 		}
-		result, err := i.importSource(ctx, group)
+		result, err := i.importSource(ctx, group, files, opts.Skipped)
 		total.Created += result.Created
 		total.Updated += result.Updated
 		total.Unchanged += result.Unchanged
+		total.AttachmentsStored += result.AttachmentsStored
+		total.AttachmentsSkipped += result.AttachmentsSkipped
 		if opts.SourceDone != nil {
 			opts.SourceDone(group.source, result)
 		}
@@ -107,8 +130,8 @@ func (i *Importer) ImportFile(ctx context.Context, r io.Reader, opts FileOptions
 
 // addLine validates one line and adds it to its source. Validation happens
 // here so an invalid line never creates its source.
-func addLine(text []byte, sources map[string]*fileSource, order *[]*fileSource) error {
-	decoded, err := apiimport.Decode[Request](bytes.NewReader(text), MaxRequestBytes)
+func addLine(text []byte, line int, attachmentsRoot string, sources map[string]*fileSource, order *[]*fileSource) error {
+	decoded, err := apiimport.Decode[fileLine](bytes.NewReader(text), MaxRequestBytes)
 	if err != nil {
 		return err
 	}
@@ -123,6 +146,9 @@ func addLine(text []byte, sources map[string]*fileSource, order *[]*fileSource) 
 		*order = append(*order, group)
 	}
 	message, err := normalizeMessage(decoded.Message)
+	if err == nil {
+		err = validateAttachments(decoded.Attachments, attachmentsRoot)
+	}
 	if err != nil {
 		group.invalid++
 		return err
@@ -134,6 +160,8 @@ func addLine(text []byte, sources map[string]*fileSource, order *[]*fileSource) 
 		group.emails = append(group.emails, source.AccountEmail)
 	}
 	group.messages = append(group.messages, message)
+	group.files = append(group.files, decoded.Attachments)
+	group.lines = append(group.lines, line)
 	return nil
 }
 
@@ -142,7 +170,7 @@ func addLine(text []byte, sources map[string]*fileSource, order *[]*fileSource) 
 // Source setup and identity confirmation run once, messages are written many
 // to a transaction, and conversation stats are refreshed once: a transaction
 // and a refresh per message make a long chat log slow to load.
-func (i *Importer) importSource(ctx context.Context, group *fileSource) (BatchResult, error) {
+func (i *Importer) importSource(ctx context.Context, group *fileSource, files *attachmentFiles, skipped func(line int, err error)) (BatchResult, error) {
 	result := BatchResult{Invalid: group.invalid}
 	source := group.source
 	source.AccountEmail = group.emails[0]
@@ -162,19 +190,19 @@ func (i *Importer) importSource(ctx context.Context, group *fileSource) (BatchRe
 					return apiimport.Write{}, fmt.Errorf("confirm source identity: %w", err)
 				}
 			}
-			err := writeMessages(ctx, st, sourceID, source.Identifier, group.messages, &result)
+			err := writeMessages(ctx, st, sourceID, group, files, skipped, &result)
 			// Messages written before a failure or a stop request have
 			// committed, so their conversations are refreshed regardless.
 			if statsErr := st.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
 				err = errors.Join(err, fmt.Errorf("recompute conversation stats: %w", statsErr))
 			}
 			return apiimport.Write{
-				Changed: result.Created+result.Updated > 0,
+				Changed: result.Created+result.Updated+result.AttachmentsStored > 0,
 				Counts: &store.Checkpoint{
 					MessagesProcessed: int64(result.Created + result.Updated + result.Unchanged),
 					MessagesAdded:     int64(result.Created),
 					MessagesUpdated:   int64(result.Updated),
-					ErrorsCount:       int64(result.Invalid),
+					ErrorsCount:       int64(result.Invalid + result.AttachmentsSkipped),
 				},
 			}, err
 		},
@@ -185,11 +213,13 @@ func (i *Importer) importSource(ctx context.Context, group *fileSource) (BatchRe
 // batchSize is the number of messages written in one transaction.
 const batchSize = 500
 
-// writeMessages stores validated messages batchSize at a time and counts
-// what it stored in result. It leaves conversation stats to its caller.
-func writeMessages(ctx context.Context, st *store.Store, sourceID int64, sourceIdentifier string, messages []NormalizedRequest, result *BatchResult) error {
+// writeMessages stores a source's validated messages batchSize at a time,
+// then each batch's attachments, and counts what it stored in result. It
+// leaves conversation stats to its caller.
+func writeMessages(ctx context.Context, st *store.Store, sourceID int64, group *fileSource, files *attachmentFiles, skipped func(line int, err error), result *BatchResult) error {
 	var (
 		snapshots []Snapshot
+		indexes   []int // snapshots[k] is group.messages[indexes[k]]
 		seen      = map[string]struct{}{}
 	)
 	flush := func() error {
@@ -210,15 +240,25 @@ func writeMessages(ctx context.Context, st *store.Store, sourceID int64, sourceI
 				result.Unchanged++
 			}
 		}
-		snapshots = snapshots[:0]
+		// Files go in after their messages commit, so an unchanged
+		// message can gain a file without being rewritten.
+		for k, write := range writes {
+			if err != nil {
+				break
+			}
+			if write.MessageID != 0 {
+				err = attachFiles(ctx, st, files, write.MessageID, group, indexes[k], skipped, result)
+			}
+		}
+		snapshots, indexes = snapshots[:0], indexes[:0]
 		clear(seen)
 		return err
 	}
-	for _, message := range messages {
+	for index, message := range group.messages {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		snapshot, err := buildMessageSnapshot(SourceType, sourceIdentifier, message)
+		snapshot, err := buildMessageSnapshot(SourceType, group.source.Identifier, message)
 		if err != nil {
 			return fmt.Errorf("message %q: %w", message.Message.ExternalID, err)
 		}
@@ -229,9 +269,29 @@ func writeMessages(ctx context.Context, st *store.Store, sourceID int64, sourceI
 			}
 		}
 		seen[snapshot.SourceMessageID] = struct{}{}
-		snapshots = append(snapshots, snapshot)
+		snapshots, indexes = append(snapshots, snapshot), append(indexes, index)
 	}
 	return flush()
+}
+
+// attachFiles stores the files of one stored message. A file that cannot be
+// read is reported with its line and counted; the import goes on.
+func attachFiles(ctx context.Context, st *store.Store, files *attachmentFiles, messageID int64, group *fileSource, index int, skipped func(line int, err error), result *BatchResult) error {
+	for _, file := range group.files[index] {
+		stored, err := attachFile(ctx, st, files, messageID, file)
+		switch {
+		case errors.Is(err, ErrAttachmentUnreadable):
+			result.AttachmentsSkipped++
+			if skipped != nil {
+				skipped(group.lines[index], err)
+			}
+		case err != nil:
+			return fmt.Errorf("message %q: %w", group.messages[index].Message.ExternalID, err)
+		case stored:
+			result.AttachmentsStored++
+		}
+	}
+	return nil
 }
 
 // writeSnapshots stores messages of one source as persist does, with one
