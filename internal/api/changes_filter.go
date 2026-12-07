@@ -1,31 +1,16 @@
 package api
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json/v2"
 	"net/http"
 	"slices"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/changefeed"
 )
 
-type changesFilter struct {
-	PersonID                   int64
-	SourceIDs, ConversationIDs []int64
-	IncomingOnly               bool
-	participants               []int64
-	grantRefs                  []changeGrantRef
-}
-
-func (f changesFilter) hasSelectors() bool {
-	return f.PersonID != 0 || len(f.SourceIDs) != 0 || len(f.ConversationIDs) != 0 || f.IncomingOnly
-}
-
-func parseChangesFilter(r *http.Request) (changesFilter, error) {
-	var f changesFilter
+func parseChangesFilter(r *http.Request) (changefeed.Filter, error) {
+	var f changefeed.Filter
 	var err error
 	f.PersonID, _, err = queryInt64(r, "person_id")
 	if err != nil {
@@ -63,15 +48,12 @@ func parseChangesFilter(r *http.Request) (changesFilter, error) {
 	return f, nil
 }
 
-type changeGrantRef struct{ Type, Identifier string }
-
-func (f changesFilter) bindGrant(grant *agentgrant.Grant) changesFilter {
-	// A non-nil slice distinguishes even an empty grant from an owner.
-	f.grantRefs = make([]changeGrantRef, 0, len(grant.Sources))
+func bindChangesGrant(f changefeed.Filter, grant *agentgrant.Grant) changefeed.Filter {
+	f.GrantRefs = make([]changefeed.GrantRef, 0, len(grant.Sources))
 	for _, ref := range grant.Sources {
-		f.grantRefs = append(f.grantRefs, changeGrantRef{ref.Type, ref.Identifier})
+		f.GrantRefs = append(f.GrantRefs, changefeed.GrantRef{Type: ref.Type, Identifier: ref.Identifier})
 	}
-	slices.SortFunc(f.grantRefs, func(a, b changeGrantRef) int {
+	slices.SortFunc(f.GrantRefs, func(a, b changefeed.GrantRef) int {
 		if n := strings.Compare(a.Type, b.Type); n != 0 {
 			return n
 		}
@@ -80,27 +62,9 @@ func (f changesFilter) bindGrant(grant *agentgrant.Grant) changesFilter {
 	return f
 }
 
-func (f changesFilter) digest() string {
-	if !f.hasSelectors() && f.grantRefs == nil {
-		return ""
+func (s *Server) changeFeedScanBudget() int {
+	if s.changesScanBudget > 0 {
+		return s.changesScanBudget
 	}
-	// Omit nil grant references to preserve the owner's filter encoding.
-	data, err := json.Marshal(struct {
-		PersonID                   int64
-		SourceIDs, ConversationIDs []int64
-		IncomingOnly               bool
-		GrantRefs                  []changeGrantRef `json:",omitzero"`
-	}{f.PersonID, f.SourceIDs, f.ConversationIDs, f.IncomingOnly, f.grantRefs}, json.Deterministic(true))
-	if err != nil {
-		panic(err)
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:8])
-}
-
-func (f changesFilter) matches(m store.ChangedMessage) bool {
-	return (f.PersonID == 0 || slices.Contains(f.participants, m.SenderID)) &&
-		(len(f.SourceIDs) == 0 || slices.Contains(f.SourceIDs, m.SourceID)) &&
-		(len(f.ConversationIDs) == 0 || slices.Contains(f.ConversationIDs, m.ConversationID)) &&
-		(!f.IncomingOnly || !m.IsFromMe)
+	return changefeed.ScanBudget
 }

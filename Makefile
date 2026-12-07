@@ -127,6 +127,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/callsync \
 	./internal/calsync \
 	./internal/carddav \
+	./internal/changefeed \
 	./internal/chatwoot \
 	./internal/circleback \
 	./internal/collectionops \
@@ -216,6 +217,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vector/pgvector \
 	./internal/vector/sqlitevec \
 	./internal/vector/visual \
+	./internal/wakeups \
 	./internal/whatsapp \
 	./internal/xarchive \
 	./pkg/archive \

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/changefeed"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1283,25 +1284,20 @@ func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
 	}
 }
 
-func TestChangeFeedGrantDigestUsesStableSourceReferences(t *testing.T) {
+func TestChangeFeedGrantBindsStableSourceReferences(t *testing.T) {
 	assertions := assert.New(t)
 	a := agentgrant.SourceRef{ID: 1, Type: "gmail", Identifier: "a@example.com", SenderKeys: []string{"old"}}
 	b := agentgrant.SourceRef{ID: 2, Type: "gmail", Identifier: "b@example.com"}
-	filter := func(refs ...agentgrant.SourceRef) changesFilter {
-		var f changesFilter
-		f = f.bindGrant(&agentgrant.Grant{Sources: refs})
+	filter := func(refs ...agentgrant.SourceRef) changefeed.Filter {
+		var f changefeed.Filter
+		f = bindChangesGrant(f, &agentgrant.Grant{Sources: refs})
 		return f
 	}
 	original := filter(a, b)
 	a.ID = 99
 	a.SenderKeys = []string{"new"}
 	same := filter(b, a)
-	assertions.NotEmpty(original.digest())
-	assertions.Equal(original.digest(), same.digest())
-	assertions.NotEqual(original.digest(), filter(a).digest())
-	assertions.NotEqual(original.digest(), (changesFilter{}).digest())
-	emptyGrant := filter()
-	assertions.NotEmpty(emptyGrant.digest())
-	assertions.NotEqual(emptyGrant.digest(), (changesFilter{}).digest())
-	assertions.NotEqual(emptyGrant.digest(), original.digest())
+	assertions.Equal([]changefeed.GrantRef{{Type: "gmail", Identifier: "a@example.com"}, {Type: "gmail", Identifier: "b@example.com"}}, original.GrantRefs)
+	assertions.Equal(original.GrantRefs, same.GrantRefs)
+	assertions.NotNil(filter().GrantRefs)
 }
