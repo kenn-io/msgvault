@@ -179,6 +179,9 @@ func RegisterViewsWithColumns(ctx context.Context, db *sql.DB, analyticsDir stri
 	if err := createRelationshipActivityView(ctx, db, analyticsDir); err != nil {
 		return err
 	}
+	if err := createMessageRecordsView(ctx, db, analyticsDir); err != nil {
+		return err
+	}
 	return createConvenienceViews(ctx, db)
 }
 

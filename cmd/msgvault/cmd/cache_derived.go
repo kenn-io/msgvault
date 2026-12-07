@@ -218,6 +218,23 @@ func refreshDerivedDatasetsOnly(
 	}
 	relatedExports := make(map[string]int64)
 	relatedReplacements := make(map[string]bool)
+	// This refresh republishes conversations, whose titles feed credential
+	// detection, so records of messages in changed conversations and of
+	// journaled body edits are read again. Attachment filenames feed the same
+	// check, so their changes re-read every record. Stage from primary-key
+	// body reads before CSV preparation closes the source snapshot.
+	recordsRefresh := mailRecordsRefresh{KeepThrough: state.LastMessageID, Since: state.LastSyncAt,
+		JournalAfter: state.LastRelatedChangeSeq}
+	if relatedKinds.attachments {
+		recordsRefresh = mailRecordsRefresh{}
+	}
+	recordsChanged, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, state.LastMessageID)
+	if err != nil {
+		return nil, err
+	}
+	if recordsChanged {
+		relatedReplacements[tableMessageRecords] = true
+	}
 	for dataset, changed := range relatedKinds.datasets() {
 		if changed {
 			relatedExports[dataset] = 0
@@ -232,6 +249,11 @@ func refreshDerivedDatasetsOnly(
 		return nil, err
 	}
 	exportDB := sourceSnapshot.DuckDB()
+	if recordsChanged {
+		if err := exportMailRecords(ctx, sourceSnapshot, staging.root); err != nil {
+			return nil, err
+		}
+	}
 	groupPath := strings.ReplaceAll(filepath.ToSlash(filepath.Join(analyticsDir, identityindex.DatasetMeetingGroups, "*.parquet")), "'", "''")
 	var meetingGroupsChanged bool
 	groupDiff := `SELECT EXISTS ((SELECT message_id, group_id FROM tmp_meeting_groups EXCEPT SELECT message_id, group_id FROM read_parquet('` + groupPath + `')) UNION ALL (SELECT message_id, group_id FROM read_parquet('` + groupPath + `') EXCEPT SELECT message_id, group_id FROM tmp_meeting_groups))`
@@ -261,7 +283,7 @@ func refreshDerivedDatasetsOnly(
 		return nil, err
 	}
 
-	if !repairRelated && !meetingGroupsChanged && identityRevision == state.IdentityRevision &&
+	if !repairRelated && !recordsChanged && !meetingGroupsChanged && identityRevision == state.IdentityRevision &&
 		participantIdentifierRevision == state.ParticipantIdentifierRevision &&
 		participantDisplayNameRevision == state.ParticipantDisplayNameRevision &&
 		personDisplayNameRevision == state.PersonDisplayNameRevision &&
@@ -424,6 +446,10 @@ func refreshDerivedDatasetsOnly(
 			plan.Replace[dataset] = true
 		}
 	}
+	if recordsChanged {
+		plan.Replace[tableMessageRecords] = true
+	}
+
 	if err := publishDerivedCache(ctx, staging, analyticsDir, plan, state); err != nil {
 		return nil, err
 	}

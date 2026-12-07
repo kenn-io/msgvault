@@ -188,6 +188,9 @@ var kinds = map[string]string{
 	"FlightReservation": "flight", "LodgingReservation": "lodging", "EventReservation": "event_ticket",
 }
 
+// Kind returns the record kind for a supported schema.org record type.
+func Kind(recordType string) string { return kinds[recordType] }
+
 func recordType(value any, context bool) string {
 	switch v := value.(type) {
 	case string:

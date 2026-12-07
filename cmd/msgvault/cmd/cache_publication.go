@@ -155,9 +155,15 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 	return plan
 }
 
+// cachePublishedDatasets adds the optional datasets, such as the
+// message_records projection, to the datasets every complete cache has.
+func cachePublishedDatasets() []string {
+	return slices.Concat(query.RequiredParquetDirs, query.OptionalParquetDirs)
+}
+
 func (p cachePublishPlan) datasets() []string {
 	datasets := make([]string, 0, len(p.Append)+len(p.Replace))
-	for _, dataset := range query.RequiredParquetDirs {
+	for _, dataset := range cachePublishedDatasets() {
 		if p.Append[dataset] || p.Replace[dataset] {
 			datasets = append(datasets, dataset)
 		}

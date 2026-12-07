@@ -1319,7 +1319,7 @@ func buildCacheLockedAttempt(
 		// Export their complete population alongside the new message shards.
 		relatedKinds.recipients = true
 	}
-	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments || relatedKinds.mailboxState
+	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments || relatedKinds.mailboxState || relatedKinds.records
 	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 && hasRelatedChangeJournal == 0 &&
 		syncCounters.additions != previousState.LastCacheAdditionCount &&
 		maxID <= previousState.LastMessageID && !repairRelated {
@@ -1430,6 +1430,18 @@ func buildCacheLockedAttempt(
 	if err := stageMeetingGroups(ctx, sourceSnapshot, maxID); err != nil {
 		return nil, err
 	}
+	// Bodies are read before Prepare, which closes the CSV fallback's SQLite
+	// snapshot. An incremental build keeps committed records of unchanged
+	// messages; attachment changes can change the verification check.
+	var recordsRefresh mailRecordsRefresh
+	if !replaceAll && !relatedKinds.attachments {
+		recordsRefresh = mailRecordsRefresh{KeepThrough: lastMessageID, Since: previousState.LastSyncAt,
+			JournalAfter: previousState.LastRelatedChangeSeq}
+	}
+	if _, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, maxID); err != nil {
+		return nil, err
+	}
+	publicationPlan.Replace[tableMessageRecords] = true
 	if err := sourceSnapshot.Prepare(ctx, maxID, afterMessageIDs); err != nil {
 		return nil, err
 	}
@@ -1490,6 +1502,11 @@ func buildCacheLockedAttempt(
 	if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
 		maxID, staging.root, afterMessageIDs); err != nil {
 		return nil, err
+	}
+	if err := runExport(tableMessageRecords, func() error {
+		return exportMailRecords(ctx, sourceSnapshot, staging.root)
+	}); err != nil {
+		return nil, fmt.Errorf("export message records: %w", err)
 	}
 
 	// 4. Export participants
