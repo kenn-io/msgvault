@@ -127,6 +127,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/callsync \
 	./internal/calsync \
 	./internal/carddav \
+	./internal/chatresume \
 	./internal/chatwoot \
 	./internal/circleback \
 	./internal/collectionops \
@@ -154,6 +155,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/inline \
 	./internal/kataevidence \
 	./internal/kataissues \
+	./internal/line \
 	./internal/linkedin \
 	./internal/loops \
 	./internal/matrix \
