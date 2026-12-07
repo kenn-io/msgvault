@@ -22,8 +22,12 @@ const mailKindLabelPrefix = "mv:kind/"
 
 const mailKindScanStatePrefix = "mail_kind_scan:"
 
-const mailKindCandidatesSQL = `SELECT m.id FROM messages m WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+// mailKindCandidatesSQL leaves out mail the account wrote, sent or drafted,
+// even when its sender is not recognized as the owner.
+var mailKindCandidatesSQL = `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
+		WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
 		AND COALESCE(m.message_type, '') IN ('', 'email') AND COALESCE(m.is_from_me, FALSE) = FALSE
+		AND NOT ` + outboundEvidenceExistsSQL("m", "src") + `
 		AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = m.id AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')`
 
@@ -159,17 +163,19 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	var in mailkind.Input
 	var sourceID int64
 	var sourceMessageID string
+	var outbound bool
 
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	err := q.QueryRowContext(ctx, `SELECT m.source_id, COALESCE(m.source_message_id, ''),
 		COALESCE(m.message_type, ''), COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
 		COALESCE(m.list_id, ''), COALESCE(m.is_from_me, FALSE),
-		COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')
-		FROM messages m LEFT JOIN participants p ON p.id = COALESCE(m.sender_id,
+		COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), `+outboundEvidenceExistsSQL("m", "src")+`
+		FROM messages m JOIN sources src ON src.id = m.source_id
+		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id,
 		(SELECT mr.participant_id FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' ORDER BY mr.id LIMIT 1))
 		WHERE m.id = ? AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL`+scope,
 		append([]any{id}, scopeArgs...)...).Scan(&sourceID, &sourceMessageID, &in.MessageType, &in.Subject, &in.Snippet,
-		&in.ListID, &in.IsFromMe, &in.SenderEmail, &in.SenderPhone)
+		&in.ListID, &in.IsFromMe, &in.SenderEmail, &in.SenderPhone, &outbound)
 	if errors.Is(err, sql.ErrNoRows) {
 		return in, "", ErrMessageNotFound
 	}
@@ -190,7 +196,9 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return in, "", err
 	}
-	ineligible := !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20
+	// Sent mail and drafts stay local even when selection admitted them, so
+	// evidence that arrives after selection is honored before any request.
+	ineligible := outbound || !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20
 	if !ineligible {
 		rows, err := q.QueryContext(ctx, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`, id)
 		if err != nil {
@@ -210,12 +218,12 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 		}
 	}
 	encoded, err := json.Marshal(struct {
-		Input                mailkind.Input
-		SourceID, MessageID  int64
-		SourceMessageID      string
-		BodyAvailable        bool
-		TextBytes, HTMLBytes int64
-	}{in, sourceID, id, sourceMessageID, bodyAvailable, textLength, htmlLength}, json.Deterministic(true))
+		Input                   mailkind.Input
+		SourceID, MessageID     int64
+		SourceMessageID         string
+		BodyAvailable, Outbound bool
+		TextBytes, HTMLBytes    int64
+	}{in, sourceID, id, sourceMessageID, bodyAvailable, outbound, textLength, htmlLength}, json.Deterministic(true))
 	if err != nil {
 		return in, "", err
 	}

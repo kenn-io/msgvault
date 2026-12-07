@@ -93,7 +93,8 @@ a subject of at most 256 characters, an authored text excerpt of at most 1500
 characters, and attachment counts by MIME type to the fixed Jev endpoint.
 URLs, email local parts, and digit runs of four or more are masked before
 truncation. Recipients, attachment names and bytes, and raw HTML are excluded.
-Detected credentials and deterministic transactional records are skipped.
+Sent mail and drafts, including mail from addresses not recognized as yours,
+detected credentials, and deterministic transactional records are skipped.
 
 ```toml
 [mail.kind_classification]

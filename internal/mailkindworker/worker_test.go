@@ -249,6 +249,52 @@ func TestMailKindWorkerDurableUndecidedAndExplicitProgress(t *testing.T) {
 	assert.Equal(t, 3, requests)
 }
 
+func TestMailKindWorkerKeepsSentMailAndDraftsLocal(t *testing.T) {
+	for _, tc := range []struct{ name, role string }{
+		{"incoming", ""},
+		{"sent from an unrecognized alias", store.LabelSystemRoleSent},
+		{"draft without a sender", store.LabelSystemRoleDrafts},
+	} {
+		for _, run := range []string{"automatic", "explicit"} {
+			t.Run(tc.name+" "+run, func(t *testing.T) {
+				st, cfg, sourceID, id := mailKindFixture(t, true)
+				if tc.role != "" {
+					labels, err := st.EnsureLabelsBatch(t.Context(), sourceID, map[string]store.LabelInfo{
+						"folder": {Name: "Folder", Type: "system", SystemRole: tc.role},
+					})
+					require.NoError(t, err)
+					require.NoError(t, st.AddMessageLabels(t.Context(), id, []int64{labels["folder"]}))
+				}
+				_, _, err := st.MailKindInputContext(t.Context(), id)
+				if tc.role != "" {
+					require.ErrorIs(t, err, store.ErrMailKindIneligible)
+				} else {
+					require.NoError(t, err)
+				}
+				var requests atomic.Int32
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					_, _ = w.Write([]byte(acceptedMailKind))
+				}))
+				defer provider.Close()
+				var ids []int64
+				if run == "explicit" {
+					ids = []int64{id}
+				}
+				_, err = (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, ids)
+				require.NoError(t, err)
+				if tc.role != "" {
+					assert.Zero(t, requests.Load())
+					assert.Zero(t, labelCount(t, st, id))
+				} else {
+					assert.EqualValues(t, 1, requests.Load())
+					assert.Equal(t, 1, labelCount(t, st, id))
+				}
+			})
+		}
+	}
+}
+
 func TestMailKindWorkerSkipsExcludedOrUnavailableEvidence(t *testing.T) {
 	for _, mode := range []string{"credentials", "raw only", "empty body"} {
 		t.Run(mode, func(t *testing.T) {
