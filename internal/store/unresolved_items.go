@@ -125,7 +125,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 			example = filepath.Base(item.SourceMessageID)
 		case strings.HasPrefix(item.ErrorKind, "mbox_"):
 			example = item.ErrorMessage
-		case isArchived:
+		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID
 			described[example] = true
 		}

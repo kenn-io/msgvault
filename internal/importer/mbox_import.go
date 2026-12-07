@@ -243,6 +243,7 @@ func ImportMbox(
 	failedPositions := make(map[int64]bool)
 	persistedFailures := make(map[int64]bool)
 	archivedHashes := make(map[string]bool)
+	archivedPositions := make(map[int64]bool)
 	readErrors := false
 	recordItem := func(id, status, kind string, seq int64) {
 		failed[id] = status == store.SyncRunItemStatusError
@@ -439,6 +440,7 @@ func ImportMbox(
 
 			if exists {
 				archivedHashes[p.RawHash] = true
+				archivedPositions[p.Seq] = true
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -512,6 +514,7 @@ func ImportMbox(
 				summary.MessagesAdded++
 			}
 			archivedHashes[p.RawHash] = true
+			archivedPositions[p.Seq] = true
 
 			if !checkpointBlocked {
 				lastCheckpointOffset = p.NextOffset
@@ -630,7 +633,7 @@ func ImportMbox(
 				}
 			}
 		}
-		if !hasHash && !readErrors {
+		if !hasHash {
 			settled = settled || strings.HasPrefix(item.SourceMessageID, itemPrefix)
 			if !settled {
 				cursor, cursorErr := st.SyncRunCursor(ctx, item.SyncRunID)
@@ -639,7 +642,7 @@ func ImportMbox(
 			}
 			if index := strings.LastIndexByte(identity, '#'); index >= 0 {
 				seq, err := strconv.ParseInt(identity[index+1:], 10, 64)
-				settled = settled && err == nil && !failedPositions[seq]
+				settled = settled && err == nil && (archivedPositions[seq] || !readErrors) && !failedPositions[seq]
 			}
 		}
 		if settled || transferred {

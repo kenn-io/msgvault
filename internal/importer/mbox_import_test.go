@@ -933,6 +933,24 @@ func TestImportMbox_UnresolvedFailuresSettleOnRerun(t *testing.T) {
 	require.Empty(groups)
 }
 
+func TestImportMbox_SettlesRecoveredPositionWhileAnotherFails(t *testing.T) {
+	st, tmp := openTestStore(t)
+	path := filepath.Join(tmp, "export.mbox")
+	message := func(subject string) string {
+		return "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: " + subject + "\n\nBody\n\n"
+	}
+	require.NoError(t, os.WriteFile(path, []byte(message(strings.Repeat("a", 200))+message(strings.Repeat("b", 200))), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", MaxMessageBytes: 64}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(message("repaired")+message(strings.Repeat("b", 200))), 0o600))
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"export.mbox, message 2"}}}, unresolved.Groups)
+}
+
 func TestImportMbox_MovedZipSettlesEarlierFailures(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)

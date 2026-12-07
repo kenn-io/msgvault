@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func policyTestMux(srv *Server) *http.ServeMux {
@@ -21,6 +23,32 @@ func policyTestMux(srv *Server) *http.ServeMux {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
+}
+
+func TestSourceStatusCredentialBoundaries(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
+	require.NoError(t, err)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true, RemoteClients: []config.RemoteClientConfig{{ClientID: "reader", APIKey: "remote"}}}}, st, nil, testLogger())
+	t.Cleanup(func() { _ = srv.Shutdown(context.WithoutCancel(t.Context())) })
+	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, header, value string
+		want                int
+	}{
+		{"owner", "X-Api-Key", "owner", http.StatusOK},
+		{"remote", "X-Api-Key", "remote", http.StatusForbidden},
+		{"agent", "X-Msgvault-Agent-Token", token, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil)
+			r.Header.Set(tc.header, tc.value)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, r)
+			assert.Equal(t, tc.want, w.Code, w.Body.String())
+		})
+	}
 }
 
 func TestUnknownOperationRetainsCredentialBoundariesHTTP(t *testing.T) {
