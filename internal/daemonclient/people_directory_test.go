@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
+	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -40,7 +41,8 @@ func TestPeopleBrowserListDirectoryMapsQueryAndResponse(t *testing.T) {
                 "display_name":"Alice Example","revision":9,
                 "primary_channel":"chat","contact_state":"active",
                 "last_contact_at":"2026-08-20T12:30:00.123456789Z",
-                "categories":null,"organizations":null
+                "categories":null,"organizations":null,
+                "sender_class_ceiling":"contact","sender_class_ceiling_basis":"curated_person"
             }]
         }`)
 	}))
@@ -87,6 +89,7 @@ func TestPeopleBrowserListDirectoryMapsQueryAndResponse(t *testing.T) {
 		PrimaryChannel: "chat", ContactState: "active",
 		LastContactAt: new(time.Date(2026, 8, 20, 12, 30, 0, 123456789, time.UTC)),
 		Categories:    []string{}, Organizations: []string{},
+		SenderCeilingReadout: store.SenderCeiling(senderclass.RelationshipContact),
 	}, page.People[0])
 	var _ peoplebrowser.DirectoryLister = engine
 }
@@ -136,4 +139,5 @@ func TestPeopleBrowserDirectoryCadenceRoundTrip(t *testing.T) {
 	assert.True(*p.ReachOutContext.OpenLoopsStale)
 	assert.False(*p.ReachOutContext.SignalsStale)
 	assert.Equal("B", p.ReachOutContext.SuggestedList)
+	assert.Zero(p.SenderCeilingReadout, "rows without relationship evidence omit the ceiling")
 }

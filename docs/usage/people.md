@@ -157,6 +157,32 @@ retired profile UID, or a UID from one of its bound CardDAV cards. JSON profile
 reads include `vcard_uid` and `carddav_bindings`, which show the connection,
 book, resource href, remote UID, and mapping status.
 
+## Read sender relationship ceilings
+
+Person profile reads, observed-contact reads, MCP `get_person_profile` and
+`get_person_relationship`, and people directory rows include
+`sender_class_ceiling` and `sender_class_ceiling_basis`:
+
+| Ceiling | Basis | Evidence |
+| --- | --- | --- |
+| `contact` | `curated_person` | An exact address bound to a saved person, or an email address you saved on it |
+| `known` | `owner_sent_to` | A message you sent directly to that address |
+| `none` | `no_relationship` | Neither, after a complete lookup |
+
+The ceiling is the highest [sender class](../configuration.md#sender-authentication)
+a message from that person could earn once its sender authentication passes.
+It does not authenticate the person or a message, and it does not authorize an
+action. Display names, profile text, activity tiers, unbound aliases, and
+drafts cannot raise it.
+
+The ceiling covers email addresses only; service-specific handles do not count.
+An observed-contact read checks only the requested email address. A profile checks
+each bound email address and each email address you saved or imported from an
+address book; enrichment-only addresses do not count. Values are computed on
+every read, so promoting a person changes them immediately. Missing fields mean
+no valid email address was examined, the lookup was unavailable, or the daemon
+is older; they do not mean `none`.
+
 ## See a person's first archived appearance
 
 Run `msgvault person get <person-id> --json` to see the earliest archived event

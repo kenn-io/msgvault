@@ -581,6 +581,7 @@ func personSummaryFromGenerated(person generated.PersonSummary) query.PersonSumm
 		PeakRelationshipYear:           int(person.PeakRelationshipYear),
 		SourceCounts:                   counts,
 		CacheRevision:                  person.CacheRevision,
+		SenderCeilingReadout:           senderCeilingFromGenerated(person.SenderClassCeiling, person.SenderClassCeilingBasis),
 	}
 	if person.FirstAt != nil {
 		out.FirstAt = *person.FirstAt
@@ -695,8 +696,9 @@ func personFromGenerated(person *generated.Person) *store.Person {
 		DisplayName: copyString(person.DisplayName), Revision: person.Revision,
 		ParticipantIDs: append([]int64(nil), person.ParticipantIds...),
 		CreatedAt:      person.CreatedAt, UpdatedAt: person.UpdatedAt,
-		CardDAVBindings: cardDAVBindings,
-		Ensure:          personEnsureFromGenerated(person.Ensure),
+		CardDAVBindings:      cardDAVBindings,
+		Ensure:               personEnsureFromGenerated(person.Ensure),
+		SenderCeilingReadout: senderCeilingFromGenerated(person.SenderClassCeiling, person.SenderClassCeilingBasis),
 	}
 }
 

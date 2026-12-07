@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -285,6 +286,47 @@ func TestDirectoryPeopleHTTPReturnsNoStorePage(t *testing.T) {
 		peoplePath+"/directory?q=alcie&category=friend&limit=1", nil, "")
 	require.Equal(http.StatusOK, response.Code)
 	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+}
+
+type failingPersonCeilingStore struct {
+	*store.Store
+
+	personID int64
+}
+
+func (s failingPersonCeilingStore) SenderClassCeilingsContext(ctx context.Context, participants, persons, sources []int64) (store.SenderClassCeilings, error) {
+	if slices.Contains(persons, s.personID) {
+		return store.SenderClassCeilings{}, store.ErrSenderRelationshipLimit
+	}
+	return s.Store.SenderClassCeilingsContext(ctx, participants, persons, sources)
+}
+
+func TestDirectoryPeopleHTTPCeilingBudgetIsPerPerson(t *testing.T) {
+	_, st := newIdentityLinkTestServer(t)
+	oversized := createDirectoryHTTPPerson(t, st, "Large Example", "large@example.test", "friend", "Example", false)
+	ordinary := createDirectoryHTTPPerson(t, st, "Ordinary Example", "ordinary@example.test", "friend", "Example", false)
+	wrapped := struct {
+		*stubIdentityCacheStore
+		senderCeilingStore
+	}{st, failingPersonCeilingStore{st.Store, oversized.ID}}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, wrapped, nil, testLogger())
+	response := personRequest(t, srv, http.MethodGet, peoplePath+"/directory", nil, "")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var page struct {
+		People []map[string]any `json:"people"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	require.Len(t, page.People, 2)
+	byID := make(map[int64]map[string]any, len(page.People))
+	for _, person := range page.People {
+		id, ok := person["id"].(float64)
+		require.True(t, ok)
+		byID[int64(id)] = person
+	}
+	require.Contains(t, byID, oversized.ID)
+	require.Contains(t, byID, ordinary.ID)
+	assert.NotContains(t, byID[oversized.ID], "sender_class_ceiling")
+	assert.Equal(t, "contact", byID[ordinary.ID]["sender_class_ceiling"])
 }
 
 func TestDirectoryPeopleHTTPMapsEveryQueryParameter(t *testing.T) {
