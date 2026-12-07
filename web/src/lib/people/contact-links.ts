@@ -19,7 +19,7 @@ export function mailtoHref(value: string): string | null {
 function routeValues(points?: PersonContactPoint[], identifiers?: PersonIdentifier[]) {
   const saved = points?.filter(p => p.address_kind === 'phone' || p.address_kind === 'email') ?? [];
   if (saved.length) {
-    return saved.map(p => ({ kind: p.address_kind, value: p.original_value, normalized: p.normalization === 'phone_e164' || p.normalization === 'by_address_kind' ? p.normalized_value : undefined }));
+    return saved.map(p => ({ kind: p.address_kind, value: /^tel:([^;]+);ext=\d+$/i.exec(p.uri ?? '')?.[1] === p.original_value ? p.uri! : p.original_value, normalized: p.normalization === 'phone_e164' || p.normalization === 'by_address_kind' ? p.normalized_value : undefined }));
   }
   return (identifiers ?? []).map(i => ({ kind: i.type, value: i.value, normalized: undefined }));
 }

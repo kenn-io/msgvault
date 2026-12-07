@@ -27,6 +27,27 @@ describe('contact links', () => {
     expect(mailtoHref('a?body=x@example.com')).toBe('mailto:a%3Fbody%3Dx@example.com');
     for (const value of ['not an address', 'a@@example.com', '@example.com', 'a@']) expect(mailtoHref(value)).toBeNull();
   });
+  it('uses by-address-kind phone normalization for dialing', () => {
+    const routes = contactRoutes([point('phone', '00123456789012345', 'by_address_kind', '+123456789012345')]);
+    expect(routes.call[0]?.href).toBe('tel:+123456789012345');
+    expect(routes.message[0]?.href).toBe('sms:+123456789012345');
+  });
+  it('preserves matching contact URI extensions and ignores a stale URI', () => {
+    const routes = contactRoutes([
+      { ...point('phone', '+15550102030'), uri: 'tel:+15550102030;ext=42' },
+      { ...point('phone', '+15550102030'), uri: 'tel:+15550102030;ext=43' },
+      { ...point('phone', '+15550102031'), uri: 'tel:+15550102030;ext=44' },
+    ]);
+    expect(routes.call).toEqual([
+      { label: 'tel:+15550102030;ext=42', href: 'tel:+15550102030;ext=42' },
+      { label: 'tel:+15550102030;ext=43', href: 'tel:+15550102030;ext=43' },
+      { label: '+15550102031', href: 'tel:+15550102031' },
+    ]);
+    expect(routes.message).toEqual([
+      { label: 'tel:+15550102030;ext=42', href: 'sms:+15550102030' },
+      { label: '+15550102031', href: 'sms:+15550102031' },
+    ]);
+  });
   it('prefers saved points, deduplicates exact targets, and falls back to identifiers', () => {
     expect(contactRoutes([point('phone', '(555) 010-2030', 'none', '+15550102030'), point('phone', '5550102030')], [identifier('email', 'a@example.com')])).toEqual({
       call: [{ label: '(555) 010-2030', href: 'tel:5550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:5550102030' }], email: []
