@@ -31,7 +31,7 @@ describe('application foundation', () => {
       const field = await screen.findByLabelText('Stop when idle after');
       await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
       await waitFor(() => expect(finishLogout).toBeDefined());
-      expect(field.closest('[inert]')).not.toBeNull();
+      expect(field.closest('.app-shell')?.parentElement?.inert).toBe(true);
       finishLogout(new Response(null, { status: 204 }));
       await screen.findByRole('form', { name: 'Log in' });
     } finally {
