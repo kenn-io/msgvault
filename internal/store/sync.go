@@ -747,9 +747,6 @@ func (s *Store) recoverAbandonedSyncSourceQueries(
 		}
 		return fmt.Errorf("lock source row: %w", err)
 	}
-	if s.syncRecoveryAfterSourceLockHook != nil {
-		s.syncRecoveryAfterSourceLockHook()
-	}
 	if _, err := q.ExecContext(ctx, s.Rebind(fmt.Sprintf(`
 		UPDATE sync_operations
 		SET status = 'failed', finished_at = %s
