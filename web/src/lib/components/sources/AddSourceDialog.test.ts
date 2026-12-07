@@ -108,7 +108,7 @@ it('shows a new link for Microsoft\'s second consent', async () => {
   open('microsoft', fake);
   await fireEvent.click(await screen.findByText('How do I get a client ID?'));
   expect(screen.getByText(/IMAP.AccessAsUser.All/)).toBeDefined();
-  expect(screen.getByText('http://localhost:8089/callback/microsoft')).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Copy redirect URI: http://localhost:8089/callback/microsoft' }).tagName).toBe('BUTTON');
   await fireEvent.input(await screen.findByLabelText('Application (client) ID'), { target: { value: '00000000-0000-0000-0000-000000000001' } });
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
