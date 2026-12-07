@@ -380,6 +380,9 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"resolve_carddav_conflict", "not_found", "not_found", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "carddav_conflict_pending", "carddav_conflict_pending", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "carddav_review_stale", "carddav_review_stale", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "carddav_review_stale", "carddav_review_stale", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_inference_review_required", "carddav_inference_review_required", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "microsoft_contact_too_large", "microsoft_contact_too_large", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "microsoft_contact_too_large", "operation_refused", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, true},
@@ -393,6 +396,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"resolve_carddav_conflict", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"unpublish_carddav_person", "not_found", "not_found", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_publication_changed", "carddav_publication_changed", map[string]any{"person_id": 1}, true},
+		{"unpublish_carddav_person", "carddav_conflict_pending", "carddav_conflict_pending", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_publication_pending", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "conflict", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_upstream_failed", "operation_refused", map[string]any{"person_id": 1}, true},
@@ -407,11 +411,13 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		require.NoError(callErr)
 		assertLoopRefusal(t, got, tc.want, tc.uncertain)
 		assert.NotContains(got.Text, "private-provider-diagnostic")
-		if tc.want == string(operations.PublicErrorMicrosoftContactTooLarge) {
-			assert.Equal(string(operations.PublicErrorMicrosoftContactTooLarge)+": "+operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message, got.Text)
-		} else {
-			assert.Empty(got.Text)
-		}
+		wantText := map[string]string{
+			string(operations.PublicErrorMicrosoftContactTooLarge): string(operations.PublicErrorMicrosoftContactTooLarge) + ": " + operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message,
+			"carddav_conflict_pending":                             "carddav_conflict_pending: Resolve the existing CardDAV conflict before trying again.",
+			"carddav_review_stale":                                 "carddav_review_stale: CardDAV publication review is stale; preview the publication and approve it again before retrying.",
+			"carddav_inference_review_required":                    "carddav_inference_review_required: Inferred profile changes need review; preview the publication and approve it with the returned token before retrying.",
+		}[tc.want]
+		assert.Equal(wantText, got.Text)
 	}
 }
 

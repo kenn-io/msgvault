@@ -95,20 +95,49 @@ func cardDAVRoleRefusal(code string) bool {
 
 // Native recovery and post-prepare stages can return these codes after a
 // remote or local mutation has already occurred; an unpublication can settle
-// an earlier pending create before it finds the publication changed, and a
-// post-write confirmation read can fail authorization after the remote write.
-// The code is kept so the owner can act on it, such as reviewing inferred
-// fields, reauthorizing, or reducing an oversized Outlook contact.
+// an earlier pending create before it finds the publication changed or an
+// unresolved conflict, and a post-write confirmation read can fail
+// authorization after the remote write. The code is kept so the owner can act
+// on it, such as resolving an existing conflict, previewing and approving
+// publication again, reauthorizing, or reducing an oversized Outlook contact.
 func cardDAVUncertainRefusals(extra ...string) []string {
 	codes := []string{
 		"not_found",
 		"carddav_conflict_stale",
+		"carddav_conflict_pending",
 		"carddav_publication_changed",
 		"carddav_inference_review_required",
+		"carddav_review_stale",
 		"google_authorization_required",
 		"microsoft_authorization_required",
 	}
 	return append(codes, extra...)
+}
+
+func cardDAVRefusalText(code string) string {
+	switch code {
+	case string(operations.PublicErrorMicrosoftContactTooLarge):
+		return code + ": " + operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message
+	case "carddav_conflict_pending":
+		return code + ": Resolve the existing CardDAV conflict before trying again."
+	case "carddav_review_stale":
+		return code + ": CardDAV publication review is stale; preview the publication and approve it again before retrying."
+	case "carddav_inference_review_required":
+		return code + ": Inferred profile changes need review; preview the publication and approve it with the returned token before retrying."
+	default:
+		return ""
+	}
+}
+
+func applyCardDAVRefusalText(result *mcpserver.OperationResult) {
+	if result == nil || !result.IsError {
+		return
+	}
+	if failure, ok := result.Output.(operationFailureOutput); ok {
+		if text := cardDAVRefusalText(failure.Error); text != "" {
+			result.Text = text
+		}
+	}
 }
 
 func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, bool, error) {
@@ -158,21 +187,18 @@ func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name 
 			}
 			if a.Choice == "keep_remote" {
 				switch code {
-				case "google_authorization_required", "microsoft_authorization_required", "carddav_conflict_stale", "carddav_remote_protected", "carddav_remote_invalid", "carddav_retry_after", "carddav_publication_pending":
+				case "google_authorization_required", "microsoft_authorization_required", "carddav_conflict_stale", "carddav_review_stale", "carddav_remote_protected", "carddav_remote_invalid", "carddav_retry_after", "carddav_publication_pending":
 					return true
 				}
 			}
 			return false
 		}, uncertain, 200)
-		if result != nil && result.IsError {
-			if failure, ok := result.Output.(operationFailureOutput); ok && failure.Error == string(operations.PublicErrorMicrosoftContactTooLarge) {
-				result.Text = string(operations.PublicErrorMicrosoftContactTooLarge) + ": " + operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message
-			}
-		}
+		applyCardDAVRefusalText(result)
 	case "unpublish_carddav_person":
 		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID}}, func(code string) bool {
 			return code == "carddav_unavailable" || code == "carddav_paused_for_upgrade" || code == "server_busy"
 		}, cardDAVUncertainRefusals(), 200)
+		applyCardDAVRefusalText(result)
 	}
 	return result, true, err
 }
