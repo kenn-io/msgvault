@@ -81,7 +81,7 @@ A line can also list local files to store with its message:
 | `path` | The file, relative to the attachments root, or absolute and inside it |
 | `filename` | Attachment name; defaults to the file's name |
 | `mime_type` | Defaults to the type of the name's extension |
-| `id` | A stable name for the file within its message, such as the source's file ID |
+| `id` | A stable name for the file within its message, such as the source's file ID; at most 256 characters |
 
 Importing a file again with the same `id` replaces that attachment. Without an
 `id`, a changed file is added beside the earlier one. Attachments are never

@@ -3,11 +3,13 @@ package messageimport
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,7 +105,8 @@ func TestImportFileSkipsAnAttachmentWithoutAPath(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 
-	result, skipped, err := importLinesFrom(t, st, t.TempDir(), "",
+	// A real root, so only the blank path can make the line invalid.
+	result, skipped, err := importLinesFrom(t, st, t.TempDir(), t.TempDir(),
 		batchLine("chat-a", "a-1", "kept", ""),
 		batchLine("chat-a", "a-2", "has a broken attachment", `, "attachments": [{"path": " "}]`),
 		batchLine("chat-b", "b-1", "a later source still imports", ""),
@@ -199,4 +202,37 @@ func TestImportFileReadsAttachmentsOnlyFromTheRoot(t *testing.T) {
 	assert.Equal(BatchResult{Invalid: 1}, result)
 	require.Len(skipped, 1)
 	require.ErrorIs(skipped[0].err, ErrValidation)
+}
+
+func TestImportFileSkipsAnAttachmentIDTooLongToIndex(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	files := t.TempDir()
+	require.NoError(os.WriteFile(filepath.Join(files, "photo.jpg"), []byte("synthetic jpeg bytes"), 0o600))
+
+	result, skipped, err := importLinesFrom(t, st, t.TempDir(), files,
+		batchLine("chat-a", "a-1", "id too long", fmt.Sprintf(
+			`, "attachments": [{"path": "photo.jpg", "id": %q}]`, strings.Repeat("x", maxExternalIDChars+1))),
+		batchLine("chat-a", "a-2", "the next line still imports", `, "attachments": [{"path": "photo.jpg", "id": "F1"}]`),
+	)
+	require.NoError(err)
+	assert.Equal(BatchResult{Created: 1, Invalid: 1, AttachmentsStored: 1}, result)
+	require.Len(skipped, 1)
+	assert.Equal(1, skipped[0].line)
+	require.ErrorIs(skipped[0].err, ErrValidation)
+}
+
+func TestStoreSourceTellsAnUnreadableFileFromAFailedStore(t *testing.T) {
+	require := require.New(t)
+	readErr := errors.New("synthetic read failure")
+
+	_, err := storeSource(t.Context(), t.TempDir(), iotest.ErrReader(readErr), "photo.jpg")
+	require.ErrorIs(err, ErrAttachmentUnreadable, "a read failure skips the file")
+	require.ErrorIs(err, readErr)
+
+	// No store directory: the copy cannot be written, which stops the import.
+	_, err = storeSource(t.Context(), "", strings.NewReader("bytes"), "photo.jpg")
+	require.Error(err)
+	require.NotErrorIs(err, ErrAttachmentUnreadable)
 }

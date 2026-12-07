@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"os"
 	"path/filepath"
@@ -94,10 +95,14 @@ func validateAttachments(files []Attachment, dir string) error {
 		if _, ok := attachmentRel(dir, file.Path); !ok {
 			return apiimport.ValidationError("attachments[%d].path must be inside the attachments root", index)
 		}
-		for field, value := range map[string]string{"filename": file.Filename, "mime_type": file.MIMEType, "id": file.ID} {
+		for field, value := range map[string]string{"filename": file.Filename, "mime_type": file.MIMEType} {
 			if err := apiimport.ValidateText(fmt.Sprintf("attachments[%d].%s", index, field), value); err != nil {
 				return err
 			}
+		}
+		// The id becomes part of a unique key; bound it like a message's.
+		if err := apiimport.ValidateBoundedOptional(fmt.Sprintf("attachments[%d].id", index), file.ID, maxExternalIDChars); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -128,10 +133,11 @@ func attachFile(ctx context.Context, st *store.Store, files *attachmentFiles, me
 	if info, err := source.Stat(); err != nil || !info.Mode().IsRegular() {
 		return false, fmt.Errorf("%w: %s is not a regular file", ErrAttachmentUnreadable, file.Path)
 	}
-	storagePath, hash, size, err := export.StoreAttachmentStream(ctx, files.storeDir, source, 0)
+	stored, err := storeSource(ctx, files.storeDir, source, file.Path)
 	if err != nil {
-		return false, fmt.Errorf("store attachment %s: %w", file.Path, err)
+		return false, err
 	}
+	storagePath, hash, size := stored.path, stored.hash, stored.size
 	name := file.Filename
 	if name == "" {
 		name = filepath.Base(file.Path)
@@ -159,6 +165,43 @@ func attachFile(ctx context.Context, st *store.Store, files *attachmentFiles, me
 		return false, fmt.Errorf("record attachment %s: %w", file.Path, err)
 	}
 	return true, nil
+}
+
+// storeSource stores an attachment file's bytes content-addressed. A file
+// that opens but cannot be read is ErrAttachmentUnreadable, skipped like one
+// that cannot be opened; a failure to store, or a stop request, is not.
+func storeSource(ctx context.Context, storeDir string, source io.Reader, path string) (storedFile, error) {
+	reader := &sourceReader{r: source}
+	storagePath, hash, size, err := export.StoreAttachmentStream(ctx, storeDir, reader, 0)
+	if err == nil {
+		return storedFile{path: storagePath, hash: hash, size: size}, nil
+	}
+	if reader.err != nil && ctx.Err() == nil {
+		return storedFile{}, fmt.Errorf("%w: read %s: %w", ErrAttachmentUnreadable, path, reader.err)
+	}
+	return storedFile{}, fmt.Errorf("store attachment %s: %w", path, err)
+}
+
+// storedFile is an attachment's copy in the archive's store.
+type storedFile struct {
+	path string
+	hash string
+	size int64
+}
+
+// sourceReader remembers a read error from the attachment file, so it can be
+// told apart from a failure to write the archive's copy.
+type sourceReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *sourceReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.err = err
+	}
+	return n, err
 }
 
 // attachmentKeyPrefix namespaces import attachments in
