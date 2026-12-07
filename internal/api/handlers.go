@@ -246,6 +246,40 @@ type HealthResponse struct {
 	// last error. Only full API-key callers on /api/v1/health receive it;
 	// everyone else sees status "degraded" without source identifiers.
 	FailingSources []FailingSourceHealth `json:"failing_sources,omitempty"`
+	// Background lists the daemon's background tasks. Only full API-key
+	// callers on /api/v1/health receive it: a failed task's error can name
+	// configured accounts.
+	Background []BackgroundTaskHealth `json:"background,omitempty"`
+}
+
+// Background task states reported by /api/v1/health.
+const (
+	// BackgroundTaskPending is a task that has not started. Reason says what
+	// it waits for.
+	BackgroundTaskPending = "pending"
+	// BackgroundTaskRunning is a task that has not returned. Tasks that run
+	// for the life of the daemon stay in this state.
+	BackgroundTaskRunning   = "running"
+	BackgroundTaskCompleted = "completed"
+	BackgroundTaskFailed    = "failed"
+	// BackgroundTaskCancelled is a task the stopping daemon ended, or never
+	// started.
+	BackgroundTaskCancelled = "cancelled"
+)
+
+// BackgroundTaskHealth is the state of one background task of the daemon.
+// The daemon answers requests while a task is pending or running; a request
+// that needs what the task prepares reports that on its own route.
+type BackgroundTaskHealth struct {
+	Name string `json:"name"`
+	// State is one of the BackgroundTask constants. It is not published as
+	// an enum: the generated Go client names enum values without their type,
+	// and these would take over names other enums already export.
+	State      string     `json:"state" doc:"pending, running, completed, failed, or cancelled"`
+	Reason     string     `json:"reason,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Error      string     `json:"error,omitempty"`
 }
 
 // FailingSourceHealth is one source that has failed its recent syncs in a row.

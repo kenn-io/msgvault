@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -211,4 +212,88 @@ func TestRunServeNamesWhatIsStillRunningAtTheStopDeadline(t *testing.T) {
 	held, lockErr := daemonOwnerLockHeld(cfg.Data.DataDir)
 	require.NoError(t, lockErr)
 	assert.True(t, held, "the daemon released the archive while a worker could still be using it")
+}
+
+// backgroundTask reads one background task from the daemon's health report.
+// It is the zero value when the daemon lists no task by that name.
+func backgroundTask(t *testing.T, cfg *config.Config, name string) api.BackgroundTaskHealth {
+	t.Helper()
+	health := fetchDaemonHealth(t.Context(), fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.APIPort))
+	if health == nil {
+		return api.BackgroundTaskHealth{}
+	}
+	for _, task := range health.Background {
+		if task.Name == name {
+			return task
+		}
+	}
+	return api.BackgroundTaskHealth{}
+}
+
+func TestRunServeReportsAWorkerThatWaitsForTheArchiveUpgrade(t *testing.T) {
+	cfg := serveTestConfig(t)
+	finishUpgrade := make(chan struct{})
+	oldSchema := prepareServeSchema
+	prepareServeSchema = func(ctx context.Context, s *store.Store) (func(context.Context) error, error) {
+		if _, err := oldSchema(ctx, s); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) error {
+			select {
+			case <-finishUpgrade:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}, nil
+	}
+	t.Cleanup(func() { prepareServeSchema = oldSchema })
+	oldVector := newServeVectorInit
+	newServeVectorInit = func(context.Context, *store.Store, string, scheduler.WorkTracker, *api.Server, *scheduler.Scheduler, ...visual.StreamOpener) *vectorInitHandle {
+		return &vectorInitHandle{done: make(chan struct{}), work: func() {}}
+	}
+	t.Cleanup(func() { newServeVectorInit = oldVector })
+	stop, done := startServeForTest(t, cfg)
+
+	// The daemon answers while the upgrade runs.
+	require.Eventually(t, func() bool {
+		return backgroundTask(t, cfg, "archive-upgrade").State == api.BackgroundTaskRunning
+	}, serveLifecycleTestTimeout, 10*time.Millisecond, "the archive upgrade never ran")
+	waiting := backgroundTask(t, cfg, "vector-init")
+	assert.Equal(t, api.BackgroundTaskPending, waiting.State)
+	assert.Equal(t, "waiting for the archive upgrade", waiting.Reason)
+	assert.Nil(t, waiting.StartedAt)
+	status := &cobra.Command{Use: "status"}
+	var report bytes.Buffer
+	status.SetOut(&report)
+	status.SetContext(t.Context())
+	require.NoError(t, runServeStatus(status, cfg.Data.DataDir))
+	assert.Contains(t, report.String(), "  pending: vector-init (waiting for the archive upgrade)\n")
+
+	close(finishUpgrade)
+	require.Eventually(t, func() bool {
+		return backgroundTask(t, cfg, "vector-init").State == api.BackgroundTaskCompleted
+	}, serveLifecycleTestTimeout, 10*time.Millisecond, "the worker did not run once the upgrade finished")
+	stop()
+	require.NoError(t, serveStopped(t, done))
+}
+
+func TestRunServeStopsWithTheFailureOfAWorkerThatPanics(t *testing.T) {
+	cfg := serveTestConfig(t)
+	oldVector := newServeVectorInit
+	newServeVectorInit = func(context.Context, *store.Store, string, scheduler.WorkTracker, *api.Server, *scheduler.Scheduler, ...visual.StreamOpener) *vectorInitHandle {
+		return &vectorInitHandle{done: make(chan struct{}), work: func() { panic("index is corrupt") }}
+	}
+	t.Cleanup(func() { newServeVectorInit = oldVector })
+	cmd := &cobra.Command{Use: serveCmd.Use}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	done := make(chan error, 1)
+	go func() { done <- runServe(cmd, nil) }()
+
+	err := serveStopped(t, done)
+
+	require.ErrorContains(t, err, "worker vector-init: panic: index is corrupt")
+	held, lockErr := daemonOwnerLockHeld(cfg.Data.DataDir)
+	require.NoError(t, lockErr)
+	assert.False(t, held, "the stopped daemon kept the archive")
 }

@@ -454,6 +454,7 @@ type Server struct {
 	messageRecordings  *MessageRecordingReader
 	docbankAttachments *DocbankAttachmentReader
 	failingSources     func() []syncalert.Source
+	backgroundTasks    func() []BackgroundTaskHealth
 	// remoteImages is the SSRF-hardened fetcher behind
 	// POST /api/v1/content/remote-image. Tests replace it to inject a fake
 	// resolver and dialer.
@@ -613,6 +614,9 @@ type ServerOptions struct {
 	// FailingSources lists sources whose syncs keep failing, for /health and
 	// source status. Nil reports none.
 	FailingSources func() []syncalert.Source
+	// BackgroundTasks reports the daemon's background tasks for
+	// /api/v1/health. Nil reports none.
+	BackgroundTasks func() []BackgroundTaskHealth
 	// ShutdownReadGrace is how long a read in flight has to finish once the
 	// server shuts down. Zero means DefaultShutdownReadGrace.
 	ShutdownReadGrace time.Duration
@@ -733,6 +737,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		messageRecordings:        opts.MessageRecordings,
 		docbankAttachments:       opts.DocbankAttachments,
 		failingSources:           opts.FailingSources,
+		backgroundTasks:          opts.BackgroundTasks,
 		remoteImages:             remoteimage.NewFetcher(),
 		inlineCache:              newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
 		spaHandler:               opts.SPAHandler,
@@ -1750,7 +1755,15 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 		AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
 		APISchemaVersion: APISchemaVersion,
 		FailingSources:   failingSourceHealth(failing),
+		Background:       s.listBackgroundTasks(),
 	})
+}
+
+func (s *Server) listBackgroundTasks() []BackgroundTaskHealth {
+	if s.backgroundTasks == nil {
+		return nil
+	}
+	return s.backgroundTasks()
 }
 
 // healthAnalyticsMode reports the engine that serves this caller's reads.

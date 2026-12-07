@@ -144,6 +144,9 @@ order is:
 
 Background work never delays the first response. A request that needs a part
 still being prepared gets a structured `503` that names what is not ready.
+Authenticated health lists each background task and its state, including a
+task that waits for another and why. A task that fails stops the daemon with
+an error that names it.
 
 A stopping daemon has one deadline of 30 minutes, counted from the stop
 request. In order, the daemon:

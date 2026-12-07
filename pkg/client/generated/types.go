@@ -735,6 +735,21 @@ func (a AttributeValue) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(a))
 }
 
+type BackgroundTaskHealth struct {
+	ErrorData  *string    `json:"error,omitzero"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Name       string     `json:"name" validate:"required"`
+	Reason     *string    `json:"reason,omitzero"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+
+	// State pending, running, completed, failed, or cancelled
+	State string `json:"state" validate:"required"`
+}
+
+func (b BackgroundTaskHealth) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(b))
+}
+
 type BackupFreezeBeginResponse struct {
 	Token string `json:"token" validate:"required"`
 }
@@ -6382,16 +6397,24 @@ func (g GmailIDsResponse) Validate() error {
 }
 
 type HealthResponse struct {
-	AnalyticsEngine  *string               `json:"analytics_engine,omitzero"`
-	APISchemaVersion *string               `json:"api_schema_version,omitzero"`
-	FailingSources   []FailingSourceHealth `json:"failing_sources,omitempty"`
-	Operation        *OperationHealth      `json:"operation,omitempty"`
-	Status           string                `json:"status" validate:"required"`
-	Vector           *VectorHealth         `json:"vector,omitempty"`
+	AnalyticsEngine  *string                `json:"analytics_engine,omitzero"`
+	APISchemaVersion *string                `json:"api_schema_version,omitzero"`
+	Background       []BackgroundTaskHealth `json:"background,omitempty"`
+	FailingSources   []FailingSourceHealth  `json:"failing_sources,omitempty"`
+	Operation        *OperationHealth       `json:"operation,omitempty"`
+	Status           string                 `json:"status" validate:"required"`
+	Vector           *VectorHealth          `json:"vector,omitempty"`
 }
 
 func (h HealthResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range h.Background {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Background[%d]", i), err)
+			}
+		}
+	}
 	for i, item := range h.FailingSources {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {

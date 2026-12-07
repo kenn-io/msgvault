@@ -173,6 +173,7 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
 			lines = append(lines, failingSourceStatusLines(health)...)
+			lines = append(lines, backgroundTaskStatusLines(health.Background)...)
 		}
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)
@@ -315,6 +316,21 @@ func failingSourceStatusLines(health *api.HealthResponse) []string {
 		lines = append(lines, line)
 		if src.LastError != "" {
 			lines = append(lines, "           "+src.LastError)
+		}
+	}
+	return lines
+}
+
+// backgroundTaskStatusLines names the background tasks that have not started
+// and the ones that failed.
+func backgroundTaskStatusLines(tasks []api.BackgroundTaskHealth) []string {
+	var lines []string
+	for _, task := range tasks {
+		switch task.State {
+		case api.BackgroundTaskPending:
+			lines = append(lines, fmt.Sprintf("  pending: %s (%s)", task.Name, task.Reason))
+		case api.BackgroundTaskFailed:
+			lines = append(lines, fmt.Sprintf("  failed:  %s: %s", task.Name, task.Error))
 		}
 	}
 	return lines

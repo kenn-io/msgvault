@@ -119,10 +119,7 @@ func (e *serveExit) result(stopErr error) error {
 	_, _ = fmt.Fprintln(e.out, "Shutdown complete.")
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.err != nil {
-		return fmt.Errorf("API server: %w", e.err)
-	}
-	return nil
+	return e.err
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
@@ -191,10 +188,45 @@ var serveComponents = fx.Module("serve",
 // provideServeWorkers holds every background worker until the daemon is
 // serving, so that none competes with startup or runs on a start that
 // failed.
-func provideServeWorkers() *lifecycle.Workers {
+//
+// A worker that fails stops the daemon: one added with GoErr fails by
+// returning an error, and any worker fails by panicking. The failure is the
+// result of the serve command.
+func provideServeWorkers(launch serveLaunch, life *serveLifetime, exit *serveExit) *lifecycle.Workers {
 	workers := lifecycle.NewWorkers()
+	workers.SetLogger(launch.logger)
 	workers.Hold()
+	workers.Go("worker-failure", func() {
+		select {
+		case <-workers.Failure():
+			exit.fail(workers.Err())
+		case <-life.ctx.Done():
+		}
+	})
 	return workers
+}
+
+// backgroundTaskHealth reports the workers as the health route lists them.
+func backgroundTaskHealth(workers *lifecycle.Workers) func() []api.BackgroundTaskHealth {
+	return func() []api.BackgroundTaskHealth {
+		snapshot := workers.Snapshot()
+		tasks := make([]api.BackgroundTaskHealth, len(snapshot))
+		for i, worker := range snapshot {
+			task := api.BackgroundTaskHealth{Name: worker.Name, State: string(worker.State), Reason: worker.Reason}
+			if !worker.StartedAt.IsZero() {
+				task.StartedAt = &worker.StartedAt
+			}
+			if !worker.FinishedAt.IsZero() {
+				task.FinishedAt = &worker.FinishedAt
+			}
+			// A cancelled worker's error is the cancellation.
+			if worker.State == lifecycle.WorkerFailed {
+				task.Error = worker.Err.Error()
+			}
+			tasks[i] = task
+		}
+		return tasks
+	}
 }
 
 // provideServeLaunch runs the startup preflight: it resolves the listener a
@@ -358,6 +390,19 @@ type serveArchiveUpgrade struct {
 	// the upgraded archive. Background work that reads the whole archive
 	// waits for it.
 	policyReady chan struct{}
+	// waiting are the workers that start when the upgrade finishes.
+	waiting []func()
+}
+
+// after adds a worker that has nothing to do until the upgrade has finished.
+// The health route reports it as pending until then.
+func (u *serveArchiveUpgrade) after(workers *lifecycle.Workers, name string, run func()) {
+	if u.finish == nil {
+		workers.Go(name, run)
+		return
+	}
+	workers.Pending(name, "waiting for the archive upgrade")
+	u.waiting = append(u.waiting, func() { workers.Go(name, run) })
 }
 
 // provideServeStore opens the archive database, which this process owns,
@@ -640,6 +685,7 @@ type serveAPIParams struct {
 	Schedulers     daemonSchedulers
 	CardDAV        *api.CardDAVController
 	CacheJobs      *cacheBuildJobs
+	Workers        *lifecycle.Workers
 }
 
 // provideServeAPI builds the API server and the store adapter it serves
@@ -798,6 +844,7 @@ func provideServeAPI(in serveAPIParams) (*api.Server, *storeAPIAdapter) {
 		MessageRecordings:             messageRecordings,
 		DocbankAttachments:            docbankAttachments,
 		FailingSources:                state.syncAttempts.monitor.Failing,
+		BackgroundTasks:               backgroundTaskHealth(in.Workers),
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(
@@ -849,13 +896,15 @@ func provideServeVectorInit(
 		},
 		server, schedulers.jobs, attachments.blob,
 	)
-	workers.Go("vector-init", func() {
-		// Wait for the analytics initializer to publish its startup barrier
-		// before vector initialization can compete for shared archive
-		// resources.
-		_ = analytics.init.WaitStarted(life.ctx)
-		handle.run()
-	})
+	if handle.work != nil {
+		upgrade.after(workers, "vector-init", func() {
+			// Wait for the analytics initializer to publish its startup
+			// barrier before vector initialization can compete for shared
+			// archive resources.
+			_ = analytics.init.WaitStarted(life.ctx)
+			handle.run()
+		})
+	}
 	// The worker has been joined, so the backend it opened is final.
 	lc.Append(fx.StopHook(func() { handle.CloseFeatures(launch.logger) }))
 	return handle
@@ -866,7 +915,7 @@ func provideServeVectorInit(
 // daemon.
 func provideServeMetaWebhooks(
 	launch serveLaunch, life *serveLifetime, s *store.Store, gate *api.SerialOperationGate, idle *api.IdleTracker,
-	exit *serveExit, workers *lifecycle.Workers, lc fx.Lifecycle,
+	workers *lifecycle.Workers, lc fx.Lifecycle,
 ) (*metaWebhookRuntime, error) {
 	receiver, err := newMetaWebhooks(life.ctx, launch.cfg, s, idle,
 		combineWorkTrackers(idle, labelWorkTracker(gate, "a Meta webhook delivery")))
@@ -874,12 +923,7 @@ func provideServeMetaWebhooks(
 		return nil, err
 	}
 	lc.Append(fx.StopHook(receiver.close))
-	workers.Go("meta-webhooks", func() {
-		if err := receiver.run(life.ctx); err != nil {
-			launch.logger.Error("Meta webhook receiver error", "error", err)
-			exit.fail(err)
-		}
-	})
+	workers.GoErr("meta-webhooks", func() error { return receiver.run(life.ctx) })
 	return receiver, nil
 }
 
@@ -911,6 +955,14 @@ func holdArchiveUpgrade(
 	workers.Go("archive-upgrade", func() {
 		runArchiveUpgrade(life.ctx, upgrade.finish, s.SchemaWriteReady, gate, func() { release() }, idle,
 			&upgrade.pending, &upgrade.failed, upgrade.ready, launch.logger)
+		select {
+		case <-upgrade.ready:
+			for _, start := range upgrade.waiting {
+				start()
+			}
+		default:
+			// The daemon is stopping with the upgrade unfinished.
+		}
 	})
 }
 
@@ -950,22 +1002,22 @@ func runServeConversationPolicy(
 // serving. A required cache that cannot be prepared stops the daemon.
 func runServeAnalyticsInit(
 	launch serveLaunch, life *serveLifetime, s *store.Store, ownership *serveOwnership, upgrade *serveArchiveUpgrade,
-	idle *api.IdleTracker, analytics serveAnalytics, server *api.Server, exit *serveExit, workers *lifecycle.Workers,
+	idle *api.IdleTracker, analytics serveAnalytics, server *api.Server, workers *lifecycle.Workers,
 ) {
 	if !analytics.async {
 		return
 	}
-	workers.Go("analytics-init", func() {
+	workers.GoErr("analytics-init", func() error {
 		runDaemonAnalyticsInitializer(
 			life.ctx, launch.cfg, s, launch.cacheIntent, server, ownership,
 			afterArchiveUpgrade{ready: upgrade.policyReady, work: daemonAnalyticsCacheWorkTracker(idle)},
 			upgrade.finish != nil, analytics.init,
 		)
 		if err := analytics.init.Err(); err != nil && life.ctx.Err() == nil {
-			launch.logger.Error("analytics initialization error", "error", err)
 			fmt.Printf("\nAnalytics initialization error: %v\n", err)
-			exit.fail(err)
+			return fmt.Errorf("analytics initialization: %w", err)
 		}
+		return nil
 	})
 }
 
@@ -1064,7 +1116,7 @@ func serveDaemon(in serveDaemonParams) {
 			if err != nil && <-serving {
 				logger.Error("API server error", "error", err)
 				fmt.Printf("\nAPI server error: %v\n", err)
-				in.Exit.fail(err)
+				in.Exit.fail(fmt.Errorf("API server: %w", err))
 			}
 		}()
 		if err := in.Server.WaitStarted(settled); err != nil {

@@ -44,6 +44,7 @@ export * from "./attributeDefinition";
 export * from "./attributeDefinitionsResponse";
 export * from "./attributeOptions";
 export * from "./attributeValue";
+export * from "./backgroundTaskHealth";
 export * from "./backupFreezeBeginResponse";
 export * from "./backupFreezeEndRequest";
 export * from "./backupFreezeEndResponse";

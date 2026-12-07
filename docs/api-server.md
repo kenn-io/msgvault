@@ -179,7 +179,10 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.59.0**.
+it is separate from the binary release version. The current schema is **5.60.0**.
+
+Schema 5.60.0 lists the daemon's background tasks in
+[authenticated health](#health-background-tasks).
 
 Schema 5.59.0 serves [byte ranges](#download-byte-ranges) of attachment and
 file content, so a client can continue a download that broke.
@@ -1304,6 +1307,29 @@ key it also lists each failing source in `failing_sources`:
 
 `last_success_at` is omitted when the source has never synced. Delegated,
 remote-client, and source-scoped callers get `status` without the list.
+
+#### Background tasks {#health-background-tasks}
+
+Starting in schema 5.58.0, `GET /api/v1/health` with the full API key lists the
+daemon's background tasks in `background`:
+
+```json
+{
+  "status": "ok",
+  "background": [
+    {"name": "archive-upgrade", "state": "running", "started_at": "2026-12-07T08:00:00Z"},
+    {"name": "vector-init", "state": "pending", "reason": "waiting for the archive upgrade"}
+  ]
+}
+```
+
+`state` is `pending`, `running`, `completed`, `failed`, or `cancelled`. A
+pending task has not started, and `reason` says what it waits for. A task that
+runs for the life of the daemon stays `running`. A failed task carries `error`,
+and the daemon stops when a task fails. The daemon answers requests while tasks
+are pending or running; a route that needs what a task prepares reports that
+itself. `msgvault daemon status` prints the pending and failed tasks. Delegated,
+remote-client, and source-scoped callers do not receive the list.
 `GET /api/v1/sources/status` marks the same sources with
 `consecutive_failures` and `failing_since`. Starting in schema
 2.28.0, its `vector` object can also include `text_enabled` and `visual_enabled`.
