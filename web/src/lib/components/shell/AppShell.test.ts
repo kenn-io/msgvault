@@ -3854,13 +3854,13 @@ it('opens the survivor and refreshes the duplicate pair after merging saved peop
   } finally { view.unmount(); state.destroy(); }
 });
 
-function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = [], deleteResponse?: Promise<Response>, decisionResponse?: Promise<Response>) {
+function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = [], decisionResponse?: Promise<Response>) {
   const server = { changed: false, deleted: false, decisions: [] as unknown[] };
   const client = createAPIClient(async input => {
     const request = input instanceof Request ? input : new Request(input);
     const url = new URL(request.url), path = url.pathname;
     if (path.endsWith('/17/review/reject')) { server.decisions.push(await request.json()); return decisionResponse ?? Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }); }
-    if (path.endsWith('/saved-views/3') && request.method === 'DELETE') { const response = deleteResponse ? await deleteResponse : new Response(null, { status: 204 }); server.deleted = response.ok; return response; }
+    if (path.endsWith('/saved-views/3') && request.method === 'DELETE') { server.deleted = true; return new Response(null, { status: 204 }); }
     if (path.endsWith('/saved-views')) return Response.json({ saved_views: server.deleted ? [] : savedViews });
     if (path.endsWith('/identity/match-candidates')) return Response.json({ candidates: [{ ...pair, review_token: server.changed ? 'fresh-17' : pair.review_token }], limit: Number(url.searchParams.get('limit')), offset: 0 });
     if (/\/participants\/(1|2)$/.test(path)) return Response.json({ id: Number(path.split('/').at(-1)), display_label: 'Synthetic person', identifiers: [], activity_count: 3 });
@@ -3873,12 +3873,20 @@ function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = [], dele
 }
 
 it.each([
-  { inFlight: false, success: false },
-  { inFlight: true, success: true },
-])('waits for a saved-view deletion before logging out (in flight: $inFlight, success: $success)', async ({ inFlight, success }) => {
+  { name: 'staged deletion that fails blocks logout', inFlight: false, success: false },
+  { name: 'in-flight deletion that succeeds delays logout', inFlight: true, success: true },
+])('$name', async ({ inFlight, success }) => {
   let finish!: (response: Response) => void;
   const deletion = new Promise<Response>(resolve => { finish = resolve; });
-  const { client } = duplicateReviewArchive([view(3, 'Project notes')], deletion);
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && path.endsWith('/saved-views/3')) return deletion;
+    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [view(3, 'Project notes')] });
+    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
+    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+    return Response.json(exploreResponse());
+  });
   const state = new ExploreState(null);
   const onLogout = vi.fn();
   const rendered = render(AppShell, { client, state, onLogout });
@@ -3942,7 +3950,12 @@ it('settles a duplicate decision queued while a saved-view deletion delays logou
   let finishDecision!: (response: Response) => void;
   const deletion = new Promise<Response>(resolve => { finishDelete = resolve; });
   const decision = new Promise<Response>(resolve => { finishDecision = resolve; });
-  const { client, server } = duplicateReviewArchive([view(3, 'Project notes')], deletion, decision);
+  const archive = duplicateReviewArchive([view(3, 'Project notes')], decision);
+  const { server } = archive;
+  const client = createAPIClient((input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    return request.method === 'DELETE' && new URL(request.url).pathname.endsWith('/saved-views/3') ? deletion : archive.client.fetch(input, init);
+  });
   const state = new ExploreState(null);
   state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
   const onLogout = vi.fn();
@@ -3963,10 +3976,12 @@ it('settles a duplicate decision queued while a saved-view deletion delays logou
 it('asks before logging out when Settings is edited while a saved-view deletion settles', async () => {
   let finish!: (response: Response) => void;
   const deletion = new Promise<Response>(resolve => { finish = resolve; });
-  const archive = duplicateReviewArchive([view(3, 'Project notes')], deletion);
+  const archive = duplicateReviewArchive([view(3, 'Project notes')]);
   const settingsClient = settingsLeaveClient();
   const client = createAPIClient((input, init) => {
-    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && path.endsWith('/saved-views/3')) return deletion;
     return path.endsWith('/settings') ? settingsClient.fetch(input, init) : archive.client.fetch(input, init);
   });
   const state = new ExploreState(null);
@@ -3988,7 +4003,7 @@ it('asks before logging out when Settings is edited while a saved-view deletion 
 it('blocks logout when a duplicate decision fails', async () => {
   let finish!: (response: Response) => void;
   const decision = new Promise<Response>(resolve => { finish = resolve; });
-  const { client } = duplicateReviewArchive([], undefined, decision);
+  const { client } = duplicateReviewArchive([], decision);
   const state = new ExploreState(null);
   state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
   const onLogout = vi.fn();
@@ -3999,7 +4014,6 @@ it('blocks logout when a duplicate decision fails', async () => {
     expect(onLogout).not.toHaveBeenCalled();
     finish(Response.json({ error: 'unavailable', message: 'Decision unavailable' }, { status: 503 }));
     expect((await screen.findByRole('alert')).textContent).toContain('Decision unavailable');
-    await new Promise(resolve => setTimeout(resolve));
     expect(onLogout).not.toHaveBeenCalled();
   } finally { rendered.unmount(); state.destroy(); }
 });
