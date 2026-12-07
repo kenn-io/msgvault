@@ -25,13 +25,21 @@ export function mailtoHref(value: string): string | null {
   return /^[^@\s]+@[^@\s]+$/.test(email) ? `mailto:${encodeURIComponent(email).replace('%40', '@')}` : null;
 }
 
+function routeLabel(kind: string, value: string, display?: string): string {
+  const shown = display?.trim();
+  if (!shown) return value.trim();
+  const same = kind === 'phone' ? phoneValue(shown) === phoneValue(value) : shown.toLowerCase().includes(value.trim().toLowerCase());
+  return same ? shown : `${shown} (${value.trim()})`;
+}
+
 export function contactRoutes(points?: PersonContactPoint[], identifiers?: PersonIdentifier[]): ContactRoutes {
   const routes: ContactRoutes = { call: [], message: [], email: [] };
-  const saved = points?.filter(point => point.address_kind === 'phone' || point.address_kind === 'email') ?? [];
-  const values = saved.length ? saved.map(point => ({ kind: point.address_kind, value: point.original_value, label: point.original_value })) :
-    (identifiers ?? []).map(identifier => ({ kind: identifier.type, value: identifier.value, label: identifier.display_value || identifier.value }));
+  const values = [
+    ...(points ?? []).map(point => ({ kind: point.address_kind, value: point.original_value, label: point.original_value.trim() })),
+    ...(identifiers ?? []).map(identifier => ({ kind: identifier.type, value: identifier.value, label: routeLabel(identifier.type, identifier.value, identifier.display_value) }))
+  ];
   function add(list: ContactRoute[], label: string, href: string | null): void {
-    if (href && !list.some(route => route.href === href)) list.push({ label, href });
+    if (href && !list.some(route => route.href.toLowerCase() === href.toLowerCase())) list.push({ label, href });
   }
   for (const { kind, value, label } of values) {
     if (kind === 'phone') {

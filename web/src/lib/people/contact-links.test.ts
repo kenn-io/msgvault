@@ -16,11 +16,19 @@ describe('contact links', () => {
     expect(mailtoHref('a?body=x@example.com')).toBe('mailto:a%3Fbody%3Dx@example.com');
     for (const value of ['not an address', 'a@@example.com', '@example.com', 'a@']) expect(mailtoHref(value)).toBeNull();
   });
-  it('prefers saved points, deduplicates targets, and falls back to identifiers', () => {
-    expect(contactRoutes([point('phone', '(555) 010-2030'), point('phone', '5550102030')], [identifier('email', 'a@example.com')])).toEqual({
-      call: [{ label: '(555) 010-2030', href: 'tel:5550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:5550102030' }], email: []
+  it('combines saved points with archived identifiers and deduplicates destinations', () => {
+    expect(contactRoutes([point('phone', '(555) 010-2030'), point('phone', '5550102030'), point('email', 'one@example.com')], [identifier('phone', '5550102030'), identifier('email', 'One@Example.com'), identifier('email', 'two@example.com')])).toEqual({
+      call: [{ label: '(555) 010-2030', href: 'tel:5550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:5550102030' }],
+      email: [{ label: 'one@example.com', href: 'mailto:one@example.com' }, { label: 'two@example.com', href: 'mailto:two@example.com' }]
     });
-    expect(contactRoutes([], [identifier('email', 'a@example.com', 'A <a@example.com>')]).email).toEqual([{ label: 'A <a@example.com>', href: 'mailto:a@example.com' }]);
+    expect(contactRoutes([point('phone', '555 010 2030')], [identifier('email', 'a@example.com')]).email).toEqual([{ label: 'a@example.com', href: 'mailto:a@example.com' }]);
     expect(contactRoutes()).toEqual({ call: [], message: [], email: [] });
+  });
+  it('labels each route with its number or address', () => {
+    expect(contactRoutes([], [identifier('email', 'a@example.com', 'Alice <a@example.com>'), identifier('email', 'b@example.com', 'Alice'), identifier('phone', '+15550102030', 'Alice'), identifier('phone', '+15550102040', '+1 555 010 2040')])).toEqual({
+      call: [{ label: 'Alice (+15550102030)', href: 'tel:+15550102030' }, { label: '+1 555 010 2040', href: 'tel:+15550102040' }],
+      message: [{ label: 'Alice (+15550102030)', href: 'sms:+15550102030' }, { label: '+1 555 010 2040', href: 'sms:+15550102040' }],
+      email: [{ label: 'Alice <a@example.com>', href: 'mailto:a@example.com' }, { label: 'Alice (b@example.com)', href: 'mailto:b@example.com' }]
+    });
   });
 });
