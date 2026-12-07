@@ -134,11 +134,11 @@ Examples:
 		}
 		// These steps run for interrupted imports too (see the function), so
 		// a cancel must not stop them before the summary prints.
-		if err := runPstPostImportMigrations(context.WithoutCancel(ctx), cmd.OutOrStdout(), st, summary, importPstSourceType, identifier, state); err != nil {
-			return err
-		}
-
+		migrationErr := runPstPostImportMigrations(context.WithoutCancel(ctx), cmd.OutOrStdout(), st, summary, importPstSourceType, identifier, state)
 		printPstSummary(ctx, cmd.OutOrStdout(), pstPath, summary, false)
+		if migrationErr != nil {
+			return migrationErr
+		}
 
 		if ctx.Err() != nil {
 			return context.Canceled

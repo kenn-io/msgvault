@@ -245,3 +245,42 @@ func TestImportPstFailurePrintsWhatWasNotImported(t *testing.T) {
 	assert.Contains(stdout.String(), "Import failed.")
 	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
 }
+
+func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	t.Cleanup(saveImportPstState(t))
+	testCfg := lifecycleTestConfig(tmp)
+	testCfg.Identity.Addresses = []string{"legacy@example.com"}
+	testCtx := withStoreResolverConfig(t, testCfg)
+	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
+	_, err := st.GetOrCreateSource("gmail", "mailbox@example.com")
+	require.NoError(err, "create eligible email source")
+	// One message can't be saved or recorded, and the identity migration fails after the import.
+	for _, trigger := range []string{
+		`CREATE TRIGGER reject_message BEFORE INSERT ON messages WHEN NEW.subject = 'test' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_identity BEFORE INSERT ON account_identities WHEN NEW.address = 'legacy@example.com' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+	} {
+		_, err := st.DB().ExecContext(t.Context(), trigger)
+		require.NoError(err)
+	}
+	require.NoError(st.Close(), "close seed store")
+	pstPath, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
+	require.NoError(err, "pst fixture path")
+	importPstSourceType = "pst"
+	importPstNoResume = true
+	importPstCheckpointInterval = 200
+	importPstNoAttachments = true
+
+	var stdout bytes.Buffer
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(testCtx)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	err = importPstCmd.RunE(cmd, []string{"archive@example.com", pstPath})
+	require.ErrorContains(err, "post-source-create migrations")
+	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
+}

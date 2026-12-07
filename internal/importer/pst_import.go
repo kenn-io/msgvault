@@ -244,6 +244,8 @@ func importPstWithBatchSize(
 						summary.WasResumed = false
 					} else if sameFile {
 						resume = saved
+						// Saving progress keeps this cursor until the run moves past it.
+						cp.PageToken = active.CursorBefore.String
 						summary.WasResumed = true
 						log.Info("resuming pst import",
 							"file", absPath,
@@ -734,6 +736,11 @@ func importPstWithBatchSize(
 	}
 	finalMsg := fmt.Sprintf("folders:%d messages:%d", summary.FoldersImported, summary.MessagesProcessed)
 	if hardErrors {
+		// Keep the run's error count with the last safe cursor, so Sources
+		// shows a partial import rather than a failed one.
+		if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
+			log.Warn("failed to save final counts", "error", err)
+		}
 		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
 			return summary, fmt.Errorf("fail sync: %w", err)
 		}

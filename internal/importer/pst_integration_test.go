@@ -643,6 +643,11 @@ func TestImportPst_AttachmentStorageFailureIsOmission(t *testing.T) {
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the attachments`}, summary.NotImported)
+	var status string
+	var errorsCount int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status, errors_count FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`, summary.SourceID).Scan(&status, &errorsCount))
+	require.Equal("failed", status)
+	require.EqualValues(1, errorsCount, "Sources shows a failed run with errors as partial")
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
 	require.Len(unresolved.Groups, 1)
