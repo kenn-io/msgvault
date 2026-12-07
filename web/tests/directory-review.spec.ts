@@ -195,3 +195,26 @@ test('linked addresses keep long values and unlink controls visible on a phone',
   expect(geometry.textHeight).toBeGreaterThan(geometry.lineHeight);
   await expect(group.getByText('hidden.address@example.com', { exact: true })).toHaveCount(0);
 });
+
+test('copy feedback keeps a long contact row stable on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installDirectoryReviewArchive(page);
+  const email = 'long.synthetic.contact.address.for.testing@example.com';
+  const profile = emptyProfile({ ...person(7, 4, [701, 702], 'Synthetic One'), created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' });
+  profile.contact_points = [{ person_id: 7, identity_key: 'synthetic-email', address_kind: 'email', original_value: email, normalized_value: email, normalization: 'email', normalization_version: 1, envelope: { id: 11, ordinal: 0, source: 'user', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', vcard: {} } }];
+  await page.route('**/api/v1/people/7/profile', route => route.fulfill({ headers: { ETag: '"person-7-r4"' }, json: profile }));
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { (window as Window & { copied?: string }).copied = text; } } }); });
+  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships', directoryPersonID: 7 })));
+  await page.getByRole('radio', { name: 'Details', exact: true }).click();
+  const copy = page.getByRole('button', { name: `Copy ${email}` });
+  const row = page.locator('.detail-row').filter({ has: copy });
+  await expect(copy).toBeVisible();
+  await copy.hover();
+  const before = (await row.boundingBox())!.height;
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => (window as Window & { copied?: string }).copied)).toBe(email);
+  expect((await row.boundingBox())!.height).toBe(before);
+  const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
+  await page.mouse.click(cue.x + cue.width / 2, cue.y + cue.height / 2);
+  await expect(page.getByRole('button', { name: 'Save contact point' })).toBeVisible();
+});
