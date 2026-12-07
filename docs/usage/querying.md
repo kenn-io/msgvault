@@ -65,6 +65,7 @@ These views map directly to the Parquet files in `~/.msgvault/analytics/`.
 | `attachments` | message_id, filename, size |
 | `conversations` | id, source_conversation_id, title, conversation_type |
 | `sources` | id, source_type |
+| `message_records` | message_id, kind, basis, merchant, order_number, amount, currency, tracking_number, carrier, status, starts_at, ends_at, origin, destination, confirmation_code, dropped, extractor_version, extra |
 
 `messages.rfc822_message_id` is NULL when the stored identifier contains invalid
 UTF-8. The archive keeps the original bytes, and `repair-encoding` reports these
@@ -85,6 +86,27 @@ sequence cannot be mistaken for a different real address.
 to recover them separately from verified original values before
 `msgvault build-cache --full-rebuild` can include them. See the
 [encoding repair limits](../cli-reference.md#repair-encoding).
+
+`message_records` holds the order, delivery, invoice, flight, lodging and
+event records that email senders embed as schema.org JSON-LD, one row per
+record. These are the records `get_message_records` returns for one message.
+`kind` is one of `order`, `shipment`, `invoice`, `flight`, `lodging` or
+`event_ticket`, and `basis` is `jsonld`. Every value is a claim made by the
+sender: typed columns such as `amount` and `starts_at` passed a syntax check,
+not a check that the purchase happened. `extra` holds the whole record as
+JSON, including fields without their own column and each field's trust and
+`markup_only` hint. Messages that carry a sign-in code or credential link, or
+whose HTML is over 1 MiB, have no rows. URLs are never fetched. The records
+exist only in the cache and are rebuilt with it.
+
+For example, count claimed shipments by carrier:
+
+```sql
+SELECT carrier, count(*)
+FROM message_records
+WHERE kind = 'shipment'
+GROUP BY carrier;
+```
 
 ### Convenience views
 

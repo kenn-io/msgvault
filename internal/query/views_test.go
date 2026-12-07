@@ -552,3 +552,25 @@ func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
 		assert.Equal(t, 2, count)
 	})
 }
+
+func TestMessageRecordsViewFollowsMessageTier(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	b.AddSource("archive@example.com")
+	fullID := b.AddMessage(MessageOpt{Subject: "Order"})
+	coldID := b.AddMessage(MessageOpt{Subject: "Order"})
+	dir, cleanup := b.Build()
+	t.Cleanup(cleanup)
+	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, datasetMessages), messagesCols+", conversation_tier", `
+		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'Order', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
+		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'Order', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
+	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, datasetMessageRecords), "message_id, kind",
+		fmt.Sprintf("(%d::BIGINT, 'order'), (%d::BIGINT, 'order')", fullID, coldID))
+	republishCacheStateForTest(t, dir)
+	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
+
+	result, err := engine.QuerySQL(t.Context(), "SELECT message_id FROM message_records")
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{fullID}}, result.Rows, "records of messages hidden by conversation policy stay hidden")
+}

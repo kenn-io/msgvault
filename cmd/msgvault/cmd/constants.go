@@ -41,6 +41,7 @@ const (
 	tableMessages                 = "messages"
 	tableLabels                   = "labels"
 	tableAttachments              = "attachments"
+	tableMessageRecords           = "message_records"
 	tablePersonDisplayNames       = "person_display_names"
 	tableParticipants             = "participants"
 	tableParticipantIdentifiers   = "participant_identifiers"

@@ -129,6 +129,7 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 		"message_recipients",
 		"message_labels",
 		tableAttachments,
+		tableMessageRecords,
 		identityindex.DatasetActivity,
 	} {
 		plan.Append[dataset] = true

@@ -58,7 +58,8 @@ import (
 // legacy Google Calendar events) to UTC during cache export, so older
 // publications must be rebuilt to correct offset-shifted event times and buckets.
 // Version 42 adds the mailbox_state dataset for provider Inbox and read filters.
-const CacheSchemaVersion = 42
+// Version 43 adds the message_records projection of schema.org mail records.
+const CacheSchemaVersion = 43
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only

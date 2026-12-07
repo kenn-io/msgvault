@@ -25,7 +25,8 @@ var queryCmd = &cobra.Command{
 
 The following views are available:
   messages, participants, message_recipients, labels,
-  message_labels, attachments, conversations, sources
+  message_labels, attachments, conversations, sources,
+  message_records
 
 Convenience views:
   v_messages   - messages with resolved sender and labels

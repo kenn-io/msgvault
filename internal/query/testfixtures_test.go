@@ -978,6 +978,10 @@ func (b *parquetBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResul
 	require.NoError(b.t, err, "open duckdb")
 	defer func() { _ = db.Close() }()
 	b.writeParquetFiles(db, tmpDir)
+	recordsDir := filepath.Join(tmpDir, datasetMessageRecords)
+	require.NoError(b.t, os.MkdirAll(recordsDir, 0o755))
+	_, err = db.ExecContext(b.t.Context(), "COPY ("+MessageRecordsSchemaSQL+") TO '"+escapePath(filepath.Join(recordsDir, datasetMessageRecords+".parquet"))+"' (FORMAT PARQUET)")
+	require.NoError(b.t, err, "write empty message records")
 	var legacyRecipients []byte
 	var recipientPath string
 	if b.legacyRecipientSchema {

@@ -1419,6 +1419,15 @@ func buildCacheLockedAttempt(
 	if err := stageMeetingGroups(ctx, sourceSnapshot, maxID); err != nil {
 		return nil, err
 	}
+	// Bodies are read before Prepare, which closes the CSV fallback's SQLite
+	// snapshot. Records are appended like messages, for new IDs only.
+	recordsAfter := int64(0)
+	if publicationPlan.Append[tableMessageRecords] {
+		recordsAfter = lastMessageID
+	}
+	if err := stageMailRecords(ctx, sourceSnapshot, recordsAfter, maxID); err != nil {
+		return nil, err
+	}
 	if err := sourceSnapshot.Prepare(ctx, maxID, afterMessageIDs); err != nil {
 		return nil, err
 	}
@@ -1479,6 +1488,11 @@ func buildCacheLockedAttempt(
 	if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
 		maxID, staging.root, afterMessageIDs); err != nil {
 		return nil, err
+	}
+	if err := runExport(tableMessageRecords, func() error {
+		return exportMailRecords(ctx, sourceSnapshot, staging.root)
+	}); err != nil {
+		return nil, fmt.Errorf("export message records: %w", err)
 	}
 
 	// 4. Export participants
