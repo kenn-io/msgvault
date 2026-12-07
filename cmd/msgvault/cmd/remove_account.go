@@ -153,13 +153,12 @@ func runRemoveAccountLocal(cmd *cobra.Command, args []string) error {
 	return runRemoveAccountLocalWithCredentialLock(cmd, args, false)
 }
 
-func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, credentialLockHeld bool) (retErr error) {
+func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, credentialLockHeld bool) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
 	cfg := state.cfg
-	logger := state.logger
 	yes, err := cmd.Flags().GetBool("yes")
 	if err != nil {
 		return fmt.Errorf("read --yes flag: %w", err)
@@ -173,53 +172,64 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		return usageErr(cmd, err)
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-
-	source, err := sourceops.ResolveExactOne(s, selector)
-	if err != nil {
-		cleanup()
-		return err
-	}
-	if err := s.CheckSourceRemovalAllowedContext(cmd.Context(), source.ID); err != nil {
-		cleanup()
-		return err
-	}
-	dryRun, err := cmd.Flags().GetBool("dry-run")
-	if err != nil {
-		cleanup()
-		return fmt.Errorf("read --dry-run flag: %w", err)
-	}
-	if dryRun {
-		defer cleanup()
-		active, err := s.GetActiveSync(source.ID)
-		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-			return err
-		}
-		if active != nil && !yes {
-			return fmt.Errorf("account %s has an active sync in progress; use --yes to force removal", source.Identifier)
-		}
-		return nil
-	}
-	if source.SourceType == sourceTypeMatrix && !credentialLockHeld {
-		cleanup()
-		return matrixsource.WithCredentialLifecycleLock(cfg.TokensDir(), func() error {
-			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
-		})
-	}
-	if source.SourceType == telegramsync.SourceType && !credentialLockHeld {
-		userID, err := telegramsync.ParseIdentifier(source.Identifier)
-		cleanup()
+	// A Matrix or Telegram account is removed under its credential lock. The
+	// lock is taken once the archive is closed, and the removal runs again.
+	var underCredentialLock func(remove func() error) error
+	err = withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) error {
+		s := archive.Store
+		source, err := sourceops.ResolveExactOne(s, selector)
 		if err != nil {
 			return err
 		}
-		return telegramsync.WithSessionLock(cmd.Context(), cfg.TokensDir(), userID, func() error {
-			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
-		})
+		if err := s.CheckSourceRemovalAllowedContext(cmd.Context(), source.ID); err != nil {
+			return err
+		}
+		dryRun, err := cmd.Flags().GetBool("dry-run")
+		if err != nil {
+			return fmt.Errorf("read --dry-run flag: %w", err)
+		}
+		if dryRun {
+			active, err := s.GetActiveSync(source.ID)
+			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+				return err
+			}
+			if active != nil && !yes {
+				return fmt.Errorf("account %s has an active sync in progress; use --yes to force removal", source.Identifier)
+			}
+			return nil
+		}
+		if source.SourceType == sourceTypeMatrix && !credentialLockHeld {
+			underCredentialLock = func(remove func() error) error {
+				return matrixsource.WithCredentialLifecycleLock(cfg.TokensDir(), remove)
+			}
+			return nil
+		}
+		if source.SourceType == telegramsync.SourceType && !credentialLockHeld {
+			userID, err := telegramsync.ParseIdentifier(source.Identifier)
+			if err != nil {
+				return err
+			}
+			underCredentialLock = func(remove func() error) error {
+				return telegramsync.WithSessionLock(cmd.Context(), cfg.TokensDir(), userID, remove)
+			}
+			return nil
+		}
+		return removeResolvedAccount(cmd, state, s, source, yes, confirmed)
+	})
+	if err != nil || underCredentialLock == nil {
+		return err
 	}
-	defer cleanup()
+	return underCredentialLock(func() error {
+		return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
+	})
+}
+
+// removeResolvedAccount removes source and its data from the open archive s.
+func removeResolvedAccount(
+	cmd *cobra.Command, state *invocation, s *store.Store, source *store.Source, yes, confirmed bool,
+) (retErr error) {
+	cfg := state.cfg
+	logger := state.logger
 	email := source.Identifier
 
 	activeSync, err := s.GetActiveSync(source.ID)

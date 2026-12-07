@@ -126,14 +126,13 @@ func TestOpenBeeperImporterExplainsFilteredAccountsWithoutBlamingHistoryOnly(t *
 	require.NoError(err)
 	require.NoError(st.Close())
 
-	importer, _, accountIDs, dbPath, cleanup, err := openBeeperImporter(t.Context(), nil, testInvocationWithConfig(cfg), false)
-	if cleanup != nil {
-		cleanup()
-	}
+	ran := false
+	err = withBeeperImporter(t.Context(), nil, testInvocationWithConfig(cfg), false, func(beeperImport) error {
+		ran = true
+		return nil
+	})
 	require.ErrorContains(err, "no active Beeper accounts to sync")
-	assert.Nil(importer)
-	assert.Empty(accountIDs)
-	assert.Empty(dbPath)
+	assert.False(ran, "the command ran without an account to sync")
 	assert.NotContains(err.Error(), "history-only")
 }
 

@@ -65,26 +65,22 @@ Examples:
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			imp, _, accountIDs, _, cleanup, err := openBeeperImporterWithMode(cmd.Context(), []string{account}, state, true, apply)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withBeeperImporterMode(cmd.Context(), []string{account}, state, true, apply, func(open beeperImport) error {
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
+				defer stop()
 
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
-			defer stop()
-
-			report, reanchorErr := imp.Reanchor(ctx, beeper.ReanchorOptions{
-				AccountID:   accountIDs[0],
-				Apply:       apply,
-				Resolutions: resolutions,
-			})
-			if report != nil {
-				if writeErr := writeBeeperReanchorReport(cmd.OutOrStdout(), report, anchors, jsonOutput); writeErr != nil {
-					return errors.Join(reanchorErr, writeErr)
+				report, reanchorErr := open.importer.Reanchor(ctx, beeper.ReanchorOptions{
+					AccountID:   open.accountIDs[0],
+					Apply:       apply,
+					Resolutions: resolutions,
+				})
+				if report != nil {
+					if writeErr := writeBeeperReanchorReport(cmd.OutOrStdout(), report, anchors, jsonOutput); writeErr != nil {
+						return errors.Join(reanchorErr, writeErr)
+					}
 				}
-			}
-			return reanchorErr
+				return reanchorErr
+			})
 		},
 	}
 

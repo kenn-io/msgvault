@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -35,24 +36,24 @@ func runRepairListIDsLocal(cmd *cobra.Command, apply bool) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
-	var (
-		st      *store.Store
-		cleanup func()
-		err     error
-	)
+	ctx := cmd.Context()
 	if apply {
-		st, cleanup, err = openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	} else {
-		st, err = store.OpenReadOnly(cfg.DatabaseDSN())
-		cleanup = func() { _ = st.Close() }
+		return withArchive(ctx, state, func(ctx context.Context, archive writableStore) error {
+			return repairListIDs(ctx, cmd, state, archive.Store, true)
+		}, openErrorf("open archive for List-Id repair: %w"))
 	}
+	st, err := store.OpenReadOnly(state.cfg.DatabaseDSN())
 	if err != nil {
 		return fmt.Errorf("open archive for List-Id repair: %w", err)
 	}
-	defer cleanup()
+	defer func() { _ = st.Close() }()
+	return repairListIDs(ctx, cmd, state, st, false)
+}
 
-	summary, err := st.RepairListIDs(cmd.Context(), store.ListIDRepairOptions{Apply: apply}, nil)
+// repairListIDs reports the List-Id values raw MIME would change in st and,
+// with apply, writes them.
+func repairListIDs(ctx context.Context, cmd *cobra.Command, state *invocation, st *store.Store, apply bool) error {
+	summary, err := st.RepairListIDs(ctx, store.ListIDRepairOptions{Apply: apply}, nil)
 	if err != nil {
 		return fmt.Errorf("repair List-Id values: %w", err)
 	}
@@ -73,7 +74,7 @@ func runRepairListIDsLocal(cmd *cobra.Command, apply bool) error {
 		}
 	}
 	if apply && summary.Changed > 0 {
-		if err := rebuildCacheAfterWrite(cmd.Context(), cfg.DatabaseDSN(), state); err != nil {
+		if err := rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state); err != nil {
 			return err
 		}
 	}

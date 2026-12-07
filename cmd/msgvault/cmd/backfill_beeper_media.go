@@ -37,33 +37,30 @@ Examples:
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 
-			imp, s, accountIDs, dbPath, cleanup, err := openBeeperImporter(cmd.Context(), backfillBeeperMediaAccounts, state, true)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
-			defer stop()
+			return withBeeperImporter(cmd.Context(), backfillBeeperMediaAccounts, state, true, func(open beeperImport) error {
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
+				defer stop()
 
-			for _, accountID := range accountIDs {
-				opts := beeperImportOptions(accountID, state.cfg)
-				opts.Progress = func(s string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+s) }
-				sum, err := imp.BackfillMedia(ctx, opts)
-				if ctx.Err() != nil {
-					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run backfill-beeper-media to resume (idempotent).")
-					return rebuildCacheAfterWrite(ctx, dbPath, state)
+				for _, accountID := range open.accountIDs {
+					opts := beeperImportOptions(accountID, state.cfg)
+					opts.Progress = func(s string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+s) }
+					sum, err := open.importer.BackfillMedia(ctx, opts)
+					if ctx.Err() != nil {
+						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run backfill-beeper-media to resume (idempotent).")
+						return rebuildCacheAfterWrite(ctx, open.dbPath, state)
+					}
+					if err != nil {
+						return errors.Join(
+							fmt.Errorf("beeper media backfill failed for %s: %w", accountID, err),
+							rebuildCacheAfterWrite(ctx, open.dbPath, state),
+						)
+					}
+					writeBeeperMediaBackfillSummary(cmd.OutOrStdout(), accountID, sum)
+					writeBeeperRunFailures(ctx, cmd.OutOrStdout(), open.store, sum, accountID, "backfill-beeper-media")
 				}
-				if err != nil {
-					return errors.Join(
-						fmt.Errorf("beeper media backfill failed for %s: %w", accountID, err),
-						rebuildCacheAfterWrite(ctx, dbPath, state),
-					)
-				}
-				writeBeeperMediaBackfillSummary(cmd.OutOrStdout(), accountID, sum)
-				writeBeeperRunFailures(ctx, cmd.OutOrStdout(), s, sum, accountID, "backfill-beeper-media")
-			}
 
-			return rebuildCacheAfterWrite(ctx, dbPath, state)
+				return rebuildCacheAfterWrite(ctx, open.dbPath, state)
+			})
 		},
 	}
 	cmd.Flags().StringArrayVar(&backfillBeeperMediaAccounts, "account", nil, "Beeper accountID to backfill (repeatable; default: all registered accounts)")

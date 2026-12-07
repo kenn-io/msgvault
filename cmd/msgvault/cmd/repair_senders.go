@@ -54,24 +54,23 @@ func runRepairSendersLocal(cmd *cobra.Command, apply bool) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
 	ctx := cmd.Context()
-	var (
-		st      *store.Store
-		cleanup func()
-		err     error
-	)
 	if apply {
-		st, cleanup, err = openWritableStoreAndInitForInvocation(ctx, state)
-	} else {
-		st, err = store.OpenReadOnly(cfg.DatabaseDSN())
-		cleanup = func() { _ = st.Close() }
+		return withArchive(ctx, state, func(ctx context.Context, archive writableStore) error {
+			return repairSenders(ctx, cmd, state, archive.Store, true)
+		}, openErrorf("open archive for sender repair: %w"))
 	}
+	st, err := store.OpenReadOnly(state.cfg.DatabaseDSN())
 	if err != nil {
 		return fmt.Errorf("open archive for sender repair: %w", err)
 	}
-	defer cleanup()
+	defer func() { _ = st.Close() }()
+	return repairSenders(ctx, cmd, state, st, false)
+}
 
+// repairSenders reports the senders archived MIME can restore in st and, with
+// apply, writes them.
+func repairSenders(ctx context.Context, cmd *cobra.Command, state *invocation, st *store.Store, apply bool) error {
 	plan, err := scanAndPlanSenderRepairs(ctx, st, state.logger)
 	if err != nil {
 		return err
@@ -108,7 +107,7 @@ func runRepairSendersLocal(cmd *cobra.Command, apply bool) error {
 		failures = append(failures, fmt.Errorf("write sender repair result: %w", err))
 	}
 	if repaired > 0 {
-		if err := rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state); err != nil {
+		if err := rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state); err != nil {
 			failures = append(failures, err)
 		}
 	}

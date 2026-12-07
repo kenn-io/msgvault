@@ -61,42 +61,39 @@ Examples:
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 
-			imp, s, accountIDs, dbPath, cleanup, err := openBeeperImporter(cmd.Context(), syncBeeperAccounts, state, false)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
-			defer stop()
+			return withBeeperImporter(cmd.Context(), syncBeeperAccounts, state, false, func(open beeperImport) error {
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
+				defer stop()
 
-			syncErrors := runBeeperSyncAccounts(ctx, cmd.OutOrStdout(), s, accountIDs, len(syncBeeperAccounts) > 0,
-				func(ctx context.Context, accountID string) (*beeper.ImportSummary, error) {
-					opts := beeperImportOptions(accountID, cfg)
-					opts.Limit = syncBeeperLimit
-					opts.Full = syncBeeperFull
-					opts.NoMedia = opts.NoMedia || syncBeeperNoMedia
-					opts.Progress = func(s string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+s) }
-					return imp.Import(ctx, opts)
-				})
+				syncErrors := runBeeperSyncAccounts(ctx, cmd.OutOrStdout(), open.store, open.accountIDs, len(syncBeeperAccounts) > 0,
+					func(ctx context.Context, accountID string) (*beeper.ImportSummary, error) {
+						opts := beeperImportOptions(accountID, cfg)
+						opts.Limit = syncBeeperLimit
+						opts.Full = syncBeeperFull
+						opts.NoMedia = opts.NoMedia || syncBeeperNoMedia
+						opts.Progress = func(s string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+s) }
+						return open.importer.Import(ctx, opts)
+					})
 
-			// Successful accounts' messages must reach the analytics cache
-			// regardless of interruptions or per-account failures.
-			cacheErr := rebuildCacheAfterManualSync(dbPath, state)
-			if ctx.Err() != nil {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-beeper to resume.")
-				return cacheErr
-			}
-			if len(syncErrors) > 0 {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nErrors:")
-				for _, e := range syncErrors {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
+				// Successful accounts' messages must reach the analytics cache
+				// regardless of interruptions or per-account failures.
+				cacheErr := rebuildCacheAfterManualSync(open.dbPath, state)
+				if ctx.Err() != nil {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-beeper to resume.")
+					return cacheErr
 				}
-				return errors.Join(
-					fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; ")),
-					cacheErr,
-				)
-			}
-			return cacheErr
+				if len(syncErrors) > 0 {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nErrors:")
+					for _, e := range syncErrors {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
+					}
+					return errors.Join(
+						fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; ")),
+						cacheErr,
+					)
+				}
+				return cacheErr
+			})
 		},
 	}
 	cmd.Flags().IntVar(&syncBeeperLimit, "limit", 0, "max messages per chat this run (0 = no limit; limited backfills resume on the next run)")
@@ -429,41 +426,51 @@ func beeperImportOptions(accountID string, cfg *config.Config) beeper.ImportOpti
 	}
 }
 
-// openBeeperImporter performs the shared beeper-command prologue: open the
-// store, load the token, resolve the target accounts, and build the importer.
-// The returned cleanup closes the store.
-func openBeeperImporter(ctx context.Context, flagAccounts []string, state *invocation, allowHistoryOnly bool) (imp *beeper.Importer, s *store.Store, accountIDs []string, dbPath string, cleanup func(), err error) {
-	return openBeeperImporterWithMode(ctx, flagAccounts, state, allowHistoryOnly, true)
+// beeperImport is what a beeper command works with once the store is open.
+type beeperImport struct {
+	importer   *beeper.Importer
+	store      *store.Store
+	accountIDs []string
+	dbPath     string
 }
 
-func openBeeperImporterWithMode(ctx context.Context, flagAccounts []string, state *invocation, allowHistoryOnly, writable bool) (imp *beeper.Importer, s *store.Store, accountIDs []string, dbPath string, cleanup func(), err error) {
+// withBeeperImporter performs the shared beeper-command prologue: open the
+// store, load the token, resolve the target accounts, and build the importer.
+// The store is closed when body returns.
+func withBeeperImporter(ctx context.Context, flagAccounts []string, state *invocation, allowHistoryOnly bool, body func(beeperImport) error) error {
+	return withBeeperImporterMode(ctx, flagAccounts, state, allowHistoryOnly, true, body)
+}
+
+func withBeeperImporterMode(ctx context.Context, flagAccounts []string, state *invocation, allowHistoryOnly, writable bool, body func(beeperImport) error) error {
 	if state == nil {
-		return nil, nil, nil, "", nil, errors.New("configuration is unavailable")
+		return errors.New("configuration is unavailable")
 	}
 	cfg := state.cfg
+	run := func(ctx context.Context, s *store.Store) error {
+		token, err := beeper.LoadToken(cfg.TokensDir())
+		if err != nil {
+			return err
+		}
+		accountIDs, err := resolveBeeperAccounts(ctx, s, flagAccounts, cfg, allowHistoryOnly)
+		if err != nil {
+			return err
+		}
+		if len(accountIDs) == 0 {
+			return errors.New("no active Beeper accounts to sync")
+		}
+		return body(beeperImport{
+			importer: beeper.NewImporter(s, beeperClient(cfg, token)), store: s,
+			accountIDs: accountIDs, dbPath: cfg.DatabaseDSN(),
+		})
+	}
 	if writable {
-		s, cleanup, err = openWritableStoreAndInitForIngestInvocation(ctx, state)
-	} else {
-		s, cleanup, err = openInitializedStoreForInvocation(ctx, state)
+		return withArchive(ctx, state, func(ctx context.Context, archive ingestStore) error {
+			return run(ctx, archive.Store)
+		})
 	}
-	if err != nil {
-		return nil, nil, nil, "", nil, err
-	}
-	token, err := beeper.LoadToken(cfg.TokensDir())
-	if err != nil {
-		cleanup()
-		return nil, nil, nil, "", nil, err
-	}
-	accountIDs, err = resolveBeeperAccounts(ctx, s, flagAccounts, cfg, allowHistoryOnly)
-	if err != nil {
-		cleanup()
-		return nil, nil, nil, "", nil, err
-	}
-	if len(accountIDs) == 0 {
-		cleanup()
-		return nil, nil, nil, "", nil, errors.New("no active Beeper accounts to sync")
-	}
-	return beeper.NewImporter(s, beeperClient(cfg, token)), s, accountIDs, cfg.DatabaseDSN(), cleanup, nil
+	return withArchive(ctx, state, func(ctx context.Context, archive initializedStore) error {
+		return run(ctx, archive.Store)
+	})
 }
 
 // withInterruptCancel derives a context canceled on SIGINT/SIGTERM, printing
