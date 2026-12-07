@@ -450,6 +450,78 @@ func TestImportRefusesDifferentDatabaseBeforeAnyWrite(t *testing.T) {
 		require.NoError(err)
 		assert.Equal("newer text 7", body7, "conflict outside --after window must stop before overwriting rows inside it")
 	})
+
+	t.Run("resumed import after manual advance refuses conflict below resume ROWID", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		src, err := st.GetOrCreateSource("apple_messages", "fixture")
+		require.NoError(err)
+
+		pathA, dbA := testutil.NewIMessageChatDB(t)
+		for i := 1; i <= 10; i++ {
+			_, err := dbA.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+				i, fmt.Sprintf("guid-%d", i), 700000000+i, fmt.Sprintf("newer text %d", i))
+			require.NoError(err)
+		}
+		clientA, err := NewClient(t.Context(), pathA)
+		require.NoError(err)
+		t.Cleanup(func() { _ = clientA.Close() })
+		_, err = clientA.Import(t.Context(), st, src.ID)
+		require.NoError(err)
+
+		// Save a scheduled cursor at ROWID 10, then manually import newer rows 11..15
+		// (manual imports preserve the scheduled cursor at ROWID 10).
+		require.NoError(st.UpdateSourceSyncState(t.Context(), src.ID,
+			`{"version":3,"full_read_day":"2026-12-07","rowid":10,"guid":"guid-10","first_rowid":1,"first_guid":"guid-1"}`))
+		for i := 11; i <= 15; i++ {
+			_, err := dbA.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+				i, fmt.Sprintf("guid-%d", i), 700000000+i, fmt.Sprintf("newer text %d", i))
+			require.NoError(err)
+		}
+		manualSum, err := clientA.Import(t.Context(), st, src.ID)
+		require.NoError(err)
+		assert.Equal(5, manualSum.MessagesAdded)
+
+		// Diverged backup keeps ROWID 1 and ROWID 10 matching cursor anchors, has a
+		// conflicting GUID at ROWID 5 (below the resume cursor), and carries older
+		// text on ROWID 12 (above the resume cursor).
+		pathB, dbB := testutil.NewIMessageChatDB(t)
+		for i := 1; i <= 15; i++ {
+			guid := fmt.Sprintf("guid-%d", i)
+			text := fmt.Sprintf("newer text %d", i)
+			if i == 5 {
+				guid = "guid-backup-5"
+				text = "unrelated backup message"
+			}
+			if i == 12 {
+				text = "older text from backup"
+			}
+			_, err := dbB.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+				i, guid, 700000000+i, text)
+			require.NoError(err)
+		}
+		clientB, err := NewClient(t.Context(), pathB)
+		require.NoError(err)
+		t.Cleanup(func() { _ = clientB.Close() })
+		clientB.pageSize = 3
+		clientB.ResumeAfter(t.Context(), 10, "guid-10")
+
+		summary, err := clientB.Import(t.Context(), st, src.ID)
+		require.ErrorIs(err, ErrSourceIdentityMismatch)
+		mismatch, ok := errors.AsType[*MessageIdentityMismatchError](err)
+		require.True(ok)
+		assert.Equal(int64(5), mismatch.ROWID)
+		assert.Equal("guid-5", mismatch.ArchivedGUID)
+		assert.Equal("guid-backup-5", mismatch.IncomingGUID)
+		assert.Zero(summary.MessagesUpdated)
+
+		var row12ID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '12'`), src.ID).Scan(&row12ID))
+		body12, err := st.GetMessageBodyText(t.Context(), row12ID)
+		require.NoError(err)
+		assert.Equal("newer text 12", body12, "conflict below resume ROWID must stop before overwriting rows above it")
+	})
 }
 
 func TestImportAfterFilterSurvivesBoundaryDeletions(t *testing.T) {

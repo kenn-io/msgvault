@@ -289,17 +289,15 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 		}
 	}
 
-	// 2. Verify overlapping rows in chat.db against the archive before writing
-	// anything, ignoring --after/--before date filters so a conflict outside the
-	// date window still stops a diverged backup from overwriting archived rows.
-	// Same-day incremental runs (afterROWID > 0) start after the verified cursor
-	// ROWID because they never read or write rows <= afterROWID, preserving O(new)
-	// incremental runtime.
+	// 2. Verify all overlapping rows in chat.db against the archive before
+	// writing anything, regardless of --after/--before date filters or
+	// afterROWID resume position, while preserving those filters for the actual
+	// import loop.
 	batchSize := c.pageSize
 	if batchSize <= 0 {
 		batchSize = defaultPageSize
 	}
-	scanAfter := c.afterROWID
+	var scanAfter int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return check, err
@@ -337,14 +335,16 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 		return check, nil
 	}
 
-	// 3. Neither cursor anchors nor the incoming scan overlapped any archived
-	// row (for example, a fresh archive, a filtered --after import after
-	// deletions, or a disjoint database). Walk archived rows in batches to
-	// distinguish an empty archive or surviving interior matches from a
-	// different database.
-	var firstExpected *messageAnchor
+	// 3. Step 2 checked every row in chat.db and found zero overlaps with the
+	// archive. Distinguish a fresh archive from a disjoint database by checking
+	// whether this source has any saved anchor or archived message with a GUID.
 	if len(cursorAnchors) > 0 {
-		firstExpected = &cursorAnchors[0]
+		return check, &SourceDatabaseMismatchError{
+			ExpectedROWID: cursorAnchors[0].ROWID,
+			ExpectedGUID:  cursorAnchors[0].GUID,
+			ActualROWID:   dbFirst.ROWID,
+			ActualGUID:    dbFirst.GUID,
+		}
 	}
 	var afterMsgID int64
 	for {
@@ -356,58 +356,23 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 			return check, fmt.Errorf("scan archived iMessages for identity check: %w", err)
 		}
 		if len(archivedPage) == 0 {
-			break
+			return check, nil
 		}
-		anchors := make([]messageAnchor, 0, len(archivedPage))
-		rowIDs := make([]int64, 0, len(archivedPage))
 		for _, item := range archivedPage {
 			afterMsgID = item.MessageID
 			rowID, err := strconv.ParseInt(item.SourceMessageID, 10, 64)
 			if err != nil || rowID <= 0 {
 				continue
 			}
-			guid, ok := archivedMessageGUID(item.Raw)
-			if !ok {
-				continue
-			}
-			anchor := messageAnchor{ROWID: rowID, GUID: guid}
-			if firstExpected == nil || anchor.ROWID < firstExpected.ROWID {
-				firstExpected = &anchor
-			}
-			anchors = append(anchors, anchor)
-			rowIDs = append(rowIDs, rowID)
-		}
-		if len(anchors) == 0 {
-			continue
-		}
-		dbGUIDs, err := c.lookupMessageGUIDs(ctx, rowIDs)
-		if err != nil {
-			return check, err
-		}
-		for _, anchor := range anchors {
-			incomingGUID, exists := dbGUIDs[anchor.ROWID]
-			if !exists {
-				continue
-			}
-			if incomingGUID != anchor.GUID {
-				return check, &MessageIdentityMismatchError{
-					ROWID:        anchor.ROWID,
-					ArchivedGUID: anchor.GUID,
-					IncomingGUID: incomingGUID,
+			if guid, ok := archivedMessageGUID(item.Raw); ok {
+				return check, &SourceDatabaseMismatchError{
+					ExpectedROWID: rowID,
+					ExpectedGUID:  guid,
+					ActualROWID:   dbFirst.ROWID,
+					ActualGUID:    dbFirst.GUID,
 				}
 			}
-			matched++
 		}
-	}
-	if firstExpected == nil || matched > 0 {
-		return check, nil
-	}
-
-	return check, &SourceDatabaseMismatchError{
-		ExpectedROWID: firstExpected.ROWID,
-		ExpectedGUID:  firstExpected.GUID,
-		ActualROWID:   dbFirst.ROWID,
-		ActualGUID:    dbFirst.GUID,
 	}
 }
 
