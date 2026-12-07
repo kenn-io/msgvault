@@ -10,7 +10,7 @@ describe('contact links', () => {
   it.each([
     ['00123456789012345', '+123456789012345', '+123456789012345'],
     ['00123456789012345', '+123456789012345', '+123456789012345', 'by_address_kind'],
-    ['020 7946 0018', '+02079460018', null],
+    ['020 7946 0018', '+02079460018', '02079460018'],
     ['+02079460018', undefined, null],
     ['020 7946 0018', undefined, '02079460018'],
     ['tel:+44 (0)20 7946 0018', undefined, '+442079460018'],
@@ -50,6 +50,7 @@ describe('contact links', () => {
     [point('phone', 'tel:2025550102;ext=42', 'phone_e164', '+202555010242'), '2025550102'],
     [point('phone', 'tel:00123456789012345;ext=42', 'phone_e164', '+12345678901234542'), '+123456789012345'],
     [{ ...point('phone', '00123456789012345', 'phone_e164', '+123456789012345'), uri: 'tel:00123456789012345;ext=42' }, '+123456789012345'],
+    [{ ...point('phone', '44 20 7946 0018', 'phone_e164', '+442079460018'), uri: 'tel:442079460018;ext=42' }, '+442079460018'],
   ])('keeps a saved extension out of the base number', (saved, number) => {
     const routes = contactRoutes([saved]);
     expect([routes.call[0]?.href, routes.message[0]?.href]).toEqual([`tel:${number};ext=42`, `sms:${number}`]);
