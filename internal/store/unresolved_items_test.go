@@ -68,6 +68,7 @@ func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	assert.Equal(t, int64(2), summary.Messages)
 	require.Len(t, summary.Groups, 1)
 	assert.Equal(t, int64(2), summary.Groups[0].Count)
+	assert.Equal(t, []string{"INBOX", "Excluded"}, summary.Groups[0].Examples)
 }
 
 func TestSummarizeUnresolvedRequiresRaw(t *testing.T) {

@@ -109,25 +109,25 @@
         {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>
+    {@render notice()}
+    {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if unresolved}
       <section class="block" aria-labelledby="unresolved-heading">
         <h3 id="unresolved-heading">{messages(unresolved.total)} not {unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported</h3>
         <ul class="causes">
           {#each unresolved.groups as group, index (group.cause)}
-            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ` Import ${title} again to retry.` : ''}
+            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ' Import this file again to retry.' : ''}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
           {/each}
         </ul>
       </section>
     {/if}
-    {@render notice()}
-    {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && (!syncing || needsReanchor(source))}
       {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">
         <span class="muted">{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-        {#if command}{#if mail}<span class="muted">Run <code>{command}</code> to sync.</span>{:else}<CommandLine {command} />{/if}{/if}
+        {#if command}{#if mail}<span>Run <code>{command}</code> to sync.</span>{:else}<CommandLine {command} />{/if}{/if}
       </section>
     {/if}
     {#if mail}

@@ -149,6 +149,12 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID
 			described[example] = true
+		case source.SourceType == "imap" && cause == UnresolvedCauseDownload:
+			if index := strings.LastIndexByte(item.SourceMessageID, '|'); index > 0 {
+				if _, err := strconv.ParseUint(item.SourceMessageID[index+1:], 10, 32); err == nil {
+					example = item.SourceMessageID[:index]
+				}
+			}
 		}
 		if example != "" && len(group.Examples) < 3 {
 			group.Examples = append(group.Examples, example)

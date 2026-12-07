@@ -161,10 +161,18 @@ describe('SourcesWorkspace', () => {
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: '3 messages not imported' });
-    const first = within(summary).getByText("Couldn't read 2 messages from the file. Import Archive again to retry.");
+    const first = within(summary).getByText("Couldn't read 2 messages from the file. Import this file again to retry.");
     expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
     expect(screen.queryByText('bad header')).toBeNull();
+  });
+  it('shows a file import failure before its omitted messages', async () => {
+    const fetchFn = api([source({ source_type: 'mbox', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('failed', 1, { error_message: 'Import stopped' }), unresolved: { total: 1, groups: [{ cause: 'unreadable', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const failure = screen.getByRole('region', { name: 'Failure' });
+    const summary = screen.getByRole('region', { name: '1 message not imported' });
+    expect(failure.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it('shows a skipped file import as partial', async () => {
     const fetchFn = api([source({ source_type: 'eml', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('failed', 3, { errors_count: 1, error_message: 'completed with 1 errors' }),
@@ -293,6 +301,7 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const sync = screen.getByRole('region', { name: 'Sync' });
     expect(within(sync).getByText(command).tagName).toBe('CODE');
+    expect(within(sync).getByText(command).parentElement?.classList.contains('muted')).toBe(false);
     expect(within(sync).queryByRole('button', { name: /copy/i })).toBeNull();
     if (unresolved) expect(screen.getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
   });
