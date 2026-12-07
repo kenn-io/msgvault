@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -33,11 +32,11 @@ func TestPersonFilesFuzzyValidation(t *testing.T) {
 	} {
 		t.Run(tc.want+"/"+tc.args[len(tc.args)-1], func(t *testing.T) {
 			opened := false
-			command := newPersonFilesCommand(personFilesCommandDeps{openClient: func(context.Context) (personFilesClient, func(), error) { opened = true; return nil, func() {}, nil }})
+			command := newPersonFilesCommand()
 			command.SetOut(&bytes.Buffer{})
 			command.SetErr(&bytes.Buffer{})
 			command.SetArgs(tc.args)
-			err := command.ExecuteContext(t.Context())
+			err := command.ExecuteContext(personFilesDaemonUnreachable(t, &opened))
 			require.Error(t, err)
 			require.ErrorContains(t, err, tc.want)
 			assert.False(t, opened, "validate before daemon access")
@@ -85,7 +84,7 @@ func TestPersonFilesFuzzyOutput(t *testing.T) {
 			client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
 			require.NoError(err)
 			t.Cleanup(func() { require.NoError(client.Close()) })
-			command := newPersonFilesCommand(personFilesCommandDeps{openClient: func(context.Context) (personFilesClient, func(), error) { return client, func() {}, nil }})
+			command := newPersonFilesCommand()
 			var output bytes.Buffer
 			command.SetOut(&output)
 			command.SetErr(&bytes.Buffer{})
@@ -97,7 +96,7 @@ func TestPersonFilesFuzzyOutput(t *testing.T) {
 				args = append(args, "--limit", tc.limit)
 			}
 			command.SetArgs(args)
-			require.NoError(command.ExecuteContext(t.Context()))
+			require.NoError(command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue[personFilesClient](client))))
 			if tc.json {
 				assert.JSONEq(envelope, output.String())
 			} else {

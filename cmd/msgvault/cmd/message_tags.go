@@ -17,7 +17,7 @@ type messageTagBackend interface {
 	MessageTags(ctx context.Context, id int64, change *emailtags.MessageTagChange, mailbox string) (*emailtags.MessageTagResult, error)
 }
 
-func newMessageTagsCommand(backend messageTagBackend) *cobra.Command {
+func newMessageTagsCommand() *cobra.Command {
 	var change emailtags.MessageTagChange
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -38,39 +38,32 @@ Use --dry-run with an edit to preview it without writing.`,
 			} else if change.DryRun {
 				return errors.New("--dry-run requires --add or --remove")
 			}
-			client := backend
-			if client == nil {
-				st, _, err := OpenHTTPStore(cmd.Context())
-				if err != nil {
-					return err
-				}
-				defer func() { _ = st.Close() }()
-				client = st
-			}
-			result, err := client.MessageTags(cmd.Context(), id, input, change.Mailbox)
-			if asJSON {
-				if writeErr := writeMessageTagJSON(cmd, result, err, emailtags.Failure("request_failed", "Cannot read or update provider tags", result, nil), "write message tags JSON"); writeErr != nil {
-					return writeErr
-				}
-			} else if result != nil {
-				verb := "Tags"
-				if err != nil {
-					verb = "Last observed tags"
-				} else if result.DryRun {
-					verb = "Preview tags"
-				}
-				if _, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", verb, textutil.SanitizeTerminal(strings.Join(result.Tags, ", "))); writeErr != nil {
-					return fmt.Errorf("write message tags: %w", writeErr)
-				}
-				if input == nil {
-					for _, tag := range result.AvailableTags {
-						if _, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", textutil.SanitizeTerminal(tag.ID), textutil.SanitizeTerminal(tag.Name)); writeErr != nil {
-							return fmt.Errorf("write available tag: %w", writeErr)
+			return withClient(cmd.Context(), func(ctx context.Context, client messageTagBackend) error {
+				result, err := client.MessageTags(ctx, id, input, change.Mailbox)
+				if asJSON {
+					if writeErr := writeMessageTagJSON(cmd, result, err, emailtags.Failure("request_failed", "Cannot read or update provider tags", result, nil), "write message tags JSON"); writeErr != nil {
+						return writeErr
+					}
+				} else if result != nil {
+					verb := "Tags"
+					if err != nil {
+						verb = "Last observed tags"
+					} else if result.DryRun {
+						verb = "Preview tags"
+					}
+					if _, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", verb, textutil.SanitizeTerminal(strings.Join(result.Tags, ", "))); writeErr != nil {
+						return fmt.Errorf("write message tags: %w", writeErr)
+					}
+					if input == nil {
+						for _, tag := range result.AvailableTags {
+							if _, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", textutil.SanitizeTerminal(tag.ID), textutil.SanitizeTerminal(tag.Name)); writeErr != nil {
+								return fmt.Errorf("write available tag: %w", writeErr)
+							}
 						}
 					}
 				}
-			}
-			return err
+				return err
+			})
 		},
 	}
 	cmd.Flags().StringArrayVar(&change.Add, "add", nil, "Add native tag (repeatable)")
@@ -80,7 +73,7 @@ Use --dry-run with an edit to preview it without writing.`,
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output tags or partial error as JSON")
 	return cmd
 }
-func init() { rootCmd.AddCommand(newMessageTagsCommand(nil)) }
+func init() { rootCmd.AddCommand(newMessageTagsCommand()) }
 
 // writeMessageTagJSON preserves partial provider evidence and caller-specific errors.
 func writeMessageTagJSON(cmd *cobra.Command, result any, err error, fallback *emailtags.MessageTagError, writeContext string) error {

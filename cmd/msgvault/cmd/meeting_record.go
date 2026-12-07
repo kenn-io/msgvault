@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func newMeetingLinksCommand(deps meetingCommandDeps) *cobra.Command {
+func newMeetingLinksCommand() *cobra.Command {
 	var jsonOutput bool
 	command := &cobra.Command{Use: "links <note-id|ref>", Short: "Show linked calendar events and notes", Long: "Show linked calendar events and notes. Takes a note ID, msg:<id>, or evt:<id>[@occurrence key].", Args: cobra.ExactArgs(1)}
 	command.Flags().BoolVar(&jsonOutput, "json", false, "print the meeting record as JSON")
@@ -23,22 +24,19 @@ func newMeetingLinksCommand(deps meetingCommandDeps) *cobra.Command {
 		if err != nil {
 			return usageErr(cmd, err)
 		}
-		client, cleanup, err := openMeetingCommandClient(cmd.Context(), deps)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		record, err := client.MeetingRecord(cmd.Context(), ref)
-		if err != nil {
-			return err
-		}
-		if jsonOutput {
-			return json.MarshalWrite(cmd.OutOrStdout(), record)
-		}
-		if err := writeMeetingRecord(cmd.OutOrStdout(), record); err != nil {
-			return err
-		}
-		return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), record.Unexpandable)
+		return withMeetingClient(cmd.Context(), func(ctx context.Context, client meetingCommandClient) error {
+			record, err := client.MeetingRecord(ctx, ref)
+			if err != nil {
+				return err
+			}
+			if jsonOutput {
+				return json.MarshalWrite(cmd.OutOrStdout(), record)
+			}
+			if err := writeMeetingRecord(cmd.OutOrStdout(), record); err != nil {
+				return err
+			}
+			return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), record.Unexpandable)
+		})
 	}
 	return command
 }

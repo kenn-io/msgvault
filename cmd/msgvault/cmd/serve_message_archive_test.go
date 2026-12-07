@@ -223,7 +223,7 @@ func TestArchiveMessageDaemonAgentCLI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertionsForTest, requirementsForTest := assert.New(t), require.New(t)
 			root := newRootCommand()
-			root.AddCommand(newMessageArchiveCommand(true, nil), newMessageArchiveCommand(false, nil))
+			root.AddCommand(newMessageArchiveCommand(true), newMessageArchiveCommand(false))
 			root.SetArgs([]string{
 				"--agent-url", serverURL,
 				"--agent-token-file", tokenFile,

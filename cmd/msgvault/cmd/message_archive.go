@@ -13,7 +13,7 @@ type messageArchiveBackend interface {
 	ArchiveMessage(ctx context.Context, id int64, change emailtags.ArchiveChange) (*emailtags.ArchiveResult, error)
 }
 
-func newMessageArchiveCommand(archived bool, backend messageArchiveBackend) *cobra.Command {
+func newMessageArchiveCommand(archived bool) *cobra.Command {
 	var id int64
 	var dryRun, asJSON, wholeChat bool
 	name, short := "archive", "Archive a Gmail message or a Beeper chat"
@@ -26,37 +26,30 @@ func newMessageArchiveCommand(archived bool, backend messageArchiveBackend) *cob
 			if id <= 0 {
 				return errors.New("--message must be a positive archived message ID")
 			}
-			client := backend
-			if client == nil {
-				st, _, err := OpenHTTPStore(cmd.Context())
+			return withClient(cmd.Context(), func(ctx context.Context, client messageArchiveBackend) error {
+				result, err := client.ArchiveMessage(ctx, id, emailtags.ArchiveChange{Archived: &archived, DryRun: dryRun, WholeChat: wholeChat})
+				if asJSON {
+					if writeErr := writeMessageTagJSON(cmd, result, err, emailtags.Failure("request_failed", "Cannot set provider archive state", nil, err), "write message archive JSON"); writeErr != nil {
+						return writeErr
+					}
+					return err
+				}
 				if err != nil {
 					return err
 				}
-				defer func() { _ = st.Close() }()
-				client = st
-			}
-			result, err := client.ArchiveMessage(cmd.Context(), id, emailtags.ArchiveChange{Archived: &archived, DryRun: dryRun, WholeChat: wholeChat})
-			if asJSON {
-				if writeErr := writeMessageTagJSON(cmd, result, err, emailtags.Failure("request_failed", "Cannot set provider archive state", nil, err), "write message archive JSON"); writeErr != nil {
-					return writeErr
+				if result.ChatID != "" {
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "Beeper chat %q: archived=%t changed=%t dry_run=%t\n", result.ChatID, result.Archived, result.Changed, result.DryRun)
+					if err != nil {
+						return fmt.Errorf("write Beeper archive result: %w", err)
+					}
+					return nil
 				}
-				return err
-			}
-			if err != nil {
-				return err
-			}
-			if result.ChatID != "" {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Beeper chat %q: archived=%t changed=%t dry_run=%t\n", result.ChatID, result.Archived, result.Changed, result.DryRun)
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Message %d: archived=%t changed=%t dry_run=%t\n", id, result.Archived, result.Changed, result.DryRun)
 				if err != nil {
-					return fmt.Errorf("write Beeper archive result: %w", err)
+					return fmt.Errorf("write message archive result: %w", err)
 				}
 				return nil
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Message %d: archived=%t changed=%t dry_run=%t\n", id, result.Archived, result.Changed, result.DryRun)
-			if err != nil {
-				return fmt.Errorf("write message archive result: %w", err)
-			}
-			return nil
+			})
 		},
 	}
 	cmd.Flags().Int64Var(&id, "message", 0, "Archived message ID")
@@ -67,5 +60,5 @@ func newMessageArchiveCommand(archived bool, backend messageArchiveBackend) *cob
 }
 
 func init() {
-	rootCmd.AddCommand(newMessageArchiveCommand(true, nil), newMessageArchiveCommand(false, nil))
+	rootCmd.AddCommand(newMessageArchiveCommand(true), newMessageArchiveCommand(false))
 }

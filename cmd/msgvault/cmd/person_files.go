@@ -32,10 +32,6 @@ type personFilesClient interface {
 	SearchVisualAttachmentsFiltered(ctx context.Context, options daemonclient.VisualSearchOptions) (*visual.SearchResponse, error)
 }
 
-type personFilesCommandDeps struct {
-	openClient func(context.Context) (personFilesClient, func(), error)
-}
-
 type personFilesLaneStatus struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
@@ -49,17 +45,7 @@ type personFilesOutput struct {
 	Visual        *visual.SearchResponse                  `json:"visual,omitzero"`
 }
 
-func defaultPersonFilesCommandDeps() personFilesCommandDeps {
-	return personFilesCommandDeps{openClient: func(ctx context.Context) (personFilesClient, func(), error) {
-		client, _, err := OpenHTTPStore(ctx)
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return client, func() { _ = client.Close() }, nil
-	}}
-}
-
-func newPersonFilesCommand(deps personFilesCommandDeps) *cobra.Command {
+func newPersonFilesCommand() *cobra.Command {
 	var lane, queryText, filename, afterValue, beforeValue, cursor string
 	var rawDirections, rawMIMEFamilies []string
 	var limit int
@@ -136,78 +122,75 @@ func newPersonFilesCommand(deps personFilesCommandDeps) *cobra.Command {
 				return usageErr(command, errors.New("--after must be before --before"))
 			}
 
-			client, cleanup, err := deps.openClient(command.Context())
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			if fuzzyFilename {
-				suggestionLimit := 0
-				if command.Flags().Changed("limit") {
-					suggestionLimit = limit
+			return withClient(command.Context(), func(ctx context.Context, client personFilesClient) error {
+				if fuzzyFilename {
+					suggestionLimit := 0
+					if command.Flags().Changed("limit") {
+						suggestionLimit = limit
+					}
+					response, err := client.SuggestPersonFiles(ctx, daemonclient.PersonFileSuggestionOptions{
+						PersonID: personID, Filename: filename, Directions: directions,
+						After: after, Before: before, MIMEFamilies: mimeFamilies, Limit: suggestionLimit,
+					})
+					if err != nil {
+						return err
+					}
+					if jsonOutput {
+						return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), response, json.Deterministic(true))
+					}
+					return writePersonFilenameSuggestionsOutput(command, response)
 				}
-				response, err := client.SuggestPersonFiles(command.Context(), daemonclient.PersonFileSuggestionOptions{
-					PersonID: personID, Filename: filename, Directions: directions,
-					After: after, Before: before, MIMEFamilies: mimeFamilies, Limit: suggestionLimit,
-				})
-				if err != nil {
-					return err
+				output := personFilesOutput{
+					PersonID: personID, RequestedLane: lane,
+					Availability: make(map[string]personFilesLaneStatus, 3),
+				}
+				metadataRequest := daemonclient.PersonFileSearchOptions{
+					PersonID: personID, Directions: directions, After: after, Before: before,
+					Filename: filename, MIMEFamilies: mimeFamilies,
+					Limit: limit, Cursor: cursor,
+				}
+				if lane == personFilesLaneMetadata || lane == personFilesLaneAll {
+					metadata, metadataErr := client.SearchPersonFiles(ctx, metadataRequest)
+					if metadataErr != nil {
+						return metadataErr
+					}
+					output.Metadata = &metadata
+					status := personFilesLaneStatus{Available: true}
+					if lane == personFilesLaneAll {
+						status.Reason = "semantic query is not applied to authoritative metadata"
+					}
+					output.Availability[personFilesLaneMetadata] = status
+				}
+
+				if lane == personFilesLaneVisual || lane == personFilesLaneAll {
+					mimePrefix, mimeErr := personFilesVisualMIMEPrefix(mimeFamilies)
+					if mimeErr != nil {
+						if lane == personFilesLaneVisual {
+							return usageErr(command, mimeErr)
+						}
+						output.Availability[personFilesLaneVisual] = personFilesLaneStatus{Reason: mimeErr.Error()}
+					} else {
+						visualResult, visualErr := client.SearchVisualAttachmentsFiltered(ctx, daemonclient.VisualSearchOptions{
+							Text: queryText, Limit: limit, Cursor: cursor, PersonID: personID,
+							Directions: directions, Filename: filename, MIMEPrefix: mimePrefix,
+							After: after, Before: before,
+						})
+						if visualErr != nil {
+							if lane == personFilesLaneVisual {
+								return visualErr
+							}
+							output.Availability[personFilesLaneVisual] = personFilesLaneStatus{Reason: visualErr.Error()}
+						} else {
+							output.Visual = visualResult
+							output.Availability[personFilesLaneVisual] = personFilesLaneStatus{Available: true}
+						}
+					}
 				}
 				if jsonOutput {
-					return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), response, json.Deterministic(true))
+					return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
 				}
-				return writePersonFilenameSuggestionsOutput(command, response)
-			}
-			output := personFilesOutput{
-				PersonID: personID, RequestedLane: lane,
-				Availability: make(map[string]personFilesLaneStatus, 3),
-			}
-			metadataRequest := daemonclient.PersonFileSearchOptions{
-				PersonID: personID, Directions: directions, After: after, Before: before,
-				Filename: filename, MIMEFamilies: mimeFamilies,
-				Limit: limit, Cursor: cursor,
-			}
-			if lane == personFilesLaneMetadata || lane == personFilesLaneAll {
-				metadata, metadataErr := client.SearchPersonFiles(command.Context(), metadataRequest)
-				if metadataErr != nil {
-					return metadataErr
-				}
-				output.Metadata = &metadata
-				status := personFilesLaneStatus{Available: true}
-				if lane == personFilesLaneAll {
-					status.Reason = "semantic query is not applied to authoritative metadata"
-				}
-				output.Availability[personFilesLaneMetadata] = status
-			}
-
-			if lane == personFilesLaneVisual || lane == personFilesLaneAll {
-				mimePrefix, mimeErr := personFilesVisualMIMEPrefix(mimeFamilies)
-				if mimeErr != nil {
-					if lane == personFilesLaneVisual {
-						return usageErr(command, mimeErr)
-					}
-					output.Availability[personFilesLaneVisual] = personFilesLaneStatus{Reason: mimeErr.Error()}
-				} else {
-					visualResult, visualErr := client.SearchVisualAttachmentsFiltered(command.Context(), daemonclient.VisualSearchOptions{
-						Text: queryText, Limit: limit, Cursor: cursor, PersonID: personID,
-						Directions: directions, Filename: filename, MIMEPrefix: mimePrefix,
-						After: after, Before: before,
-					})
-					if visualErr != nil {
-						if lane == personFilesLaneVisual {
-							return visualErr
-						}
-						output.Availability[personFilesLaneVisual] = personFilesLaneStatus{Reason: visualErr.Error()}
-					} else {
-						output.Visual = visualResult
-						output.Availability[personFilesLaneVisual] = personFilesLaneStatus{Available: true}
-					}
-				}
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
-			}
-			return writePersonFilesOutput(command, output)
+				return writePersonFilesOutput(command, output)
+			})
 		},
 	}
 	command.Flags().StringSliceVar(&rawDirections, "direction", nil, "Person relation: from_person, to_person, or group")

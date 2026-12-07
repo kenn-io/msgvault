@@ -13,7 +13,7 @@ type meetingDecisionClientBackend interface {
 	DecideMeetingLink(ctx context.Context, left, right, decision string) (store.MeetingLinkDecisionResult, error)
 }
 
-func newMeetingDecisionCommand(deps meetingCommandDeps, decision string) *cobra.Command {
+func newMeetingDecisionCommand(decision string) *cobra.Command {
 	name := decision
 	if decision == "clear" {
 		name = "reset-link"
@@ -32,28 +32,25 @@ func newMeetingDecisionCommand(deps meetingCommandDeps, decision string) *cobra.
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			client, cleanup, err := openMeetingCommandClient(cmd.Context(), deps)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			backend, ok := client.(meetingDecisionClientBackend)
-			if !ok {
-				return errors.New("meeting decisions are unavailable")
-			}
-			result, err := backend.DecideMeetingLink(cmd.Context(), left, right, decision)
-			if err != nil {
-				return err
-			}
-			label := "Saved " + result.State + ":"
-			if result.State == "automatic" {
-				label = "No saved choice:"
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", label, result.Left, result.Right)
-			if err != nil {
-				return fmt.Errorf("write meeting choice: %w", err)
-			}
-			return nil
+			return withMeetingClient(cmd.Context(), func(ctx context.Context, client meetingCommandClient) error {
+				backend, ok := client.(meetingDecisionClientBackend)
+				if !ok {
+					return errors.New("meeting decisions are unavailable")
+				}
+				result, err := backend.DecideMeetingLink(ctx, left, right, decision)
+				if err != nil {
+					return err
+				}
+				label := "Saved " + result.State + ":"
+				if result.State == "automatic" {
+					label = "No saved choice:"
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", label, result.Left, result.Right)
+				if err != nil {
+					return fmt.Errorf("write meeting choice: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 }

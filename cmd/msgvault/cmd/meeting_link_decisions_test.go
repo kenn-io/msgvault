@@ -31,7 +31,8 @@ func TestMeetingDecisionCLIOutput(t *testing.T) {
 		{"reset-link", "clear", "No saved choice: msg:3 evt:7@20270314\n"},
 	} {
 		client := &meetingDecisionClient{}
-		command := newMeetingsCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) { return client, func() {}, nil }})
+		command := newMeetingsCommand()
+		command.SetContext(replacingCLIGraph(t.Context(), graphValue[meetingCommandClient](client)))
 		var out bytes.Buffer
 		command.SetOut(&out)
 		command.SetArgs([]string{tc.action, "msg:3", "evt:7@20270314"})

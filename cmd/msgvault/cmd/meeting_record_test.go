@@ -49,7 +49,8 @@ func TestMeetingLinksCLIPartialRecord(t *testing.T) {
 				input.MessageIDs = []int64{}
 			}
 			client := &meetingRecordClient{record: &input}
-			command := newMeetingLinksCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) { return client, func() {}, nil }})
+			command := newMeetingLinksCommand()
+			command.SetContext(replacingCLIGraph(t.Context(), graphValue[meetingCommandClient](client)))
 			var out, stderr bytes.Buffer
 			command.SetOut(&out)
 			command.SetErr(&stderr)
@@ -83,7 +84,8 @@ func TestMeetingLinksCLIReferenceNormalization(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			client := &meetingRecordClient{}
-			command := newMeetingLinksCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) { return client, func() {}, nil }})
+			command := newMeetingLinksCommand()
+			command.SetContext(replacingCLIGraph(t.Context(), graphValue[meetingCommandClient](client)))
 			var out bytes.Buffer
 			command.SetOut(&out)
 			command.SetArgs([]string{tc.input, "--json"})

@@ -28,11 +28,11 @@ func TestArchiveMessageCommands(t *testing.T) {
 	requirementsForTest := require.New(t)
 	for _, archived := range []bool{true, false} {
 		backend := &cliArchiveBackend{}
-		command := newMessageArchiveCommand(archived, backend)
+		command := newMessageArchiveCommand(archived)
 		var output bytes.Buffer
 		command.SetOut(&output)
 		command.SetArgs([]string{"--message", "7", "--dry-run", "--whole-chat", "--json"})
-		requirementsForTest.NoError(command.ExecuteContext(t.Context()))
+		requirementsForTest.NoError(command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue[messageArchiveBackend](backend))))
 		assertionsForTest.Equal(int64(7), backend.id)
 		assertionsForTest.Equal(archived, *backend.change.Archived)
 		assertionsForTest.True(backend.change.DryRun)
@@ -41,22 +41,22 @@ func TestArchiveMessageCommands(t *testing.T) {
 	}
 	for _, args := range [][]string{{"--message", "0"}} {
 		backend := &cliArchiveBackend{}
-		command := newMessageArchiveCommand(true, backend)
+		command := newMessageArchiveCommand(true)
 		command.SetArgs(args)
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
-		requirementsForTest.Error(command.ExecuteContext(t.Context()))
+		requirementsForTest.Error(command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue[messageArchiveBackend](backend))))
 		assertionsForTest.Zero(backend.id)
 	}
 
 	failure := emailtags.Failure("remote_unknown", "Read current tags", &emailtags.MessageTagResult{Provider: "gmail", Tags: []string{"UNREAD"}}, nil)
 	backend := &cliArchiveBackend{failure: failure}
-	command := newMessageArchiveCommand(true, backend)
+	command := newMessageArchiveCommand(true)
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--message", "7", "--json"})
-	requirementsForTest.ErrorIs(command.ExecuteContext(t.Context()), failure)
+	requirementsForTest.ErrorIs(command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue[messageArchiveBackend](backend))), failure)
 	assertionsForTest.Contains(output.String(), `"error":"remote_unknown"`)
 	assertionsForTest.Contains(output.String(), `"tags":["UNREAD"]`)
 }

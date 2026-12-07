@@ -34,12 +34,12 @@ func TestMessageTagsCommandReadEditAndPartialJSON(t *testing.T) {
 	require := require.New(t)
 	backend := &cliTagsBackend{}
 	run := func(args ...string) (string, error) {
-		cmd := newMessageTagsCommand(backend)
+		cmd := newMessageTagsCommand()
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(args)
-		err := cmd.Execute()
+		err := cmd.ExecuteContext(replacingCLIGraph(t.Context(), graphValue[messageTagBackend](backend)))
 		return out.String(), err
 	}
 	_, err := run("7", "--mailbox", "INBOX")

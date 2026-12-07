@@ -33,18 +33,26 @@ func (f *fakePersonFilesClient) SearchVisualAttachmentsFiltered(context.Context,
 	return nil, errors.New("unexpected visual search call in ordinary file search")
 }
 
+// personFilesDaemonUnreachable returns a context in which the files command
+// cannot connect, and sets connected when it tries.
+func personFilesDaemonUnreachable(t *testing.T, connected *bool) context.Context {
+	t.Helper()
+	return replacingCLIGraph(t.Context(), graphBuild(func() (personFilesClient, error) {
+		*connected = true
+		return nil, errors.New("connected to the daemon")
+	}))
+}
+
 func TestPersonFilesDefaultsToMetadataAndForwardsStableFilters(t *testing.T) {
 	assert := assert.New(t)
 	client := &fakePersonFilesClient{metadata: generated.PersonFileSearchHTTPResponse{Files: []generated.PersonFileSearchRow{}}}
-	command := newPersonFilesCommand(personFilesCommandDeps{openClient: func(context.Context) (personFilesClient, func(), error) {
-		return client, func() {}, nil
-	}})
+	command := newPersonFilesCommand()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"40", "--direction", "from_person,group", "--after", "2026-08-01",
 		"--before", "2026-08-20", "--filename", "inspection", "--mime-family", "image,pdf", "--limit", "25", "--json"})
-	require.NoError(t, command.ExecuteContext(t.Context()))
+	require.NoError(t, command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue[personFilesClient](client))))
 	assert.Equal(int64(40), client.metadataRequest.PersonID)
 	assert.Equal([]personscope.Direction{personscope.FromPerson, personscope.Group}, client.metadataRequest.Directions)
 	assert.Equal([]query.FileMIMEFamily{query.FileMIMEImage, query.FileMIMEPDF}, client.metadataRequest.MIMEFamilies)
@@ -54,25 +62,23 @@ func TestPersonFilesDefaultsToMetadataAndForwardsStableFilters(t *testing.T) {
 }
 
 func TestPersonFilesRejectsSemanticQueryForMetadataLane(t *testing.T) {
-	command := newPersonFilesCommand(personFilesCommandDeps{openClient: func(context.Context) (personFilesClient, func(), error) {
-		require.Fail(t, "lane validation must happen before opening the daemon")
-		return nil, func() {}, nil
-	}})
+	connected := false
+	command := newPersonFilesCommand()
 	command.SetArgs([]string{"40", "--query", "diagram"})
 
-	err := command.ExecuteContext(t.Context())
+	err := command.ExecuteContext(personFilesDaemonUnreachable(t, &connected))
 
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "--query requires")
+	require.ErrorContains(t, err, "--query requires")
+	assert.False(t, connected, "lane validation must happen before opening the daemon")
 }
 
 func TestPersonFilesRejectsSharedCursorForAllLanes(t *testing.T) {
-	command := newPersonFilesCommand(personFilesCommandDeps{openClient: func(context.Context) (personFilesClient, func(), error) {
-		require.Fail(t, "cursor validation must happen before opening the daemon")
-		return nil, func() {}, nil
-	}})
+	connected := false
+	command := newPersonFilesCommand()
 	command.SetArgs([]string{"40", "--lane", "all", "--query", "diagram", "--cursor", "opaque"})
-	err := command.ExecuteContext(t.Context())
+	err := command.ExecuteContext(personFilesDaemonUnreachable(t, &connected))
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "cursor")
+	require.ErrorContains(t, err, "cursor")
+	assert.False(t, connected, "cursor validation must happen before opening the daemon")
 }

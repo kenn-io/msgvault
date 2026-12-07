@@ -16,7 +16,7 @@ type meetingSuggestionClient interface {
 	SuggestMeetingLinks(ctx context.Context, ref string, limit int) (store.MeetingSuggestionPage, error)
 }
 
-func newMeetingSuggestionsCommand(deps meetingCommandDeps) *cobra.Command {
+func newMeetingSuggestionsCommand() *cobra.Command {
 	var limit int
 	var jsonOutput bool
 	command := &cobra.Command{Use: "suggest <ref>", Short: "Suggest links between meeting notes and calendar events", Args: cobra.ExactArgs(1)}
@@ -30,35 +30,32 @@ func newMeetingSuggestionsCommand(deps meetingCommandDeps) *cobra.Command {
 		if err != nil {
 			return usageErr(cmd, err)
 		}
-		client, cleanup, err := openMeetingCommandClient(cmd.Context(), deps)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		backend, ok := client.(meetingSuggestionClient)
-		if !ok {
-			return errors.New("meeting suggestions are unavailable")
-		}
-		page, err := backend.SuggestMeetingLinks(cmd.Context(), ref, limit)
-		if err != nil {
-			return err
-		}
-		if jsonOutput {
-			return json.MarshalWrite(cmd.OutOrStdout(), page)
-		}
-		out := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		if _, err := fmt.Fprintln(out, "EVENT\tNOTE\tSTART\tTITLE\tOVERLAP (MIN)\tSHARED ATTENDEES\tSHARED WORDS"); err != nil {
-			return fmt.Errorf("write suggestions header: %w", err)
-		}
-		for _, item := range page.Suggestions {
-			if _, err := fmt.Fprintf(out, "%s\t%d\t%s\t%s\t%d\t%d\t%d\n", item.Ref, item.MemberMessageID, item.Start.Format(time.RFC3339), normalizeSearchTableText(item.Title), item.OverlapMinutes, item.SharedAttendees, item.TitleTokens); err != nil {
-				return fmt.Errorf("write suggestion: %w", err)
+		return withMeetingClient(cmd.Context(), func(ctx context.Context, client meetingCommandClient) error {
+			backend, ok := client.(meetingSuggestionClient)
+			if !ok {
+				return errors.New("meeting suggestions are unavailable")
 			}
-		}
-		if err := out.Flush(); err != nil {
-			return fmt.Errorf("flush suggestions: %w", err)
-		}
-		return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), page.Unexpandable)
+			page, err := backend.SuggestMeetingLinks(ctx, ref, limit)
+			if err != nil {
+				return err
+			}
+			if jsonOutput {
+				return json.MarshalWrite(cmd.OutOrStdout(), page)
+			}
+			out := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			if _, err := fmt.Fprintln(out, "EVENT\tNOTE\tSTART\tTITLE\tOVERLAP (MIN)\tSHARED ATTENDEES\tSHARED WORDS"); err != nil {
+				return fmt.Errorf("write suggestions header: %w", err)
+			}
+			for _, item := range page.Suggestions {
+				if _, err := fmt.Fprintf(out, "%s\t%d\t%s\t%s\t%d\t%d\t%d\n", item.Ref, item.MemberMessageID, item.Start.Format(time.RFC3339), normalizeSearchTableText(item.Title), item.OverlapMinutes, item.SharedAttendees, item.TitleTokens); err != nil {
+					return fmt.Errorf("write suggestion: %w", err)
+				}
+			}
+			if err := out.Flush(); err != nil {
+				return fmt.Errorf("flush suggestions: %w", err)
+			}
+			return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), page.Unexpandable)
+		})
 	}
 	return command
 }

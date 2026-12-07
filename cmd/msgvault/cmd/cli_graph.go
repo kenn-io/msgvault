@@ -52,6 +52,10 @@ var cliProviders = fx.Provide(
 	// The part of the daemon connection one command uses. A command asks for
 	// its own interface with withClient, and a test replaces that value.
 	daemonView(func(c *daemonclient.Client) calendarEventsClient { return c }),
+	daemonView(func(c *daemonclient.Client) meetingCommandClient { return c }),
+	daemonView(func(c *daemonclient.Client) messageArchiveBackend { return c }),
+	daemonView(func(c *daemonclient.Client) messageTagBackend { return c }),
+	daemonView(func(c *daemonclient.Client) personFilesClient { return c }),
 )
 
 // daemonView provides the daemon connection as the interface C, which names

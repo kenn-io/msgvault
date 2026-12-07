@@ -24,21 +24,12 @@ type meetingCommandClient interface {
 	mcpserver.MeetingBackend
 }
 
-type meetingCommandDeps struct {
-	open func(context.Context) (meetingCommandClient, func(), error)
+// withMeetingClient runs body with the daemon calls the meeting commands make.
+func withMeetingClient(ctx context.Context, body func(context.Context, meetingCommandClient) error) error {
+	return withClient(ctx, body, openErrorf("open daemon: %w"))
 }
 
-func defaultMeetingCommandDeps() meetingCommandDeps {
-	return meetingCommandDeps{open: func(ctx context.Context) (meetingCommandClient, func(), error) {
-		client, _, err := OpenHTTPStore(ctx)
-		if err != nil {
-			return nil, func() {}, fmt.Errorf("open daemon: %w", err)
-		}
-		return client, func() { _ = client.Close() }, nil
-	}}
-}
-
-func newMeetingsCommand(deps meetingCommandDeps) *cobra.Command {
+func newMeetingsCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "meetings",
 		Short: "Read archived meeting context, actions, and metrics",
@@ -48,36 +39,19 @@ Hex, Muesli, Notion, Twenty, Twilio, Bland). Meeting IDs are message IDs; find t
 		Example: `  msgvault meetings context --id 42 --format json`,
 	}
 	command.AddCommand(
-		newMeetingContextCommand(deps),
-		newMeetingActionsCommand(deps),
-		newMeetingMetricsCommand(deps),
-		newMeetingLinksCommand(deps),
-		newMeetingSuggestionsCommand(deps),
-		newMeetingDecisionCommand(deps, "link"),
-		newMeetingDecisionCommand(deps, "unlink"),
-		newMeetingDecisionCommand(deps, "clear"),
+		newMeetingContextCommand(),
+		newMeetingActionsCommand(),
+		newMeetingMetricsCommand(),
+		newMeetingLinksCommand(),
+		newMeetingSuggestionsCommand(),
+		newMeetingDecisionCommand("link"),
+		newMeetingDecisionCommand("unlink"),
+		newMeetingDecisionCommand("clear"),
 	)
 	return command
 }
 
-func openMeetingCommandClient(
-	ctx context.Context,
-	deps meetingCommandDeps,
-) (meetingCommandClient, func(), error) {
-	if deps.open == nil {
-		return nil, func() {}, errors.New("meeting daemon client is unavailable")
-	}
-	client, cleanup, err := deps.open(ctx)
-	if err != nil {
-		return nil, func() {}, err
-	}
-	if cleanup == nil {
-		cleanup = func() {}
-	}
-	return client, cleanup, nil
-}
-
-func newMeetingContextCommand(deps meetingCommandDeps) *cobra.Command {
+func newMeetingContextCommand() *cobra.Command {
 	var messageIDs []int64
 	var format string
 	var includeTranscript bool
@@ -104,23 +78,20 @@ default 131072). Meeting IDs come from the search in 'msgvault meetings'.`,
 			if maxBytes < 4096 || maxBytes > 1048576 {
 				return usageErr(command, errors.New("--max-bytes must be between 4096 and 1048576"))
 			}
-			client, cleanup, err := openMeetingCommandClient(command.Context(), deps)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			requestFormat := generated.MeetingContextRequestFormat(format)
-			result, err := client.GetMeetingContext(command.Context(), generated.GetMeetingContextBody{
-				MessageIds: &messageIDs, Format: &requestFormat,
-				IncludeTranscript: &includeTranscript, MaxBytes: &maxBytes,
+			return withMeetingClient(command.Context(), func(ctx context.Context, client meetingCommandClient) error {
+				requestFormat := generated.MeetingContextRequestFormat(format)
+				result, err := client.GetMeetingContext(ctx, generated.GetMeetingContextBody{
+					MessageIds: &messageIDs, Format: &requestFormat,
+					IncludeTranscript: &includeTranscript, MaxBytes: &maxBytes,
+				})
+				if err != nil {
+					return meetingCommandError(err)
+				}
+				if result == nil {
+					return errors.New("meeting context response was empty")
+				}
+				return writeMeetingContext(command, output, result.Content)
 			})
-			if err != nil {
-				return meetingCommandError(err)
-			}
-			if result == nil {
-				return errors.New("meeting context response was empty")
-			}
-			return writeMeetingContext(command, output, result.Content)
 		},
 	}
 	command.Flags().Int64SliceVar(&messageIDs, "id", nil, "meeting message ID from search (repeatable, required, at most 100)")
@@ -253,7 +224,7 @@ func parseMeetingCLIDate(value string) (*time.Time, error) {
 	return &parsed, nil
 }
 
-func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
+func newMeetingActionsCommand() *cobra.Command {
 	var scopeFlags meetingScopeFlags
 	var assignee, status, queryText, cursor string
 	var limit int64
@@ -278,36 +249,33 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 			if utf8.RuneCountInString(queryText) > 256 {
 				return usageErr(command, errors.New("--query must be at most 256 characters"))
 			}
-			client, cleanup, err := openMeetingCommandClient(command.Context(), deps)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			body := generated.ListMeetingActionItemsBody{Scope: scope, Limit: &limit}
-			if assignee = strings.TrimSpace(assignee); assignee != "" {
-				body.AssigneeEmail = &assignee
-			}
-			if status != "" {
-				value := generated.MeetingActionsRequestStatus(status)
-				body.Status = &value
-			}
-			if queryText != "" {
-				body.Query = &queryText
-			}
-			if cursor = strings.TrimSpace(cursor); cursor != "" {
-				body.Cursor = &cursor
-			}
-			result, err := client.ListMeetingActionItems(command.Context(), body)
-			if err != nil {
-				return meetingCommandError(err)
-			}
-			if result == nil {
-				return errors.New("meeting actions response was empty")
-			}
-			if jsonOutput {
-				return writeMeetingJSON(command, result)
-			}
-			return writeMeetingActions(command, result)
+			return withMeetingClient(command.Context(), func(ctx context.Context, client meetingCommandClient) error {
+				body := generated.ListMeetingActionItemsBody{Scope: scope, Limit: &limit}
+				if assignee = strings.TrimSpace(assignee); assignee != "" {
+					body.AssigneeEmail = &assignee
+				}
+				if status != "" {
+					value := generated.MeetingActionsRequestStatus(status)
+					body.Status = &value
+				}
+				if queryText != "" {
+					body.Query = &queryText
+				}
+				if cursor = strings.TrimSpace(cursor); cursor != "" {
+					body.Cursor = &cursor
+				}
+				result, err := client.ListMeetingActionItems(ctx, body)
+				if err != nil {
+					return meetingCommandError(err)
+				}
+				if result == nil {
+					return errors.New("meeting actions response was empty")
+				}
+				if jsonOutput {
+					return writeMeetingJSON(command, result)
+				}
+				return writeMeetingActions(command, result)
+			})
 		},
 	}
 	addMeetingScopeFlags(command, &scopeFlags)
@@ -360,7 +328,7 @@ func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPag
 	return nil
 }
 
-func newMeetingMetricsCommand(deps meetingCommandDeps) *cobra.Command {
+func newMeetingMetricsCommand() *cobra.Command {
 	var scopeFlags meetingScopeFlags
 	var jsonOutput bool
 	command := &cobra.Command{
@@ -372,22 +340,19 @@ func newMeetingMetricsCommand(deps meetingCommandDeps) *cobra.Command {
 			if err != nil {
 				return usageErr(command, err)
 			}
-			client, cleanup, err := openMeetingCommandClient(command.Context(), deps)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			result, err := client.GetMeetingMetrics(command.Context(), generated.GetMeetingMetricsBody{Scope: scope})
-			if err != nil {
-				return meetingCommandError(err)
-			}
-			if result == nil {
-				return errors.New("meeting metrics response was empty")
-			}
-			if jsonOutput {
-				return writeMeetingJSON(command, result)
-			}
-			return writeMeetingMetrics(command, result)
+			return withMeetingClient(command.Context(), func(ctx context.Context, client meetingCommandClient) error {
+				result, err := client.GetMeetingMetrics(ctx, generated.GetMeetingMetricsBody{Scope: scope})
+				if err != nil {
+					return meetingCommandError(err)
+				}
+				if result == nil {
+					return errors.New("meeting metrics response was empty")
+				}
+				if jsonOutput {
+					return writeMeetingJSON(command, result)
+				}
+				return writeMeetingMetrics(command, result)
+			})
 		},
 	}
 	addMeetingScopeFlags(command, &scopeFlags)
@@ -468,5 +433,5 @@ func meetingCommandError(err error) error {
 }
 
 func init() {
-	rootCmd.AddCommand(newMeetingsCommand(defaultMeetingCommandDeps()))
+	rootCmd.AddCommand(newMeetingsCommand())
 }

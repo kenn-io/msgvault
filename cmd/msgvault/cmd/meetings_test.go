@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -78,14 +77,12 @@ func executeMeetingsCommand(
 	t *testing.T, client meetingCommandClient, args ...string,
 ) (string, string, error) {
 	t.Helper()
-	command := newMeetingsCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) {
-		return client, func() {}, nil
-	}})
+	command := newMeetingsCommand()
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
 	command.SetArgs(args)
-	err := command.ExecuteContext(t.Context())
+	err := command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue(client)))
 	return stdout.String(), stderr.String(), err
 }
 
