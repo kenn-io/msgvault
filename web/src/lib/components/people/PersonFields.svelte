@@ -326,6 +326,31 @@
     margin-right: var(--space-group);
   }
 
+  /* "Copied" takes the address's place and the icon keeps its room, so copying or hovering leaves Edit and later rows in place. */
+  .contact-value :global(.kit-copy-value.kit-button) {
+    display: inline-grid;
+    grid-template-columns: minmax(0, auto) auto;
+    align-items: center;
+  }
+
+  .contact-value :global(.kit-copy-value__value),
+  .contact-value :global(.kit-copy-value__feedback:not(.kit-sr-only)) {
+    grid-area: 1 / 1;
+  }
+
+  .contact-value :global(.kit-copy-value__value:has(~ .kit-copy-value__feedback:not(.kit-sr-only))) {
+    visibility: hidden;
+  }
+
+  .contact-value :global(.kit-copy-value__icon) {
+    display: inline-flex;
+    grid-area: 1 / 2;
+  }
+
+  .contact-value :global(.kit-copy-value:not(:hover, :focus-visible) .kit-copy-value__icon:not(.visible)) {
+    visibility: hidden;
+  }
+
   .edit-hint {
     color: var(--text-muted);
     font-size: var(--type-meta-size);
