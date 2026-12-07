@@ -780,6 +780,24 @@ func attachmentHash(t *testing.T, st *store.Store) string {
 	return hash
 }
 
+// An archived message keeps its attachment failure after the provider removes it.
+func TestImportAttachmentFailureOutlivesRemovedMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	f.attachDir = filepath.Join(blocker, "attachments") // cannot be created
+	f.withAttachment["m1"] = true
+	f.put("m1", "inbox")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), unresolvedTotal(t, st))
+	f.remove("m1")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), unresolvedTotal(t, st))
+}
+
 // A new message whose attachment cannot be written is downloaded again on the
 // next sync, even though a walk skips known messages.
 func TestImportNewMessageAttachmentWriteFails(t *testing.T) {

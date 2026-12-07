@@ -492,13 +492,13 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 		info, err := s.c.LookupMessage(ctx, id)
 		parent := info.ParentFolderID
 		if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && parent == s.deletions) {
+			// An archived message keeps an attachment failure after the provider removes it.
 			if known[id] != 0 {
 				if err := s.st.MarkMessagesDeletedBatch(ctx, s.sourceID, []string{id}); err != nil {
 					return err
 				}
 				s.sum.Deleted++
-			}
-			if err := s.record(ctx, id, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {
+			} else if err := s.record(ctx, id, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {
 				return err
 			}
 			delete(s.cursors, key)
@@ -664,7 +664,8 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 		}
 		retried := s.cursors[retryPrefix+r.msg.ID] != ""
 		if errors.Is(r.err, msgraph.ErrNotFound) {
-			if retried {
+			// An archived message keeps an attachment failure after the provider removes it.
+			if retried && r.msg.archiveID == 0 {
 				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {
 					storeErr = err
 					cancel()
