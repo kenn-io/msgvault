@@ -371,7 +371,6 @@ func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *te
 	st := testutil.NewSQLiteTestStore(t)
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
-		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
 		isDaemonSubprocess:         func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
@@ -386,7 +385,7 @@ func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *te
 		setup: personProviderSetupDeps{credentials: credentials},
 	}
 
-	output, err := executePersonProviderCommand(t, deps, "remove", "beta")
+	output, err := executePersonProviderCommandOn(t, st, deps, "remove", "beta")
 	require.ErrorIs(err, peoplesweep.ErrCredentialRevisionConflict)
 	require.ErrorContains(err, "exact people provider consent remains revoked")
 	assert.Equal(1, edits)
@@ -444,7 +443,7 @@ func TestPersonProviderFrontendCheckUsesDirectStoreWithoutDaemon(t *testing.T) {
 		ModelVersion: "direct-model-v1",
 	}}
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(configured, st, checker)
+	deps := localPersonProviderDeps(configured, checker)
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	deps.proxy = func(*cobra.Command, []string, map[string]string) error {
@@ -452,7 +451,7 @@ func TestPersonProviderFrontendCheckUsesDirectStoreWithoutDaemon(t *testing.T) {
 		return assert.AnError
 	}
 
-	output, err := executePersonProviderCommand(t, deps, "check", "default", "--json")
+	output, err := executePersonProviderCommandOn(t, st, deps, "check", "default", "--json")
 	require.NoError(t, err)
 	assert.Contains(t, output, `"ok":true`)
 }

@@ -61,6 +61,8 @@ var cliProviders = fx.Provide(
 	// own interface with withArchive, and a test replaces that value.
 	archiveView[initializedStore](func(s *store.Store) personTiersCommandStore { return s }),
 	archiveView[writableStore](func(s *store.Store) personSweepCommandStore { return s }),
+	archiveView[writableStore](func(s *store.Store) personProviderStore { return s }),
+	providePersonProviderCheckStore,
 )
 
 // daemonView provides the daemon connection as the interface C, which names

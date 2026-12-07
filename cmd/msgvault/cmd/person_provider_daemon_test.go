@@ -44,7 +44,7 @@ func (s *inProcessPersonProviderDaemonStore) RunCLICommand(
 	if s.requests != nil {
 		s.requests <- req
 	}
-	deps := localPersonProviderDeps(s.config, s.store, nil)
+	deps := localPersonProviderDeps(s.config, nil)
 	deps.newChecker = func(
 		config peoplesweep.Config,
 		consent personProviderStore,
@@ -75,7 +75,7 @@ func (s *inProcessPersonProviderDaemonStore) RunCLICommand(
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
-	err := root.ExecuteContext(ctx)
+	err := root.ExecuteContext(personProviderArchive(ctx, s.store))
 	if output.Len() > 0 && emit != nil {
 		if emitErr := emit(api.CLIRunEvent{Type: cliStreamStdout, Data: output.String()}); emitErr != nil {
 			return emitErr
@@ -484,7 +484,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = executePersonProviderCommand(t, localPersonProviderDeps(saved.People.Sweep, st, nil), argv[2:]...)
+		_, err = executePersonProviderCommandOn(t, st, localPersonProviderDeps(saved.People.Sweep, nil), argv[2:]...)
 		return err
 	}
 	runner, err := newProductionStructuredRunner(startup, st)

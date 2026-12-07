@@ -310,11 +310,17 @@ func TestSetupProvidersCompletesEnabledVisualManifestPath(t *testing.T) {
 	}
 }
 
+// archive hands the people provider steps of setup the fixture's store as the
+// archive they open.
+func (f *setupProvidersFixture) archive(ctx context.Context) context.Context {
+	return personProviderArchive(ctx, f.store)
+}
+
 func (f *setupProvidersFixture) personProviderDeps(t *testing.T) personProviderCommandDeps {
 	t.Helper()
 	assert := assert.New(t)
 	loaded := f.load(t)
-	deps := localPersonProviderDeps(loaded.People.Sweep, f.store, f.checker)
+	deps := localPersonProviderDeps(loaded.People.Sweep, f.checker)
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(f.path) }
 	deps.configHomeDir = func() string { return f.dir }
 	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
@@ -404,7 +410,7 @@ func (f *setupProvidersFixture) run(t *testing.T, args ...string) (string, error
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
-	err := root.ExecuteContext(t.Context())
+	err := root.ExecuteContext(f.archive(t.Context()))
 	return output.String(), err
 }
 
@@ -1025,27 +1031,28 @@ func TestSetupProvidersFailureRestoresConfig(t *testing.T) {
 						}
 					case "check":
 						fixture.checker.err = failure
-					case "consent":
-						openStore := provider.openStore
-						provider.openStore = func() (personProviderStore, func(), error) {
-							if fixture.checker.calls.Load() > 0 {
-								return nil, nil, failure
-							}
-							return openStore()
-						}
-					case "selection":
-						provider.openReadStore = func() (personProviderStore, func(), error) {
-							return nil, nil, failure
-						}
 					}
 					return provider
+				}
+				writer := graphValue[personProviderStore](fixture.store)
+				reader := graphValue[personProviderCheckStore](fixture.store)
+				switch stage {
+				case "consent":
+					writer = graphBuild(func() (personProviderStore, error) {
+						if fixture.checker.calls.Load() > 0 {
+							return nil, failure
+						}
+						return fixture.store, nil
+					})
+				case "selection":
+					reader = graphBuild(func() (personProviderCheckStore, error) { return nil, failure })
 				}
 				command := newSetupProvidersCommand(deps)
 				command.SetArgs(append([]string{"--yes", "--allow-sensitive"}, explicitOpenAISetupFlags()...))
 				command.SetOut(io.Discard)
 				command.SetErr(io.Discard)
 
-				err := command.ExecuteContext(t.Context())
+				err := command.ExecuteContext(replacingCLIGraph(t.Context(), writer, reader))
 				require.ErrorIs(err, failure)
 				assert.Equal(before, fixture.readConfig(t))
 				if content == "" {
@@ -1090,7 +1097,7 @@ func TestSetupProvidersRollbackPreservesConcurrentConfig(t *testing.T) {
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
 
-	err := command.ExecuteContext(t.Context())
+	err := command.ExecuteContext(fixture.archive(t.Context()))
 	require.ErrorIs(err, failure)
 	require.ErrorIs(err, config.ErrConfigConflict)
 	assert.Equal(string(concurrent.Content), fixture.readConfig(t))

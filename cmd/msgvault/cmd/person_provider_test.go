@@ -151,22 +151,21 @@ func (c *fixedPersonProviderChecker) Check(context.Context) (peoplesweep.Structu
 
 func localPersonProviderDeps(
 	config peoplesweep.Config,
-	st personProviderStore,
 	checker personProviderChecker,
 ) personProviderCommandDeps {
 	return personProviderCommandDeps{
 		config: func() peoplesweep.Config { return config },
-		openStore: func() (personProviderStore, func(), error) {
-			return st, func() {}, nil
-		},
-		openReadStore: func() (personProviderStore, func(), error) {
-			return st, func() {}, nil
-		},
 		newChecker: func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 			return checker, nil
 		},
 		isDaemonSubprocess: func() bool { return true },
 	}
+}
+
+// personProviderArchive hands the provider commands st as the archive they
+// open, for writing and for reading.
+func personProviderArchive(ctx context.Context, st personProviderStore) context.Context {
+	return replacingCLIGraph(ctx, graphValue(st), graphValue[personProviderCheckStore](st))
 }
 
 func historicalPersonProviderProfile(
@@ -351,6 +350,27 @@ func executePersonProviderCommand(
 	return executePersonProviderCommandContext(t.Context(), t, deps, args...)
 }
 
+// refusingPersonProviderArchive counts each time a command opens the archive
+// for writing, and refuses the open.
+func refusingPersonProviderArchive(ctx context.Context, opens *atomic.Int64) context.Context {
+	return replacingCLIGraph(ctx, graphBuild(func() (personProviderStore, error) {
+		opens.Add(1)
+		return nil, errors.New("archive store must not be opened")
+	}))
+}
+
+// executePersonProviderCommandOn runs the command with st as the archive it
+// opens.
+func executePersonProviderCommandOn(
+	t *testing.T,
+	st personProviderStore,
+	deps personProviderCommandDeps,
+	args ...string,
+) (string, error) {
+	t.Helper()
+	return executePersonProviderCommandContext(personProviderArchive(t.Context(), st), t, deps, args...)
+}
+
 func executePersonProviderCommandContext(
 	ctx context.Context,
 	t *testing.T,
@@ -377,9 +397,9 @@ func TestPersonProviderStatusReportsExactPolicyWithoutMutation(t *testing.T) {
 	profile, err := config.Profile()
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(config, st, nil)
+	deps := localPersonProviderDeps(config, nil)
 
-	human, err := executePersonProviderCommand(t, deps, "status")
+	human, err := executePersonProviderCommandOn(t, st, deps, "status")
 	require.NoError(err)
 	assert.Contains(human, profile.Fingerprint)
 	assert.Contains(human, "https://provider.example/v1")
@@ -400,7 +420,7 @@ func TestPersonProviderStatusReportsExactPolicyWithoutMutation(t *testing.T) {
 	}
 	assert.Contains(human, "Consent: inactive")
 
-	jsonOutput, err := executePersonProviderCommand(t, deps, "status", "--json")
+	jsonOutput, err := executePersonProviderCommandOn(t, st, deps, "status", "--json")
 	require.NoError(err)
 	var got personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(jsonOutput), &got))
@@ -417,13 +437,13 @@ func TestPersonProviderStatusReportsStaleProgram(t *testing.T) {
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStore(t)
 	historicalPersonProviderProfile(t, st, current, true, true)
-	deps := localPersonProviderDeps(config, st, nil)
+	deps := localPersonProviderDeps(config, nil)
 
-	human, err := executePersonProviderCommand(t, deps, "status")
+	human, err := executePersonProviderCommandOn(t, st, deps, "status")
 	require.NoError(err)
 	assert.Contains(human, "different extraction program")
 	assert.Contains(human, "msgvault person provider reverify default --yes")
-	jsonOutput, err := executePersonProviderCommand(t, deps, "status", "--json")
+	jsonOutput, err := executePersonProviderCommandOn(t, st, deps, "status", "--json")
 	require.NoError(err)
 	var got map[string]any
 	require.NoError(json.Unmarshal([]byte(jsonOutput), &got))
@@ -443,8 +463,8 @@ func TestPersonProviderStatusStaleProgramNegativeSpace(t *testing.T) {
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStore(t)
 	historicalPersonProviderProfile(t, st, changedProfile, true, true)
-	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
-	output, err := executePersonProviderCommand(t, deps, "status", "default", "--json")
+	deps := localPersonProviderDeps(personProviderTestConfig(), nil)
+	output, err := executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 	require.NoError(err)
 	assert.NotContains(output, "stale_program_check")
 	assert.NotContains(output, "stale_program_consent")
@@ -453,8 +473,8 @@ func TestPersonProviderStatusStaleProgramNegativeSpace(t *testing.T) {
 	current, err := personProviderTestConfig().Profile()
 	require.NoError(err)
 	historicalPersonProviderProfile(t, st, current, false, false)
-	deps = localPersonProviderDeps(personProviderTestConfig(), st, nil)
-	output, err = executePersonProviderCommand(t, deps, "status", "default", "--json")
+	deps = localPersonProviderDeps(personProviderTestConfig(), nil)
+	output, err = executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 	require.NoError(err)
 	assert.NotContains(output, "stale_program_check")
 	assert.NotContains(output, "stale_program_consent")
@@ -469,8 +489,8 @@ func TestPersonProviderStatusStaleProgramNegativeSpace(t *testing.T) {
 	}))
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), current.Fingerprint, "cli")
 	require.NoError(err)
-	deps = localPersonProviderDeps(personProviderTestConfig(), st, nil)
-	output, err = executePersonProviderCommand(t, deps, "status", "default", "--json")
+	deps = localPersonProviderDeps(personProviderTestConfig(), nil)
+	output, err = executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 	require.NoError(err)
 	assert.NotContains(output, "stale_program_check")
 	assert.NotContains(output, "stale_program_consent")
@@ -486,8 +506,8 @@ func TestPersonProviderStatusStaleProgramNegativeSpace(t *testing.T) {
 		DriverVersion: current.DriverVersion, OutputMode: current.OutputMode,
 		ModelVersion: "current-model-v1",
 	}))
-	deps = localPersonProviderDeps(personProviderTestConfig(), st, nil)
-	output, err = executePersonProviderCommand(t, deps, "status", "default", "--json")
+	deps = localPersonProviderDeps(personProviderTestConfig(), nil)
+	output, err = executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 	require.NoError(err)
 	var checkPresent map[string]any
 	require.NoError(json.Unmarshal([]byte(output), &checkPresent))
@@ -518,8 +538,8 @@ func TestPersonProviderStatusStaleProgramNegativeSpace(t *testing.T) {
 			require.NoError(err)
 			historicalPersonProviderProfileWithMutation(
 				t, st, current, "", test.mutate, true, true)
-			deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
-			output, err := executePersonProviderCommand(t, deps, "status", "default", "--json")
+			deps := localPersonProviderDeps(personProviderTestConfig(), nil)
+			output, err := executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 			require.NoError(err)
 			assert.NotContains(output, "stale_program_check")
 			assert.NotContains(output, "stale_program_consent")
@@ -532,8 +552,8 @@ func TestPersonProviderStatusStaleProgramNegativeSpace(t *testing.T) {
 	historical := historicalPersonProviderProfile(t, st, current, true, true)
 	_, err = st.RevokePersonInferenceConsent(t.Context(), historical.Fingerprint, "cli")
 	require.NoError(err)
-	deps = localPersonProviderDeps(personProviderTestConfig(), st, nil)
-	output, err = executePersonProviderCommand(t, deps, "status", "default", "--json")
+	deps = localPersonProviderDeps(personProviderTestConfig(), nil)
+	output, err = executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 	require.NoError(err)
 	var revoked map[string]any
 	require.NoError(json.Unmarshal([]byte(output), &revoked))
@@ -547,8 +567,8 @@ func TestPersonProviderStatusStaleProgramNegativeSpace(t *testing.T) {
 		t, st, current, strings.Repeat("a", len(current.ProgramFingerprint)), nil, true, true)
 	historicalPersonProviderProfileWithMutation(
 		t, st, current, strings.Repeat("b", len(current.ProgramFingerprint)), nil, true, true)
-	deps = localPersonProviderDeps(personProviderTestConfig(), st, nil)
-	output, err = executePersonProviderCommand(t, deps, "status", "default", "--json")
+	deps = localPersonProviderDeps(personProviderTestConfig(), nil)
+	output, err = executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 	require.NoError(err)
 	assert.Contains(output, `"stale_program_check":true`)
 	assert.Contains(output, `"stale_program_consent":true`)
@@ -559,16 +579,13 @@ func TestPersonProviderReverifyRequiresConfirmation(t *testing.T) {
 	require := require.New(t)
 	config := personProviderTestConfig()
 	checker := &fixedPersonProviderChecker{}
-	storeOpens := 0
-	deps := localPersonProviderDeps(config, nil, checker)
-	deps.openStore = func() (personProviderStore, func(), error) {
-		storeOpens++
-		return nil, func() {}, errors.New("store must not open")
-	}
-	output, err := executePersonProviderCommand(t, deps, "reverify", "default")
+	var storeOpens atomic.Int64
+	deps := localPersonProviderDeps(config, checker)
+	output, err := executePersonProviderCommandContext(
+		refusingPersonProviderArchive(t.Context(), &storeOpens), t, deps, "reverify", "default")
 	require.ErrorContains(err, "--yes")
 	assert.Contains(output, "People inference provider disclosure")
-	assert.Zero(storeOpens)
+	assert.Zero(storeOpens.Load())
 	assert.Zero(checker.calls.Load())
 }
 
@@ -589,8 +606,8 @@ func TestPersonProviderReverifyDoesNotGrantAfterCheckFailure(t *testing.T) {
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
 	checker := &fixedPersonProviderChecker{err: errors.New("synthetic check failed")}
-	deps := localPersonProviderDeps(config, st, checker)
-	_, err = executePersonProviderCommand(t, deps, "reverify", "default", "--yes")
+	deps := localPersonProviderDeps(config, checker)
+	_, err = executePersonProviderCommandOn(t, st, deps, "reverify", "default", "--yes")
 	require.ErrorContains(err, "synthetic check failed")
 	assert.Equal(int64(1), checker.calls.Load())
 	status, err := st.GetPersonInferenceConsentStatus(t.Context(), profile.Fingerprint)
@@ -614,8 +631,8 @@ func TestPersonProviderReverifyRunsCheckThenGrantsExactConsent(t *testing.T) {
 		Output: []byte(`{"ok":true,"secret":"provider-output"}`), ProviderRequestID: "req-reverify",
 		ProviderVersion: profile.DriverVersion, ModelVersion: "current-model-v1",
 	}}
-	deps := localPersonProviderDeps(config, st, checker)
-	output, err := executePersonProviderCommand(t, deps, "reverify", "--yes", "--json")
+	deps := localPersonProviderDeps(config, checker)
+	output, err := executePersonProviderCommandOn(t, st, deps, "reverify", "--yes", "--json")
 	require.NoError(err)
 	var status personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(output), &status))
@@ -630,7 +647,7 @@ func TestPersonProviderReverifyRunsCheckThenGrantsExactConsent(t *testing.T) {
 	assert.True(oldActive)
 	assert.NotContains(output, "provider-output")
 	firstConsentID := status.Consent.Consent.ID
-	output, err = executePersonProviderCommand(t, deps, "reverify", "default", "--yes", "--json")
+	output, err = executePersonProviderCommandOn(t, st, deps, "reverify", "default", "--yes", "--json")
 	require.NoError(err)
 	require.NoError(json.Unmarshal([]byte(output), &status))
 	assert.Equal(firstConsentID, status.Consent.Consent.ID)
@@ -650,9 +667,9 @@ func TestPersonProviderReverifyReturnsGrantFailureAfterCheck(t *testing.T) {
 	}}
 	grantErr := errors.New("synthetic consent grant failed")
 	wrapped := &grantFailingPersonProviderStore{personProviderStore: st, err: grantErr}
-	deps := localPersonProviderDeps(config, wrapped, checker)
+	deps := localPersonProviderDeps(config, checker)
 
-	_, err = executePersonProviderCommand(t, deps, "reverify", "default", "--yes")
+	_, err = executePersonProviderCommandOn(t, wrapped, deps, "reverify", "default", "--yes")
 	require.ErrorIs(err, grantErr)
 	assert.Equal(int64(1), checker.calls.Load())
 	check, err := st.GetPersonInferenceCheck(t.Context(), profile.Fingerprint)
@@ -678,8 +695,8 @@ func TestPersonProviderReverifySelectsDisabledNamedProfile(t *testing.T) {
 		ModelVersion: "disabled-profile-v1",
 	}}
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(config, st, checker)
-	output, err := executePersonProviderCommand(t, deps, "reverify", "default", "--yes", "--json")
+	deps := localPersonProviderDeps(config, checker)
+	output, err := executePersonProviderCommandOn(t, st, deps, "reverify", "default", "--yes", "--json")
 	require.NoError(err)
 	var status personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(output), &status))
@@ -695,9 +712,9 @@ func TestPersonProviderConsentDisclosesBeforeConfirmationAndIsIdempotent(t *test
 	profile, err := config.Profile()
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(config, st, nil)
+	deps := localPersonProviderDeps(config, nil)
 
-	disclosure, err := executePersonProviderCommand(t, deps, "consent")
+	disclosure, err := executePersonProviderCommandOn(t, st, deps, "consent")
 	require.ErrorContains(err, "--yes")
 	assert.Contains(disclosure, "People inference provider disclosure")
 	assert.Contains(disclosure, "Authentication: environment variable TEST_PROVIDER_KEY")
@@ -705,7 +722,7 @@ func TestPersonProviderConsentDisclosesBeforeConfirmationAndIsIdempotent(t *test
 	require.NoError(err)
 	assert.False(status.ProfileExists, "unconfirmed disclosure must not mutate the store")
 
-	first, err := executePersonProviderCommand(t, deps, "consent", "--yes", "--json")
+	first, err := executePersonProviderCommandOn(t, st, deps, "consent", "--yes", "--json")
 	require.NoError(err)
 	var firstStatus personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(first), &firstStatus))
@@ -713,7 +730,7 @@ func TestPersonProviderConsentDisclosesBeforeConfirmationAndIsIdempotent(t *test
 	assert.True(firstStatus.Consent.Active)
 	assert.Equal("cli", firstStatus.Consent.Consent.GrantedBy)
 
-	second, err := executePersonProviderCommand(t, deps, "consent", "--yes", "--json")
+	second, err := executePersonProviderCommandOn(t, st, deps, "consent", "--yes", "--json")
 	require.NoError(err)
 	var secondStatus personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(second), &secondStatus))
@@ -728,13 +745,13 @@ func TestPersonProviderSemanticSelectorDisclosesGlobalCorpusAndPersistsOnlyExact
 	check := assert.New(t)
 	must := require.New(t)
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
+	deps := localPersonProviderDeps(personProviderTestConfig(), nil)
 	semanticConfig := semanticPersonProviderTestConfig()
 	deps.vectorConfig = func() vector.Config { return semanticConfig }
 	t.Setenv("SEMANTIC_PERSON_KEY", "credential-value-must-not-be-disclosed")
 
-	disclosure, err := executePersonProviderCommand(
-		t, deps, "consent", "--semantic-embeddings",
+	disclosure, err := executePersonProviderCommandOn(
+		t, st, deps, "consent", "--semantic-embeddings",
 	)
 	must.ErrorContains(err, "--yes")
 	profile, profileErr := semanticConfig.SemanticPersonEmbeddingProfile()
@@ -762,8 +779,8 @@ func TestPersonProviderSemanticSelectorDisclosesGlobalCorpusAndPersistsOnlyExact
 	}
 	check.NotContains(disclosure, "- "+queryDisclosureToken)
 	check.NotContains(disclosure, "credential-value-must-not-be-disclosed")
-	statusDisclosure, err := executePersonProviderCommand(
-		t, deps, "status", "--semantic-embeddings",
+	statusDisclosure, err := executePersonProviderCommandOn(
+		t, st, deps, "status", "--semantic-embeddings",
 	)
 	must.NoError(err)
 	check.Contains(statusDisclosure, "Corpus scope: all_durable_people")
@@ -773,8 +790,8 @@ func TestPersonProviderSemanticSelectorDisclosesGlobalCorpusAndPersistsOnlyExact
 	must.NoError(err)
 	check.False(status.ProfileExists, "disclosure without --yes must not persist")
 
-	output, err := executePersonProviderCommand(
-		t, deps, "consent", "--semantic-embeddings", "--yes", "--json",
+	output, err := executePersonProviderCommandOn(
+		t, st, deps, "consent", "--semantic-embeddings", "--yes", "--json",
 	)
 	must.NoError(err)
 	var got personSemanticProviderStatusOutput
@@ -785,8 +802,8 @@ func TestPersonProviderSemanticSelectorDisclosesGlobalCorpusAndPersistsOnlyExact
 	must.NoError(err)
 	check.Empty(inferenceProfiles, "semantic selector must not create a people-sweep grant")
 
-	_, err = executePersonProviderCommand(
-		t, deps, "revoke", "--semantic-embeddings", "--json",
+	_, err = executePersonProviderCommandOn(
+		t, st, deps, "revoke", "--semantic-embeddings", "--json",
 	)
 	must.NoError(err)
 	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint)
@@ -804,10 +821,10 @@ func TestSemanticPersonProviderStatusAllPreservesHistoricalQueryDisclosure(t *te
 	historical := historicalSemanticPersonProviderProfile(t)
 	_, err := st.EnsurePersonSemanticEmbeddingProfile(t.Context(), historical)
 	must.NoError(err)
-	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
+	deps := localPersonProviderDeps(personProviderTestConfig(), nil)
 
-	output, err := executePersonProviderCommand(
-		t, deps, "status", "--semantic-embeddings", "--all",
+	output, err := executePersonProviderCommandOn(
+		t, st, deps, "status", "--semantic-embeddings", "--all",
 	)
 	must.NoError(err)
 	check.Contains(output, "Fingerprint: "+historical.Fingerprint)
@@ -838,11 +855,11 @@ func TestSemanticPersonProviderStatusAndRevokeResolveDisabledCurrentPolicy(t *te
 	must.NoError(err)
 	semanticConfig.Enabled = false
 	semanticConfig.People.Enabled = false
-	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
+	deps := localPersonProviderDeps(personProviderTestConfig(), nil)
 	deps.vectorConfig = func() vector.Config { return semanticConfig }
 
-	statusOutput, err := executePersonProviderCommand(
-		t, deps, "status", "--semantic-embeddings", "--json",
+	statusOutput, err := executePersonProviderCommandOn(
+		t, st, deps, "status", "--semantic-embeddings", "--json",
 	)
 	must.NoError(err)
 	var status personSemanticProviderStatusOutput
@@ -850,8 +867,8 @@ func TestSemanticPersonProviderStatusAndRevokeResolveDisabledCurrentPolicy(t *te
 	checks.Equal(profile.Fingerprint, status.Profile.Fingerprint)
 	checks.True(status.Consent.Active)
 
-	revokeOutput, err := executePersonProviderCommand(
-		t, deps, "revoke", "--semantic-embeddings", "--json",
+	revokeOutput, err := executePersonProviderCommandOn(
+		t, st, deps, "revoke", "--semantic-embeddings", "--json",
 	)
 	must.NoError(err)
 	var revoked personSemanticProviderStatusOutput
@@ -859,8 +876,8 @@ func TestSemanticPersonProviderStatusAndRevokeResolveDisabledCurrentPolicy(t *te
 	checks.Equal(profile.Fingerprint, revoked.Profile.Fingerprint)
 	checks.False(revoked.Consent.Active)
 
-	_, err = executePersonProviderCommand(
-		t, deps, "consent", "--semantic-embeddings", "--yes",
+	_, err = executePersonProviderCommandOn(
+		t, st, deps, "consent", "--semantic-embeddings", "--yes",
 	)
 	must.ErrorIs(err, vector.ErrSemanticPersonEmbeddingsDisabled,
 		"only consent requires semantic person embeddings to be enabled")
@@ -881,9 +898,9 @@ func TestPersonProviderRevokeIsIdempotent(t *testing.T) {
 	}))
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
-	deps := localPersonProviderDeps(config, st, nil)
+	deps := localPersonProviderDeps(config, nil)
 
-	first, err := executePersonProviderCommand(t, deps, "revoke", "--json")
+	first, err := executePersonProviderCommandOn(t, st, deps, "revoke", "--json")
 	require.NoError(err)
 	var firstStatus personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(first), &firstStatus))
@@ -892,7 +909,7 @@ func TestPersonProviderRevokeIsIdempotent(t *testing.T) {
 	require.NotNil(firstStatus.Consent.LastRevoked)
 	assert.Equal("cli", *firstStatus.Consent.LastRevoked.RevokedBy)
 
-	second, err := executePersonProviderCommand(t, deps, "revoke", "--json")
+	second, err := executePersonProviderCommandOn(t, st, deps, "revoke", "--json")
 	require.NoError(err)
 	var secondStatus personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(second), &secondStatus))
@@ -912,8 +929,8 @@ func TestPersonProviderListsAndRevokesAllGrantsWhenConfigIsDisabled(t *testing.T
 	require.NoError(err)
 
 	config.Enabled = false
-	deps := localPersonProviderDeps(config, st, nil)
-	listed, err := executePersonProviderCommand(t, deps, "status", "--all", "--json")
+	deps := localPersonProviderDeps(config, nil)
+	listed, err := executePersonProviderCommandOn(t, st, deps, "status", "--all", "--json")
 	require.NoError(err)
 	var listOutput personProviderStatusesOutput
 	require.NoError(json.Unmarshal([]byte(listed), &listOutput))
@@ -921,7 +938,7 @@ func TestPersonProviderListsAndRevokesAllGrantsWhenConfigIsDisabled(t *testing.T
 	assert.Equal(profile.Fingerprint, listOutput.Profiles[0].Profile.Fingerprint)
 	assert.True(listOutput.Profiles[0].Consent.Active)
 
-	revoked, err := executePersonProviderCommand(t, deps, "revoke", "--all", "--json")
+	revoked, err := executePersonProviderCommandOn(t, st, deps, "revoke", "--all", "--json")
 	require.NoError(err)
 	var revokeOutput personProviderRevokeAllOutput
 	require.NoError(json.Unmarshal([]byte(revoked), &revokeOutput))
@@ -946,9 +963,9 @@ func TestPersonProviderCheckOmitsProviderOutput(t *testing.T) {
 		ModelVersion:      "test-model-v1",
 		Usage:             peoplesweep.TokenUsage{InputTokens: 12, OutputTokens: 3},
 	}}
-	deps := localPersonProviderDeps(personProviderTestConfig(), st, checker)
+	deps := localPersonProviderDeps(personProviderTestConfig(), checker)
 
-	output, err := executePersonProviderCommand(t, deps, "check", "--json")
+	output, err := executePersonProviderCommandOn(t, st, deps, "check", "--json")
 	require.NoError(err)
 	assert.JSONEq(`{
 		"ok":true,
@@ -989,14 +1006,14 @@ func TestPersonProviderCheckAcceptsAProfileName(t *testing.T) {
 		ProviderVersion:   betaProfile.DriverVersion,
 		ModelVersion:      "beta-model-v1",
 	}}
-	deps := localPersonProviderDeps(config, st, checker)
+	deps := localPersonProviderDeps(config, checker)
 	deps.newChecker = func(got peoplesweep.Config, _ personProviderStore, _ personProviderSetupDeps) (personProviderChecker, error) {
 		assert := newAssert(t)
 		assert.Equal("beta", got.Provider.Name)
 		return checker, nil
 	}
 
-	output, err := executePersonProviderCommand(t, deps, "check", "beta", "--json")
+	output, err := executePersonProviderCommandOn(t, st, deps, "check", "beta", "--json")
 	require.NoError(err)
 	assert.Contains(output, `"model":"beta-model"`)
 	checked, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), betaProfile.Fingerprint)
@@ -1027,9 +1044,9 @@ func TestPersonProviderCheckAcceptsAttestedCodexDriverIdentity(t *testing.T) {
 		Output: json.RawMessage(`{"ok":true}`), ProviderRequestID: "req-codex",
 		ProviderVersion: attested, ModelVersion: "gpt-test-v1",
 	}}
-	deps := localPersonProviderDeps(config, st, checker)
+	deps := localPersonProviderDeps(config, checker)
 
-	output, err := executePersonProviderCommand(t, deps, "check", "--json")
+	output, err := executePersonProviderCommandOn(t, st, deps, "check", "--json")
 	require.NoError(err)
 	assert.Contains(output, `"ok":true`)
 	checked, err := st.GetPersonInferenceCheck(t.Context(), profile.Fingerprint)
@@ -1050,9 +1067,9 @@ func TestPersonProviderCheckRejectsUnsafeAttestedCodexDriverIdentity(t *testing.
 		ProviderVersion: peoplesweep.CodexAppServerProviderVersion + ":not-an-attestation-digest",
 		ModelVersion:    "gpt-test-v1",
 	}}
-	deps := localPersonProviderDeps(config, st, checker)
+	deps := localPersonProviderDeps(config, checker)
 
-	_, err = executePersonProviderCommand(t, deps, "check")
+	_, err = executePersonProviderCommandOn(t, st, deps, "check")
 	require.ErrorContains(err, "mismatched driver version")
 	checked, err := st.GetPersonInferenceCheck(t.Context(), profile.Fingerprint)
 	require.NoError(err)
@@ -1075,12 +1092,13 @@ func TestPersonProviderListAndUseRequireExactVerification(t *testing.T) {
 	path, snapshot := retainedPersonProviderTestConfig(t, configured)
 	st := testutil.NewSQLiteTestStore(t)
 	var edits []config.TableEdit
-	deps := localPersonProviderDeps(configured, st, nil)
-	deps.openReadStore = deps.openStore
-	deps.openStore = func() (personProviderStore, func(), error) {
-		require.FailNow(t, "provider use must not acquire the direct-writer store")
-		return nil, nil, assert.AnError
-	}
+	deps := localPersonProviderDeps(configured, nil)
+	archive := replacingCLIGraph(t.Context(),
+		graphValue[personProviderCheckStore](st),
+		graphBuild(func() (personProviderStore, error) {
+			require.FailNow(t, "provider use must not acquire the direct-writer store")
+			return nil, assert.AnError
+		}))
 	deps.readConfigFile = func() (config.ConfigFile, error) {
 		return snapshot, nil
 	}
@@ -1091,14 +1109,14 @@ func TestPersonProviderListAndUseRequireExactVerification(t *testing.T) {
 	}
 	deps.configHomeDir = func() string { return filepath.Dir(path) }
 
-	listed, err := executePersonProviderCommand(t, deps, "list", "--json")
+	listed, err := executePersonProviderCommandContext(archive, t, deps, "list", "--json")
 	must.NoError(err)
 	checks.Contains(listed, `"name":"default"`)
 	checks.Contains(listed, `"name":"beta"`)
 	checks.Contains(listed, `"active":true`)
 	checks.NotContains(listed, "provider-secret-canary")
 
-	_, err = executePersonProviderCommand(t, deps, "use", "beta")
+	_, err = executePersonProviderCommandContext(archive, t, deps, "use", "beta")
 	must.ErrorContains(err, "successful check")
 	checks.Empty(edits)
 
@@ -1114,7 +1132,7 @@ func TestPersonProviderListAndUseRequireExactVerification(t *testing.T) {
 		ModelVersion: "beta-model-v1",
 	}))
 
-	used, err := executePersonProviderCommand(t, deps, "use", "beta")
+	used, err := executePersonProviderCommandContext(archive, t, deps, "use", "beta")
 	must.NoError(err)
 	checks.Contains(used, `beta`)
 	must.Len(edits, 1)
@@ -1148,7 +1166,7 @@ func TestPersonProviderUseVerifiesFingerprintFromSameConfigSnapshot(t *testing.T
 	}})
 	require.NoError(err)
 
-	deps := localPersonProviderDeps(startup, st, nil)
+	deps := localPersonProviderDeps(startup, nil)
 	deps.config = func() peoplesweep.Config { return startup }
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
 	editCalls := 0
@@ -1157,7 +1175,7 @@ func TestPersonProviderUseVerifiesFingerprintFromSameConfigSnapshot(t *testing.T
 		return config.ConfigFile{}, nil
 	}
 
-	_, err = executePersonProviderCommand(t, deps, "use", "default")
+	_, err = executePersonProviderCommandOn(t, st, deps, "use", "default")
 	require.ErrorContains(err, "successful check")
 	assert.Zero(editCalls)
 }
@@ -1183,14 +1201,6 @@ func TestPersonProviderUseAndRemoveRejectRemoteDaemonBeforeAnyLocalWrite(t *test
 					calls++
 					return true, nil
 				},
-				openStore: func() (personProviderStore, func(), error) {
-					calls++
-					return nil, nil, assertAnError
-				},
-				openReadStore: func() (personProviderStore, func(), error) {
-					calls++
-					return nil, nil, assertAnError
-				},
 				readConfigFile: func() (config.ConfigFile, error) {
 					calls++
 					return config.ConfigFile{}, assertAnError
@@ -1213,7 +1223,16 @@ func TestPersonProviderUseAndRemoveRejectRemoteDaemonBeforeAnyLocalWrite(t *test
 				},
 			}
 
-			_, err := executePersonProviderCommand(t, deps, operation, "remote-provider")
+			archive := replacingCLIGraph(t.Context(),
+				graphBuild(func() (personProviderStore, error) {
+					calls++
+					return nil, assertAnError
+				}),
+				graphBuild(func() (personProviderCheckStore, error) {
+					calls++
+					return nil, assertAnError
+				}))
+			_, err := executePersonProviderCommandContext(archive, t, deps, operation, "remote-provider")
 			require.Error(err)
 			assert.Contains(err.Error(), "remote daemon")
 			assert.Contains(err.Error(), "--local")
@@ -1230,7 +1249,7 @@ func personProviderMutationNoticeFixture(
 	t *testing.T,
 	isDaemonSubprocess bool,
 	daemonOwnsStore bool,
-) (personProviderCommandDeps, *[]string) {
+) (personProviderCommandDeps, func(context.Context) context.Context, *[]string) {
 	t.Helper()
 	configured := personProviderTestConfig()
 	beta := configuredPersonProvider(configured)
@@ -1259,14 +1278,6 @@ func personProviderMutationNoticeFixture(
 			record("ownership")
 			return daemonOwnsStore, nil
 		},
-		openStore: func() (personProviderStore, func(), error) {
-			record("store")
-			return st, func() {}, nil
-		},
-		openReadStore: func() (personProviderStore, func(), error) {
-			record("read-store")
-			return st, func() {}, nil
-		},
 		readConfigFile: func() (config.ConfigFile, error) {
 			record("read")
 			return config.ReadConfigFile(path)
@@ -1290,7 +1301,18 @@ func personProviderMutationNoticeFixture(
 			return nil
 		},
 	}
-	return deps, &events
+	archive := func(ctx context.Context) context.Context {
+		return replacingCLIGraph(ctx,
+			graphBuild(func() (personProviderStore, error) {
+				record("store")
+				return st, nil
+			}),
+			graphBuild(func() (personProviderCheckStore, error) {
+				record("read-store")
+				return st, nil
+			}))
+	}
+	return deps, archive, &events
 }
 
 // TestPersonProviderUseAndRemoveRecommendDaemonRestartWhenDaemonKeepsStartupConfig
@@ -1320,9 +1342,9 @@ func TestPersonProviderUseAndRemoveRecommendDaemonRestartWhenDaemonKeepsStartupC
 			t.Run(operation.verb+" "+scenario.name, func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				deps, events := personProviderMutationNoticeFixture(
+				deps, archive, events := personProviderMutationNoticeFixture(
 					t, scenario.isDaemonSubprocess, scenario.daemonOwnsStore)
-				output, err := executePersonProviderCommand(t, deps, operation.verb, "beta")
+				output, err := executePersonProviderCommandContext(archive(t.Context()), t, deps, operation.verb, "beta")
 				if operation.verb == "remove" && scenario.isDaemonSubprocess {
 					require.ErrorContains(err, "cannot identify the running people provider policy")
 					assert.NotContains(*events, "store")
@@ -1412,14 +1434,14 @@ func TestPersonProviderUseAndRemoveNoticeLiveIncompatibleDaemon(t *testing.T) {
 		t.Run(operation.verb, func(t *testing.T) {
 			assert := newAssert(t)
 			require := newRequire(t)
-			deps, events := personProviderMutationNoticeFixture(t, false, false)
+			deps, archive, events := personProviderMutationNoticeFixture(t, false, false)
 			defaultOwnership := defaults.providerStoreOwnedByDaemon
 			deps.providerStoreOwnedByDaemon = func(ctx context.Context) (bool, error) {
 				*events = append(*events, "ownership")
 				return defaultOwnership(ctx)
 			}
 			deps.daemonAliveForRestartNotice = defaults.daemonAliveForRestartNotice
-			output, err := executePersonProviderCommandContext(testCtx, t, deps, operation.verb, "beta")
+			output, err := executePersonProviderCommandContext(archive(testCtx), t, deps, operation.verb, "beta")
 			if operation.verb == "remove" {
 				require.ErrorContains(err, "cannot identify the running people provider policy")
 				assert.NotContains(*events, "store")
@@ -1456,9 +1478,9 @@ func TestPersonProviderNamedConsentAndRevoke(t *testing.T) {
 	activeProfile, err := configured.Profile()
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(configured, st, nil)
+	deps := localPersonProviderDeps(configured, nil)
 
-	_, err = executePersonProviderCommand(t, deps, "consent", "beta", "--yes")
+	_, err = executePersonProviderCommandOn(t, st, deps, "consent", "beta", "--yes")
 	require.NoError(err)
 	betaActive, err := st.HasActivePersonInferenceConsent(t.Context(), betaProfile.Fingerprint)
 	require.NoError(err)
@@ -1467,10 +1489,10 @@ func TestPersonProviderNamedConsentAndRevoke(t *testing.T) {
 	require.NoError(err)
 	assert.False(active)
 
-	status, err := executePersonProviderCommand(t, deps, "status", "beta", "--json")
+	status, err := executePersonProviderCommandOn(t, st, deps, "status", "beta", "--json")
 	require.NoError(err)
 	assert.Contains(status, betaProfile.Fingerprint)
-	_, err = executePersonProviderCommand(t, deps, "revoke", "beta")
+	_, err = executePersonProviderCommandOn(t, st, deps, "revoke", "beta")
 	require.NoError(err)
 	betaActive, err = st.HasActivePersonInferenceConsent(t.Context(), betaProfile.Fingerprint)
 	require.NoError(err)
@@ -1488,9 +1510,9 @@ func TestPersonProviderGuardedRevokeRejectsChangedNamedFingerprint(t *testing.T)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, personProviderConsentActor)
 	require.NoError(err)
-	deps := localPersonProviderDeps(configured, st, nil)
+	deps := localPersonProviderDeps(configured, nil)
 
-	_, err = executePersonProviderCommand(t, deps,
+	_, err = executePersonProviderCommandOn(t, st, deps,
 		"revoke", "default", "--if-fingerprint", strings.Repeat("0", 64))
 	require.ErrorContains(err, "changed since removal began")
 	status, err := st.GetPersonInferenceConsentStatus(t.Context(), profile.Fingerprint)
@@ -1512,17 +1534,17 @@ func TestPersonProviderNamedStatusAndRevokeWorkWhileSweepDisabled(t *testing.T) 
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
-	deps := localPersonProviderDeps(configured, st, nil)
+	deps := localPersonProviderDeps(configured, nil)
 
-	status, err := executePersonProviderCommand(t, deps, "status", "default", "--json")
+	status, err := executePersonProviderCommandOn(t, st, deps, "status", "default", "--json")
 	require.NoError(err)
 	assert.Contains(status, profile.Fingerprint)
-	_, err = executePersonProviderCommand(t, deps, "revoke", "default")
+	_, err = executePersonProviderCommandOn(t, st, deps, "revoke", "default")
 	require.NoError(err)
 	active, err := st.HasActivePersonInferenceConsent(t.Context(), profile.Fingerprint)
 	require.NoError(err)
 	assert.False(active)
-	_, err = executePersonProviderCommand(t, deps, "consent", "default", "--yes")
+	_, err = executePersonProviderCommandOn(t, st, deps, "consent", "default", "--yes")
 	require.NoError(err)
 	active, err = st.HasActivePersonInferenceConsent(t.Context(), profile.Fingerprint)
 	require.NoError(err)
@@ -1532,24 +1554,21 @@ func TestPersonProviderNamedStatusAndRevokeWorkWhileSweepDisabled(t *testing.T) 
 func TestPersonProviderCommandsRejectInputAndDisabledConfigBeforeStore(t *testing.T) {
 	config := personProviderTestConfig()
 	var opens atomic.Int64
-	deps := localPersonProviderDeps(config, nil, nil)
-	deps.openStore = func() (personProviderStore, func(), error) {
-		opens.Add(1)
-		return nil, func() {}, nil
-	}
+	deps := localPersonProviderDeps(config, nil)
 
 	for _, operation := range []string{"status", "consent", "revoke", "check"} {
 		t.Run(operation+" input", func(t *testing.T) {
-			_, err := executePersonProviderCommand(t, deps, operation, "archive.txt")
+			_, err := executePersonProviderCommandContext(
+				refusingPersonProviderArchive(t.Context(), &opens), t, deps, operation, "archive.txt")
 			require.ErrorContains(t, err, "not configured")
 		})
 	}
 	assert.Zero(t, opens.Load())
 
 	config.Enabled = false
-	disabled := localPersonProviderDeps(config, nil, nil)
-	disabled.openStore = deps.openStore
-	_, err := executePersonProviderCommand(t, disabled, "consent", "--yes")
+	disabled := localPersonProviderDeps(config, nil)
+	_, err := executePersonProviderCommandContext(
+		refusingPersonProviderArchive(t.Context(), &opens), t, disabled, "consent", "--yes")
 	require.ErrorContains(t, err, "disabled")
 	assert.Zero(t, opens.Load())
 }
@@ -1579,11 +1598,10 @@ func unreleasedCodexCommandConfig(t *testing.T) peoplesweep.Config {
 func unreleasedCodexCommandDeps(
 	t *testing.T,
 	config peoplesweep.Config,
-	st personProviderStore,
 	starter *unreleasedOperationStarter,
 ) personProviderCommandDeps {
 	t.Helper()
-	deps := localPersonProviderDeps(config, st, nil)
+	deps := localPersonProviderDeps(config, nil)
 	deps.newChecker = func(config peoplesweep.Config, st personProviderStore, _ personProviderSetupDeps) (personProviderChecker, error) {
 		registry, err := peoplesweep.NewDriverRegistry(nil, starter, peoplesweep.NewReleasedCodexIsolationGate())
 		if err != nil {
@@ -1620,7 +1638,7 @@ func TestCodexUnreleasedOperationsLaunchNothing(t *testing.T) {
 	config := unreleasedCodexCommandConfig(t)
 	st := testutil.NewSQLiteTestStore(t)
 	starter := &unreleasedOperationStarter{}
-	deps := unreleasedCodexCommandDeps(t, config, st, starter)
+	deps := unreleasedCodexCommandDeps(t, config, starter)
 	transport, err := peoplesweep.NewCodexAppServerDriver(
 		configuredPersonProvider(config), starter, peoplesweep.NewReleasedCodexIsolationGate(),
 	)
@@ -1647,27 +1665,27 @@ func TestCodexUnreleasedOperationsLaunchNothing(t *testing.T) {
 			return callErr
 		}},
 		{name: "login", processable: true, run: func() error {
-			_, callErr := executePersonProviderCommand(t, deps, "login")
+			_, callErr := executePersonProviderCommandOn(t, st, deps, "login")
 			return callErr
 		}},
 		{name: "models", processable: true, run: func() error {
-			_, callErr := executePersonProviderCommand(t, deps, "models")
+			_, callErr := executePersonProviderCommandOn(t, st, deps, "models")
 			return callErr
 		}},
 		{name: "status", run: func() error {
-			_, callErr := executePersonProviderCommand(t, deps, "status")
+			_, callErr := executePersonProviderCommandOn(t, st, deps, "status")
 			return callErr
 		}},
 		{name: "check", processable: true, run: func() error {
-			_, callErr := executePersonProviderCommand(t, deps, "check")
+			_, callErr := executePersonProviderCommandOn(t, st, deps, "check")
 			return callErr
 		}},
 		{name: "consent", run: func() error {
-			_, callErr := executePersonProviderCommand(t, deps, "consent", "--yes")
+			_, callErr := executePersonProviderCommandOn(t, st, deps, "consent", "--yes")
 			return callErr
 		}},
 		{name: "revoke", run: func() error {
-			_, callErr := executePersonProviderCommand(t, deps, "revoke")
+			_, callErr := executePersonProviderCommandOn(t, st, deps, "revoke")
 			return callErr
 		}},
 	}
@@ -1695,12 +1713,12 @@ func TestPersonProviderStatusCodexUnreleased(t *testing.T) {
 	config := unreleasedCodexCommandConfig(t)
 	st := testutil.NewSQLiteTestStore(t)
 	starter := &unreleasedOperationStarter{}
-	deps := unreleasedCodexCommandDeps(t, config, st, starter)
+	deps := unreleasedCodexCommandDeps(t, config, starter)
 	authStore := filepath.Join(t.TempDir(), "auth-sensitive-path")
 	t.Setenv("CODEX_HOME", authStore)
 	t.Setenv("MSGVAULT_STATUS_SECRET", "environment-sensitive-value")
 
-	output, err := executePersonProviderCommand(t, deps, "status")
+	output, err := executePersonProviderCommandOn(t, st, deps, "status")
 	must.NoError(err)
 	checks.Contains(output, "Codex isolation: unavailable")
 	checks.Contains(output, "Execution boundary: "+peoplesweep.CodexExecutionBoundaryV1)
@@ -1887,15 +1905,10 @@ func commandCodexScript(
 func codexCommandDeps(
 	t *testing.T,
 	starter *commandCodexStarter,
-	opens *atomic.Int64,
 ) personProviderCommandDeps {
 	t.Helper()
 	config := commandCodexConfig()
-	deps := localPersonProviderDeps(config, nil, nil)
-	deps.openStore = func() (personProviderStore, func(), error) {
-		opens.Add(1)
-		return nil, func() {}, errors.New("archive store must not be opened")
-	}
+	deps := localPersonProviderDeps(config, nil)
 	deps.newCodexClient = func(config peoplesweep.Config, _ personProviderSetupDeps) (personProviderCodexClient, error) {
 		return peoplesweep.NewCodexAppServerDriver(
 			configuredPersonProvider(config), starter, commandCodexGate{},
@@ -1916,9 +1929,10 @@ func TestPersonProviderLoginUsesDeviceCode(t *testing.T) {
 	})}
 	var opens atomic.Int64
 	t.Setenv("ARCHIVE_CREDENTIAL", "must-not-forward")
-	deps := codexCommandDeps(t, starter, &opens)
+	deps := codexCommandDeps(t, starter)
 
-	output, err := executePersonProviderCommand(t, deps, "login")
+	output, err := executePersonProviderCommandContext(
+		refusingPersonProviderArchive(t.Context(), &opens), t, deps, "login")
 	must.NoError(err)
 	checks.Contains(output, "https://auth.example.test/device")
 	checks.Contains(output, "ABCD-1234")
@@ -1945,9 +1959,10 @@ func TestPersonProviderModelsListsSupportedEfforts(t *testing.T) {
 	})}
 	var opens atomic.Int64
 	t.Setenv("ARCHIVE_CREDENTIAL", "must-not-forward")
-	deps := codexCommandDeps(t, starter, &opens)
+	deps := codexCommandDeps(t, starter)
 
-	output, err := executePersonProviderCommand(t, deps, "models")
+	output, err := executePersonProviderCommandContext(
+		refusingPersonProviderArchive(t.Context(), &opens), t, deps, "models")
 	must.NoError(err)
 	checks.Contains(output, "gpt-test")
 	checks.Contains(output, "Test Model")
@@ -1978,7 +1993,7 @@ func TestPersonProviderLoginAndModelsUseConfiguredTimeout(t *testing.T) {
 					},
 				}}
 				var opens atomic.Int64
-				deps := codexCommandDeps(t, starter, &opens)
+				deps := codexCommandDeps(t, starter)
 				config := commandCodexConfig()
 				mutateConfiguredPersonProvider(&config, func(provider *peoplesweep.ProviderConfig) {
 					provider.RequestTimeout = 30 * time.Millisecond
@@ -1986,7 +2001,8 @@ func TestPersonProviderLoginAndModelsUseConfiguredTimeout(t *testing.T) {
 				deps.config = func() peoplesweep.Config { return config }
 				parentCtx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 				defer cancel()
-				_, err := executePersonProviderCommandContext(parentCtx, t, deps, operation)
+				_, err := executePersonProviderCommandContext(
+					refusingPersonProviderArchive(parentCtx, &opens), t, deps, operation)
 				must.ErrorIs(err, context.DeadlineExceeded)
 				must.NoError(parentCtx.Err(), "the provider deadline must expire before the parent deadline")
 				checks.Equal(int64(1), starter.starts.Load())

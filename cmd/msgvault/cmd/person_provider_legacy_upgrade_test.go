@@ -93,7 +93,7 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 	require.NoError(st.InitSchema())
 
 	credentials := peoplesweep.NewStoredCredentials(tokensDir)
-	deps := localPersonProviderDeps(peopleConfig, st, nil)
+	deps := localPersonProviderDeps(peopleConfig, nil)
 	deps.setup.credentials = credentials
 	deps.newChecker = func(
 		config peoplesweep.Config, consent personProviderStore, _ personProviderSetupDeps,
@@ -104,7 +104,7 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 		}
 		return peoplesweep.NewRunner(config, consent, registry, peoplesweep.NewCredentialResolver(credentials, nil))
 	}
-	statusJSON, err := executePersonProviderCommand(t, deps, "status", "remote", "--json")
+	statusJSON, err := executePersonProviderCommandOn(t, st, deps, "status", "remote", "--json")
 	require.NoError(err)
 	var status struct {
 		Consent json.RawMessage `json:"consent"`
@@ -132,7 +132,7 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 		"consent":{"id":7,"profile_fingerprint":"`+enrichmentProfile.Fingerprint+`","granted_by":"cli","granted_at":"2025-03-04T05:06:07Z"}
 	}`, string(enrichment.Consents[0]))
 
-	checkJSON, err := executePersonProviderCommand(t, deps, "check", "remote", "--json")
+	checkJSON, err := executePersonProviderCommandOn(t, st, deps, "check", "remote", "--json")
 	require.NoError(err, checkJSON)
 	assert.Equal("Bearer legacy-upgrade-key", <-authorizations)
 	assert.NoFileExists(legacyPath)

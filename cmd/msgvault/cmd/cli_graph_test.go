@@ -21,7 +21,7 @@ func TestCLIGraphProvidesEveryCallType(t *testing.T) {
 		cliProviders,
 		fx.Invoke(func(
 			daemonCall, ingestStore, writableStore, readOnlyStore, initializedStore,
-			personTiersCommandStore, personSweepCommandStore,
+			personTiersCommandStore, personSweepCommandStore, personProviderStore, personProviderCheckStore,
 		) {
 		}),
 	))

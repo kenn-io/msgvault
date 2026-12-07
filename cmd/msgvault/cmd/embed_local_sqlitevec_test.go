@@ -115,8 +115,8 @@ func TestLocalEmbeddingStatusDiscoversWithoutInstallation(t *testing.T) {
 	}
 	t.Cleanup(func() { localEmbeddingsDir = original })
 	status := &cobra.Command{Use: "status"}
-	status.SetContext(ctx)
-	people := localPersonProviderDeps(cfg.People.Sweep, fixture.Store, nil)
+	status.SetContext(personProviderArchive(ctx, fixture.Store))
+	people := localPersonProviderDeps(cfg.People.Sweep, nil)
 	people.vectorConfig = func() vector.Config { return cfg.Vector }
 	var output bytes.Buffer
 	status.SetOut(&output)

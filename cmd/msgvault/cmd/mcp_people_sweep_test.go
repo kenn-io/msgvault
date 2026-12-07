@@ -38,13 +38,15 @@ func (f *sweepCLIFixture) RunCLICommand(ctx context.Context, req api.CLIRunReque
 	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
 	person := &cobra.Command{Use: "person"}
 	person.AddCommand(newPersonSweepCommand(f.deps))
-	person.AddCommand(newPersonProviderCommand(localPersonProviderDeps(f.deps.config(), f.store, nil)))
+	person.AddCommand(newPersonProviderCommand(localPersonProviderDeps(f.deps.config(), nil)))
 	root.AddCommand(person)
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&out)
 	root.SetArgs(req.Args)
-	if err := root.ExecuteContext(personSweepArchive(ctx, f.store)); err != nil {
+	archive := replacingCLIGraph(ctx, graphValue[personSweepCommandStore](f.store),
+		graphValue[personProviderStore](f.store), graphValue[personProviderCheckStore](f.store))
+	if err := root.ExecuteContext(archive); err != nil {
 		if emitErr := emit(api.CLIRunEvent{Type: "stderr", Data: "Error: " + err.Error() + "\n"}); emitErr != nil {
 			return emitErr
 		}

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.uber.org/fx"
 )
 
 const providerSetupSecretCanary = "provider-setup-secret-canary"
@@ -253,7 +254,7 @@ func TestPersonProviderAddValidatesPolicyBeforeReadingCredentialOrNegotiating(t 
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	deps := providerSetupCommandDeps(t, path, loaded, nil)
+	deps, st := providerSetupCommandDeps(t, path, loaded, nil)
 	var lookups, negotiations int
 	deps.setup.lookupEnv = func(string) (string, bool) {
 		lookups++
@@ -266,7 +267,7 @@ func TestPersonProviderAddValidatesPolicyBeforeReadingCredentialOrNegotiating(t 
 		return peoplesweep.NegotiatedCapabilities{}, nil
 	}
 
-	output, err := executePersonProviderCommand(t, deps,
+	output, err := executePersonProviderCommandOn(t, st, deps,
 		"add", "unsafe-provider", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "http://provider.example.test/v1", "--model", "unsafe-model",
 		"--auth", "bearer", "--credential-env", "EXACT_UNSAFE_KEY",
@@ -281,7 +282,7 @@ func TestPersonProviderAddValidatesPolicyBeforeReadingCredentialOrNegotiating(t 
 
 func TestPersonProviderPresetRejectsEndpointSwapBeforeCredential(t *testing.T) {
 	path, loaded := providerSetupConfigFile(t)
-	deps := providerSetupCommandDeps(t, path, loaded, nil)
+	deps, st := providerSetupCommandDeps(t, path, loaded, nil)
 	var lookups, negotiations int
 	deps.setup.lookupEnv = func(string) (string, bool) {
 		lookups++
@@ -292,7 +293,7 @@ func TestPersonProviderPresetRejectsEndpointSwapBeforeCredential(t *testing.T) {
 		return peoplesweep.NegotiatedCapabilities{}, nil
 	}
 
-	_, err := executePersonProviderCommand(t, deps,
+	_, err := executePersonProviderCommandOn(t, st, deps,
 		"add", "venice-bound", "--provider", "venice", "--model", "venice/model",
 		"--endpoint", "https://elsewhere.example.test/v1", "--credential-env", "VENICE_KEY",
 		"--retention-posture", "operator_asserted", "--training-posture", "operator_asserted",
@@ -467,7 +468,7 @@ func TestPersonProviderAddCatalogResolvesUnambiguousTransportBeforeCredentialOrS
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "catalog-model-v1",
 	}}
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 	catalogCalls, credentialReads, negotiations, writes := 0, 0, 0, 0
 	deps.setup.catalog = func(context.Context) ([]peoplesweep.ProviderSuggestion, error) {
 		catalogCalls++
@@ -504,7 +505,7 @@ func TestPersonProviderAddCatalogResolvesUnambiguousTransportBeforeCredentialOrS
 		return nativeEdit(etag, edits)
 	}
 
-	output, err := executePersonProviderCommand(t, deps,
+	output, err := executePersonProviderCommandOn(t, st, deps,
 		"add", "catalog-provider", "--credential-env", "CATALOG_KEY",
 		"--retention-posture", "zero_retention", "--training-posture", "no_training",
 		"--source", "conversation_text", "--source-since", "2025-01-01", "--yes")
@@ -597,7 +598,7 @@ func TestPersonProviderAddNeverSendsCredentialToCatalogEndpoint(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			path, loaded := providerSetupConfigFile(t)
-			deps := providerSetupCommandDeps(t, path, loaded, nil)
+			deps, st := providerSetupCommandDeps(t, path, loaded, nil)
 			deps.setup.catalog = func(context.Context) ([]peoplesweep.ProviderSuggestion, error) {
 				return []peoplesweep.ProviderSuggestion{{
 					ID: "catalog", Name: "Catalog", Endpoint: "https://catalog.example.test/v1",
@@ -633,12 +634,12 @@ func TestPersonProviderAddNeverSendsCredentialToCatalogEndpoint(t *testing.T) {
 			var output string
 			var err error
 			if mode == "credential-env" {
-				output, err = executePersonProviderCommand(t, deps,
+				output, err = executePersonProviderCommandOn(t, st, deps,
 					append(args, "--credential-env", "CATALOG_KEY")...)
 			} else {
 				input := &bytes.Buffer{}
 				input.WriteString(providerSetupSecretCanary + "\n")
-				output, err = executePersonProviderCommandWithInput(t, deps, input,
+				output, err = executePersonProviderCommandWithInputOn(t, st, deps, input,
 					append(args, "--api-key-stdin")...)
 			}
 			require.Error(err)
@@ -668,7 +669,7 @@ func TestPersonProviderAddExplicitEndpointMayReceiveCredential(t *testing.T) {
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "catalog-model-v1",
 	}}
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 	deps.setup.catalog = func(context.Context) ([]peoplesweep.ProviderSuggestion, error) {
 		return []peoplesweep.ProviderSuggestion{{
 			ID: "catalog", Name: "Catalog", Endpoint: "https://catalog.example.test/v1",
@@ -694,7 +695,7 @@ func TestPersonProviderAddExplicitEndpointMayReceiveCredential(t *testing.T) {
 		}, nil
 	}
 
-	_, err := executePersonProviderCommand(t, deps,
+	_, err := executePersonProviderCommandOn(t, st, deps,
 		"add", "explicit-provider", "--endpoint", "https://catalog.example.test/v1",
 		"--credential-env", "CATALOG_KEY", "--retention-posture", "zero_retention",
 		"--training-posture", "no_training", "--source", "conversation_text",
@@ -711,7 +712,7 @@ func TestPersonProviderAcceptedCatalogPriceMustResolveBeforeSecretOrProviderCall
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	deps := providerSetupCommandDeps(t, path, loaded, nil)
+	deps, st := providerSetupCommandDeps(t, path, loaded, nil)
 	catalogCalls, lookups, negotiations := 0, 0, 0
 	deps.setup.catalog = func(context.Context) ([]peoplesweep.ProviderSuggestion, error) {
 		catalogCalls++
@@ -731,7 +732,7 @@ func TestPersonProviderAcceptedCatalogPriceMustResolveBeforeSecretOrProviderCall
 		return peoplesweep.NegotiatedCapabilities{}, nil
 	}
 
-	_, err := executePersonProviderCommand(t, deps,
+	_, err := executePersonProviderCommandOn(t, st, deps,
 		"add", "prices", "--protocol", "openai_chat",
 		"--endpoint", "https://prices.example.test/v1", "--model", "prices-model",
 		"--auth", "bearer", "--credential-env", "EXACT_PRICES_KEY",
@@ -770,7 +771,7 @@ func TestPersonProviderAcceptedCatalogPricesValidateProposedBudgetBeforeSecretOr
 				Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 				ModelVersion: "prices-model-v1",
 			}}
-			deps := providerSetupCommandDeps(t, path, loaded, checker)
+			deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 			catalogCalls, credentialReads, negotiations, writes := 0, 0, 0, 0
 			deps.setup.catalog = func(context.Context) ([]peoplesweep.ProviderSuggestion, error) {
 				catalogCalls++
@@ -799,7 +800,7 @@ func TestPersonProviderAcceptedCatalogPricesValidateProposedBudgetBeforeSecretOr
 				return nativeEdit(etag, edits)
 			}
 
-			_, err = executePersonProviderCommand(t, deps,
+			_, err = executePersonProviderCommandOn(t, st, deps,
 				"add", "prices", "--protocol", "openai_chat",
 				"--endpoint", "https://prices.example.test/v1", "--model", "prices-model",
 				"--auth", "bearer", "--credential-env", "EXACT_PRICES_KEY",
@@ -819,7 +820,7 @@ func TestPersonProviderAddRejectsInvalidSnapshotCapsBeforeSecretOrProvider(t *te
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	deps := providerSetupCommandDeps(t, path, loaded, &fixedPersonProviderChecker{})
+	deps, st := providerSetupCommandDeps(t, path, loaded, &fixedPersonProviderChecker{})
 	// The file changes underneath the command after startup config loaded.
 	content, err := os.ReadFile(path)
 	require.NoError(err)
@@ -848,7 +849,7 @@ func TestPersonProviderAddRejectsInvalidSnapshotCapsBeforeSecretOrProvider(t *te
 		return nativeEdit(etag, edits)
 	}
 
-	_, err = executePersonProviderCommand(t, deps,
+	_, err = executePersonProviderCommandOn(t, st, deps,
 		"add", "invalid-caps", "--protocol", "openai_chat",
 		"--endpoint", "https://prices.example.test/v1", "--model", "prices-model",
 		"--auth", "bearer", "--credential-env", "EXACT_PRICES_KEY",
@@ -865,10 +866,10 @@ func TestPersonProviderSetUpdatesExistingProfile(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
 
-	output, err := executePersonProviderCommand(t, deps,
+	output, err := executePersonProviderCommandOn(t, st, deps,
 		"set", "default", "--model", "updated-model", "--yes")
 	require.NoError(err)
 	assert.Contains(output, `Updated and checked people provider profile "default"`)
@@ -888,23 +889,24 @@ func TestPersonProviderSetClosesStoreBeforeChecking(t *testing.T) {
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
 	st := testutil.NewSQLiteTestStore(t)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, _ := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
 	deps.daemonAliveForRestartNotice = func(context.Context) (bool, error) { return false, nil }
 	active := false
 	opens := 0
-	deps.openStore = func() (personProviderStore, func(), error) {
+	archive := replacingCLIGraph(t.Context(), fx.Decorate(func(lc fx.Lifecycle) (personProviderStore, error) {
 		opens++
 		if active {
-			return nil, nil, errors.New("people provider store lock is held")
+			return nil, &openError{errors.New("people provider store lock is held")}
 		}
 		active = true
-		return st, func() { active = false }, nil
-	}
+		lc.Append(fx.StopHook(func() { active = false }))
+		return st, nil
+	}))
 	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
 
-	_, err := executePersonProviderCommand(t, deps,
+	_, err := executePersonProviderCommandContext(archive, t, deps,
 		"set", "default", "--model", "local-model", "--yes")
 	require.NoError(err)
 	assert.Equal(3, opens)
@@ -915,7 +917,7 @@ func TestPersonProviderSetDoesNotRollbackAnUnverifiedConflictSnapshot(t *testing
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
 	before, err := config.ReadConfigFile(path)
 	require.NoError(err)
@@ -939,7 +941,7 @@ func TestPersonProviderSetDoesNotRollbackAnUnverifiedConflictSnapshot(t *testing
 		return config.ConfigFile{}, nil
 	}
 
-	_, err = executePersonProviderCommand(t, deps,
+	_, err = executePersonProviderCommandOn(t, st, deps,
 		"set", "default", "--model", "conflict-model", "--yes")
 	require.ErrorIs(err, config.ErrConfigConflict)
 	assert.Equal(1, reads)
@@ -963,10 +965,10 @@ func TestPersonProviderSetClearsOptionalPolicyFields(t *testing.T) {
 	require.NoError(err)
 	loaded, err = config.Load(path, "")
 	require.NoError(err)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
 
-	_, err = executePersonProviderCommand(t, deps, "set", "default",
+	_, err = executePersonProviderCommandOn(t, st, deps, "set", "default",
 		"--source-until", "", "--reasoning-effort", "", "--reasoning-mode", "", "--yes")
 	require.NoError(err)
 	reloaded, err := config.Load(path, "")
@@ -982,23 +984,20 @@ func TestPersonProviderSetRechecksAndRevokesOldConsent(t *testing.T) {
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
 	checker := newCheckedPersonProviderChecker()
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
 
 	oldConfig := loaded.People.Sweep
 	oldConfig.Enabled = true
 	oldProfile, err := oldConfig.Profile()
 	require.NoError(err)
-	st, cleanup, err := deps.openStore()
-	require.NoError(err)
-	t.Cleanup(cleanup)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), oldProfile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(
 		t.Context(), oldProfile.Fingerprint, personProviderConsentActor)
 	require.NoError(err)
 
-	_, err = executePersonProviderCommand(t, deps,
+	_, err = executePersonProviderCommandOn(t, st, deps,
 		"set", "default", "--model", "rechecked-model", "--yes")
 	require.NoError(err)
 	reloaded, err := config.Load(path, "")
@@ -1045,11 +1044,11 @@ func TestPersonProviderSetPreservesUnselectedProfileAndConfig(t *testing.T) {
 	require.NoError(err)
 	loaded, err := config.Load(path, "")
 	require.NoError(err)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
 	t.Setenv("SIBLING_KEY", "sibling-secret")
 
-	_, err = executePersonProviderCommand(t, deps,
+	_, err = executePersonProviderCommandOn(t, st, deps,
 		"set", "default", "--model", "preserved-model", "--yes")
 	require.NoError(err)
 	content, err := os.ReadFile(path)
@@ -1110,7 +1109,7 @@ func TestPersonProviderSetDaemon(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return true, nil }
 	var proxied []string
@@ -1132,7 +1131,7 @@ func TestPersonProviderSetDaemon(t *testing.T) {
 	}
 	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
 
-	output, err := executePersonProviderCommand(t, deps,
+	output, err := executePersonProviderCommandOn(t, st, deps,
 		"set", "default", "--model", "daemon-model", "--yes")
 	require.NoError(err)
 	assert.Contains(output, "msgvault daemon restart")
@@ -1249,10 +1248,10 @@ func providerSetupCommandDeps(
 	path string,
 	loaded *config.Config,
 	checker personProviderChecker,
-) personProviderCommandDeps {
+) (personProviderCommandDeps, *store.Store) {
 	t.Helper()
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(loaded.People.Sweep, st, checker)
+	deps := localPersonProviderDeps(loaded.People.Sweep, checker)
 	deps.config = func() peoplesweep.Config { return loaded.People.Sweep }
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
 	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
@@ -1277,7 +1276,7 @@ func providerSetupCommandDeps(
 		credentials: peoplesweep.NewStoredCredentials(loaded.TokensDir()),
 		lookupEnv:   os.LookupEnv,
 	}
-	return deps
+	return deps, st
 }
 
 func newPersonProviderInvocationTestRoot() *cobra.Command {
@@ -1309,8 +1308,6 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "live-model-v1",
 	}}
-	deps.openStore = func() (personProviderStore, func(), error) { return st, func() {}, nil }
-	deps.openReadStore = func() (personProviderStore, func(), error) { return st, func() {}, nil }
 	deps.newChecker = func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 		return checker, nil
 	}
@@ -1344,7 +1341,7 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 		"--retention-posture", "zero_retention", "--training-posture", "no_training",
 		"--source", "conversation_text", "--source-since", "2025-01-01", "--yes",
 	})
-	require.NoError(root.ExecuteContext(t.Context()))
+	require.NoError(root.ExecuteContext(personProviderArchive(t.Context(), st)))
 	assert.NotContains(output.String(), providerSetupSecretCanary)
 
 	configData, err := os.ReadFile(path)
@@ -1380,8 +1377,6 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "live-model-v1",
 	}}
-	deps.openStore = func() (personProviderStore, func(), error) { return st, func() {}, nil }
-	deps.openReadStore = func() (personProviderStore, func(), error) { return st, func() {}, nil }
 	deps.newChecker = func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error) {
 		return checker, nil
 	}
@@ -1415,7 +1410,7 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 		"--retention-posture", "zero_retention", "--training-posture", "no_training",
 		"--source", "conversation_text", "--source-since", "2025-01-01", "--yes",
 	})
-	require.NoError(root.ExecuteContext(t.Context()))
+	require.NoError(root.ExecuteContext(personProviderArchive(t.Context(), st)))
 	assert.NotContains(output.String(), providerSetupSecretCanary)
 
 	credentialPath := filepath.Join(loaded.TokensDir(), "provider-credentials.json")
@@ -1486,11 +1481,11 @@ func TestPersonProviderAddCustomStdinKeepsSecretLocal(t *testing.T) {
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "new-model-v1",
 	}}
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 
 	root := &bytes.Buffer{}
 	root.WriteString(providerSetupSecretCanary + "\n")
-	output, err := executePersonProviderCommandWithInput(t, deps, root,
+	output, err := executePersonProviderCommandWithInputOn(t, st, deps, root,
 		"add", "new-provider", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://new.example.test/v1", "--model", "new-model",
 		"--auth", "bearer", "--api-key-stdin", "--retention-posture", "zero_retention",
@@ -1517,7 +1512,7 @@ func TestPersonProviderAddCustomStdinKeepsSecretLocal(t *testing.T) {
 		assert.NotContains(string(recovered), providerSetupSecretCanary)
 	}
 
-	_, err = executePersonProviderCommand(t, deps, "add", "bad", "--api-key", providerSetupSecretCanary)
+	_, err = executePersonProviderCommandOn(t, st, deps, "add", "bad", "--api-key", providerSetupSecretCanary)
 	require.Error(err)
 	assert.NotContains(err.Error(), providerSetupSecretCanary)
 }
@@ -1531,20 +1526,17 @@ func TestPersonProviderAddKeepsConsentedActiveProviderSelected(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := personProviderAddSelectionConfigFile(t, true, true)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	t.Setenv("EXACT_PROVIDER_KEY", providerSetupSecretCanary)
 	consented, err := loaded.People.Sweep.Profile()
 	require.NoError(err)
-	st, cleanup, err := deps.openStore()
-	require.NoError(err)
-	t.Cleanup(cleanup)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), consented)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(
 		t.Context(), consented.Fingerprint, personProviderConsentActor)
 	require.NoError(err)
 
-	output, err := executePersonProviderCommand(t, deps,
+	output, err := executePersonProviderCommandOn(t, st, deps,
 		addPersonProviderSelectionArgs("new-provider")...)
 	require.NoError(err)
 	assert.Contains(output, "person provider use")
@@ -1580,10 +1572,10 @@ func TestPersonProviderAddLeavesDisabledConfigDisabled(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		path, loaded := personProviderAddSelectionConfigFile(t, false, true)
-		deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+		deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 		t.Setenv("EXACT_PROVIDER_KEY", providerSetupSecretCanary)
 
-		_, err := executePersonProviderCommand(t, deps,
+		_, err := executePersonProviderCommandOn(t, st, deps,
 			addPersonProviderSelectionArgs("new-provider")...)
 		require.NoError(err)
 
@@ -1604,10 +1596,10 @@ func TestPersonProviderAddLeavesDisabledConfigDisabled(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		path, loaded := personProviderAddSelectionConfigFile(t, false, false)
-		deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+		deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 		t.Setenv("EXACT_PROVIDER_KEY", providerSetupSecretCanary)
 
-		_, err := executePersonProviderCommand(t, deps,
+		_, err := executePersonProviderCommandOn(t, st, deps,
 			addPersonProviderSelectionArgs("first-provider")...)
 		require.NoError(err)
 
@@ -1632,9 +1624,9 @@ func TestPersonProviderUseStillSelectsAndEnablesAfterAdd(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := personProviderAddSelectionConfigFile(t, false, true)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	t.Setenv("EXACT_PROVIDER_KEY", providerSetupSecretCanary)
-	_, err := executePersonProviderCommand(t, deps,
+	_, err := executePersonProviderCommandOn(t, st, deps,
 		addPersonProviderSelectionArgs("new-provider")...)
 	require.NoError(err)
 
@@ -1642,7 +1634,7 @@ func TestPersonProviderUseStillSelectsAndEnablesAfterAdd(t *testing.T) {
 	require.NoError(err)
 	require.False(disabled.People.Sweep.Enabled)
 
-	output, err := executePersonProviderCommand(t, deps, "use", "new-provider")
+	output, err := executePersonProviderCommandOn(t, st, deps, "use", "new-provider")
 	require.NoError(err)
 	assert.Contains(output, `Selected people provider profile "new-provider"`)
 	assert.Contains(output, "msgvault daemon restart")
@@ -1661,10 +1653,10 @@ func TestPersonProviderLifecycleJSONOutput(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := personProviderAddSelectionConfigFile(t, false, true)
-	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps, st := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	t.Setenv("EXACT_PROVIDER_KEY", providerSetupSecretCanary)
 
-	addRaw, err := executePersonProviderCommand(t, deps,
+	addRaw, err := executePersonProviderCommandOn(t, st, deps,
 		append(addPersonProviderSelectionArgs("json-provider"), "--json")...)
 	require.NoError(err)
 	var added personProviderAddOutput
@@ -1678,7 +1670,7 @@ func TestPersonProviderLifecycleJSONOutput(t *testing.T) {
 	require.NoError(err)
 	deps.config = func() peoplesweep.Config { return published.People.Sweep }
 
-	statusRaw, err := executePersonProviderCommand(t, deps, "status", "json-provider", "--json")
+	statusRaw, err := executePersonProviderCommandOn(t, st, deps, "status", "json-provider", "--json")
 	require.NoError(err)
 	var status personProviderStatusOutput
 	require.NoError(json.Unmarshal([]byte(statusRaw), &status), statusRaw)
@@ -1687,7 +1679,7 @@ func TestPersonProviderLifecycleJSONOutput(t *testing.T) {
 	assert.Equal(added.Fingerprint, status.Check.ProfileFingerprint)
 	assert.False(status.Consent.Active)
 
-	useRaw, err := executePersonProviderCommand(t, deps, "use", "json-provider", "--json")
+	useRaw, err := executePersonProviderCommandOn(t, st, deps, "use", "json-provider", "--json")
 	require.NoError(err)
 	var used personProviderUseOutput
 	require.NoError(json.Unmarshal([]byte(useRaw), &used), useRaw)
@@ -1698,7 +1690,7 @@ func TestPersonProviderLifecycleJSONOutput(t *testing.T) {
 
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
-	removeRaw, err := executePersonProviderCommand(t, deps, "remove", "default", "--json")
+	removeRaw, err := executePersonProviderCommandOn(t, st, deps, "remove", "default", "--json")
 	require.NoError(err)
 	var removed personProviderRemoveOutput
 	require.NoError(json.Unmarshal([]byte(removeRaw), &removed), removeRaw)
@@ -1707,8 +1699,11 @@ func TestPersonProviderLifecycleJSONOutput(t *testing.T) {
 	}, removed)
 }
 
-func executePersonProviderCommandWithInput(
+// executePersonProviderCommandWithInputOn runs the command with st as the
+// archive it opens.
+func executePersonProviderCommandWithInputOn(
 	t *testing.T,
+	st personProviderStore,
 	deps personProviderCommandDeps,
 	input io.Reader,
 	args ...string,
@@ -1723,7 +1718,7 @@ func executePersonProviderCommandWithInput(
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
-	err := root.ExecuteContext(t.Context())
+	err := root.ExecuteContext(personProviderArchive(t.Context(), st))
 	return output.String(), err
 }
 
@@ -1738,7 +1733,7 @@ func TestPersonProviderAddReadsOnlyExactEnvironmentOrMaskedTerminal(t *testing.T
 			Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 			ModelVersion: "env-model-v1",
 		}}
-		deps := providerSetupCommandDeps(t, path, loaded, checker)
+		deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 		t.Setenv("EXACT_PROVIDER_KEY", providerSetupSecretCanary)
 		t.Setenv("OPENAI_API_KEY", "broader-secret-must-not-be-read")
 		var lookedUp []string
@@ -1747,7 +1742,7 @@ func TestPersonProviderAddReadsOnlyExactEnvironmentOrMaskedTerminal(t *testing.T
 			return os.LookupEnv(name)
 		}
 
-		output, err := executePersonProviderCommand(t, deps,
+		output, err := executePersonProviderCommandOn(t, st, deps,
 			"add", "env-provider", "--custom", "--protocol", "openai_chat",
 			"--endpoint", "https://env.example.test/v1", "--model", "env-model",
 			"--auth", "bearer", "--credential-env", "EXACT_PROVIDER_KEY",
@@ -1773,7 +1768,7 @@ func TestPersonProviderAddReadsOnlyExactEnvironmentOrMaskedTerminal(t *testing.T
 			Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 			ModelVersion: "masked-model-v1",
 		}}
-		deps := providerSetupCommandDeps(t, path, loaded, checker)
+		deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 		input, err := os.Open(os.DevNull)
 		require.NoError(err)
 		defer func() { _ = input.Close() }()
@@ -1785,7 +1780,7 @@ func TestPersonProviderAddReadsOnlyExactEnvironmentOrMaskedTerminal(t *testing.T
 			return []byte(providerSetupSecretCanary), nil
 		}
 
-		output, err := executePersonProviderCommandWithInput(t, deps, input,
+		output, err := executePersonProviderCommandWithInputOn(t, st, deps, input,
 			"add", "masked-provider", "--custom", "--protocol", "openai_chat",
 			"--endpoint", "https://masked.example.test/v1", "--model", "masked-model",
 			"--auth", "x_api_key", "--retention-posture", "zero_retention",
@@ -1819,7 +1814,7 @@ func TestPersonProviderCatalogPricesRequireExplicitAcceptance(t *testing.T) {
 				Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 				ModelVersion: "catalog-model-v1",
 			}}
-			deps := providerSetupCommandDeps(t, path, loaded, checker)
+			deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 			inputPrice, outputPrice := int64(700000), int64(900000)
 			deps.setup.catalog = func(context.Context) ([]peoplesweep.ProviderSuggestion, error) {
 				return []peoplesweep.ProviderSuggestion{{
@@ -1841,14 +1836,14 @@ func TestPersonProviderCatalogPricesRequireExplicitAcceptance(t *testing.T) {
 			if test.accept {
 				args = append(args, "--accept-catalog-prices")
 			}
-			_, err := executePersonProviderCommand(t, deps, args...)
+			_, err := executePersonProviderCommandOn(t, st, deps, args...)
 			require.ErrorContains(err, "loopback")
 			// Use authenticated HTTPS after proving catalog labels never imply
 			// anonymous policy or alter the explicit values.
 			args = append(args, "--credential-env", "CATALOG_KEY")
 			t.Setenv("CATALOG_KEY", providerSetupSecretCanary)
 			args[9] = "bearer"
-			_, err = executePersonProviderCommand(t, deps, args...)
+			_, err = executePersonProviderCommandOn(t, st, deps, args...)
 			require.NoError(err)
 			content, err := os.ReadFile(path)
 			require.NoError(err)
@@ -1899,7 +1894,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	}))
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
-	deps := localPersonProviderDeps(loaded.People.Sweep, st, nil)
+	deps := localPersonProviderDeps(loaded.People.Sweep, nil)
 	deps.config = func() peoplesweep.Config {
 		require := newRequire(t)
 		current, loadErr := config.Load(path, "")
@@ -1917,7 +1912,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
-	output, err := executePersonProviderCommand(t, deps, "remove", "old")
+	output, err := executePersonProviderCommandOn(t, st, deps, "remove", "old")
 	require.NoError(err)
 	assert.Contains(output, "old")
 	content, err := os.ReadFile(path)
@@ -1945,7 +1940,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 		Key: "people.sweep.enabled", Value: true,
 	}})
 	require.NoError(err)
-	activeDeps := localPersonProviderDeps(activeLoaded.People.Sweep, st, nil)
+	activeDeps := localPersonProviderDeps(activeLoaded.People.Sweep, nil)
 	activeDeps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(activePath) }
 	activeDeps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
 		return config.EditConfigTables(activePath, etag, edits)
@@ -1955,7 +1950,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	}
 	activeDeps.isDaemonSubprocess = func() bool { return false }
 	activeDeps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
-	_, err = executePersonProviderCommand(t, activeDeps, "remove", "default")
+	_, err = executePersonProviderCommandOn(t, st, activeDeps, "remove", "default")
 	require.ErrorContains(err, "active")
 }
 
@@ -2003,7 +1998,7 @@ func TestPersonProviderRemoveUsesOneFreshConfigSnapshotForAllSideEffects(t *test
 	}})
 	require.NoError(err)
 
-	deps := localPersonProviderDeps(startup, st, nil)
+	deps := localPersonProviderDeps(startup, nil)
 	deps.config = func() peoplesweep.Config { return startup }
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
 	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
@@ -2016,7 +2011,7 @@ func TestPersonProviderRemoveUsesOneFreshConfigSnapshotForAllSideEffects(t *test
 
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
-	_, err = executePersonProviderCommand(t, deps, "remove", "old")
+	_, err = executePersonProviderCommandOn(t, st, deps, "remove", "old")
 	require.NoError(err)
 	stillActive, err := st.HasActivePersonInferenceConsent(t.Context(), staleProfile.Fingerprint)
 	require.NoError(err)
@@ -2060,7 +2055,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
 
-	deps := localPersonProviderDeps(current.People.Sweep, st, nil)
+	deps := localPersonProviderDeps(current.People.Sweep, nil)
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
 	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
 		operator, readErr := config.ReadConfigFile(path)
@@ -2081,7 +2076,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
-	_, err = executePersonProviderCommand(t, deps, "remove", "old")
+	_, err = executePersonProviderCommandOn(t, st, deps, "remove", "old")
 	require.ErrorIs(err, config.ErrConfigConflict)
 	active, err := st.HasActivePersonInferenceConsent(t.Context(), profile.Fingerprint)
 	require.NoError(err)
@@ -2107,9 +2102,9 @@ func TestPersonProviderAddRollsBackExactConfigAndNewCredential(t *testing.T) {
 	credentialStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	savePeopleCredentialForTest(t, credentialStore, "sibling", "https://sibling.example.test/v1", "sibling-secret")
 	checker := &fixedPersonProviderChecker{err: errors.New("synthetic check failed")}
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 
-	_, err = executePersonProviderCommandWithInput(t, deps,
+	_, err = executePersonProviderCommandWithInputOn(t, st, deps,
 		bytes.NewBufferString(providerSetupSecretCanary+"\n"),
 		"add", "will-rollback", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://rollback.example.test/v1", "--model", "rollback-model",
@@ -2177,14 +2172,13 @@ func TestPersonProviderAddConfigFailureRejectsReplacementCredentialCleanup(t *te
 	credentialStore.afterSave = func() {
 		replaceNewPersonProviderCredential(t, baseStore, "config-race", "https://config-race.example.test/v1")
 	}
-	deps := providerSetupCommandDeps(t, path, loaded, &fixedPersonProviderChecker{})
+	deps, _ := providerSetupCommandDeps(t, path, loaded, &fixedPersonProviderChecker{})
 	deps.setup.credentials = credentialStore
-	deps.openStore = func() (personProviderStore, func(), error) { return st, func() {}, nil }
 	deps.editConfigTables = func(string, []config.TableEdit) (config.ConfigFile, error) {
 		return config.ConfigFile{}, errors.New("injected config publication failure")
 	}
 
-	_, err = executePersonProviderCommandWithInput(t, deps,
+	_, err = executePersonProviderCommandWithInputOn(t, st, deps,
 		bytes.NewBufferString(providerSetupSecretCanary+"\n"),
 		"add", "config-race", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://config-race.example.test/v1", "--model", "config-race-model",
@@ -2217,11 +2211,10 @@ func TestPersonProviderAddFinalCheckFailureRejectsReplacementCredentialCleanup(t
 		replaceNewPersonProviderCredential(t, credentialStore, "check-race", "https://check-race.example.test/v1")
 		return peoplesweep.StructuredResponse{}, errors.New("synthetic final check failed")
 	})
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, _ := providerSetupCommandDeps(t, path, loaded, checker)
 	deps.setup.credentials = credentialStore
-	deps.openStore = func() (personProviderStore, func(), error) { return st, func() {}, nil }
 
-	_, err = executePersonProviderCommandWithInput(t, deps,
+	_, err = executePersonProviderCommandWithInputOn(t, st, deps,
 		bytes.NewBufferString(providerSetupSecretCanary+"\n"),
 		"add", "check-race", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://check-race.example.test/v1", "--model", "check-race-model",
@@ -2250,7 +2243,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "conflict-model-v1",
 	}}
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 	editTables := deps.editConfigTables
 	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
 		current, err := config.ReadConfigFile(path)
@@ -2265,7 +2258,7 @@ func TestPersonProviderAddConfigConflictKeepsConcurrentEditAndDeletesOnlyNewCred
 		return editTables(etag, edits)
 	}
 
-	output, err := executePersonProviderCommandWithInput(t, deps,
+	output, err := executePersonProviderCommandWithInputOn(t, st, deps,
 		bytes.NewBufferString(providerSetupSecretCanary+"\n"),
 		"add", "conflicted", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://conflict.example.test/v1", "--model", "conflict-model",
@@ -2294,7 +2287,7 @@ func TestPersonProviderAddRollsBackExactUncertainPublication(t *testing.T) {
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "uncertain-model-v1",
 	}}
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
 		after, editErr := config.EditConfigTables(path, etag, edits)
 		if editErr != nil {
@@ -2303,7 +2296,7 @@ func TestPersonProviderAddRollsBackExactUncertainPublication(t *testing.T) {
 		return after, errors.Join(config.ErrConfigChanged, errors.New("injected cleanup uncertainty"))
 	}
 
-	_, err = executePersonProviderCommandWithInput(t, deps,
+	_, err = executePersonProviderCommandWithInputOn(t, st, deps,
 		bytes.NewBufferString(providerSetupSecretCanary+"\n"),
 		"add", "uncertain", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://uncertain.example.test/v1", "--model", "uncertain-model",
@@ -2326,7 +2319,7 @@ func TestPersonProviderAddFailedCheckRestoresOriginallyMissingConfig(t *testing.
 	startup := config.NewDefaultConfig()
 	startup.HomeDir = dir
 	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(startup.People.Sweep, st,
+	deps := localPersonProviderDeps(startup.People.Sweep,
 		&fixedPersonProviderChecker{err: errors.New("synthetic final check failed")})
 	deps.config = func() peoplesweep.Config { return startup.People.Sweep }
 	deps.configHomeDir = func() string { return dir }
@@ -2347,7 +2340,7 @@ func TestPersonProviderAddFailedCheckRestoresOriginallyMissingConfig(t *testing.
 		credentials: peoplesweep.NewStoredCredentials(filepath.Join(dir, "tokens")),
 	}
 
-	_, err := executePersonProviderCommandWithInput(t, deps,
+	_, err := executePersonProviderCommandWithInputOn(t, st, deps,
 		bytes.NewBufferString(providerSetupSecretCanary+"\n"),
 		"add", "first", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://first.example.test/v1", "--model", "first-model",
@@ -2385,7 +2378,7 @@ func TestPersonProviderConcurrentExactAddNeverReadsSecretOrOverwrites(t *testing
 			assert := assert.New(t)
 			require := require.New(t)
 			path, loaded := providerSetupConfigFile(t)
-			deps := providerSetupCommandDeps(t, path, loaded, &fixedPersonProviderChecker{})
+			deps, st := providerSetupCommandDeps(t, path, loaded, &fixedPersonProviderChecker{})
 			startup := loaded.People.Sweep
 			deps.config = func() peoplesweep.Config { return startup }
 			concurrent := configuredPersonProvider(startup)
@@ -2433,7 +2426,7 @@ func TestPersonProviderConcurrentExactAddNeverReadsSecretOrOverwrites(t *testing
 			}
 			args = append(args, test.credential...)
 
-			_, err := executePersonProviderCommandWithInput(t, deps, input, args...)
+			_, err := executePersonProviderCommandWithInputOn(t, st, deps, input, args...)
 			require.ErrorContains(err, "already exists")
 			assert.Zero(input.reads)
 			assert.Zero(lookups)
@@ -2455,10 +2448,10 @@ func TestPersonProviderAddRefusesToOverwriteExactCredential(t *testing.T) {
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "occupied-model-v1",
 	}}
-	deps := providerSetupCommandDeps(t, path, loaded, checker)
+	deps, st := providerSetupCommandDeps(t, path, loaded, checker)
 	savePeopleCredentialForTest(t, deps.setup.credentials, "occupied", "https://occupied.example.test/v1", "preexisting-credential")
 
-	output, err := executePersonProviderCommandWithInput(t, deps,
+	output, err := executePersonProviderCommandWithInputOn(t, st, deps,
 		bytes.NewBufferString(providerSetupSecretCanary+"\n"),
 		"add", "occupied", "--custom", "--protocol", "openai_chat",
 		"--endpoint", "https://occupied.example.test/v1", "--model", "occupied-model",
@@ -2498,11 +2491,11 @@ func TestPersonProviderRemoveDeletesKeyOfUnconfiguredProfile(t *testing.T) {
 	require.NoError(err)
 	credentialStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	savePeopleCredentialForTest(t, credentialStore, "orphan", orphan.Endpoint, providerSetupSecretCanary)
-	deps := localPersonProviderDeps(loaded.People.Sweep, st, nil)
+	deps := localPersonProviderDeps(loaded.People.Sweep, nil)
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
 	deps.setup.credentials = credentialStore
 
-	output, err := executePersonProviderCommand(t, deps, "remove", "orphan")
+	output, err := executePersonProviderCommandOn(t, st, deps, "remove", "orphan")
 	require.NoError(err)
 	assert.Contains(output, `Deleted the stored key of unconfigured people provider profile "orphan"`)
 	assert.NotContains(output, providerSetupSecretCanary)
@@ -2513,6 +2506,6 @@ func TestPersonProviderRemoveDeletesKeyOfUnconfiguredProfile(t *testing.T) {
 	require.NoError(err)
 	assert.False(active, "consent granted for the deleted key must not carry over")
 
-	_, err = executePersonProviderCommand(t, deps, "remove", "orphan")
+	_, err = executePersonProviderCommandOn(t, st, deps, "remove", "orphan")
 	require.ErrorContains(err, `people provider profile "orphan" is not configured`)
 }
