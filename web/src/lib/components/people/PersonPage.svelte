@@ -1,10 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { MEDIA } from '@kenn-io/kit-ui';
   import { contactRoutes } from '../../people/contact-links';
   import PersonQuickActions from './PersonQuickActions.svelte';
-  import { Button, EmptyState, overlayScrollbars, SegmentedControl } from '@kenn-io/kit-ui';
+  import { Button, EmptyState, MEDIA, overlayScrollbars, SegmentedControl } from '@kenn-io/kit-ui';
   import EmptyLine from '../common/EmptyLine.svelte';
   import type { APIClient } from '../../api/client';
   import type { DirectoryController } from '../../directory/controller.svelte';
