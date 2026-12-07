@@ -56,18 +56,18 @@ func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	}}))
 	run, err := f.store.StartSync(f.source.ID, "incremental")
 	require.NoError(t, err)
-	for _, id := range []string{"INBOX|1", "INBOX|2", "Excluded|3"} {
+	for _, id := range []string{"INBOX|1", "INBOX|2", "INBOX|4", "Excluded|3"} {
 		require.NoError(t, f.store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
 	}
 	summary, err := f.store.SummarizeUnresolved(t.Context(), f.source.ID)
 	require.NoError(t, err)
-	assert.Equal(t, int64(3), summary.Messages)
+	assert.Equal(t, int64(4), summary.Messages)
 	require.NoError(t, f.store.UpsertMessageRaw(archived, []byte("Subject: archived\r\n\r\nbody")))
 	summary, err = f.store.SummarizeUnresolved(t.Context(), f.source.ID)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), summary.Messages)
+	assert.Equal(t, int64(3), summary.Messages)
 	require.Len(t, summary.Groups, 1)
-	assert.Equal(t, int64(2), summary.Groups[0].Count)
+	assert.Equal(t, int64(3), summary.Groups[0].Count)
 	assert.Equal(t, []string{"INBOX", "Excluded"}, summary.Groups[0].Examples)
 }
 
