@@ -374,6 +374,6 @@ func TestPstIngestCancelledDuringImageDownloadKeepsThreadingFacts(t *testing.T) 
 	err = pstMessageIngester(fetcher, nil)(ctx, st, src.ID, "user@example.com", t.TempDir(), nil, "pst-a-1", "hash", raw, time.Time{}, slog.Default())
 	require.Error(t, err)
 	var metadata string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(metadata, '') FROM messages WHERE source_message_id = 'pst-a-1'`).Scan(&metadata))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(CAST(metadata AS TEXT), '') FROM messages WHERE source_message_id = 'pst-a-1'`).Scan(&metadata))
 	assert.Contains(t, metadata, "root@example.com", "the saved reply keeps its PST thread key")
 }
