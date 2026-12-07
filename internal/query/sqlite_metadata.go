@@ -78,3 +78,16 @@ const metadataCandidateSQL = `m.id IN (
   SELECT rowid FROM recipients_metadata_fts WHERE recipients_metadata_fts MATCH ?
  )
 )`
+
+// senderIndex lets from: name fragments read From rows and participants
+// through the metadata trigram indexes instead of comparing every row.
+func (e *SQLiteEngine) senderIndex(ctx context.Context) search.SenderIndex {
+	return func(fragment string) (string, string, any, bool) {
+		candidate, ok := metadataTermCandidate(fragment)
+		if !ok || !e.hasMetadataFTS(ctx) {
+			return "", "", nil, false
+		}
+		return `SELECT rowid FROM recipients_metadata_fts WHERE recipients_metadata_fts MATCH ?`,
+			`SELECT rowid FROM participants_metadata_fts WHERE participants_metadata_fts MATCH ?`, candidate, true
+	}
+}

@@ -2114,10 +2114,10 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		return conditions, args, ""
 	}
 
-	conditions, args = e.appendSQLiteAddressCondition(conditions, args, q.FromAddrs, "from")
-	conditions, args = e.appendSQLiteAddressCondition(conditions, args, q.ToAddrs, "to")
-	conditions, args = e.appendSQLiteAddressCondition(conditions, args, q.CcAddrs, "cc")
-	conditions, args = e.appendSQLiteAddressCondition(conditions, args, q.BccAddrs, "bcc")
+	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.FromAddrs, "from")
+	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.ToAddrs, "to")
+	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.CcAddrs, "cc")
+	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.BccAddrs, "bcc")
 
 	// Label filter - case-insensitive substring match using EXISTS
 	// so each label term can match a different row in message_labels.
@@ -2239,6 +2239,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 // messages up by rowid. A correlated EXISTS scans every message for a rare
 // address; this semi-join also avoids multiplying result rows.
 func (e *SQLiteEngine) appendSQLiteAddressCondition(
+	ctx context.Context,
 	conditions []string,
 	args []any,
 	addresses []string,
@@ -2249,7 +2250,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	}
 	if recipientType == "from" {
 		for _, address := range addresses {
-			_, matching, senderArgs := search.SenderLookup(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m")
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx))
 			conditions = append(conditions, "m.id IN ("+matching+")")
 			args = append(args, senderArgs...)
 		}
