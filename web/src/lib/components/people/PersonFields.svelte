@@ -231,14 +231,13 @@
       {@const valueLabel = `${row.label}: ${sensitive(row) && row.kind === 'attribute' ? `value ${row.current.ordinal + 1}` : row.value}${scope ? ` · ${scope}` : ''}`}
       <!-- Like a contact card, a run of the same kind shows its label once. -->
       <!-- The row is the edit control; a separate pencil would be a second path to the same editor. -->
+      <!-- Clicking a copyable value copies it, so its row says Edit; that cue sits in the value, which passes clicks to the row. -->
       <DetailRow label={rows[index - 1]?.label === row.label ? '' : row.label}
         actionLabel={`Edit ${valueLabel}`} onclick={canEdit(row) && !sensitive(row) ? () => startEdit(row) : undefined}>
-        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<CopyValue value={point.original_value} label={row.label} ariaLabel={`Copy ${point.original_value}`} />{:else}{row.value}{/if}
+        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<CopyValue value={point.original_value} label={row.label} ariaLabel={`Copy ${point.original_value}`} />{#if canEdit(row)}<span class="edit-hint" aria-hidden="true">Edit</span>{/if}{:else}{row.value}{/if}
         {#if scope}<small>{scope}</small>{/if}
         {#if overdue && row.kind === 'attribute' && row.definition.slug === 'contact_frequency'}<span class="overdue">Overdue</span>{/if}
         {#snippet actions()}
-          <!-- A copyable value no longer opens the editor when clicked, so the row says Edit; clicks fall through to the row. -->
-          {#if point && (point.address_kind === 'email' || point.address_kind === 'phone') && canEdit(row)}<span class="edit-hint" aria-hidden="true">Edit</span>{/if}
           {#if row.kind === 'attribute' && row.definition.is_sensitive}
             <IconButton
               size="sm"
@@ -318,12 +317,11 @@
     margin: var(--space-group) 0;
   }
 
-  /* The row's own edit button lies under this label, so it takes no clicks. */
   .edit-hint {
-    color: var(--link-ink);
+    margin-left: var(--space-group);
+    color: var(--text-muted);
     font-size: var(--type-meta-size);
     line-height: var(--type-meta-line);
-    pointer-events: none;
   }
 
   .hidden-value {
