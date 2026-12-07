@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -22,7 +21,7 @@ func TestExecutor_CheckpointWritesGrowLinearly(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			tc := NewTestContext(t)
-			tc.Exec.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+			tc.Exec.WithLogger(slog.New(slog.DiscardHandler))
 			m := tc.CreateManifest("linear checkpoints", msgIDs(8))
 			path := filepath.Join(tc.Mgr.InProgressDir(), m.ID+".json")
 			var claimed os.FileInfo
