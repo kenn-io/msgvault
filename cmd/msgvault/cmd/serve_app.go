@@ -18,10 +18,10 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/lifecycle"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/lifecycle"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
