@@ -17,7 +17,7 @@ describe('contact links', () => {
     ['5550101 / 5550102', '+55501015550102', null],
     ['00123456789012345', undefined, null],
     ['12', undefined, null],
-  ])('chooses a dial target for %s', (value, normalized, expected, normalization) => {
+  ])('chooses a dial target for %s', (value, normalized, expected, normalization?: string) => {
     expect(dial(value, normalized, normalization)).toBe(expected);
   });
   it('encodes email addresses and rejects malformed values', () => {
