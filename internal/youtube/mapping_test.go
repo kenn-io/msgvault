@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	yt "google.golang.org/api/youtube/v3"
@@ -268,6 +269,27 @@ func TestCommentWithoutChannelIDPreservesDistinctAuthorNames(t *testing.T) {
 	summaries, err = st.GetMessagesSummariesByIDsContext(t.Context(), ids[:1])
 	require.NoError(err)
 	require.Equal("Alice Updated", summaries[0].FromName)
+}
+
+func TestColdVideoKeepsSavedAuthorWhenNameIsOmitted(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource(SourceType, SourceIdentifier("UCfixture"))
+	require.NoError(err)
+	v := yt.Video{Id: "videoone", Snippet: &yt.VideoSnippet{ChannelId: "UCfixture"}}
+	_, _, err = persistVideo(t.Context(), st, src.ID, v)
+	require.NoError(err)
+	author := &yt.CommentSnippetAuthorChannelId{Value: "UCauthor"}
+	id, _, err := persistComment(t.Context(), st, src.ID, v, yt.Comment{Id: "comment-a", Snippet: &yt.CommentSnippet{AuthorChannelId: author, AuthorDisplayName: "Alice", TextDisplay: "hello"}})
+	require.NoError(err)
+	// A cold video stays out of default search, but its saved author still
+	// fills in when YouTube omits the name on a later sync.
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), src.ID, "videoone", conversationpolicy.Cold))
+	_, _, err = persistComment(t.Context(), st, src.ID, v, yt.Comment{Id: "comment-a", Snippet: &yt.CommentSnippet{AuthorChannelId: author, TextDisplay: "edited"}})
+	require.NoError(err)
+	var saved string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from'`), id).Scan(&saved))
+	assert.Equal(t, "Alice", saved)
 }
 
 func TestCommentOwnerRemainsKnownWhenAuthorIsOmitted(t *testing.T) {

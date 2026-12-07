@@ -265,7 +265,7 @@ func persistCommentSDK(ctx context.Context, st *store.Store, sourceID int64, cha
 			return 0, messageUnchanged, err
 		}
 		if !emptyName {
-			summaries, err := st.GetMessagesSummariesByIDsContext(ctx, []int64{prior.ID})
+			summaries, err := st.GetArchivedMessagesSummariesByIDsContext(ctx, []int64{prior.ID})
 			if err != nil {
 				return 0, messageUnchanged, err
 			}
