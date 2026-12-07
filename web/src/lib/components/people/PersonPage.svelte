@@ -118,7 +118,7 @@
         {:else if directory.detailLoading && durablePersonID !== null && !details}<span class="header-status" role="status">Loading details…</span>{/if}
       {/snippet}
     </PersonHeader>
-    {#if touch.current && !domain && (profileID === null || savedProfile?.structuredProfile)}<PersonQuickActions {name} {routes} />{/if}
+    {#if touch.current && (profileID === null || savedProfile?.structuredProfile)}<PersonQuickActions {name} {routes} />{/if}
   {/if}
   {#if controller.timelineLoading && !detail && durablePersonID === null}
     <p role="status">Loading…</p>{#if onBack}<Button label="Back to People" onclick={onBack} />{/if}

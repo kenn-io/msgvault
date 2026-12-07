@@ -288,27 +288,9 @@ it.each([
   } finally { view.unmount(); controller.destroy(); directory.destroy(); }
 });
 
-it.each([{ touch: true, domain: false, visible: true }, { touch: false, domain: false, visible: false }, { touch: true, domain: true, visible: false }])('shows saved contact actions only for a person on touch devices: $touch $domain', async ({ touch, domain, visible }) => {
+it.each(['saved', 'empty', 'failed', 'no touch'] as const)('waits for saved contacts before offering cluster actions: %s', async result => {
   const original = window.matchMedia;
-  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === '(hover: none), (pointer: coarse)' && touch }));
-  const person = { id: 7, revision: 1, display_name: 'Saved Person', participant_ids: [], vcard_uid: 'saved-7', created_at: when, updated_at: when };
-  const client = createAPIClient(async input => {
-    const request = input instanceof Request ? input : new Request(input); const path = new URL(request.url).pathname;
-    if (path === '/api/v1/people/7') return Response.json(person, { headers: { ETag: '"person-7-r1"' } });
-    if (path.endsWith('/profile')) return Response.json({ ...emptyProfile(person), contact_points: [{ address_kind: 'phone', original_value: '555 010 2030' }] }, { headers: { ETag: '"person-7-r1"' } });
-    return meetingFixtureResponse(path) ?? Response.json({ rows: [] });
-  });
-  const directory = new DirectoryController(client); const controller = new RelationshipsController(client, () => 'UTC');
-  await directory.loadSelection(7);
-  const view = render(PersonPage, { props: { client, directory, controller, durablePersonID: 7, target: domain ? 'domain:example.com' : null, filesOpen: true, predicate: {}, onFilesToggle: vi.fn(), onFiltersChange: vi.fn(), onReconcilePersonMerge: context => controller.reconcilePersonMerge(context) } });
-  try {
-    expect(Boolean(screen.queryByRole('button', { name: 'Call Saved Person' }))).toBe(visible);
-  } finally { view.unmount(); controller.destroy(); directory.destroy(); vi.restoreAllMocks(); }
-});
-
-it.each(['saved', 'empty', 'failed'] as const)('waits for saved contacts before offering cluster actions: %s', async result => {
-  const original = window.matchMedia;
-  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === '(hover: none), (pointer: coarse)' }));
+  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === '(hover: none), (pointer: coarse)' && result !== 'no touch' }));
   const person = { id: 7, revision: 1, display_name: 'Saved Person', participant_ids: [1], vcard_uid: 'saved-7', created_at: when, updated_at: when };
   let release!: (response: Response) => void;
   const pending = new Promise<Response>(resolve => release = resolve);
@@ -325,7 +307,7 @@ it.each(['saved', 'empty', 'failed'] as const)('waits for saved contacts before 
   const view = render(PersonPage, { props: { client, directory, controller, target: 'cluster:1', filesOpen: true, predicate: {}, onFilesToggle: vi.fn(), onFiltersChange: vi.fn(), onReconcilePersonMerge: context => controller.reconcilePersonMerge(context) } });
   try {
     expect(screen.queryByRole('button', { name: 'Call Saved Person' })).toBeNull();
-    const response = result === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 500 }) : Response.json({ ...emptyProfile(person), contact_points: result === 'saved' ? [{ address_kind: 'email', original_value: 'saved@example.com' }] : [] }, { headers: { ETag: '"person-7-r1"' } });
+    const response = result === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 500 }) : Response.json({ ...emptyProfile(person), contact_points: result === 'saved' || result === 'no touch' ? [{ address_kind: 'email', original_value: 'saved@example.com' }] : [] }, { headers: { ETag: '"person-7-r1"' } });
     await act(async () => { release(response); await loading; });
     expect(Boolean(screen.queryByRole('button', { name: 'Call Saved Person' }))).toBe(result === 'empty');
     expect(Boolean(screen.queryByRole('button', { name: 'Email Saved Person' }))).toBe(result === 'saved');

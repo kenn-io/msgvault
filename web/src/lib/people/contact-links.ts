@@ -11,16 +11,6 @@ function dialTarget(value: string, normalized?: string): string | null {
   return /^(\+[1-9]\d{2,14}|\d{3,15})$/.test(phone) ? phone : null;
 }
 
-function telHref(value: string, normalized?: string): string | null {
-  const phone = dialTarget(value, normalized);
-  return phone ? `tel:${phone}` : null;
-}
-
-function smsHref(value: string, normalized?: string): string | null {
-  const phone = dialTarget(value, normalized);
-  return phone ? `sms:${phone}` : null;
-}
-
 export function mailtoHref(value: string): string | null {
   const email = value.trim();
   return /^[^@\s]+@[^@\s]+$/.test(email) ? `mailto:${encodeURIComponent(email).replace('%40', '@')}` : null;
@@ -41,8 +31,11 @@ export function contactRoutes(points?: PersonContactPoint[], identifiers?: Perso
   }
   for (const { kind, value, normalized } of routeValues(points, identifiers)) {
     if (kind === 'phone') {
-      add(routes.call, value, telHref(value, normalized));
-      add(routes.message, value, smsHref(value, normalized));
+      const phone = dialTarget(value, normalized);
+      if (phone) {
+        add(routes.call, value, `tel:${phone}`);
+        add(routes.message, value, `sms:${phone}`);
+      }
     } else if (kind === 'email') add(routes.email, value, mailtoHref(value));
   }
   return routes;
