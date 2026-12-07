@@ -2,10 +2,25 @@ import { describe, expect, it } from 'vitest';
 import type { PersonContactPoint, PersonIdentifier } from '../api/generated/models';
 import { contactRoutes, mailtoHref, smsHref, telHref } from './contact-links';
 
-const point = (address_kind: string, original_value: string) => ({ address_kind, original_value }) as PersonContactPoint;
+const point = (address_kind: string, original_value: string, normalization?: string, normalized_value?: string) => ({ address_kind, original_value, normalization, normalized_value }) as PersonContactPoint;
 const identifier = (type: string, value: string, display_value?: string) => ({ type, value, display_value }) as PersonIdentifier;
 
 describe('contact links', () => {
+  it('uses the normalized form of saved phone numbers', () => {
+    expect(contactRoutes([point('phone', '0044 20 7946 0018', 'phone_e164', '+442079460018')])).toEqual({
+      call: [{ label: '0044 20 7946 0018', href: 'tel:+442079460018' }],
+      message: [{ label: '0044 20 7946 0018', href: 'sms:+442079460018' }], email: []
+    });
+    expect(contactRoutes([point('phone', '(555) 010-2030', 'phone_e164', '+15550102030')]).call[0].href).toBe('tel:+15550102030');
+    expect(contactRoutes([point('phone', '(555) 010-2030', 'other', '+15550102030')]).call[0].href).toBe('tel:5550102030');
+  });
+  it('rejects phone fields containing multiple numbers', () => {
+    const value = '5550101 / 5550102';
+    expect(telHref(value)).toBeNull();
+    expect(smsHref(value)).toBeNull();
+    expect(contactRoutes([point('phone', value, 'phone_e164', '+55501015550102')])).toEqual({ call: [], message: [], email: [] });
+    expect(contactRoutes([], [identifier('phone', value)])).toEqual({ call: [], message: [], email: [] });
+  });
   it('cleans phone numbers without changing their meaning', () => {
     expect(telHref('tel:+44 (0)20 7946 0018')).toBe('tel:+442079460018');
     expect(smsHref('(555) 010-2030')).toBe('sms:5550102030');
@@ -24,10 +39,10 @@ describe('contact links', () => {
     expect(contactRoutes()).toEqual({ call: [], message: [], email: [] });
   });
   it('labels each route with its number or address', () => {
-    expect(contactRoutes([], [identifier('email', 'a@example.com', 'Alice <a@example.com>'), identifier('email', 'b@example.com', 'Alice'), identifier('phone', '+15550102030', 'Alice'), identifier('phone', '+15550102040', '+1 555 010 2040')])).toEqual({
-      call: [{ label: 'Alice (+15550102030)', href: 'tel:+15550102030' }, { label: '+1 555 010 2040', href: 'tel:+15550102040' }],
-      message: [{ label: 'Alice (+15550102030)', href: 'sms:+15550102030' }, { label: '+1 555 010 2040', href: 'sms:+15550102040' }],
-      email: [{ label: 'Alice <a@example.com>', href: 'mailto:a@example.com' }, { label: 'Alice (b@example.com)', href: 'mailto:b@example.com' }]
+    expect(contactRoutes([], [identifier('email', 'a@example.com', 'Alice <a@example.com>'), identifier('email', 'ba@example.com', 'Alice'), identifier('phone', '+15550102030', 'Alice'), identifier('phone', '+15550102040', '+1 555 010 2040')])).toEqual({
+      call: [{ label: '+15550102030', href: 'tel:+15550102030' }, { label: '+15550102040', href: 'tel:+15550102040' }],
+      message: [{ label: '+15550102030', href: 'sms:+15550102030' }, { label: '+15550102040', href: 'sms:+15550102040' }],
+      email: [{ label: 'a@example.com', href: 'mailto:a@example.com' }, { label: 'ba@example.com', href: 'mailto:ba@example.com' }]
     });
   });
 });
