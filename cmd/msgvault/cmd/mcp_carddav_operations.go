@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -86,7 +87,7 @@ type cardDAVArguments struct {
 
 func cardDAVRoleRefusal(code string) bool {
 	switch code {
-	case "conflict", "server_busy", "carddav_unavailable", "carddav_roles_changed":
+	case "conflict", "server_busy", "carddav_unavailable", "carddav_paused_for_upgrade", "carddav_roles_changed":
 		return true
 	}
 	return false
@@ -94,13 +95,20 @@ func cardDAVRoleRefusal(code string) bool {
 
 // Native recovery and post-prepare stages can return these codes after a
 // remote or local mutation has already occurred; an unpublication can settle
-// an earlier pending create before it finds the publication changed. The code
-// is kept so the owner can act on it, such as reviewing inferred fields.
-func cardDAVUncertainRefusals(enabled bool) []string {
-	if !enabled {
-		return nil
+// an earlier pending create before it finds the publication changed, and a
+// post-write confirmation read can fail authorization after the remote write.
+// The code is kept so the owner can act on it, such as reviewing inferred
+// fields, reauthorizing, or reducing an oversized Outlook contact.
+func cardDAVUncertainRefusals(extra ...string) []string {
+	codes := []string{
+		"not_found",
+		"carddav_conflict_stale",
+		"carddav_publication_changed",
+		"carddav_inference_review_required",
+		"google_authorization_required",
+		"microsoft_authorization_required",
 	}
-	return []string{"not_found", "carddav_conflict_stale", "carddav_publication_changed", "carddav_inference_review_required"}
+	return append(codes, extra...)
 }
 
 func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, bool, error) {
@@ -140,22 +148,31 @@ func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name 
 	case "update_carddav_book_roles":
 		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVBookResponse](ctx, b.client, "PATCH", "/api/v1/carddav/books/{id}", &generated.UpdateCardDAVBookRolesRequestOptions{PathParams: &generated.UpdateCardDAVBookRolesPath{ID: a.BookID}, Body: &generated.UpdateCardDAVBookRolesBody{WriteTarget: a.WriteTarget, Subscribed: a.Subscribed, LookupSource: a.LookupSource, Expected: a.Expected}}, cardDAVRoleRefusal, []string{"not_found"}, 200)
 	case "resolve_carddav_conflict":
+		var uncertain []string
+		if a.Choice == "keep_local" {
+			uncertain = cardDAVUncertainRefusals(string(operations.PublicErrorMicrosoftContactTooLarge))
+		}
 		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVConflictResolutionResponse](ctx, b.client, "POST", "/api/v1/carddav/conflicts/{id}/resolve", &generated.ResolveCardDAVConflictRequestOptions{PathParams: &generated.ResolveCardDAVConflictPath{ID: a.ConflictID}, Body: &generated.ResolveCardDAVConflictBody{Choice: generated.CardDAVResolveRequestChoice(a.Choice), ExpectedReviewRevision: a.ExpectedReviewRevision}}, func(code string) bool {
-			if code == "carddav_unavailable" || code == "server_busy" || code == "google_authorization_required" || code == "microsoft_authorization_required" {
+			if code == "carddav_unavailable" || code == "carddav_paused_for_upgrade" || code == "server_busy" {
 				return true
 			}
 			if a.Choice == "keep_remote" {
 				switch code {
-				case "carddav_conflict_stale", "carddav_remote_protected", "carddav_remote_invalid", "carddav_retry_after", "carddav_publication_pending":
+				case "google_authorization_required", "microsoft_authorization_required", "carddav_conflict_stale", "carddav_remote_protected", "carddav_remote_invalid", "carddav_retry_after", "carddav_publication_pending":
 					return true
 				}
 			}
 			return false
-		}, cardDAVUncertainRefusals(a.Choice == "keep_local"), 200)
+		}, uncertain, 200)
+		if result != nil && result.IsError {
+			if failure, ok := result.Output.(operationFailureOutput); ok && failure.Error == string(operations.PublicErrorMicrosoftContactTooLarge) {
+				result.Text = string(operations.PublicErrorMicrosoftContactTooLarge) + ": " + operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message
+			}
+		}
 	case "unpublish_carddav_person":
 		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID}}, func(code string) bool {
-			return code == "carddav_unavailable" || code == "server_busy" || code == "google_authorization_required" || code == "microsoft_authorization_required"
-		}, cardDAVUncertainRefusals(true), 200)
+			return code == "carddav_unavailable" || code == "carddav_paused_for_upgrade" || code == "server_busy"
+		}, cardDAVUncertainRefusals(), 200)
 	}
 	return result, true, err
 }

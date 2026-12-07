@@ -213,3 +213,38 @@ func TestCardDAVSavedConnectionReadsRemainAvailableAfterConfigRemoval(t *testing
 	require.Len(runsResponse.Runs, 1)
 	assert.Equal(t, "work", runsResponse.Runs[0].Connection)
 }
+
+func TestCardDAVBooksAndRunsAcceptConfiguredUndiscoveredAndRejectUnknown(t *testing.T) {
+	require := require.New(t)
+	assertions := assert.New(t)
+	controller, baseURL := multipleCardDAVController(t)
+	controller.cfg.CardDAVConnections = map[string]config.CardDAVConfig{
+		"pending": {BaseURL: baseURL, Username: "pending@example.com"},
+	}
+	server := cardDAVReadServer(t, controller.cfg, controller, nil)
+
+	connResp := getCardDAVRead(t, server, "/api/v1/carddav/connections")
+	require.Equal(http.StatusOK, connResp.Code, connResp.Body.String())
+	var connections CardDAVConnectionsResponse
+	require.NoError(json.Unmarshal(connResp.Body.Bytes(), &connections))
+	require.Len(connections.Connections, 1)
+	assertions.Equal("pending", connections.Connections[0].Connection)
+	assertions.Equal("account_missing", connections.Connections[0].Status.RepairReason)
+
+	booksResp := getCardDAVRead(t, server, "/api/v1/carddav/books?connection=pending")
+	require.Equal(http.StatusOK, booksResp.Code, booksResp.Body.String())
+	var books CardDAVBooksResponse
+	require.NoError(json.Unmarshal(booksResp.Body.Bytes(), &books))
+	assertions.Empty(books.Books)
+
+	runsResp := getCardDAVRead(t, server, "/api/v1/carddav/runs?connection=pending")
+	require.Equal(http.StatusOK, runsResp.Code, runsResp.Body.String())
+	var runs CardDAVRunsResponse
+	require.NoError(json.Unmarshal(runsResp.Body.Bytes(), &runs))
+	assertions.Empty(runs.Runs)
+
+	unknownBooks := getCardDAVRead(t, server, "/api/v1/carddav/books?connection=unknown")
+	assertions.Equal(http.StatusBadRequest, unknownBooks.Code, unknownBooks.Body.String())
+	unknownRuns := getCardDAVRead(t, server, "/api/v1/carddav/runs?connection=unknown")
+	assertions.Equal(http.StatusBadRequest, unknownRuns.Code, unknownRuns.Body.String())
+}

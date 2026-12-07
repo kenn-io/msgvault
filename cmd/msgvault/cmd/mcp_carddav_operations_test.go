@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -224,8 +225,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 			return
 		}
 		var request generated.SyncCardDAVBody
-		if err := json.Unmarshal(body, &request); err != nil {
-			t.Errorf("decode CardDAV sync request: %v", err)
+		if !assert.NoError(json.Unmarshal(body, &request)) {
 			return
 		}
 		syncRequests = append(syncRequests, request)
@@ -357,8 +357,12 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	var daemonCode string
 	fake := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		_, _ = fmt.Fprintf(w, `{"error":%q}`, daemonCode)
+		status := http.StatusConflict
+		if daemonCode == string(operations.PublicErrorMicrosoftContactTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"error":%q,"message":"private-provider-diagnostic"}`, daemonCode)
 	})
 	adapter := &daemonMCPOperations{client: fake, supported: []string{"update_carddav_book_roles", "resolve_carddav_conflict", "unpublish_carddav_person"}}
 	for _, tc := range []struct {
@@ -368,30 +372,43 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	}{
 		{"update_carddav_book_roles", "not_found", "not_found", map[string]any{"book_id": 1, "write_target": true, "subscribed": true, "lookup_source": true}, true},
 		{"update_carddav_book_roles", "conflict", "conflict", map[string]any{"book_id": 1, "write_target": true, "subscribed": true, "lookup_source": true}, false},
+		{"update_carddav_book_roles", "carddav_paused_for_upgrade", "carddav_paused_for_upgrade", map[string]any{"book_id": 1, "write_target": true, "subscribed": true, "lookup_source": true}, false},
 		{"resolve_carddav_conflict", "not_found", "not_found", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "not_found", "not_found", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_inference_review_required", "carddav_inference_review_required", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "microsoft_contact_too_large", "microsoft_contact_too_large", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "microsoft_contact_too_large", "operation_refused", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, true},
 		{"resolve_carddav_conflict", "carddav_upstream_failed", "operation_refused", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_remote_protected", "carddav_remote_protected", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_publication_pending", "carddav_publication_pending", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
+		{"resolve_carddav_conflict", "carddav_paused_for_upgrade", "carddav_paused_for_upgrade", map[string]any{"conflict_id": 1, "choice": "keep_local"}, false},
 		{"resolve_carddav_conflict", "google_authorization_required", "google_authorization_required", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
+		{"resolve_carddav_conflict", "google_authorization_required", "google_authorization_required", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"unpublish_carddav_person", "not_found", "not_found", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_publication_changed", "carddav_publication_changed", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_publication_pending", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "conflict", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_upstream_failed", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "server_busy", "server_busy", map[string]any{"person_id": 1}, false},
-		{"unpublish_carddav_person", "google_authorization_required", "google_authorization_required", map[string]any{"person_id": 1}, false},
-		{"unpublish_carddav_person", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"person_id": 1}, false},
+		{"unpublish_carddav_person", "carddav_paused_for_upgrade", "carddav_paused_for_upgrade", map[string]any{"person_id": 1}, false},
+		{"unpublish_carddav_person", "google_authorization_required", "google_authorization_required", map[string]any{"person_id": 1}, true},
+		{"unpublish_carddav_person", "microsoft_authorization_required", "microsoft_authorization_required", map[string]any{"person_id": 1}, true},
 		{"resolve_carddav_conflict", "server_busy", "server_busy", map[string]any{"conflict_id": 1, "choice": "keep_local"}, false},
 	} {
 		daemonCode = tc.code
 		got, callErr := adapter.ExecuteOperation(t.Context(), tc.name, tc.args)
 		require.NoError(callErr)
 		assertLoopRefusal(t, got, tc.want, tc.uncertain)
+		assert.NotContains(got.Text, "private-provider-diagnostic")
+		if tc.want == string(operations.PublicErrorMicrosoftContactTooLarge) {
+			assert.Equal(string(operations.PublicErrorMicrosoftContactTooLarge)+": "+operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message, got.Text)
+		} else {
+			assert.Empty(got.Text)
+		}
 	}
 }
 
@@ -462,4 +479,57 @@ func TestCardDAVUnpublishDisclosesOwnerAndKeepsPersonOnUnavailableConnection(t *
 	failure := loopToolFailure(t, result)
 	assert.Equal("carddav_unavailable", failure["error"])
 	assert.Equal(false, failure["operation_may_have_completed"])
+}
+
+func TestCardDAVResolveKeepLocalContactTooLargeReturnsPublicGuidance(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	fake := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/mcp/capabilities":
+			caps := apiprotocol.MCPCapabilities{Version: 1, Routes: []apiprotocol.MCPRouteDescriptor{
+				{OperationID: "listCardDAVBooks", Method: "GET", Path: "/api/v1/carddav/books", QueryParameters: []string{"connection"}},
+				{OperationID: "getCardDAVConflict", Method: "GET", Path: "/api/v1/carddav/conflicts/{id}"},
+				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision"}},
+			}}
+			data, err := json.Marshal(caps)
+			if !assert.NoError(t, err) {
+				return
+			}
+			_, _ = w.Write(data)
+		case "GET /api/v1/carddav/connections":
+			_, _ = w.Write([]byte(`{"connections":[{"connection":"outlook","orphaned":false,"status":{}}]}`))
+		case "GET /api/v1/carddav/books":
+			_, _ = w.Write([]byte(`{"books":[{"id":9,"name":"Contacts","connection":"outlook","url":"https://graph.example/contacts","write_target":true,"subscribed":true,"lookup_source":false,"needs_full_reconcile":false}]}`))
+		case "GET /api/v1/carddav/conflicts/7":
+			_, _ = w.Write([]byte(`{"id":7,"address_book":{"id":9,"name":"Contacts"},"review_revision":4,"status":"unresolved","base":{"state":"unavailable","emails":[],"phones":[]},"local":{"state":"present","display_name":"Local Example","emails":[],"phones":[]},"remote":{"state":"present","display_name":"Remote Example","emails":[],"phones":[]},"allowed_resolutions":["keep_local","keep_remote"],"created_at":"2026-08-28T09:10:11Z","updated_at":"2026-08-28T10:11:12Z"}`))
+		case "POST /api/v1/carddav/conflicts/7/resolve":
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte(`{"error":"microsoft_contact_too_large","message":"private outlook diagnostic payload"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	backend := &daemonMCPOperations{client: fake, supported: []string{"list_carddav_books", "get_carddav_conflict", "resolve_carddav_conflict"}}
+	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, _ *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	}})
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "resolve_carddav_conflict", Arguments: map[string]any{"conflict_id": 7, "choice": "keep_local"}})
+	requirements.NoError(err)
+	requirements.True(result.IsError)
+	structuredBytes, err := json.Marshal(result.StructuredContent)
+	requirements.NoError(err)
+	var failure map[string]any
+	requirements.NoError(json.Unmarshal(structuredBytes, &failure))
+	assertions.Equal("microsoft_contact_too_large", failure["error"])
+	assertions.Equal(true, failure["operation_may_have_completed"])
+	requirements.Len(result.Content, 1)
+	text, ok := result.Content[0].(*sdkmcp.TextContent)
+	requirements.True(ok)
+	assertions.Equal(
+		string(operations.PublicErrorMicrosoftContactTooLarge)+": "+operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message,
+		text.Text,
+	)
+	assertions.NotContains(text.Text, "private outlook diagnostic payload")
 }

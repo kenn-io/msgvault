@@ -28,6 +28,9 @@ type OperationResult struct {
 	MediaType string
 	Output    any
 	IsError   bool
+	// Text overrides the default JSON text content with a fixed public message.
+	// Adapters must never populate Text from raw provider diagnostics.
+	Text string
 	// ETag is adapter metadata. It is exposed only by an owning typed projection.
 	ETag string
 }
@@ -204,6 +207,9 @@ func operationalToolResponse(name string, result *OperationResult, err error) (*
 		return nil, jsonErr
 	}
 	response.isError = result.IsError
+	if result.Text != "" {
+		response.text = result.Text
+	}
 	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
 		response.text = local.Error()
 	}

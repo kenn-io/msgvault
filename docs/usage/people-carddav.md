@@ -291,7 +291,7 @@ An API client can send `expected` with
 `lookup_source` roles and the current `write_target_book_id` (`0` when there
 is none). If any of them changed since the client read them, the daemon makes
 no change and returns `409 carddav_roles_changed`. This needs API schema
-5.43.0 or newer.
+5.57.0 or newer.
 
 ## Connect cards to archived identities
 
@@ -590,7 +590,7 @@ or retry replaces what the conflict compares. An API client can send it as
 `expected_review_revision` with
 `POST /api/v1/carddav/conflicts/{id}/resolve`. If the conflict changed since
 the client read it, the daemon makes no change and returns
-`409 carddav_conflict_stale`. This needs API schema 5.31.0 or newer.
+`409 carddav_conflict_stale`. This needs API schema 5.57.0 or newer.
 
 `DELETE /api/v1/carddav/publications/{person_id}` likewise accepts
 `expected_address_book_id`, the book the client saw the person published in.
