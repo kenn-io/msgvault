@@ -9,6 +9,38 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
+  it('locks Settings while logout is pending', async () => {
+    window.history.replaceState(null, '', `/?workspace=settings&explore=${encodeURIComponent(JSON.stringify({ schemaVersion: 2, settingsCategory: 'advanced' }))}`);
+    let finishLogout!: (response: Response) => void;
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/session' && request.method === 'DELETE') return new Promise<Response>(resolve => { finishLogout = resolve; });
+      if (path === '/api/session') return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
+      if (path === '/api/v1/settings') return Response.json({
+        groups: [{ id: 'server', label: 'Server' }],
+        settings: [{ key: 'server.daemon_idle_timeout', group: 'server', kind: 'string', label: 'Idle timeout', value: { string: '20m0s' }, restart_required: false }],
+        person_enrichment_providers: [], pending_restart: false,
+      }, { headers: { ETag: '"settings-1"' } });
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      return Response.json({}, { status: 404 });
+    });
+    const rendered = render(App, { session: createSessionController(fetchFn) });
+    try {
+      const field = await screen.findByLabelText('Stop when idle after');
+      await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+      await waitFor(() => expect(finishLogout).toBeDefined());
+      expect(field.closest('[inert]')).not.toBeNull();
+      finishLogout(new Response(null, { status: 500 }));
+      await screen.findByText('Log out failed');
+      expect(field.closest('[inert]')).toBeNull();
+    } finally {
+      finishLogout?.(new Response(null, { status: 500 }));
+      rendered.unmount();
+    }
+  });
+
   it('ignores repeated logout clicks and allows retry after failure', async () => {
     window.history.replaceState(null, '', '/');
     let finishLogout!: (response: Response) => void;

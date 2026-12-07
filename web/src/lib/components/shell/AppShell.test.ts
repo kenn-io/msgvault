@@ -3898,6 +3898,45 @@ it.each([
   } finally { rendered.unmount(); state.destroy(); }
 });
 
+it('settles a saved-view deletion staged while another deletion delays logout', async () => {
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const deletions: number[] = [];
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && /\/saved-views\/(3|4)$/.test(path)) {
+      const id = Number(path.split('/').at(-1));
+      deletions.push(id);
+      return new Promise<Response>(resolve => { if (id === 3) finishFirst = resolve; else finishSecond = resolve; });
+    }
+    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [view(3, 'Project notes'), view(4, 'Budget threads')] });
+    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
+    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(null);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(deletions).toEqual([3]));
+    await fireEvent.click(screen.getByRole('button', { name: 'Budget threads actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    finishFirst(new Response(null, { status: 204 }));
+    await waitFor(() => expect(deletions).toEqual([3, 4]));
+    expect(onLogout).not.toHaveBeenCalled();
+    finishSecond(new Response(null, { status: 204 }));
+    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+  } finally {
+    finishFirst?.(new Response(null, { status: 204 }));
+    finishSecond?.(new Response(null, { status: 204 }));
+    rendered.unmount(); state.destroy();
+  }
+});
+
 it('settles a duplicate decision queued while a saved-view deletion delays logout', async () => {
   let finishDelete!: (response: Response) => void;
   let finishDecision!: (response: Response) => void;
