@@ -417,6 +417,9 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 			"carddav_review_stale":                                 "carddav_review_stale: CardDAV publication review is stale; preview the publication and approve it again before retrying.",
 			"carddav_inference_review_required":                    "carddav_inference_review_required: Inferred profile changes need review; preview the publication and approve it with the returned token before retrying.",
 		}[tc.want]
+		if tc.want == "carddav_review_stale" && tc.args["choice"] == "keep_remote" {
+			wantText = "carddav_review_stale: CardDAV conflict ownership changed; reread the conflict before retrying."
+		}
 		assert.Equal(wantText, got.Text)
 	}
 }

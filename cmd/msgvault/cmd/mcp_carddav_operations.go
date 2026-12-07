@@ -114,13 +114,16 @@ func cardDAVUncertainRefusals(extra ...string) []string {
 	return append(codes, extra...)
 }
 
-func cardDAVRefusalText(code string) string {
+func cardDAVRefusalText(code, choice string) string {
 	switch code {
 	case string(operations.PublicErrorMicrosoftContactTooLarge):
 		return code + ": " + operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message
 	case "carddav_conflict_pending":
 		return code + ": Resolve the existing CardDAV conflict before trying again."
 	case "carddav_review_stale":
+		if choice == "keep_remote" {
+			return code + ": CardDAV conflict ownership changed; reread the conflict before retrying."
+		}
 		return code + ": CardDAV publication review is stale; preview the publication and approve it again before retrying."
 	case "carddav_inference_review_required":
 		return code + ": Inferred profile changes need review; preview the publication and approve it with the returned token before retrying."
@@ -129,12 +132,12 @@ func cardDAVRefusalText(code string) string {
 	}
 }
 
-func applyCardDAVRefusalText(result *mcpserver.OperationResult) {
+func applyCardDAVRefusalText(result *mcpserver.OperationResult, choice string) {
 	if result == nil || !result.IsError {
 		return
 	}
 	if failure, ok := result.Output.(operationFailureOutput); ok {
-		if text := cardDAVRefusalText(failure.Error); text != "" {
+		if text := cardDAVRefusalText(failure.Error, choice); text != "" {
 			result.Text = text
 		}
 	}
@@ -193,12 +196,12 @@ func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name 
 			}
 			return false
 		}, uncertain, 200)
-		applyCardDAVRefusalText(result)
+		applyCardDAVRefusalText(result, a.Choice)
 	case "unpublish_carddav_person":
 		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID}}, func(code string) bool {
 			return code == "carddav_unavailable" || code == "carddav_paused_for_upgrade" || code == "server_busy"
 		}, cardDAVUncertainRefusals(), 200)
-		applyCardDAVRefusalText(result)
+		applyCardDAVRefusalText(result, "")
 	}
 	return result, true, err
 }
