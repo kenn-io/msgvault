@@ -68,22 +68,26 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 describe('PersonAddresses', () => {
   it('shows each address and its source once when expanded', async () => {
     const detail = person();
-    detail.identifiers[1] = { ...detail.identifiers[1]!, display_value: 'Work phone' };
+    detail.identifiers.push({ ...detail.identifiers[1]!, value: '+15550100002', display_value: 'Work phone' });
     render(PersonAddresses, baseProps({ detail }));
     const email = screen.getByLabelText('Identity Alice');
     await fireEvent.click(within(email).getByText('Alice'));
     await waitFor(() => expect(within(email).getByRole('button', { name: 'Copy alice@example.com' }).textContent).toContain('alice@example.com'));
     expect(email.querySelectorAll('p')).toHaveLength(1);
     expect(email.querySelector('p')?.textContent).toBe('this profile · email · primary · stored identifier');
+    const visiblePhone = screen.getByLabelText('Identity +15550100001');
+    expect(within(visiblePhone).getByRole('button', { name: 'Copy +15550100001' })).toBeDefined();
+    await fireEvent.click(within(visiblePhone).getByText('Details'));
+    expect(visiblePhone.querySelector('p')?.textContent).toBe('this profile · phone · secondary · stored identifier');
     const phone = screen.getByLabelText('Identity Work phone');
-    expect(within(phone).queryByText('+15550100001')).toBeNull();
+    expect(within(phone).queryByText('+15550100002')).toBeNull();
     await fireEvent.click(within(phone).getByText('Work phone'));
-    const chip = await within(phone).findByRole('button', { name: 'Copy +15550100001' });
-    expect(chip.textContent).toContain('+15550100001');
+    const chip = await within(phone).findByRole('button', { name: 'Copy +15550100002' });
+    expect(chip.textContent).toContain('+15550100002');
     const paragraphs = phone.querySelectorAll('p');
     expect(paragraphs).toHaveLength(1);
     expect(paragraphs[0]?.textContent).toBe('this profile · phone · secondary · stored identifier');
-    expect(within(phone.closest('.detail-row') as HTMLElement).getAllByRole('button', { name: 'Copy +15550100001' })).toHaveLength(1);
+    expect(within(phone.closest('.detail-row') as HTMLElement).getAllByRole('button', { name: 'Copy +15550100002' })).toHaveLength(1);
   });
 
   it('keeps a distinct address hidden until expanded while allowing it to be copied', async () => {
@@ -104,7 +108,6 @@ describe('PersonAddresses', () => {
       expect(revealed.textContent).toContain('alice@example.com');
       await fireEvent.click(within(row).getByText('Alice'));
       await waitFor(() => expect(within(row).queryByText('alice@example.com')).toBeNull());
-      expect(within(screen.getByLabelText('Identity +15550100001')).getByRole('button', { name: 'Copy +15550100001' })).toBeDefined();
     } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); }
   });
 
