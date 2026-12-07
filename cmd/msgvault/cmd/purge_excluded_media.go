@@ -297,12 +297,8 @@ func runPurgeExcludedMedia(cmd *cobra.Command, deps purgeExcludedMediaDeps, dryR
 			}
 		}
 		writeExcludedMediaPlan(cmd.OutOrStdout(), plan, false)
-		removeFile := deps.removeFile
-		if removeFile == nil {
-			removeFile = os.Remove
-		}
 		removed, cleanupErr := sweepUnreferencedLooseMedia(
-			ctx, st.Store, currentConfig.AttachmentsDir(), removeFile,
+			ctx, st.Store, currentConfig.AttachmentsDir(), deps.removeFile,
 		)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 			"Removed %d unreferenced loose blob file(s); packed dead bytes are eligible for attachment repack.\n", removed)
