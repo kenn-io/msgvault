@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -47,15 +48,8 @@ type UnresolvedItemGroup struct {
 type UnresolvedSummary struct {
 	Groups []UnresolvedItemGroup
 	// Messages counts the distinct messages the groups name.
-	Messages int64
-	// RunIDs are the sync runs that recorded the items, in order.
-	RunIDs []int64
-}
-
-// SummarizeUnresolvedItems returns SummarizeUnresolved's groups.
-func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64) ([]UnresolvedItemGroup, error) {
-	summary, err := s.SummarizeUnresolved(ctx, sourceID)
-	return summary.Groups, err
+	Messages      int64
+	PendingImages bool
 }
 
 // SummarizeUnresolved groups a source's unresolved fetch and ingest errors
@@ -76,6 +70,33 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	if err != nil {
 		return summary, fmt.Errorf("find archived messages: %w", err)
 	}
+	// IMAP may archive the same mailbox UID under another source key.
+	source, err := s.GetSourceByIDContext(ctx, sourceID)
+	if err != nil {
+		return summary, err
+	}
+	if source.SourceType == "imap" {
+		mailboxes := make(map[string][]uint32)
+		for _, item := range items {
+			index := strings.LastIndexByte(item.SourceMessageID, '|')
+			if index < 0 || !messageErrorKinds[item.ErrorKind] {
+				continue
+			}
+			if n, err := strconv.ParseUint(item.SourceMessageID[index+1:], 10, 32); err == nil {
+				mailbox := item.SourceMessageID[:index]
+				mailboxes[mailbox] = append(mailboxes[mailbox], uint32(n))
+			}
+		}
+		for mailbox, uids := range mailboxes {
+			aliases, err := s.GetIMAPSourceMessageAliases(sourceID, mailbox, uids)
+			if err != nil {
+				return summary, err
+			}
+			for id := range aliases {
+				archived[id] = 0
+			}
+		}
+	}
 	groups := make(map[string]*UnresolvedItemGroup)
 	messages := make(map[string]bool)
 	described := make(map[string]bool)
@@ -95,8 +116,8 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		}
 		group.Count++
 		messages[item.SourceMessageID] = true
-		if !slices.Contains(summary.RunIDs, item.SyncRunID) {
-			summary.RunIDs = append(summary.RunIDs, item.SyncRunID)
+		if item.ErrorKind == "remote_image_error" || item.ErrorKind == "attachment_remote_image_error" {
+			summary.PendingImages = true
 		}
 		example := ""
 		switch {
@@ -117,7 +138,6 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		return summary, err
 	}
 	summary.Messages = int64(len(messages))
-	slices.Sort(summary.RunIDs)
 	for _, cause := range unresolvedCauseOrder {
 		if group := groups[cause]; group != nil {
 			for i, example := range group.Examples {

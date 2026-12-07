@@ -916,8 +916,9 @@ func TestImportMbox_UnresolvedFailuresSettleOnRerun(t *testing.T) {
 		}}
 	summary, err := ImportMbox(t.Context(), st, mboxPath, opts)
 	require.NoError(err)
-	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
+	groups := unresolvedSummary.Groups
 	require.Equal([]store.UnresolvedItemGroup{
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"export.mbox, message 1"}},
 		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"export.mbox, message 2"}},
@@ -926,8 +927,9 @@ func TestImportMbox_UnresolvedFailuresSettleOnRerun(t *testing.T) {
 	opts.MaxMessageBytes, opts.IngestFunc = 0, nil
 	_, err = ImportMbox(t.Context(), st, mboxPath, opts)
 	require.NoError(err)
-	groups, err = st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	unresolvedSummary, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
+	groups = unresolvedSummary.Groups
 	require.Empty(groups)
 }
 
@@ -946,14 +948,65 @@ func TestImportMbox_MovedZipSettlesEarlierFailures(t *testing.T) {
 		}}
 	summary, err := ImportMbox(t.Context(), st, member, opts)
 	require.NoError(err)
-	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
+	groups := unresolvedSummary.Groups
 	require.Len(groups, 1)
 
 	opts.Export, opts.IngestFunc = filepath.Join(tmp, "moved.zip"), nil
 	_, err = ImportMbox(t.Context(), st, member, opts)
 	require.NoError(err)
-	groups, err = st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	unresolvedSummary, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
+	groups = unresolvedSummary.Groups
 	require.Empty(groups)
+}
+
+func TestImportMbox_RepairedZipSettlesOnlyItsOwnFailure(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	require := require.New(t)
+	tmp := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	oldMember := filepath.Join(tmp, "old", "mail.mbox")
+	newMember := filepath.Join(tmp, "new", "mail.mbox")
+	other := filepath.Join(tmp, "other.mbox")
+	for _, path := range []string{oldMember, newMember, other} {
+		require.NoError(os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: "+strings.Repeat("x", 200)+"\n\nBody\n"), 0o600))
+	}
+	opts := MboxImportOptions{Identifier: "me@example.com", Export: filepath.Join(tmp, "export.zip"), MaxMessageBytes: 64}
+	summary, err := ImportMbox(t.Context(), st, oldMember, opts)
+	require.NoError(err)
+	otherOpts := MboxImportOptions{Identifier: opts.Identifier, MaxMessageBytes: 64}
+	_, err = ImportMbox(t.Context(), st, other, otherOpts)
+	require.NoError(err)
+	opts.MaxMessageBytes = 0
+	_, err = ImportMbox(t.Context(), st, newMember, opts)
+	require.NoError(err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Equal(int64(1), unresolved.Messages)
+	require.Equal([]string{"other.mbox, message 1"}, unresolved.Groups[0].Examples)
+}
+
+func TestImportMbox_ArchivedHashSettlesFailureFromAnotherFile(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	require := require.New(t)
+	tmp := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	first, second := filepath.Join(tmp, "first.mbox"), filepath.Join(tmp, "second.mbox")
+	contents := []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n")
+	require.NoError(os.WriteFile(first, contents, 0o600))
+	require.NoError(os.WriteFile(second, contents, 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		return errors.New("disk full")
+	}}
+	summary, err := ImportMbox(t.Context(), st, first, opts)
+	require.NoError(err)
+	opts.IngestFunc, opts.NoResume = nil, true
+	_, err = ImportMbox(t.Context(), st, second, opts)
+	require.NoError(err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
 }

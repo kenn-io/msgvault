@@ -37,7 +37,6 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), summary.Messages)
-	assert.Equal(t, []int64{run}, summary.RunIDs)
 	assert.Equal(t, []store.UnresolvedItemGroup{
 		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"a.eml", "c.eml"}},
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"/exports/mail.mbox, message 7"}},
@@ -45,4 +44,23 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"Quarterly plan · 2026-03-04"}},
 		{Cause: store.UnresolvedCauseOther, Count: 1, Examples: []string{}},
 	}, summary.Groups)
+}
+
+func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
+	f := newIMAPMembershipFixture(t)
+	f.createMessage(t, "Archive|1", "")
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
+		Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 7, UIDNext: 4},
+		Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "INBOX|1", CanonicalSourceMessageID: "Archive|1"}},
+	}}))
+	run, err := f.store.StartSync(f.source.ID, "incremental")
+	require.NoError(t, err)
+	for _, id := range []string{"INBOX|1", "INBOX|2", "Excluded|3"} {
+		require.NoError(t, f.store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
+	}
+	summary, err := f.store.SummarizeUnresolved(t.Context(), f.source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.Messages)
+	require.Len(t, summary.Groups, 1)
+	assert.Equal(t, int64(2), summary.Groups[0].Count)
 }

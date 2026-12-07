@@ -233,11 +233,21 @@ func ImportMbox(
 	if ident != cpFile {
 		fileLabel += ", " + filepath.Base(cpFile)
 	}
-	// Outcomes are keyed by the file resume matches: an extracted ZIP member keeps its path when the ZIP moves.
-	itemPrefix := "mbox:" + cpFile + "#"
+	// A ZIP member's extracted path changes when the ZIP is replaced.
+	itemFile := cpFile
+	if ident != cpFile {
+		itemFile = ident + "!" + filepath.Base(cpFile)
+	}
+	itemPrefix := "mbox:" + itemFile + "#"
 	failed := make(map[string]bool)
+	failedPositions := make(map[int64]bool)
+	archivedHashes := make(map[string]bool)
+	readErrors := false
 	recordItem := func(id, status, kind string, seq int64) {
 		failed[id] = status == store.SyncRunItemStatusError
+		if status == store.SyncRunItemStatusError && seq > 0 {
+			failedPositions[seq] = true
+		}
 		if err := startRun(); err != nil {
 			log.Warn("failed to start sync", "error", err)
 			return
@@ -425,6 +435,7 @@ func ImportMbox(
 			}
 
 			if exists {
+				archivedHashes[p.RawHash] = true
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -485,7 +496,7 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
-				recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, "mbox_ingest", p.Seq)
+				recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10)+"#sha256="+p.RawHash, store.SyncRunItemStatusError, "mbox_ingest", p.Seq)
 				checkpointBlocked = true
 				hardErrors = true
 				continue
@@ -497,6 +508,7 @@ func ImportMbox(
 				cp.MessagesAdded++
 				summary.MessagesAdded++
 			}
+			archivedHashes[p.RawHash] = true
 
 			if !checkpointBlocked {
 				lastCheckpointOffset = p.NextOffset
@@ -529,6 +541,7 @@ func ImportMbox(
 			if errors.Is(err, io.EOF) {
 				break
 			}
+			readErrors = true
 			nextOffset := r.NextFromOffset()
 			if !checkpointBlocked && len(pending) == 0 {
 				lastCheckpointOffset = nextOffset
@@ -591,13 +604,31 @@ func ImportMbox(
 	if flushPending() {
 		return summary, runErr
 	}
-	// A full read of the file settles its earlier failures that did not recur.
+	// A matching archived hash settles an ingest failure across files. Items
+	// without a hash can only be settled by a clean read of the same file.
 	unresolved, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
 	if err != nil {
 		log.Warn("failed to list unresolved mbox items", "error", err)
 	}
 	for _, item := range unresolved {
-		if strings.HasPrefix(item.SourceMessageID, itemPrefix) && !failed[item.SourceMessageID] {
+		if !strings.HasPrefix(item.SourceMessageID, "mbox:") || failed[item.SourceMessageID] {
+			continue
+		}
+		identity, hash, hasHash := strings.Cut(item.SourceMessageID, "#sha256=")
+		settled := hasHash && archivedHashes[hash]
+		if !hasHash && !readErrors {
+			settled = strings.HasPrefix(item.SourceMessageID, itemPrefix)
+			if !settled {
+				cursor, cursorErr := st.SyncRunCursor(ctx, item.SyncRunID)
+				var previous mboxCheckpoint
+				settled = cursorErr == nil && json.Unmarshal([]byte(cursor), &previous) == nil && sameMboxExport(previous, ident, cpFile) && filepath.Base(previous.File) == filepath.Base(cpFile)
+			}
+			if index := strings.LastIndexByte(identity, '#'); index >= 0 {
+				seq, err := strconv.ParseInt(identity[index+1:], 10, 64)
+				settled = settled && err == nil && !failedPositions[seq]
+			}
+		}
+		if settled {
 			recordItem(item.SourceMessageID, store.SyncRunItemStatusResolved, item.ErrorKind, 0)
 		}
 	}

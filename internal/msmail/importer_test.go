@@ -1275,8 +1275,9 @@ func unresolvedTotal(t *testing.T, st *store.Store) int64 {
 	t.Helper()
 	var sourceID, total int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
-	groups, err := st.SummarizeUnresolvedItems(t.Context(), sourceID)
+	unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), sourceID)
 	require.NoError(t, err)
+	groups := unresolvedSummary.Groups
 	for _, group := range groups {
 		total += group.Count
 	}

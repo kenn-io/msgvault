@@ -422,8 +422,9 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				assert.True(t, resumed.WasResumed)
 				assert.False(t, resumed.HardErrors)
 				assert.Zero(t, resumed.Errors)
-				groups, err := st.SummarizeUnresolvedItems(t.Context(), resumed.SourceID)
+				unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), resumed.SourceID)
 				require.NoError(t, err)
+				groups := unresolvedSummary.Groups
 				assert.Empty(t, groups)
 				if format == "maildir" {
 					email.Maildir(t, mailbox)
@@ -586,8 +587,9 @@ func TestImportEMLDirUnresolvedFilesSettle(t *testing.T) {
 		}}
 	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "MailMate"), opts)
 	require.NoError(err)
-	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
+	groups := unresolvedSummary.Groups
 	require.Equal([]store.UnresolvedItemGroup{
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"1.eml"}},
 		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"2.eml"}},
@@ -598,7 +600,8 @@ func TestImportEMLDirUnresolvedFilesSettle(t *testing.T) {
 	opts.MaxMessageBytes, opts.IngestFunc = 0, nil
 	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "MailMate"), opts)
 	require.NoError(err)
-	groups, err = st.SummarizeUnresolvedItems(t.Context(), summary.SourceID)
+	unresolvedSummary, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
+	groups = unresolvedSummary.Groups
 	require.Empty(groups)
 }
