@@ -15,7 +15,7 @@ describe('contact links', () => {
     ['020 7946 0018', undefined, '02079460018'],
     ['tel:+44 (0)20 7946 0018', undefined, '+442079460018'],
     ['5550101 / 5550102', '+55501015550102', null],
-    ['00123456789012345', undefined, null],
+    ['00123456789012345', undefined, '+123456789012345'],
     ['12', undefined, null],
   ])('chooses a dial target for %s', (value, normalized, expected, normalization?: string) => {
     expect(dial(value, normalized, normalization)).toBe(expected);
@@ -57,7 +57,9 @@ describe('contact links', () => {
   });
   it('preserves an international number with a saved extension', () => {
     const routes = contactRoutes([point('phone', 'tel:00123456789012345;ext=42', 'phone_e164', '+12345678901234542')]);
-    expect([routes.call[0]?.href, routes.message[0]?.href]).toEqual(['tel:00123456789012345;ext=42', 'sms:00123456789012345']);
+    expect([routes.call[0]?.href, routes.message[0]?.href]).toEqual(['tel:+123456789012345;ext=42', 'sms:+123456789012345']);
+    const savedUri = contactRoutes([{ ...point('phone', '00123456789012345', 'phone_e164', '+123456789012345'), uri: 'tel:00123456789012345;ext=42' }]);
+    expect([savedUri.call[0]?.href, savedUri.message[0]?.href]).toEqual(['tel:+123456789012345;ext=42', 'sms:+123456789012345']);
   });
   it('prefers saved points, deduplicates exact targets, and falls back to identifiers', () => {
     expect(contactRoutes([point('phone', '(555) 010-2030', 'phone_e164', '+15550102030'), point('phone', '5550102030', 'phone_e164', '+15550102030')], [identifier('email', 'a@example.com')])).toEqual({
