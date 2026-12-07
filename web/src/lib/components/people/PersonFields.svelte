@@ -326,37 +326,14 @@
   }
 
   .contact-value :global(.kit-copy-value) {
-    position: relative;
     height: auto;
     white-space: normal;
-  }
-
-  .contact-value :global(.kit-copy-value__value) {
-    padding-right: 5.5em;
   }
 
   /* The copy icon and "Copied" keep their own line width while the address wraps beside them. */
   .contact-value :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) {
     flex: none;
     white-space: nowrap;
-  }
-
-  .contact-value :global(.kit-copy-value__icon) {
-    position: absolute;
-    right: var(--space-2);
-    top: 50%;
-    transform: translateY(-50%);
-  }
-
-  .contact-value :global(.kit-copy-value__feedback:not(.kit-sr-only)) {
-    position: absolute;
-    right: var(--space-2);
-    top: 50%;
-    transform: translateY(-50%);
-  }
-
-  .contact-value :global(.kit-copy-value__icon:has(+ .kit-copy-value__feedback:not(.kit-sr-only))) {
-    display: none;
   }
 
   .edit-hint {
