@@ -9,19 +9,35 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
-  it('shows a logout failure and allows retry', async () => {
+  it('keeps Settings open after a logout failure and allows retry after discarding a draft', async () => {
     let attempts = 0;
+    window.history.replaceState(null, '', '/?workspace=settings');
     const fetchFn = vi.fn<typeof fetch>(async input => {
       const request = input as Request;
-      if (new URL(request.url).pathname === '/api/session') {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/session') {
         if (request.method === 'DELETE') return ++attempts === 1 ? new Response(null, { status: 500 }) : new Response(null, { status: 204 });
         return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
       }
+      if (path === '/api/v1/settings') return Response.json({
+        groups: [{ id: 'server', label: 'Server' }],
+        settings: [{ key: 'server.daemon_idle_timeout', group: 'server', kind: 'string', label: 'Idle timeout', value: { string: '20m0s' }, restart_required: false }],
+        person_enrichment_providers: [], pending_restart: false,
+      }, { headers: { ETag: '"settings-1"' } });
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
       return Response.json({}, { status: 404 });
     });
     render(App, { session: createSessionController(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }));
+    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
     await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    expect(attempts).toBe(0);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
     const failure = await screen.findByText('Log out failed');
+    expect(attempts).toBe(1);
+    expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '20m0s');
+    expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeDefined();
     await fireEvent.click(within(failure.closest('[role="status"]')!).getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
