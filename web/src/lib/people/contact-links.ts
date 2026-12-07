@@ -3,12 +3,12 @@ import type { PersonContactPoint, PersonIdentifier } from '../api/generated/mode
 export interface ContactRoute { label: string; href: string }
 export interface ContactRoutes { call: ContactRoute[]; message: ContactRoute[]; email: ContactRoute[] }
 
-function dialTarget(value: string, normalized?: string): string | null {
+function dialTarget(value: string, normalized?: string, withExtension = false): string | null {
   const raw = value.trim().replace(/^tel:/i, '').replace(/^(\+\d{1,3})\s*\(0\)/, '$1');
   if (!/^\+?[\d\s().-]+$/.test(raw)) return null;
   if (normalized !== undefined) return /^\+[1-9]\d{6,14}$/.test(normalized) ? normalized : null;
   const phone = raw.replace(/[\s().-]/g, '');
-  return /^(\+[1-9]\d{2,14}|\d{3,15})$/.test(phone) ? phone : null;
+  return /^(\+[1-9]\d{2,14}|\d{3,15})$/.test(phone) || (withExtension && /^00\d{3,15}$/.test(phone)) ? phone : null;
 }
 
 export function mailtoHref(value: string): string | null {
@@ -42,7 +42,7 @@ export function contactRoutes(points?: PersonContactPoint[], identifiers?: Perso
   for (const { kind, value, normalized } of routeValues(points, identifiers)) {
     if (kind === 'phone') {
       const extension = value.trim().match(/^(tel:[^;]+)(;ext=(\d+))$/i);
-      const phone = dialTarget(extension?.[1] ?? value, extension ? undefined : normalized);
+      const phone = dialTarget(extension?.[1] ?? value, extension ? undefined : normalized, !!extension);
       if (phone) {
         const label = extension ? extension[1].slice(4) : value;
         add(routes.call, extension ? `${label} ext. ${extension[3]}` : label, `tel:${phone}${extension?.[2] ?? ''}`);
