@@ -650,6 +650,46 @@ test('keeps the message time clear of the menu beside a long sender on a phone',
   expect(timeBox.x + timeBox.width <= menuBox.x || timeBox.y >= menuBox.y + menuBox.height).toBe(true);
 });
 
+for (const viewport of [{ name: 'desktop', width: 1280, height: 844 }, { name: 'phone', width: 390, height: 844 }]) {
+  test(`shows a long subject in full in the ${viewport.name} pane title when the card omits it`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const subject = `Quarterly garden budget review with the revised planting schedule, supplier quotes, volunteer rota, irrigation repairs, ${'and shared notes from every working group, '.repeat(3)}due by the final deadline of Friday 18 July`;
+    const message = {
+      ...recordingMessage,
+      id: 42, conversation_id: 7, subject, body: 'Please send the revised budget.',
+      from: 'mira@example.com', to: ['team@example.com'],
+      sent_at: '2026-07-18T12:00:00Z', message_type: 'email', has_attachments: false, attachments: []
+    };
+    await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
+    await page.route('**/api/v1/explore', route => route.fulfill({ json: {
+      rows: [{ ...entry(42), title: subject, conversation_id: 7, anchor_message_id: 42 }],
+      total_count: 1, cache_revision: 'fixture', search_provenance: {}
+    } }));
+    await page.route('**/api/v1/conversations/7?*', route => route.fulfill({ json: {
+      id: 7, messages: [message], anchor_id: 42, has_before: false, has_after: false, total: 1
+    } }));
+    await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
+    await page.getByRole('grid', { name: 'Messages results' }).getByText(subject, { exact: true }).click();
+    const reading = page.getByRole('complementary', { name: `Reading pane: ${subject}` });
+    const card = reading.getByRole('article', { name: 'Message 42' });
+    await expect(card.getByRole('button', { name: 'Collapse message 42 from mira@example.com' })).toHaveText('');
+    const title = reading.locator('.pane-title');
+    await expect(title).toHaveText(subject);
+    const fit = await title.evaluate(element => ({
+      clippedX: element.scrollWidth > element.clientWidth,
+      clippedY: element.scrollHeight > element.clientHeight,
+      lines: (() => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
+      })()
+    }));
+    expect(fit.clippedX).toBe(false);
+    expect(fit.clippedY).toBe(false);
+    expect(fit.lines).toBeGreaterThan(1);
+  });
+}
+
 test('aligns the Kata link with the issue title', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 844 });
   const message = { ...recordingMessage, id: 42, conversation_id: 7, subject: 'Garden plans', body: 'Revised budget', message_type: 'chat', has_attachments: false, attachments: [] };

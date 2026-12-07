@@ -333,13 +333,13 @@
     gap: var(--field-gap);
   }
 
+  /* The title wraps rather than clipping: message cards omit a subject that
+   * repeats it, so this is the only place the full subject appears. */
   .pane-title {
     min-width: min(8rem, 100%);
-    overflow: hidden;
     color: var(--text-primary);
     font-size: var(--font-size-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .pane-meta {
@@ -362,15 +362,6 @@
   .reading-pane--back .pane-heading {
     flex-direction: column;
     align-items: stretch;
-  }
-
-  .reading-pane--back .pane-title {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    white-space: normal;
-    overflow-wrap: anywhere;
   }
 
   .pane-body {
