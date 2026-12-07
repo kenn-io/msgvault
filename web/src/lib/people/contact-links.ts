@@ -26,7 +26,7 @@ function routeValues(points?: PersonContactPoint[], identifiers?: PersonIdentifi
       const subscriber = head.slice(4);
       const number = subscriber.startsWith('+') ? subscriber : `${param('phone-context') ?? ''}${subscriber}`;
       const ext = param('ext');
-      const value = /^tel:/i.test(head) && number === p.original_value && /^\d+$/.test(ext ?? '')
+      const value = /^tel:/i.test(head) && number.replace(/[\s().-]/g, '') === p.original_value.replace(/[\s().-]/g, '') && /^\d+$/.test(ext ?? '')
         ? `tel:${number};ext=${ext}` : p.original_value;
       return { kind: p.address_kind, value, normalized: p.normalization === 'phone_e164' || p.normalization === 'by_address_kind' ? p.normalized_value : undefined };
     });
