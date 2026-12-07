@@ -37,6 +37,17 @@ var unresolvedCauses = map[string]string{
 	"directory_attachment_remote_image": UnresolvedCauseAttachments, "mbox_attachment_remote_image": UnresolvedCauseAttachments,
 }
 
+// HasMailImportsContext reports whether a source holds MBOX, EML, or Maildir
+// imports, which can use any source type, such as import-mbox --source-type yahoo.
+func (s *Store) HasMailImportsContext(ctx context.Context, sourceID int64) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-mbox', 'import-eml', 'import-maildir'))`, sourceID).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("find mail imports: %w", err)
+	}
+	return found, nil
+}
+
 // UnresolvedBaseKind strips what an import appends to a failure kind to note
 // content an earlier failure left missing, such as "+remote_image".
 func UnresolvedBaseKind(kind string) string {

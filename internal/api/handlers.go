@@ -2344,7 +2344,14 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
-	if mailSourceTypes[source.SourceType] {
+	mail := mailSourceTypes[source.SourceType]
+	if !mail {
+		// MBOX imports accept any source type.
+		if mail, err = statusStore.HasMailImportsContext(ctx, source.ID); err != nil {
+			return SourceStatus{}, err
+		}
+	}
+	if mail {
 		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
 		if err != nil {
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)

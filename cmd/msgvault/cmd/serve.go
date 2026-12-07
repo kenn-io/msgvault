@@ -4411,6 +4411,10 @@ func (a *storeAPIAdapter) SummarizeUnresolved(ctx context.Context, sourceID int6
 	return a.store.SummarizeUnresolved(ctx, sourceID)
 }
 
+func (a *storeAPIAdapter) HasMailImportsContext(ctx context.Context, sourceID int64) (bool, error) {
+	return a.store.HasMailImportsContext(ctx, sourceID)
+}
+
 const personEnrichmentJob = "person-enrichment"
 
 type personEnrichmentScheduleWorker interface {
