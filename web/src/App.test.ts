@@ -9,7 +9,7 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
-  it('keeps Settings open after a logout failure and allows retry after discarding a draft', async () => {
+  it('guards new Settings edits after a logout failure', async () => {
     let attempts = 0;
     window.history.replaceState(null, '', '/?workspace=settings');
     const fetchFn = vi.fn<typeof fetch>(async input => {
@@ -39,27 +39,14 @@ describe('application foundation', () => {
     expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '20m0s');
     expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeDefined();
-    await fireEvent.click(within(failure.closest('[role="status"]')!).getByRole('button', { name: 'Retry' }));
+    expect(within(failure.closest('[role="status"]')!).queryByRole('button', { name: 'Retry' })).toBeNull();
+    await fireEvent.input(screen.getByLabelText('Stop when idle after'), { target: { value: '10m' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(await screen.findByRole('button', { name: 'Discard and leave' })).toBeDefined();
+    expect(attempts).toBe(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard and leave' }));
     expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
     expect(attempts).toBe(2);
-  });
-
-  it('logs out a browser session and returns to login', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async input => {
-      const request = input as Request;
-      if (new URL(request.url).pathname === '/api/session') {
-        if (request.method === 'DELETE') return new Response(null, { status: 204 });
-        return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
-      }
-      return Response.json({}, { status: 404 });
-    });
-    render(App, { session: createSessionController(fetchFn) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
-    expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
-    expect(fetchFn.mock.calls.some(([input]) => {
-      const request = input as Request;
-      return new URL(request.url).pathname === '/api/session' && request.method === 'DELETE';
-    })).toBe(true);
   });
 
   it.each(['loopback', 'api_key'])('hides log out in %s mode', async auth_mode => {

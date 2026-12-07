@@ -126,7 +126,7 @@
   }
   async function logout(): Promise<void> {
     if (!await session.logout()) {
-      showFlash('Log out failed', { tone: 'danger', durationMs: 8000, action: { label: 'Retry', onclick: () => void logout() } });
+      showFlash('Log out failed', { tone: 'danger', durationMs: 8000 });
     }
   }
   function settingString(
@@ -152,7 +152,7 @@
 {:else if session.authMode === 'required'}
   <Login {session} />
 {:else if shellMounted}
-  <AppShell client={session.client} {appearanceDefaults} {searchModeDefault} onLogout={session.authMode === 'session' ? () => void logout() : undefined}>
+  <AppShell client={session.client} {appearanceDefaults} {searchModeDefault} onLogout={session.authMode === 'session' ? logout : undefined}>
     {#snippet settings(cardDAVRequest, onCardDAVRequestConsumed, navigationTarget, category, onCategoryChange, onSources, onOpenStatus, onStatusChange, operationsController, onDirectoryChange, onOpenPerson)}
       <SettingsWorkspace
         client={session.client}
