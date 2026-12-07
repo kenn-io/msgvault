@@ -1104,3 +1104,15 @@ func TestImportMbox_AttachmentRetry(t *testing.T) {
 		assert.Contains(t, labels, label)
 	})
 }
+
+func TestImportMbox_ZipFailureNamesMemberPath(t *testing.T) {
+	st, tmp := openTestStore(t)
+	extracted := filepath.Join(tmp, "cache", "mail_1a2b3c4d.mbox")
+	require.NoError(t, os.MkdirAll(filepath.Dir(extracted), 0o700))
+	require.NoError(t, os.WriteFile(extracted, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: "+strings.Repeat("x", 200)+"\n\nBody\n"), 0o600))
+	summary, err := ImportMbox(t.Context(), st, extracted, MboxImportOptions{Identifier: "me@example.com", Export: filepath.Join(tmp, "export.zip"), Member: "Inbox/mail.mbox", MaxMessageBytes: 64})
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"export.zip › Inbox/mail.mbox, message 1"}, unresolved.Groups[0].Examples)
+}

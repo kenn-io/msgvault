@@ -85,3 +85,20 @@ func TestMboxMembersNameExtractedFiles(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"Inbox/mail.mbox", "Sent/mail.mbox"}, got)
 }
+
+func TestMboxMembersRejectsRepeatedPath(t *testing.T) {
+	zipPath := filepath.Join(t.TempDir(), "export.zip")
+	f, err := os.Create(zipPath)
+	require.NoError(t, err)
+	zw := zip.NewWriter(f)
+	for range 2 {
+		w, err := zw.Create("Inbox/mail.mbox")
+		require.NoError(t, err)
+		_, err = w.Write([]byte(validMbox))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	require.NoError(t, f.Close())
+	_, err = MboxMembers(zipPath)
+	require.ErrorContains(t, err, `more than one entry named "Inbox/mail.mbox"`)
+}

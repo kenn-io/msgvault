@@ -230,10 +230,11 @@ func ImportMbox(
 			return nil, err
 		}
 	}
-	// Failures are named by their place in the file, so Sources can show them.
+	// Failures are named by their place in the file, so Sources can show
+	// them, such as "export.zip › Inbox/mail.mbox, message 3".
 	fileLabel := filepath.Base(ident)
 	if ident != cpFile {
-		fileLabel += ", " + filepath.Base(cpFile)
+		fileLabel += " › " + cmp.Or(opts.Member, filepath.Base(cpFile))
 	}
 	// A ZIP member is named by its ZIP path and member path, since its
 	// extracted path changes when the ZIP is replaced.
