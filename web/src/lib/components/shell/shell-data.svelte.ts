@@ -44,6 +44,7 @@ export class ShellData {
   #controller: AbortController | undefined;
   #duplicateRequest = 0;
   #deleteRequests = new Set<Promise<string | undefined>>();
+  get hasPendingDeletes(): boolean { return !!this.pending || this.#deleteRequests.size > 0; }
 
   constructor(client: APIClient, operations = new OperationsController(client)) {
     this.#client = client;
@@ -153,8 +154,8 @@ export class ShellData {
   }
 
   async settleDeletes(): Promise<string | undefined> {
-    void this.expireDelete();
-    const results = await Promise.all(this.#deleteRequests);
+    const results: (string | undefined)[] = [];
+    while (this.pending || this.#deleteRequests.size) { void this.expireDelete(); results.push(...await Promise.all(this.#deleteRequests)); }
     return results.find(error => error !== undefined);
   }
 

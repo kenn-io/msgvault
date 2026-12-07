@@ -139,11 +139,14 @@
   function logOut(): void {
     if (!onLogout) return;
     const leave = async () => {
-      const viewError = await shellData.settleDeletes();
-      const decision = await directoryReviewController.settleDecision();
-      if (viewError) showFlash(viewError, { tone: 'danger', durationMs: 8000 });
-      if (decision && !decision.ok && decision.kind === 'merge_required') flashDecisionError('Resolve the possible duplicate before logging out.');
-      if (!viewError && (!decision || decision.ok) && !exploreState.holdNavigation({ workspace: 'everything' }, onLogout)) onLogout();
+      do {
+        const viewError = await shellData.settleDeletes();
+        const decision = await directoryReviewController.settleDecision();
+        if (viewError) showFlash(viewError, { tone: 'danger', durationMs: 8000 });
+        if (decision && !decision.ok && decision.kind === 'merge_required') flashDecisionError('Resolve the possible duplicate before logging out.');
+        if (viewError || (decision && !decision.ok)) return;
+      } while (shellData.hasPendingDeletes);
+      if (!exploreState.holdNavigation({ workspace: 'everything' }, onLogout)) onLogout();
     };
     if (!exploreState.holdNavigation({ workspace: 'everything' }, () => void leave())) void leave();
   }
