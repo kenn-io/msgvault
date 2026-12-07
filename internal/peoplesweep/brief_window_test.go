@@ -159,15 +159,18 @@ func TestBriefWindowDropsOwnerContextWhenItsPeerIsTrimmed(t *testing.T) {
 	request := briefWindowRequest(t)
 	request.MaxItems = 4
 
-	// Build the byte budget from a packet where both owner messages follow the
-	// newer contribution. The real fixture has one owner before that peer, so
-	// the budget can retain the valid later context while proving the cutoff.
+	// Build the byte budget from a control packet where both owner messages
+	// follow the newer contribution, so the budget fits both of them. Only the
+	// timestamp cutoff can then exclude the intervening message below.
+	controlIntervening := interveningOwner
+	controlIntervening.EventTime = newerPeer.EventTime.Add(time.Hour)
 	budgetArchive := *archive
 	budgetArchive.items = []EvidenceItem{newerPeer}
 	budgetArchive.appreciationPeers = []BriefAppreciationPeer{archive.appreciationPeers[1]}
-	budgetArchive.appreciationOwners = []BriefAppreciationOwner{laterOwner}
+	budgetArchive.appreciationOwners = []BriefAppreciationOwner{laterOwner, controlIntervening}
 	budgetWindow, err := BuildBriefWindow(t.Context(), &budgetArchive, request)
 	require.NoError(t, err)
+	require.Len(t, budgetWindow.Batch.Packet.BriefOwners, 2, "the byte budget fits both owner messages")
 	request.MaxBytes = budgetWindow.Boundary.InputBytes
 	trimmed, err := BuildBriefWindow(t.Context(), archive, request)
 	require.NoError(t, err)

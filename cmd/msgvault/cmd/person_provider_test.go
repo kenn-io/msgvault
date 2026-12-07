@@ -1997,3 +1997,21 @@ func TestPersonProviderLoginAndModelsUseConfiguredTimeout(t *testing.T) {
 }
 
 var _ personProviderStore = (*store.Store)(nil)
+
+func TestPersonProviderDisclosureNamesOwnerContextOnlyWhenSaved(t *testing.T) {
+	peerOnly := peoplesweep.ProviderProfile{
+		PacketRendererPolicy:  peoplesweep.PacketRendererPolicyV1,
+		DisclosedPacketFields: []string{"person_id", "retrieved_context"},
+	}
+	var out strings.Builder
+	printPersonProviderDisclosure(&out, peerOnly)
+	assert.Contains(t, out.String(), personBriefPeerOnlyDisclosureLine)
+	assert.NotContains(t, out.String(), "owner-authored")
+
+	withOwners := peerOnly
+	withOwners.PacketRendererPolicy = peoplesweep.PacketRendererPolicyV2
+	withOwners.DisclosedPacketFields = []string{"person_id", "appreciation_owners"}
+	out.Reset()
+	printPersonProviderDisclosure(&out, withOwners)
+	assert.Contains(t, out.String(), personBriefProviderDisclosureLine)
+}

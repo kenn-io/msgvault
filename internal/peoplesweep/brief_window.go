@@ -202,7 +202,10 @@ func BuildBriefWindow(
 		PersonID: request.PersonID, SourceClasses: lanes,
 		SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 		Limit: candidateLimit, ThroughSequence: request.ThroughSequence,
-		AuthoredByPerson: true,
+		// Authorship already limits candidates to the person's own messages,
+		// so admitting native-owner rows only matters when the person tracked
+		// is the archive owner, whose outgoing messages are their own words.
+		AuthoredByPerson: true, IncludeNativeOwner: true,
 	})
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("list person brief candidates: %w", err)
@@ -221,7 +224,7 @@ func BuildBriefWindow(
 			PersonID: request.PersonID, CandidateMessageIDs: candidates, SourceClasses: lanes,
 			SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 			HistoricalCandidateLimit: candidateLimit, Limit: candidateLimit,
-			ThroughSequence: request.ThroughSequence,
+			ThroughSequence: request.ThroughSequence, IncludeNativeOwner: true,
 		})
 		if err != nil {
 			return BriefWindow{}, fmt.Errorf("retrieve person brief evidence: %w", err)

@@ -2233,6 +2233,12 @@ const personBriefProviderDisclosureLine = "Person brief: recent verbatim message
 	"person wrote and bounded owner-authored direct-chat context used to check prior thanks " +
 	"are sent to the same provider under this consent"
 
+// personBriefPeerOnlyDisclosureLine describes a policy saved before owner
+// context joined the packet; sending owner text needs renewed consent.
+const personBriefPeerOnlyDisclosureLine = "Person brief: recent verbatim messages the " +
+	"person wrote, from the conversation lane only, are sent to the same " +
+	"provider under this consent"
+
 func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProfile) {
 	dateRange := profile.SourceSince + " through " + profile.SourceUntil
 	if profile.SourceUntil == "" {
@@ -2267,7 +2273,11 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	_, _ = fmt.Fprintf(w, "Sensitive content: %s\n", sensitive)
 	_, _ = fmt.Fprintf(w, "Packet renderer: %s\n", profile.PacketRendererPolicy)
 	_, _ = fmt.Fprintf(w, "Extraction program fingerprint: %s\n", profile.ProgramFingerprint)
-	_, _ = fmt.Fprintln(w, personBriefProviderDisclosureLine)
+	briefLine := personBriefPeerOnlyDisclosureLine
+	if slices.Contains(profile.DisclosedPacketFields, "appreciation_owners") {
+		briefLine = personBriefProviderDisclosureLine
+	}
+	_, _ = fmt.Fprintln(w, briefLine)
 	_, _ = fmt.Fprintln(w, "Disclosed packet field classes:")
 	for _, field := range profile.DisclosedPacketFields {
 		_, _ = fmt.Fprintf(w, "- %s\n", field)

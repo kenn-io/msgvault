@@ -518,6 +518,21 @@ func TestPersonSweepAttributesImazingCSVOutgoingMessagesToPerson(t *testing.T) {
 	})
 	requirements.NoError(err)
 	requirements.Len(briefSearch, 1)
+
+	// A brief for the tracked owner reads their own outgoing messages even
+	// without saved evidence or a last-contact pointer.
+	catalog, err := st.BuildPersonFactCatalogContext(t.Context(), true)
+	requirements.NoError(err)
+	window, err := peoplesweep.BuildBriefWindow(t.Context(), st, peoplesweep.BriefWindowRequest{
+		PersonID: person.ID, Catalog: catalog, MaxItems: 4, MaxBytes: 65536,
+		Profile: peoplesweep.ProviderProfile{
+			AllowedSources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
+			SourceSince:    "2024-01-01", AllowSensitive: true,
+		},
+	})
+	requirements.NoError(err)
+	requirements.Len(window.Items, 1)
+	checks.Equal(messageID, window.Items[0].Ref.MessageID)
 }
 
 func TestPersonSweepEvidenceStatusChangesCoalesceToTerminalEffect(t *testing.T) {
