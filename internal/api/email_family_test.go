@@ -20,11 +20,11 @@ func TestEmailFamilyHTTPReadsAndErrors(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
-	source, err := st.GetOrCreateSource("imap", "family@example.test")
+	source, err := st.Store.GetOrCreateSource("imap", "family@example.test")
 	require.NoError(err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic mail")
+	conv, err := st.Store.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic mail")
 	require.NoError(err)
-	id, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+	id, err := st.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
 		Message: &store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "seed", MessageType: "email"},
 		RawMIME: []byte("Message-ID: <seed@example.test>\r\n\r\n"),
 	})

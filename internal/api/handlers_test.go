@@ -2588,8 +2588,15 @@ func TestHandleCLISearchQuickCheckReportsBuildingImmediately(t *testing.T) {
 		"a stale tail must be reported as building on the first response")
 }
 
+type recordingBackfillStoreBackend interface {
+	MessageStore
+	CLIStore
+	ContextCLIStore
+	searchMetadataProvider
+}
+
 type recordingBackfillStore struct {
-	*store.Store
+	recordingBackfillStoreBackend
 
 	started  chan struct{}
 	postgres bool
@@ -2616,7 +2623,7 @@ func TestStartupSearchRepair(t *testing.T) {
 	for _, postgres := range []bool{false, true} {
 		t.Run(strconv.FormatBool(postgres), func(t *testing.T) {
 			require := require.New(t)
-			st := &recordingBackfillStore{Store: testutil.NewTestStore(t), started: make(chan struct{}, 1), postgres: postgres}
+			st := &recordingBackfillStore{recordingBackfillStoreBackend: testutil.NewTestStore(t), started: make(chan struct{}, 1), postgres: postgres}
 			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
 			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 			require.NoError(err)
@@ -2644,7 +2651,7 @@ func TestSearchRepairBlocksIdleAndStopsOnShutdown(t *testing.T) {
 		require := require.New(t)
 		gate := NewSerialOperationGate()
 		idle := newIdleTrackerFixture(t, 20*time.Millisecond)
-		st := &recordingBackfillStore{Store: base, started: make(chan struct{}, 1)}
+		st := &recordingBackfillStore{recordingBackfillStoreBackend: base, started: make(chan struct{}, 1)}
 		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger(), OperationGate: gate, IdleTracker: idle.tracker})
 		defer srv.cancelImports()
 		srv.ensureCLISearchIndexAsync(bindCLIStoreContext(t.Context(), st), true)
@@ -4343,15 +4350,21 @@ func TestMailScheduleLabelStatusAndTrigger(t *testing.T) {
 	}
 }
 
+type countingScheduleStoreBackend interface {
+	MessageStore
+	SourceStatusStore
+	scheduleSourceResolver
+}
+
 type countingScheduleStore struct {
-	*store.Store
+	countingScheduleStoreBackend
 
 	lookups int
 }
 
 func (s *countingScheduleStore) GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, label string) ([]*store.Source, error) {
 	s.lookups++
-	return s.Store.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
+	return s.countingScheduleStoreBackend.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
 }
 
 func TestMailScheduleLabelSelectsOnlyFirstSourceOfType(t *testing.T) {
@@ -4365,7 +4378,7 @@ func TestMailScheduleLabelSelectsOnlyFirstSourceOfType(t *testing.T) {
 	sched := newMockScheduler()
 	sched.scheduled["Work"] = true
 	sched.statuses = []AccountStatus{{Email: "Work", Schedule: "0 2 * * *"}}
-	countingStore := &countingScheduleStore{Store: st}
+	countingStore := &countingScheduleStore{countingScheduleStoreBackend: st}
 	srv := NewServer(config.NewDefaultConfig(), countingStore, sched, testLogger())
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=gmail", nil))
@@ -9527,7 +9540,7 @@ func TestHandleSourceStatusPaused(t *testing.T) {
 	assert.Zero(got.LatestSync.ErrorsCount)
 	require.NotNil(got.LastSuccessfulSync)
 	assert.Equal(complete, got.LastSuccessfulSync.ID)
-	operationServer := newOperationTestServer(st, &operationArchiveRealStore{Store: st, uid: operationTestArchiveUID})
+	operationServer := newOperationTestServer(st, newOperationArchiveRealStore(st, operationTestArchiveUID))
 	history := doGet(t.Context(), operationServer, "/api/v1/operations/runs?state=paused&limit=25")
 	require.Equalf(http.StatusOK, history.Code, "%s", history.Body.String())
 	var runs OperationRunsResponse
@@ -9784,12 +9797,12 @@ func TestAppleSourceSchedulingAndTrigger(t *testing.T) {
 func TestAppleSourceStatusReusesLoadedSources(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := &agentReadGateStore{Store: testutil.NewTestStore(t)}
+	st := newAgentReadGateStore(testutil.NewTestStore(t))
 	for _, identifier := range []string{"local", "selected"} {
-		_, err := st.GetOrCreateSource("apple_messages", identifier)
+		_, err := st.Store.GetOrCreateSource("apple_messages", identifier)
 		require.NoError(err)
 	}
-	_, err := st.GetOrCreateSource("whatsapp", "+15550000000")
+	_, err := st.Store.GetOrCreateSource("whatsapp", "+15550000000")
 	require.NoError(err)
 	sched := newMockScheduler()
 	sched.scheduledJobs = map[string]bool{"apple-messages": true}

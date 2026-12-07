@@ -130,7 +130,7 @@ func TestPersonProfileHTTPPromoteListGetUpdateAndConflictingLink(t *testing.T) {
 		[]byte(`{"display_name":"alice stale"}`), etag)
 	assert.Equal(http.StatusConflict, staleResponse.Code)
 
-	_, _, err := st.CreatePersonFromParticipant(bob)
+	_, _, err := st.Store.CreatePersonFromParticipant(bob)
 	require.NoError(err)
 	linkResponse := postIdentityLink(t, srv, "/api/v1/identity/links",
 		IdentityLinkRequest{ParticipantA: alice, ParticipantB: bob})
@@ -148,7 +148,7 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 	person := createDirectoryHTTPPerson(t, st, "Example Person", email, "friend", "Example", false)
 	personUID := person.VCardUID
 	personID := person.ID
-	account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+	account, books, err := st.Store.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 		ConnectionName: "personal", BaseURL: "https://contacts.example.test/dav", Username: "example",
 		PrincipalURL: "https://contacts.example.test/principal/",
 		HomeURL:      "https://contacts.example.test/books/",
@@ -160,7 +160,7 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 	require.Len(books, 1)
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + remoteUID +
 		"\r\nFN:Example Person\r\nEMAIL:" + email + "\r\nEND:VCARD\r\n")
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.Store.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: books[0].SyncRevision,
 		Upserts: []store.CardDAVRemoteResource{{
@@ -228,7 +228,7 @@ func TestPersonUIDLookupReturnsConflictForAmbiguousCardDAVUID(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
-	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+	_, books, err := st.Store.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 		ConnectionName: "personal", BaseURL: "https://contacts.example.test/dav", Username: "example",
 		PrincipalURL: "https://contacts.example.test/principal/",
 		HomeURL:      "https://contacts.example.test/books/",
@@ -243,11 +243,11 @@ func TestPersonUIDLookupReturnsConflictForAmbiguousCardDAVUID(t *testing.T) {
 	for i, book := range books {
 		name := fmt.Sprintf("Example Person %d", i+1)
 		var personID int64
-		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
+		require.NoError(st.Store.DB().QueryRowContext(t.Context(), st.Store.Rebind(`INSERT INTO persons (vcard_uid, display_name)
 			VALUES (?, ?) RETURNING id`), fmt.Sprintf("person-uid-%d", i+1), name).Scan(&personID))
 		body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + remoteUID +
 			"\r\nFN:" + name + "\r\nEND:VCARD\r\n")
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_resources (
+		_, err := st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`INSERT INTO carddav_resources (
 			address_book_id, href, remote_uid, remote_etag, remote_body,
 			remote_semantic_hash, local_hash, mapping_status, governance, person_id
 		) VALUES (?, ?, ?, ?, ?, ?, ?, 'mapped', 'remote', ?)`),
@@ -271,12 +271,12 @@ func TestDirectoryPeopleHTTPReturnsNoStorePage(t *testing.T) {
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "alice@example.test", "Alice Example", "example.test")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	name := "Alice Example"
 	person, err = st.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, &name)
 	require.NoError(err)
-	_, err = st.AddPersonCategoryContext(t.Context(), person.ID, store.PersonCategoryInput{
+	_, err = st.Store.AddPersonCategoryContext(t.Context(), person.ID, store.PersonCategoryInput{
 		OriginalValue: "friend", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(err)
@@ -333,9 +333,9 @@ func TestDirectoryPeopleHTTPFiltersSortsAndReturnsLastContact(t *testing.T) {
 	recent := createDirectoryHTTPPerson(t, st, "Alpha Recent", "recent@example.test", "friend", "Acme", true)
 	older := createDirectoryHTTPPerson(t, st, "Zulu Older", "older@example.test", "friend", "Acme", true)
 	never := createDirectoryHTTPPerson(t, st, "Bravo Never", "never@example.test", "friend", "Acme", false)
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_contact_state SET last_contact_at = ? WHERE person_id = ?`), "2026-08-20T10:00:00Z", recent.ID)
+	_, err := st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`UPDATE person_contact_state SET last_contact_at = ? WHERE person_id = ?`), "2026-08-20T10:00:00Z", recent.ID)
 	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_contact_state SET last_contact_at = ? WHERE person_id = ?`), "2026-01-10T09:00:00Z", older.ID)
+	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`UPDATE person_contact_state SET last_contact_at = ? WHERE person_id = ?`), "2026-01-10T09:00:00Z", older.ID)
 	require.NoError(err)
 
 	after := url.QueryEscape("2026-06-01T00:00:00Z")
@@ -442,7 +442,7 @@ func (s *staleDirectoryPeopleStore) DirectoryPeoplePageContext(
 
 func newDirectoryTestStore(t *testing.T) *stubIdentityCacheStore {
 	t.Helper()
-	return &stubIdentityCacheStore{Store: testutil.NewTestStore(t)}
+	return newStubIdentityCacheStore(testutil.NewTestStore(t))
 }
 
 func createDirectoryHTTPPerson(
@@ -452,18 +452,18 @@ func createDirectoryHTTPPerson(
 	active bool,
 ) *store.Person {
 	t.Helper()
-	participantID, err := st.EnsureParticipantByIdentifier("email", email, displayName)
+	participantID, err := st.Store.EnsureParticipantByIdentifier("email", email, displayName)
 	require.NoError(t, err)
-	person, _, err := st.CreatePersonFromParticipantContext(t.Context(), participantID)
+	person, _, err := st.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
 	require.NoError(t, err)
 	person, err = st.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, &displayName)
 	require.NoError(t, err)
-	_, err = st.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
+	_, err = st.Store.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: email,
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(t, err)
-	_, err = st.AddPersonCategoryContext(t.Context(), person.ID, store.PersonCategoryInput{
+	_, err = st.Store.AddPersonCategoryContext(t.Context(), person.ID, store.PersonCategoryInput{
 		OriginalValue: category, Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(t, err)
@@ -476,7 +476,7 @@ func createDirectoryHTTPPerson(
 	})
 	require.NoError(t, err)
 	if active {
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_contact_state (
+		_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`INSERT INTO person_contact_state (
 			person_id, last_contact_channel, last_contact_at, interaction_count
 		) VALUES (?, 'email', CURRENT_TIMESTAMP, 1)`), person.ID)
 		require.NoError(t, err)
@@ -508,9 +508,9 @@ func TestDirectoryPeopleHTTPAlwaysEmitsArrays(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	srv, st := newIdentityLinkTestServer(t)
-	participantID, err := st.EnsureParticipantByIdentifier("email", "arrays@example.test", "Array Person")
+	participantID, err := st.Store.EnsureParticipantByIdentifier("email", "arrays@example.test", "Array Person")
 	require.NoError(err)
-	_, _, err = st.CreatePersonFromParticipantContext(t.Context(), participantID)
+	_, _, err = st.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
 	require.NoError(err)
 	response := personRequest(t, srv, http.MethodGet, peoplePath+"/directory", nil, "")
 	require.Equal(http.StatusOK, response.Code)
@@ -550,7 +550,7 @@ func TestPersonProfileHTTPDelete(t *testing.T) {
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	alice := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
-	person, _, err := st.CreatePersonFromParticipant(alice)
+	person, _, err := st.Store.CreatePersonFromParticipant(alice)
 	require.NoError(err)
 	path := fmt.Sprintf("%s/%d", peoplePath, person.ID)
 	etag := fmt.Sprintf(`"person-%d-r%d"`, person.ID, person.Revision)

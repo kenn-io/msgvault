@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -291,7 +292,7 @@ func TestLibrarySourceScopeFiltersNativeObjectReads(t *testing.T) {
 	assertions.Zero(window.Total)
 }
 
-type sourceScopeCustomStore struct{ *store.Store }
+type sourceScopeCustomStore struct{ api.MessageStore }
 
 func TestLibrarySourceScopeRequiresNativeStore(t *testing.T) {
 	st := testutil.NewTestStore(t)

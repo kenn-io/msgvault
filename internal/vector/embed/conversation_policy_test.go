@@ -443,14 +443,22 @@ func TestContextWorkerColdPolicyStaleProgressAfterPromotion(t *testing.T) {
 	assert.Equal(t, int64(gen), stamp)
 }
 
+type pausedPolicyStampStoreBackend interface {
+	WorkStore
+	skipStampPolicyStore
+	CaptureConversationPolicyWork(ctx context.Context) (context.Context, error)
+	ConversationPolicyCleanupPending(ctx context.Context) (int64, bool, error)
+	ScanForEmbeddingScoped(ctx context.Context, target int64, afterID int64, limit int, messageTypes []string, sourceIDs []int64) ([]int64, error)
+}
+
 type pausedPolicyStampStore struct {
-	*store.Store
+	pausedPolicyStampStoreBackend
 
 	afterStamp func()
 }
 
 func (s *pausedPolicyStampStore) SetEmbedGenIfUnchanged(ctx context.Context, items []store.EmbedGenStamp, gen int64) ([]int64, int, error) {
-	missed, covered, err := s.Store.SetEmbedGenIfUnchanged(ctx, items, gen)
+	missed, covered, err := s.pausedPolicyStampStoreBackend.SetEmbedGenIfUnchanged(ctx, items, gen)
 	if err == nil && s.afterStamp != nil {
 		pause := s.afterStamp
 		s.afterStamp = nil
@@ -475,7 +483,7 @@ func TestWorkerColdPolicyStaleWatermarkAfterPromotion(t *testing.T) {
 	defer func() { require.NoError(t, b.Close()) }()
 	gen, err := b.CreateGeneration(t.Context(), "watermark", 4, "")
 	require.NoError(t, err)
-	wrapped := &pausedPolicyStampStore{Store: st, afterStamp: func() {
+	wrapped := &pausedPolicyStampStore{pausedPolicyStampStoreBackend: st, afterStamp: func() {
 		require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "room", conversationpolicy.Cold))
 		_, err := b.PruneIneligibleEmbeddings(t.Context())
 		require.NoError(t, err)

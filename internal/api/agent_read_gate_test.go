@@ -34,15 +34,47 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-type agentReadGateStore struct {
-	*store.Store
+type agentReadGateTestStore interface {
+	MessageStore
+	CtxMessageStore
+	ctxMessageSearcher
+	CLIStore
+	ContextCLIStore
+	ctxCLIStatsStore
+	SourceStatusStore
+	ArchiveIdentifier
+	ChangedMessageLister
+	MessageBodyLoader
+	MessageIdentityStore
+	ClusterLookupStore
+	IdentityLinkStore
+	PersonProfileStore
+	searchMetadataProvider
+	virtualAccountLister
+	agentReadSnapshotStore
+	ftsSearchReadinessChecker
+	agentGrantSourceResolver
+	agentGrantIdentityResolver
+	operationSourceLister
+	archivedRemoteImageReader
+	BeginChangedMessagesReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
+	PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error)
+}
 
+type agentReadGateStore struct {
+	agentReadGateTestStore
+
+	Store                      *store.Store
 	sourceContextMu            sync.Mutex
 	onSources                  func()
 	onStats                    func(context.Context)
 	onQuick                    func()
 	snapshotContext            context.Context
 	sourceLists, sourceLookups atomic.Int32
+}
+
+func newAgentReadGateStore(st *store.Store) *agentReadGateStore {
+	return &agentReadGateStore{agentReadGateTestStore: st, Store: st}
 }
 
 func (s *agentReadGateStore) ListSourcesContext(ctx context.Context, kind string) ([]*store.Source, error) {
@@ -89,7 +121,7 @@ func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
 			requirements.NoError(st.ReplaceMessageRecipients(id, "from", []int64{participant}, nil))
 			ready, resume := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			protected := &agentReadGateStore{Store: st, onSources: func() { once.Do(func() { close(ready); <-resume }) }}
+			protected := &agentReadGateStore{agentReadGateTestStore: st, Store: st, onSources: func() { once.Do(func() { close(ready); <-resume }) }}
 			gate := NewSerialOperationGate()
 			opts := ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(), OperationGate: gate}
 			if route == "cached search" {
@@ -240,7 +272,7 @@ func TestAgentAttachmentReplacementSnapshot(t *testing.T) {
 			requirements.NoError(os.WriteFile(blob, []byte("private"), 0600))
 			ready, resume := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			protected := &agentReadGateStore{Store: st, onSources: func() { once.Do(func() { close(ready); <-resume }) }}
+			protected := &agentReadGateStore{agentReadGateTestStore: st, Store: st, onSources: func() { once.Do(func() { close(ready); <-resume }) }}
 			gate := NewSerialOperationGate()
 			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(), OperationGate: gate})
 			t.Cleanup(srv.agentGrants.Close)
@@ -316,7 +348,7 @@ func TestAgentSlowDownloadAllowsOwnerMutation(t *testing.T) {
 			requirements.NoError(os.MkdirAll(filepath.Dir(path), 0700))
 			requirements.NoError(os.WriteFile(path, []byte("allowed"), 0600))
 			gate := NewSerialOperationGate()
-			protected := &agentReadGateStore{Store: st}
+			protected := newAgentReadGateStore(st)
 			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(), OperationGate: gate})
 			t.Cleanup(srv.agentGrants.Close)
 			_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionAttachmentRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
@@ -427,9 +459,23 @@ func TestAgentSearchInputAndScopeMetadata(t *testing.T) {
 	assertions.False(gate.HasRequestWaiters())
 }
 
-type boundedAgentIndexStore struct {
-	*store.Store
+type boundedAgentIndexTestStore interface {
+	MessageStore
+	CtxMessageStore
+	ctxMessageSearcher
+	CLIStore
+	ContextCLIStore
+	searchMetadataProvider
+	agentReadSnapshotStore
+	ftsSearchReadinessChecker
+	agentGrantSourceResolver
+	operationSourceLister
+}
 
+type boundedAgentIndexStore struct {
+	boundedAgentIndexTestStore
+
+	Store        *store.Store
 	probeContext context.Context
 	probeCalls   int
 	repairs      int
@@ -461,7 +507,8 @@ func (s *boundedAgentIndexStore) BackfillFTSContext(_ context.Context, progress 
 
 func TestAgentIndexProbeHasFiniteLifetime(t *testing.T) {
 	for _, arrival := range []string{"healthy", "stale", "owner after request cancellation", "agent only", "owner before timeout", "owner after timeout", "owner first", "probe failure", "failed repair", "owner at exit", "owner probe failure", "gate refused"} {
-		st := &boundedAgentIndexStore{Store: testutil.NewTestStore(t), needs: arrival != "healthy"}
+		base := testutil.NewTestStore(t)
+		st := &boundedAgentIndexStore{boundedAgentIndexTestStore: base, Store: base, needs: arrival != "healthy"}
 		t.Run(arrival, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				assertions := assert.New(t)
@@ -470,9 +517,9 @@ func TestAgentIndexProbeHasFiniteLifetime(t *testing.T) {
 				resume := make(chan struct{})
 				st.failRepair = arrival == "failed repair"
 				if arrival == "failed repair" {
-					source, err := st.GetOrCreateSource("test", "hole@example.test")
+					source, err := st.Store.GetOrCreateSource("test", "hole@example.test")
 					requirements.NoError(err)
-					conv, err := st.EnsureConversation(t.Context(), source.ID, "hole", "Synthetic")
+					conv, err := st.Store.EnsureConversation(t.Context(), source.ID, "hole", "Synthetic")
 					requirements.NoError(err)
 					for i := range 3 {
 						if i != 1 {
@@ -480,11 +527,11 @@ func TestAgentIndexProbeHasFiniteLifetime(t *testing.T) {
 							requirements.NoError(err)
 							continue
 						}
-						id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: strconv.Itoa(i), MessageType: "email", Subject: sql.NullString{String: "glacier", Valid: true}})
+						id, err := st.Store.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: strconv.Itoa(i), MessageType: "email", Subject: sql.NullString{String: "glacier", Valid: true}})
 						requirements.NoError(err)
-						requirements.NoError(st.UpsertMessageBody(id, sql.NullString{String: "interior body", Valid: true}, sql.NullString{}))
+						requirements.NoError(st.Store.UpsertMessageBody(id, sql.NullString{String: "interior body", Valid: true}, sql.NullString{}))
 					}
-					assertions.Equal(st.IsPostgreSQL(), st.Store.NeedsFTSBackfillQuickContext(t.Context()), "PostgreSQL detects interior holes; SQLite checks the tail")
+					assertions.Equal(st.Store.IsPostgreSQL(), st.Store.NeedsFTSBackfillQuickContext(t.Context()), "PostgreSQL detects interior holes; SQLite checks the tail")
 					needed, err := st.Store.NeedsFTSBackfillContext(t.Context())
 					requirements.NoError(err)
 					assertions.True(needed)
@@ -660,7 +707,7 @@ func TestAgentFTSResponsesReportIndexState(t *testing.T) {
 	id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "unindexed", MessageType: "email", Subject: sql.NullString{String: "ordinary subject", Valid: true}})
 	requirements.NoError(err)
 	requirements.NoError(st.UpsertMessageBody(id, sql.NullString{String: "hiddenneedle body", Valid: true}, sql.NullString{}))
-	protected := &agentReadGateStore{Store: st}
+	protected := newAgentReadGateStore(st)
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
@@ -760,7 +807,7 @@ func TestAgentSearchDeadlineReleasesSnapshot(t *testing.T) {
 				source, err := st.GetOrCreateSource("test", "reader@example.test")
 				requirements.NoError(err)
 				ready := make(chan struct{})
-				protected := &agentReadGateStore{Store: st}
+				protected := newAgentReadGateStore(st)
 				if strings.Contains(path, "search") {
 					protected.onSources = func() { close(ready); <-protected.snapshotContext.Done() }
 				} else {
@@ -845,7 +892,7 @@ func TestAgentReadSnapshotPoolPressure(t *testing.T) {
 				path = fmt.Sprintf("/api/v1/messages/%d", id)
 			}
 			ready, resume := make(chan struct{}, 4), make(chan struct{})
-			barrier := &agentReadGateStore{Store: st, onSources: func() { ready <- struct{}{}; <-resume }}
+			barrier := &agentReadGateStore{agentReadGateTestStore: st, Store: st, onSources: func() { ready <- struct{}{}; <-resume }}
 			engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
 			if tc.name == "html store" {
 				engine = nil
@@ -1002,7 +1049,7 @@ func testAgentPackingSnapshot(t *testing.T) {
 					requirements.NoError(st.RecordPackedBlobs(t.Context(), record(old), []store.PackIndexEntry{old}))
 					requirements.NoError(os.Remove(loose))
 				}
-				protected := &agentReadGateStore{Store: st}
+				protected := newAgentReadGateStore(st)
 				resolver := &agentPackingResolver{Resolver: store.NewPackCatalog(st)}
 				physical, err := attachmentstore.New(resolver, cfg.AttachmentsDir())
 				requirements.NoError(err)
@@ -1123,8 +1170,25 @@ func TestAgentReadAtCapacityFailsWhenRequestEnds(t *testing.T) {
 	assertions.Len(srv.readSnapshotSlots, readSnapshotConcurrency)
 }
 
+type changeFeedProbeTestStore interface {
+	MessageStore
+	ArchiveIdentifier
+	ChangedMessageLister
+	PersonProfileStore
+	ClusterLookupStore
+	IdentityLinkStore
+	MessageBodyLoader
+	agentReadSnapshotStore
+	ftsSearchReadinessChecker
+	agentGrantSourceResolver
+	agentGrantIdentityResolver
+	operationSourceLister
+	BeginChangedMessagesReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
+	PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error)
+}
+
 type changeFeedProbeStore struct {
-	*store.Store
+	changeFeedProbeTestStore
 
 	probes    atomic.Int32
 	readLimit atomic.Int32
@@ -1136,12 +1200,12 @@ func (s *changeFeedProbeStore) BeginChangedMessagesReadSnapshotContext(ctx conte
 	if s.beginErr != nil {
 		return ctx, nil, s.beginErr
 	}
-	return s.Store.BeginChangedMessagesReadSnapshotContext(ctx)
+	return s.changeFeedProbeTestStore.BeginChangedMessagesReadSnapshotContext(ctx)
 }
 
 func (s *changeFeedProbeStore) ListChangedMessages(ctx context.Context, since store.ChangedMessagesCursor, limit int) (store.ChangedMessagePage, error) {
 	s.readLimit.Store(int32(limit))
-	return s.Store.ListChangedMessages(ctx, since, limit)
+	return s.changeFeedProbeTestStore.ListChangedMessages(ctx, since, limit)
 }
 
 func TestAgentChangeFeedRateLimitBeforeSnapshot(t *testing.T) {
@@ -1150,7 +1214,7 @@ func TestAgentChangeFeedRateLimitBeforeSnapshot(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "feed-rate@example.test", "message", "rate test", "")
 	requirements.NoError(err)
-	wrapped := &changeFeedProbeStore{Store: st}
+	wrapped := &changeFeedProbeStore{changeFeedProbeTestStore: st}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: wrapped, Logger: testLogger()})
 	t.Cleanup(srv.agentGrants.Close)
 	srv.changesRateLimiter.Close()

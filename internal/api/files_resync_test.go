@@ -17,12 +17,12 @@ func TestFilesSearchRetainsCachedAttachmentAfterProviderResync(t *testing.T) {
 	// The committed DuckDB fixture contains attachment 11 on message 1.
 	// Archives written before source-part keys still have the provider ID.
 	// The first resync must retain that row's cached file ID too.
-	_, err := f.store.DB().ExecContext(t.Context(), `UPDATE attachments SET
+	_, err := f.store.Store.DB().ExecContext(t.Context(), `UPDATE attachments SET
 		source_attachment_id = 'discord:report', source_part_key = NULL,
 		storage_path = 'https://files.example/report.txt'
 		WHERE id = 11`)
 	requirements.NoError(err)
-	refs, err := f.store.MessageDiscordAttachments(1)
+	refs, err := f.store.Store.MessageDiscordAttachments(1)
 	requirements.NoError(err)
 	requirements.Contains(refs, "discord:report")
 
@@ -33,7 +33,7 @@ func TestFilesSearchRetainsCachedAttachmentAfterProviderResync(t *testing.T) {
 	requirements.Len(before.Files, 2)
 	requirements.Equal(int64(11), before.Files[1].ID)
 
-	requirements.NoError(f.store.ReplaceMessageDiscordAttachments(1, []store.AttachmentRef{refs["discord:report"]}))
+	requirements.NoError(f.store.Store.ReplaceMessageDiscordAttachments(1, []store.AttachmentRef{refs["discord:report"]}))
 	resynced := postExploreJSON(t, f.server, "/api/v1/files/search", `{"predicate":{}}`)
 	requirements.Equal(http.StatusOK, resynced.Code, resynced.Body.String())
 	var after FileSearchHTTPResponse
@@ -43,7 +43,7 @@ func TestFilesSearchRetainsCachedAttachmentAfterProviderResync(t *testing.T) {
 
 	// A real removal still rejects the stale analytical row; preserving row
 	// identity must not serve metadata for an attachment that no longer exists.
-	requirements.NoError(f.store.ReplaceMessageDiscordAttachments(1, nil))
+	requirements.NoError(f.store.Store.ReplaceMessageDiscordAttachments(1, nil))
 	removed := postExploreJSON(t, f.server, "/api/v1/files/search", `{"predicate":{}}`)
 	assertions.Equal(http.StatusConflict, removed.Code)
 	var failure ErrorResponse

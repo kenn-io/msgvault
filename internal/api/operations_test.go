@@ -38,10 +38,22 @@ var operationTestTokenKey = store.OperationTokenKey{
 	State: store.OperationTokenKeyActive,
 }
 
+type operationArchiveRealStoreBackend interface {
+	MessageStore
+	ArchiveIdentifier
+	operationTokenKeyring
+	operationSourceLister
+	SourceStatusStore
+}
+
 type operationArchiveRealStore struct {
-	*store.Store
+	operationArchiveRealStoreBackend
 
 	uid string
+}
+
+func newOperationArchiveRealStore(st *store.Store, uid string) *operationArchiveRealStore {
+	return &operationArchiveRealStore{operationArchiveRealStoreBackend: st, uid: uid}
 }
 
 func (s *operationArchiveRealStore) ArchiveUIDContext(context.Context) (string, error) {
@@ -579,7 +591,7 @@ func TestOperationRunsPaginatesSQLiteEnrichmentAtNanosecondPrecision(t *testing.
 		require.True(created)
 		ids = append(ids, run.ID)
 	}
-	archive := &operationArchiveRealStore{Store: st, uid: operationTestArchiveUID}
+	archive := newOperationArchiveRealStore(st, operationTestArchiveUID)
 	srv := newOperationTestServer(st, archive)
 	codec := newOperationTokenCodec(st)
 	cursor := ""
@@ -907,7 +919,7 @@ func TestVisualActionsUnavailableDuringActiveRun(t *testing.T) {
 				Trigger: operations.TriggerManual, StartedAt: time.Now().UTC(),
 			})
 			require.NoError(err)
-			srv := newOperationTestServer(st, &operationArchiveRealStore{Store: st, uid: operationTestArchiveUID})
+			srv := newOperationTestServer(st, newOperationArchiveRealStore(st, operationTestArchiveUID))
 			calls := 0
 			run := func(context.Context, operations.PassScope) error { calls++; return nil }
 			srv.SetVisualOperations(run, run, nil, func(context.Context, bool) (visual.Status, error) {
@@ -1197,7 +1209,7 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 		operationAPITimestamp(st, started, false), operationAPITimestamp(st, started.Add(time.Second), false), sentinels.RawError)
 	require.NoError(err)
 
-	archiveStore := &operationArchiveRealStore{Store: st, uid: sentinels.ArchiveUID}
+	archiveStore := newOperationArchiveRealStore(st, sentinels.ArchiveUID)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{}, Store: archiveStore, OperationHistoryReader: st, Logger: testLogger(),
 	})
@@ -1279,7 +1291,7 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 	require.NotEmpty(firstCursor)
 	crossArchive := NewServerWithOptions(ServerOptions{
 		Config:                 &config.Config{},
-		Store:                  &operationArchiveRealStore{Store: st, uid: "abcdef1234567890abcdef1234567890"},
+		Store:                  newOperationArchiveRealStore(st, "abcdef1234567890abcdef1234567890"),
 		OperationHistoryReader: st,
 		Logger:                 testLogger(),
 	})

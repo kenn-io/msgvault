@@ -78,7 +78,7 @@ func (c *endingContext) Err() error {
 
 // endAfterFirstConversation hands List one conversation, then ends the request.
 type endAfterFirstConversation struct {
-	*store.Store
+	loops.Store
 
 	ctx *endingContext
 }
@@ -255,7 +255,7 @@ func TestListBccReplySettlesTheRecipientQuestion(t *testing.T) {
 }
 
 type cancelOriginalReadStore struct {
-	*store.Store
+	loops.Store
 
 	cancel    context.CancelFunc
 	originals int
@@ -561,7 +561,7 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 
 // countingStore counts the originals List parses.
 type countingStore struct {
-	*store.Store
+	loops.Store
 
 	originals int
 	bodies    int

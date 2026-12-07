@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fastmail"
 	"go.kenn.io/msgvault/internal/gmail"
@@ -37,9 +38,24 @@ func (i *cliIdentityProviderInventory) ListIdentityRecords(context.Context) ([]f
 	return append([]fastmail.Record(nil), i.records...), i.err
 }
 
-type cliIdentityDiscoveryTestStore struct {
-	*store.Store
+type cliIdentityDiscoveryStoreBackend interface {
+	MessageStore
+	CLIStore
+	ContextCLIStore
+	ctxCLIStatsStore
+	virtualAccountLister
+	SourceStatusStore
+	SourceIdentityCatalogStore
+	accountAttributionRepairStore
+	accountAttributionRecoveryStore
+	accountops.SettingsStore
+	accountops.MergeStore
+}
 
+type cliIdentityDiscoveryTestStore struct {
+	cliIdentityDiscoveryStoreBackend
+
+	Store            *store.Store
 	page             store.IdentityDiscoveryPage
 	countErr         error
 	scanErr          error
@@ -126,7 +142,8 @@ func newCLIIdentityDiscoveryTestServer(
 	source, err := st.GetOrCreateSource("imap", "primary@example.test")
 	require.NoError(t, err)
 	wrapped := &cliIdentityDiscoveryTestStore{
-		Store: st,
+		cliIdentityDiscoveryStoreBackend: st,
+		Store:                            st,
 		page: store.IdentityDiscoveryPage{
 			Scanned:     2,
 			NextAfterID: 2,
@@ -512,7 +529,7 @@ func TestCLIIdentityImportRejectsInvalidRowsAndExplicitNonPositiveSourceID(t *te
 func TestCLIIdentityImportAccountRequiresUniqueSource(t *testing.T) {
 	t.Parallel()
 	srv, wrapped, source := newCLIIdentityDiscoveryTestServer(t)
-	_, err := wrapped.GetOrCreateSource("gmail", source.Identifier)
+	_, err := wrapped.Store.GetOrCreateSource("gmail", source.Identifier)
 	require.NoError(t, err)
 
 	resp, _ := postIdentityImport(t, srv, `{
@@ -569,7 +586,7 @@ func TestCLIIdentityDiscoverAccountAndSourceIDSelection(t *testing.T) {
 	assertions.Equal(source.ID, byAccount.SourceID)
 	assertions.Equal([]int64{source.ID, source.ID}, wrapped.scannedSourceIDs)
 
-	duplicate, err := wrapped.GetOrCreateSource("gmail", "primary@example.test")
+	duplicate, err := wrapped.Store.GetOrCreateSource("gmail", "primary@example.test")
 	require.NoError(t, err)
 	assertions.NotEqual(source.ID, duplicate.ID)
 	wrapped.scannedSourceIDs = nil
@@ -1005,12 +1022,12 @@ func TestCLIIdentityDiscoverGmailProfilePreviewAndApply(t *testing.T) {
 	assert := assert.New(t)
 	srv, wrapped, _ := newCLIIdentityDiscoveryTestServer(t)
 	wrapped.realDiscovery = true
-	source, err := wrapped.GetOrCreateSource("gmail", "OWNER@example.test")
+	source, err := wrapped.Store.GetOrCreateSource("gmail", "OWNER@example.test")
 	require.NoError(err)
-	other, err := wrapped.GetOrCreateSource("gmail", "other@example.test")
+	other, err := wrapped.Store.GetOrCreateSource("gmail", "other@example.test")
 	require.NoError(err)
 	// An IMAP source can use the same address; select the exact Gmail source.
-	imapSource, err := wrapped.GetOrCreateSource("imap", source.Identifier)
+	imapSource, err := wrapped.Store.GetOrCreateSource("imap", source.Identifier)
 	require.NoError(err)
 	var selectedSourceIDs []int64
 	srv.gmailProfileAddress = func(ctx context.Context, selected *store.Source) (string, error) {
@@ -1098,7 +1115,7 @@ func TestCLIIdentityDiscoverGmailProfileFailurePrecedesScan(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			srv, wrapped, _ := newCLIIdentityDiscoveryTestServer(t)
-			source, err := wrapped.GetOrCreateSource("gmail", "primary@example.test")
+			source, err := wrapped.Store.GetOrCreateSource("gmail", "primary@example.test")
 			require.NoError(err)
 			srv.gmailProfileAddress = tc.profile
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/identities/discover", strings.NewReader(fmt.Sprintf(`{"source_id":%d,"provider":true,"apply":true}`, source.ID)))

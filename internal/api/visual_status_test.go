@@ -25,7 +25,7 @@ func TestVisualBuildAndResumeRejectOverlappingRequests(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	srv := newOperationTestServer(st, &operationArchiveRealStore{Store: st, uid: operationTestArchiveUID})
+	srv := newOperationTestServer(st, newOperationArchiveRealStore(st, operationTestArchiveUID))
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once

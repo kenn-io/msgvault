@@ -26,7 +26,7 @@ func seedMatchCandidate(
 	alice := st.mustParticipant(t, "alice@example.com", "Alice Example", "example.com")
 	bob := st.mustParticipant(t, "bob@example.com", "Bob Example", "example.com")
 	value := "beeper:@alice:beeper.local"
-	candidate, _, err := st.UpsertIdentityMatchCandidateContext(
+	candidate, _, err := st.Store.UpsertIdentityMatchCandidateContext(
 		t.Context(), store.IdentityMatchCandidateInput{
 			LeftKind: store.IdentityMatchParticipant, LeftID: alice,
 			RightKind: store.IdentityMatchParticipant, RightID: bob,
@@ -75,7 +75,7 @@ func TestIdentityMatchReviewHTTPRequiresFreshToken(t *testing.T) {
 		[]byte(`{}`), "")
 	assert.Equal(http.StatusBadRequest, missing.Code, missing.Body.String())
 
-	_, err := st.AddIdentityMatchEvidenceContext(t.Context(), candidate.ID,
+	_, err := st.Store.AddIdentityMatchEvidenceContext(t.Context(), candidate.ID,
 		store.IdentityMatchEvidenceInput{EvidenceKind: "email", Source: store.ProvenanceArchiveObservation})
 	require.NoError(err)
 	stale := personRequest(t, srv, http.MethodPost, acceptPath(candidate.ID),
@@ -120,9 +120,9 @@ func TestIdentityMatchReviewHTTPReportsMergeAndUnsupportedBlockers(t *testing.T)
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	candidate, leftID, rightID := seedMatchCandidate(t, st, store.IdentityMatchEmail)
-	left, _, err := st.CreatePersonFromParticipantContext(t.Context(), leftID)
+	left, _, err := st.Store.CreatePersonFromParticipantContext(t.Context(), leftID)
 	require.NoError(err)
-	right, _, err := st.CreatePersonFromParticipantContext(t.Context(), rightID)
+	right, _, err := st.Store.CreatePersonFromParticipantContext(t.Context(), rightID)
 	require.NoError(err)
 	getPath := fmt.Sprintf("/api/v1/identity/match-candidates/%d", candidate.ID)
 	get := personRequest(t, srv, http.MethodGet, getPath, nil, "")
@@ -142,7 +142,7 @@ func TestIdentityMatchReviewHTTPReportsMergeAndUnsupportedBlockers(t *testing.T)
 	assert.Equal(http.StatusConflict, merge.Code, merge.Body.String())
 	assertPersonMergeRequiredResponse(t, merge, *left, *right)
 
-	unsupported, _, err := st.UpsertIdentityMatchCandidateContext(t.Context(),
+	unsupported, _, err := st.Store.UpsertIdentityMatchCandidateContext(t.Context(),
 		store.IdentityMatchCandidateInput{
 			LeftKind: store.IdentityMatchParticipant, LeftID: leftID,
 			RightKind: store.IdentityMatchPerson, RightID: right.ID,
@@ -217,23 +217,23 @@ func TestAcceptIdentityMatchCandidateAcrossPersonsReturnsPersonMergeRequired(t *
 	srv, st := newIdentityLinkTestServer(t)
 	candidate, alice, bob := seedMatchCandidate(t, st, store.IdentityMatchStableProviderID)
 	ctx := t.Context()
-	left, _, err := st.CreatePersonFromParticipantContext(ctx, alice)
+	left, _, err := st.Store.CreatePersonFromParticipantContext(ctx, alice)
 	require.NoError(err, "promote alice")
-	right, _, err := st.CreatePersonFromParticipantContext(ctx, bob)
+	right, _, err := st.Store.CreatePersonFromParticipantContext(ctx, bob)
 	require.NoError(err, "promote bob")
-	beforeIdentityRevision, err := st.IdentityRevision()
+	beforeIdentityRevision, err := st.Store.IdentityRevision()
 	require.NoError(err)
 
 	response := personRequest(t, srv, http.MethodPost, acceptPath(candidate.ID), identityDecisionBody(t, srv, candidate.ID, ""), "")
 	require.Equal(http.StatusConflict, response.Code, response.Body.String())
 	assertPersonMergeRequiredResponse(t, response, *left, *right)
 
-	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
+	reloaded, err := st.Store.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err, "GetIdentityMatchCandidateContext")
 	assert.Equal(candidate.State, reloaded.State, "a merge offer must not decide the candidate")
 	assert.Equal(candidate.UpdatedAt, reloaded.UpdatedAt)
 	assert.False(linkedParticipants(t, st, alice, bob))
-	afterIdentityRevision, err := st.IdentityRevision()
+	afterIdentityRevision, err := st.Store.IdentityRevision()
 	require.NoError(err)
 	assert.Equal(beforeIdentityRevision, afterIdentityRevision)
 	for _, before := range []*store.Person{left, right} {
@@ -281,7 +281,7 @@ func TestRejectAcceptedSystemIdentityMatchUnlinksAndRetainsRejection(t *testing.
 	srv, st := newIdentityLinkTestServer(t)
 	candidate, alice, bob := seedMatchCandidate(t, st, store.IdentityMatchStableProviderID)
 
-	_, _, err := st.AcceptIdentityMatchCandidateContext(
+	_, _, err := st.Store.AcceptIdentityMatchCandidateContext(
 		t.Context(), candidate.ID, "system", nil,
 	)
 	require.NoError(err, "system acceptance")
@@ -299,7 +299,7 @@ func TestRejectAcceptedSystemIdentityMatchUnlinksAndRetainsRejection(t *testing.
 	assert.Equal(1, st.refreshCalls,
 		"removing an owned automated edge must refresh the identity cache")
 
-	reloaded, err := st.GetIdentityMatchCandidateContext(t.Context(), candidate.ID)
+	reloaded, err := st.Store.GetIdentityMatchCandidateContext(t.Context(), candidate.ID)
 	require.NoError(err, "reload candidate")
 	assert.Equal(store.IdentityMatchStateRejected, reloaded.State)
 	assert.False(linkedParticipants(t, st, alice, bob),
@@ -313,7 +313,7 @@ func TestRejectAcceptedSystemIdentityMatchRetryRepairsStaleCache(t *testing.T) {
 	srv, st := newIdentityLinkTestServer(t)
 	candidate, _, _ := seedMatchCandidate(t, st, store.IdentityMatchStableProviderID)
 
-	_, _, err := st.AcceptIdentityMatchCandidateContext(
+	_, _, err := st.Store.AcceptIdentityMatchCandidateContext(
 		t.Context(), candidate.ID, "system", nil,
 	)
 	require.NoError(err, "system acceptance")
@@ -347,11 +347,11 @@ func TestRejectAcceptedSystemIdentityMatchPreservesManualEdgeWithoutBumpingRevis
 
 	_, err := st.LinkParticipants(alice, bob)
 	require.NoError(err, "manual link")
-	_, _, err = st.AcceptIdentityMatchCandidateContext(
+	_, _, err = st.Store.AcceptIdentityMatchCandidateContext(
 		t.Context(), candidate.ID, "system", nil,
 	)
 	require.NoError(err, "system acceptance of already-linked pair")
-	before, err := st.IdentityRevision()
+	before, err := st.Store.IdentityRevision()
 	require.NoError(err, "identity revision before rejection")
 
 	rejected := personRequest(t, srv, http.MethodPost, rejectPath(candidate.ID), identityDecisionBody(t, srv, candidate.ID, ""), "")

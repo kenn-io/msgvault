@@ -40,7 +40,7 @@ func newPersonBriefAPIFixture(t *testing.T) *personBriefAPIFixture {
 	t.Helper()
 	srv, wrapped := newIdentityLinkTestServer(t)
 	participantID := wrapped.mustParticipant(t, "brief@example.test", "brief", "example.test")
-	person, _, err := wrapped.CreatePersonFromParticipant(participantID)
+	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
 	require.NoError(t, err)
 	st := wrapped.Store
 	_, err = st.SetPersonTrackingContext(t.Context(), person.ID, true)
@@ -554,7 +554,7 @@ func TestPersonBriefEnrollmentHTTPGetsAndReplacesState(t *testing.T) {
 	requirements := require.New(t)
 	srv, wrapped := newIdentityLinkTestServer(t)
 	participantID := wrapped.mustParticipant(t, "enroll@example.test", "enroll", "example.test")
-	person, _, err := wrapped.CreatePersonFromParticipant(participantID)
+	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
 	requirements.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/brief-enrollment", person.ID)
 
@@ -598,7 +598,7 @@ func TestPersonBriefEnrollmentHTTPValidatesRequests(t *testing.T) {
 	requirements := require.New(t)
 	srv, wrapped := newIdentityLinkTestServer(t)
 	participantID := wrapped.mustParticipant(t, "enroll2@example.test", "enroll2", "example.test")
-	person, _, err := wrapped.CreatePersonFromParticipant(participantID)
+	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
 	requirements.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/brief-enrollment", person.ID)
 

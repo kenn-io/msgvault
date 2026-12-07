@@ -21,7 +21,7 @@ func TestContactRoutesHTTPReadsAndErrors(t *testing.T) {
 	t.Parallel()
 	srv, st := newIdentityLinkTestServer(t)
 	pid := st.mustParticipant(t, "contact-http@example.test", "Avery Example", "example.test")
-	p, _, err := st.CreatePersonFromParticipant(pid)
+	p, _, err := st.Store.CreatePersonFromParticipant(pid)
 	requirements.NoError(err)
 	paths := []struct {
 		path string
@@ -54,7 +54,7 @@ func TestContactRoutesHTTPReadsAndErrors(t *testing.T) {
 	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 	requirements.Len(page.Candidates, 1)
 	assertions.Equal(p.VCardUID, page.Candidates[0].PersonUID)
-	_, err = st.RetirePersonUIDAliasContext(t.Context(), "http-gone", nil, "deleted")
+	_, err = st.Store.RetirePersonUIDAliasContext(t.Context(), "http-gone", nil, "deleted")
 	requirements.NoError(err)
 	gone := httptest.NewRecorder()
 	srv.Router().ServeHTTP(gone, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/people/messaging-routes?person_uid=http-gone", nil))
@@ -66,7 +66,7 @@ func TestContactRoutesHTTPDatabaseFailureIsNotNoMatches(t *testing.T) {
 	requirements := require.New(t)
 
 	srv, st := newIdentityLinkTestServer(t)
-	requirements.NoError(st.Close())
+	requirements.NoError(st.Store.Close())
 	for _, path := range []string{"/api/v1/people/contact-candidates?query=Avery", "/api/v1/people/messaging-routes?person_uid=synthetic"} {
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))

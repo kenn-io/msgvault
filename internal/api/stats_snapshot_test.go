@@ -183,9 +183,23 @@ func TestHandleCLIAccountsCounts(t *testing.T) {
 	assert.Equal(map[int64]counts{bob.ID: {1, 0}}, read(token), "a scoped reader sees only its sources")
 }
 
+type cliAccountsTestStore interface {
+	MessageStore
+	CtxMessageStore
+	CLIStore
+	ContextCLIStore
+	ctxCLIStatsStore
+	SourceStatusStore
+	virtualAccountLister
+	agentReadSnapshotStore
+	ftsSearchReadinessChecker
+	agentGrantSourceResolver
+	operationSourceLister
+}
+
 // failingCountsStore fails the stored count read.
 type failingCountsStore struct {
-	*store.Store
+	cliAccountsTestStore
 
 	err error
 }
@@ -200,7 +214,7 @@ func TestHandleCLIAccountsCountErrors(t *testing.T) {
 	for _, failure := range []error{context.Canceled, errors.New("synthetic count failure")} {
 		st := testutil.NewTestStore(t)
 		srv, _, bob := newAccountsServer(t, st)
-		srv.store = &failingCountsStore{Store: st, err: failure}
+		srv.store = &failingCountsStore{cliAccountsTestStore: st, err: failure}
 		_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead},
 			[]agentgrant.SourceRef{{ID: bob.ID, Type: bob.SourceType, Identifier: bob.Identifier}}, time.Time{})
 		require.NoError(err)
@@ -213,7 +227,7 @@ func TestHandleCLIAccountsCountErrors(t *testing.T) {
 }
 
 type catalogReadStore struct {
-	*store.Store
+	cliAccountsTestStore
 
 	readCatalog func(context.Context) (map[int64][]store.VirtualAccount, error)
 }
@@ -235,7 +249,7 @@ func TestHandleCLIAccountsOptionalCatalogPreservesStrictRefresh(t *testing.T) {
 		require.NoError(err)
 		require.NoError(st.AddAccountIdentity(src.ID, "work@example.org", "manual"))
 		var calls int
-		catalog := &catalogReadStore{Store: st, readCatalog: func(ctx context.Context) (map[int64][]store.VirtualAccount, error) {
+		catalog := &catalogReadStore{cliAccountsTestStore: st, readCatalog: func(ctx context.Context) (map[int64][]store.VirtualAccount, error) {
 			calls++
 			if calls > 1 {
 				<-ctx.Done()

@@ -63,9 +63,9 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 		"merge-api-survivor@example.com", "Merge Survivor", "example.com")
 	absorbedParticipant := st.mustParticipant(t,
 		"merge-api-absorbed@example.com", "Merge Absorbed", "example.com")
-	survivor, _, err := st.CreatePersonFromParticipant(survivorParticipant)
+	survivor, _, err := st.Store.CreatePersonFromParticipant(survivorParticipant)
 	require.NoError(err)
-	absorbed, _, err := st.CreatePersonFromParticipant(absorbedParticipant)
+	absorbed, _, err := st.Store.CreatePersonFromParticipant(absorbedParticipant)
 	require.NoError(err)
 	for personID, value := range map[int64]string{
 		survivor.ID: "email", absorbed.ID: "chat",
@@ -176,7 +176,7 @@ func TestPersonMergeHTTPCandidateDecisionUsesAtomicRevision(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	wrapped := &atomicCandidateDecisionStore{
-		stubIdentityCacheStore: &stubIdentityCacheStore{Store: testutil.NewTestStore(t)},
+		stubIdentityCacheStore: newStubIdentityCacheStore(testutil.NewTestStore(t)),
 		result: &store.PersonMergeCandidateDecisionResult{
 			ID:             17,
 			PersonID:       23,
@@ -209,9 +209,9 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 		"merge-precondition-a@example.com", "Merge A", "example.com")
 	secondParticipant := st.mustParticipant(t,
 		"merge-precondition-b@example.com", "Merge B", "example.com")
-	first, _, err := st.CreatePersonFromParticipant(firstParticipant)
+	first, _, err := st.Store.CreatePersonFromParticipant(firstParticipant)
 	require.NoError(err)
-	second, _, err := st.CreatePersonFromParticipant(secondParticipant)
+	second, _, err := st.Store.CreatePersonFromParticipant(secondParticipant)
 	require.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/merge", first.ID)
 	body := fmt.Appendf(nil, `{"absorbed_person_id":%d}`, second.ID)
@@ -424,7 +424,7 @@ func TestPersonMergeHTTPSnapshotRejectsHashMismatch(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	base := &stubIdentityCacheStore{Store: testutil.NewTestStore(t)}
+	base := newStubIdentityCacheStore(testutil.NewTestStore(t))
 	srv := NewServer(
 		&config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		&corruptPersonMergeSnapshotStore{stubIdentityCacheStore: base},

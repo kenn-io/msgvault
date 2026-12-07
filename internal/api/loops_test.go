@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -301,7 +300,8 @@ func TestLoopReopenWithoutDecisionIsNotFound(t *testing.T) {
 }
 
 type pausedLoopStore struct {
-	*store.Store
+	MessageStore
+	loops.Store
 
 	reads     atomic.Int64
 	pauseAt   int64
@@ -352,7 +352,7 @@ func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {
 	f := storetest.New(t)
 	now := time.Now().UTC()
 	storetest.PersistLoopOriginalReadFixture(f, budget+1, now)
-	st := &pausedLoopStore{Store: f.Store, pauseAt: budget + 1, paused: make(chan struct{}), resume: make(chan struct{})}
+	st := &pausedLoopStore{MessageStore: f.Store, Store: f.Store, pauseAt: budget + 1, paused: make(chan struct{}), resume: make(chan struct{})}
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: st, Scheduler: newMockScheduler(), Logger: testLogger()})
 	t.Cleanup(func() { shutdownLoopServer(t, server) })
 	list := func(ctx context.Context, path string) LoopListResponse {
@@ -406,7 +406,7 @@ func TestLoopBackfillStopsWhenServerShutsDown(t *testing.T) {
 	now := time.Now().UTC()
 	first := f.PersistEmail(storetest.EmailSpec{Thread: "first", From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you send it?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	second := f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "sam@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you review it?", SentAt: now.Add(-4 * 24 * time.Hour)})
-	st := &pausedLoopStore{Store: f.Store, pauseAt: 2, paused: make(chan struct{}), resume: make(chan struct{}), completed: make(chan struct{})}
+	st := &pausedLoopStore{MessageStore: f.Store, Store: f.Store, pauseAt: 2, paused: make(chan struct{}), resume: make(chan struct{}), completed: make(chan struct{})}
 	gate := NewSerialOperationGate()
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: st, Scheduler: newMockScheduler(), Logger: testLogger(), OperationGate: gate})
 	t.Cleanup(func() { shutdownLoopServer(t, server) })

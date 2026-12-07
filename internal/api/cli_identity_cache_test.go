@@ -25,10 +25,19 @@ import (
 // buffered channel because scheduleAccountIdentityCacheRebuild runs them on
 // a background goroutine.
 type stubIdentityRebuildStore struct {
-	*store.Store
+	cliIdentityDiscoveryStoreBackend
 
+	Store        *store.Store
 	refreshCalls int
 	buildCh      chan bool // receives each build's fullRebuild argument
+}
+
+func newStubIdentityRebuildStore(st *store.Store, buildCh chan bool) *stubIdentityRebuildStore {
+	return &stubIdentityRebuildStore{
+		cliIdentityDiscoveryStoreBackend: st,
+		Store:                            st,
+		buildCh:                          buildCh,
+	}
 }
 
 func (s *stubIdentityRebuildStore) RefreshIdentityDatasets(_ context.Context) (int64, error) {
@@ -49,7 +58,7 @@ func (s *stubIdentityRebuildStore) BuildCLICache(
 func newIdentityRebuildTestServer(t *testing.T) (*Server, *stubIdentityRebuildStore, int64) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	wrapped := &stubIdentityRebuildStore{Store: st, buildCh: make(chan bool, 4)}
+	wrapped := newStubIdentityRebuildStore(st, make(chan bool, 4))
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, wrapped, nil, testLogger())
 	alice, err := st.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(t, err, "GetOrCreateSource alice")

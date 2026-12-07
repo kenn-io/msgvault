@@ -25,7 +25,7 @@ func TestStandalonePersonCreate(t *testing.T) {
 	assert.Equal("Alex Example", *person.DisplayName)
 	assert.Empty(person.ParticipantIDs)
 	assert.NotEmpty(person.VCardUID)
-	points, err := st.ListPersonContactPointsContext(t.Context(), person.ID, true)
+	points, err := st.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
 	require.NoError(err)
 	require.Len(points, 2)
 	assert.Equal(store.ProvenanceUser, points[0].Envelope.Source)
@@ -95,7 +95,7 @@ func TestStandalonePersonContactLimits(t *testing.T) {
 				return
 			}
 			require.Len(people, 1)
-			points, err := st.ListPersonContactPointsContext(t.Context(), people[0].ID, true)
+			points, err := st.Store.ListPersonContactPointsContext(t.Context(), people[0].ID, true)
 			require.NoError(err)
 			assert.Len(points, 400)
 		})
@@ -146,7 +146,7 @@ func TestStandalonePersonIfExistsConflictsAndCompatibility(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
-	_, err := st.EnsureParticipant("observed@example.test", "Observed Example", "example.test")
+	_, err := st.Store.EnsureParticipant("observed@example.test", "Observed Example", "example.test")
 	require.NoError(err)
 	created := personRequest(t, srv, http.MethodPost, peoplePath+"/create", []byte(`{"name":"Alex Example","emails":[{"value":"alex@example.test"}]}`), "")
 	require.Equal(http.StatusCreated, created.Code)

@@ -81,7 +81,7 @@ func newRelationshipIdentityAPIServer(
 	}
 	requirements.NoError(st.AddAccountIdentity(source.ID, relationshipIdentityIdentifier, "manual"))
 
-	identityStore := &recordingMessageIdentityStore{Store: st}
+	identityStore := newRecordingMessageIdentityStore(st)
 	engine := &recordingRelationshipEngine{DuckDBEngine: duckDB}
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},

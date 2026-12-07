@@ -229,7 +229,7 @@ func TestAccountAttributionRecoveryAfterChildCancellation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = parent.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(1,?,'first','email_thread'),(2,?,'other','email_thread'); INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,account_address,account_path) VALUES(1,?,'first',1,'email','work@example.org','inbound'),(2,?,'other',2,'email','other@example.net','inbound')`, source.ID, other.ID, source.ID, other.ID)
 	require.NoError(t, err)
-	wrapped := &observedRecoveryStore{stubIdentityRebuildStore: &stubIdentityRebuildStore{Store: parent, buildCh: make(chan bool, 4)}, scanned: make(chan struct{}, 4), done: make(chan store.AccountAttributionRepairSummary, 4)}
+	wrapped := &observedRecoveryStore{stubIdentityRebuildStore: newStubIdentityRebuildStore(parent, make(chan bool, 4)), scanned: make(chan struct{}, 4), done: make(chan store.AccountAttributionRepairSummary, 4)}
 	srv := newAccountRepairTestServer(t, wrapped)
 	ticks := make(chan time.Time)
 	srv.importWG.Go(func() { srv.observeAccountAttribution(wrapped, ticks) })
@@ -277,11 +277,11 @@ func TestAccountAttributionRecoveryAfterChildCancellation(t *testing.T) {
 
 func TestAccountAttributionRecoveryObservesCommittedRevision(t *testing.T) {
 	_, st, id := newIdentityRebuildTestServer(t)
-	if !st.IsPostgreSQL() {
+	if !st.Store.IsPostgreSQL() {
 		t.Skip("PostgreSQL source lock coordinates the post-commit cancellation")
 	}
 	addPendingAccountMessage(t, st.Store, id)
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET account_address = 'work@example.org', account_path = 'inbound' WHERE source_id = ?`), id)
+	_, err := st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`UPDATE messages SET account_address = 'work@example.org', account_path = 'inbound' WHERE source_id = ?`), id)
 	require.NoError(t, err)
 	wrapped := &observedRecoveryStore{stubIdentityRebuildStore: st, scanned: make(chan struct{}, 4), done: make(chan store.AccountAttributionRepairSummary, 4)}
 	srv := newAccountRepairTestServer(t, wrapped)
@@ -290,10 +290,10 @@ func TestAccountAttributionRecoveryObservesCommittedRevision(t *testing.T) {
 	receive(t, wrapped.scanned, "initial discovery")
 	before, err := st.AccountIdentityRevisionContext(t.Context())
 	require.NoError(t, err)
-	tx, err := st.DB().BeginTx(t.Context(), nil)
+	tx, err := st.Store.DB().BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
-	_, err = tx.ExecContext(t.Context(), st.Rebind(`SELECT id FROM sources WHERE id = ? FOR NO KEY UPDATE`), id)
+	_, err = tx.ExecContext(t.Context(), st.Store.Rebind(`SELECT id FROM sources WHERE id = ? FOR NO KEY UPDATE`), id)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -396,8 +396,8 @@ func TestAccountCatalogRefreshesAfterRepairAndIgnoresOlderRead(t *testing.T) {
 	addPendingAccountMessage(t, st.Store, id)
 	started, release := make(chan struct{}), make(chan struct{})
 	var reads atomic.Int32
-	catalog := &catalogReadStore{Store: st.Store, readCatalog: func(ctx context.Context) (map[int64][]store.VirtualAccount, error) {
-		data, err := st.ListVirtualAccountsContext(ctx)
+	catalog := &catalogReadStore{cliAccountsTestStore: st.Store, readCatalog: func(ctx context.Context) (map[int64][]store.VirtualAccount, error) {
+		data, err := st.Store.ListVirtualAccountsContext(ctx)
 		if reads.Add(1) == 1 {
 			close(started)
 			select {
@@ -431,9 +431,9 @@ func TestAccountCatalogRefreshesAfterRepairAndIgnoresOlderRead(t *testing.T) {
 func TestAccountCatalogRefreshesAfterExternalRepair(t *testing.T) {
 	_, st, id := newIdentityRebuildTestServer(t)
 	var conversationID int64
-	err := st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,'thread','email_thread') RETURNING id`), id).Scan(&conversationID)
+	err := st.Store.DB().QueryRowContext(t.Context(), st.Store.Rebind(`INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,'thread','email_thread') RETURNING id`), id).Scan(&conversationID)
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO messages(source_id,source_message_id,conversation_id,message_type) VALUES(?,'one',?,'email')`), id, conversationID)
+	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`INSERT INTO messages(source_id,source_message_id,conversation_id,message_type) VALUES(?,'one',?,'email')`), id, conversationID)
 	require.NoError(t, err)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	t.Cleanup(func() {
