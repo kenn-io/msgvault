@@ -33,7 +33,11 @@ func TestArchiveUpgradeRetriesAfterFailure(t *testing.T) {
 			close(retryStarted)
 			return nil
 		}
-		done := startArchiveUpgrade(ctx, finish, nil, gate, release, nil, &pending, &failed, ready, slog.New(slog.DiscardHandler))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runArchiveUpgrade(ctx, finish, nil, gate, release, nil, &pending, &failed, ready, slog.New(slog.DiscardHandler))
+		}()
 		synctest.Wait()
 		assert.True(t, pending.Load())
 		assert.True(t, failed.Load())
@@ -96,7 +100,11 @@ func TestArchiveUpgradeKeepsGateHeldUntilSchemaWriteReady(t *testing.T) {
 				return nil
 			}
 		}
-		done := startArchiveUpgrade(ctx, finish, writeReady.Load, gate, release, nil, &pending, &failed, ready, slog.New(slog.DiscardHandler))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runArchiveUpgrade(ctx, finish, writeReady.Load, gate, release, nil, &pending, &failed, ready, slog.New(slog.DiscardHandler))
+		}()
 		synctest.Wait()
 		assert.Equal(t, int32(1), attempts.Load())
 		assert.True(t, failed.Load())

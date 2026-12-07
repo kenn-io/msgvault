@@ -22,10 +22,12 @@ type daemonAnalyticsInitHandle struct {
 	done    chan struct{}
 	fatal   chan error
 
-	mu         sync.Mutex
-	err        error
-	swapped    bool
-	liveEngine *query.LiveExploreEngine
+	mu  sync.Mutex
+	err error
+	// cacheEngine is the analytics cache engine that replaced the engine
+	// the API started with. It is nil until that swap.
+	cacheEngine query.Engine
+	liveEngine  *query.LiveExploreEngine
 }
 
 func newDaemonAnalyticsInitHandle() *daemonAnalyticsInitHandle {
@@ -107,12 +109,12 @@ func (h *daemonAnalyticsInitHandle) setError(err error) {
 	}
 }
 
-func (h *daemonAnalyticsInitHandle) setSwapped() {
+func (h *daemonAnalyticsInitHandle) setSwapped(engine query.Engine) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
-	h.swapped = true
+	h.cacheEngine = engine
 	h.mu.Unlock()
 }
 
@@ -131,7 +133,7 @@ func (h *daemonAnalyticsInitHandle) Swapped() bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.swapped
+	return h.cacheEngine != nil
 }
 
 func newDaemonSQLiteEngine(s *store.Store) *query.SQLiteEngine {
@@ -201,24 +203,21 @@ func daemonAnalyticsCacheWorkTracker(idleTracker scheduler.WorkTracker) schedule
 	return combineWorkTrackers(idleTracker)
 }
 
-func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, ready, upgradeReady <-chan struct{}, initializer **daemonAnalyticsInitHandle) func(context.Context) error {
+// newDaemonAnalyticsCacheActivator returns the call that switches the API to
+// the analytics cache once a build has published one. It waits for the
+// startup initializer h, which may still be deciding which engine to install.
+func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, upgradeReady <-chan struct{}, h *daemonAnalyticsInitHandle) func(context.Context) error {
 	var mu sync.Mutex
 	return func(ctx context.Context) error {
 		if s.IsPostgreSQL() || (c.Analytics.Engine != "" && c.Analytics.Engine != config.AnalyticsEngineAuto) {
 			return nil
 		}
 		select {
-		case <-ready:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		select {
 		case <-upgradeReady:
 		default:
 			return nil
 		}
-		h := *initializer
-		if h == nil || !h.WaitContext(ctx) {
+		if !h.WaitContext(ctx) {
 			return errors.New("analytics initialization did not finish")
 		}
 		mu.Lock()
@@ -231,7 +230,7 @@ func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *
 			return fmt.Errorf("activate analytics cache: %w", err)
 		}
 		server.SetAnalyticsEngine(engine, api.AnalyticsModeDuckDB)
-		h.setSwapped()
+		h.setSwapped(engine)
 		return nil
 	}
 }
@@ -246,10 +245,10 @@ func prepareUpgradeSQLReader(c *config.Config, s *store.Store, engine query.Engi
 	return newDaemonLiveExploreEngine(s, c.DatabaseDSN()), api.AnalyticsModeSQL, nil
 }
 
-// startDaemonAnalyticsInitializer performs final cache selection after the
-// HTTP listener starts. Its tracker keeps an idle-shutdown daemon alive until
-// the worker exits.
-func startDaemonAnalyticsInitializer(
+// runDaemonAnalyticsInitializer performs final cache selection after the
+// HTTP listener starts, and reports through h. Its tracker keeps an
+// idle-shutdown daemon alive until it returns.
+func runDaemonAnalyticsInitializer(
 	ctx context.Context,
 	c *config.Config,
 	s *store.Store,
@@ -258,146 +257,110 @@ func startDaemonAnalyticsInitializer(
 	ownership *serveOwnership,
 	tracker scheduler.WorkTracker,
 	liveNow bool,
-) *daemonAnalyticsInitHandle {
-	h := newDaemonAnalyticsInitHandle()
-
+	h *daemonAnalyticsInitHandle,
+) {
 	if liveNow {
 		h.liveEngine = newDaemonLiveExploreEngine(s, c.DatabaseDSN())
 		apiServer.SetAnalyticsEngine(h.liveEngine, apiServer.AnalyticsMode())
 	}
 	apiServer.SetAnalyticsInitializationActive(true)
-	go func() {
-		logger := loggerFromContext(ctx)
-		defer close(h.done)
-		defer apiServer.SetAnalyticsInitializationActive(false)
-		close(h.started)
-		if tracker != nil {
-			release, ok := tracker.BeginWorkContext(ctx)
-			if !ok {
-				logger.Info("analytics cache initialization aborted", "reason", "daemon shutting down")
-				return
-			}
-			defer release()
-		}
-
-		logger.Info("daemon startup step", "step", "init_analytics_engine")
-		engine, mode, outcome, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, func() {
-			if h.liveEngine == nil {
-				h.liveEngine = newDaemonLiveExploreEngine(s, c.DatabaseDSN())
-				apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
-			}
-		})
-		if ctx.Err() != nil {
-			if engine != nil {
-				_ = engine.Close()
-			}
+	logger := loggerFromContext(ctx)
+	defer close(h.done)
+	defer apiServer.SetAnalyticsInitializationActive(false)
+	close(h.started)
+	if tracker != nil {
+		release, ok := tracker.BeginWorkContext(ctx)
+		if !ok {
+			logger.Info("analytics cache initialization aborted", "reason", "daemon shutting down")
 			return
 		}
+		defer release()
+	}
 
-		if err != nil {
-			if engine != nil {
-				_ = engine.Close()
-			}
-			if intent != startupCacheBuildIntentNone {
-				if outcomeErr := ownership.SetStartupCacheBuildOutcome(outcome); outcomeErr != nil {
-					h.setError(outcomeErr)
-					return
-				}
-			}
-			logger.Error("daemon startup analytics initialization failed", "error", err)
-			h.setError(err)
-			return
+	logger.Info("daemon startup step", "step", "init_analytics_engine")
+	engine, mode, outcome, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, func() {
+		if h.liveEngine == nil {
+			h.liveEngine = newDaemonLiveExploreEngine(s, c.DatabaseDSN())
+			apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
 		}
-
-		if mode == api.AnalyticsModeDuckDB {
-			if engine == nil {
-				err := errors.New("DuckDB analytics initialization returned no engine")
-				if intent != startupCacheBuildIntentNone {
-					_ = ownership.SetStartupCacheBuildOutcome(startupCacheBuildOutcomeFatal)
-				}
-				h.setError(err)
-				return
-			}
-			apiServer.SetAnalyticsEngine(engine, mode)
-			h.setSwapped()
-		} else if engine != nil {
-			// Auto mode returns a newly-created SQL fallback when maintenance
-			// fails or is disabled. Keep the original live engine installed so
-			// requests do not observe a needless engine replacement.
+	})
+	if ctx.Err() != nil {
+		if engine != nil {
 			_ = engine.Close()
 		}
+		return
+	}
 
+	if err != nil {
+		if engine != nil {
+			_ = engine.Close()
+		}
 		if intent != startupCacheBuildIntentNone {
 			if outcomeErr := ownership.SetStartupCacheBuildOutcome(outcome); outcomeErr != nil {
 				h.setError(outcomeErr)
 				return
 			}
 		}
-		logger.Info("daemon startup step complete", "step", "init_analytics_engine")
-	}()
-	return h
-}
+		logger.Error("daemon startup analytics initialization failed", "error", err)
+		h.setError(err)
+		return
+	}
 
-// closeDaemonAnalyticsEngines closes the current API engine only after HTTP
-// shutdown and then closes the original fallback when a DuckDB swap occurred.
-// SetAnalyticsEngine intentionally leaves the previous engine open, so both
-// daemon-owned engines must be closed here.
-func closeDaemonAnalyticsEngines(
-	apiServer *api.Server,
-	initialEngine query.Engine,
-	initializer *daemonAnalyticsInitHandle,
-) error {
-	if initializer != nil {
-		select {
-		case <-initializer.done:
-		default:
-			return errors.New("analytics initialization is still running")
+	if mode == api.AnalyticsModeDuckDB {
+		if engine == nil {
+			err := errors.New("DuckDB analytics initialization returned no engine")
+			if intent != startupCacheBuildIntentNone {
+				_ = ownership.SetStartupCacheBuildOutcome(startupCacheBuildOutcomeFatal)
+			}
+			h.setError(err)
+			return
+		}
+		apiServer.SetAnalyticsEngine(engine, mode)
+		h.setSwapped(engine)
+	} else if engine != nil {
+		// Auto mode returns a newly-created SQL fallback when maintenance
+		// fails or is disabled. Keep the original live engine installed so
+		// requests do not observe a needless engine replacement.
+		_ = engine.Close()
+	}
+
+	if intent != startupCacheBuildIntentNone {
+		if outcomeErr := ownership.SetStartupCacheBuildOutcome(outcome); outcomeErr != nil {
+			h.setError(outcomeErr)
+			return
 		}
 	}
+	logger.Info("daemon startup step complete", "step", "init_analytics_engine")
+}
+
+// closeDaemonAnalyticsEngines closes every engine the daemon opened: the one
+// the API started with, the live engine the initializer installed while the
+// cache was built, and the cache engine that replaced them. The API server
+// leaves a replaced engine open, so none of them was closed earlier.
+func closeDaemonAnalyticsEngines(initialEngine query.Engine, initializer *daemonAnalyticsInitHandle) error {
+	select {
+	case <-initializer.done:
+	default:
+		return errors.New("analytics initialization is still running")
+	}
+	initializer.mu.Lock()
+	cacheEngine := initializer.cacheEngine
+	initializer.mu.Unlock()
 	var errs []error
-	if apiServer != nil {
-		if err := apiServer.CloseAnalyticsEngine(); err != nil {
+	if cacheEngine != nil {
+		if err := cacheEngine.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close analytics engine: %w", err))
 		}
 	}
-	if initializer != nil && initializer.Swapped() && initialEngine != nil {
+	if initialEngine != nil {
 		if err := initialEngine.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close initial analytics engine: %w", err))
 		}
 	}
-	if initializer != nil && initializer.Swapped() && initializer.liveEngine != nil {
+	if initializer.liveEngine != nil {
 		if err := initializer.liveEngine.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close live analytics engine: %w", err))
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// closeDaemonStoreAfterInitializers avoids closing the archive database while
-// either background initializer can still be using it. A shutdown timeout
-// skips deferred cleanup; the process is exiting, and keeping the handle open
-// is safer than racing a worker that has not joined.
-func closeDaemonStoreAfterInitializers(
-	s *store.Store,
-	analyticsInitializer *daemonAnalyticsInitHandle,
-	vectorInitializer *vectorInitHandle,
-) error {
-	if s == nil {
-		return nil
-	}
-	if analyticsInitializer != nil {
-		select {
-		case <-analyticsInitializer.done:
-		default:
-			return errors.New("analytics initialization is still running")
-		}
-	}
-	if vectorInitializer != nil {
-		select {
-		case <-vectorInitializer.done:
-		default:
-			return errors.New("vector initialization is still running")
-		}
-	}
-	return s.Close()
 }

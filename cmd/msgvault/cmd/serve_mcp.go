@@ -96,19 +96,14 @@ func (w *nativeMCPResponse) Write(p []byte) (int, error) {
 }
 func (w *nativeMCPResponse) Flush() { w.WriteHeader(http.StatusOK) }
 
-// startServeMCP discovers capabilities without delaying API or vector startup.
-func startServeMCP(ctx context.Context, cmd *cobra.Command, server *api.Server, state *invocation) <-chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if ctx.Err() != nil {
-			return
-		}
-		if err := installServeMCP(ctx, cmd, server, state); err != nil && ctx.Err() == nil {
-			state.logger.Warn("native MCP unavailable", "error", err)
-		}
-	}()
-	return done
+// runServeMCP discovers capabilities without delaying API or vector startup.
+func runServeMCP(ctx context.Context, cmd *cobra.Command, server *api.Server, state *invocation) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := installServeMCP(ctx, cmd, server, state); err != nil && ctx.Err() == nil {
+		state.logger.Warn("native MCP unavailable", "error", err)
+	}
 }
 
 func installServeMCP(ctx context.Context, cmd *cobra.Command, server *api.Server, state *invocation) error {

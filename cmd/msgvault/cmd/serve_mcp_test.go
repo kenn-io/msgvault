@@ -424,7 +424,11 @@ func TestNativeMCPStartup(t *testing.T) {
 			if cancelled {
 				cancel()
 			}
-			done := startServeMCP(ctx, cmd, server, &invocation{cfg: cfg})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runServeMCP(ctx, cmd, server, &invocation{cfg: cfg})
+			}()
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
@@ -458,8 +462,7 @@ func TestNativeMCPStartup(t *testing.T) {
 			})
 			cmd := &cobra.Command{Use: "serve"}
 			addServeConfigFlags(cmd)
-			done := startServeMCP(t.Context(), cmd, server, &invocation{cfg: cfg, logger: logger})
-			<-done
+			runServeMCP(t.Context(), cmd, server, &invocation{cfg: cfg, logger: logger})
 			response := catalog(server)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			assert.Contains(t, response.Body.String(), `"get_stats"`)

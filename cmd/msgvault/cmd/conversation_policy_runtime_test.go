@@ -393,11 +393,11 @@ func TestConversationPolicyEndToEndScratchArchive(t *testing.T) {
 func observePolicyConsumers(t *testing.T) <-chan conversationpolicy.Tier {
 	t.Helper()
 	starts := make(chan conversationpolicy.Tier, 1)
-	oldVector := startServeVectorInit
+	oldVector := newServeVectorInit
 	t.Cleanup(func() {
-		startServeVectorInit = oldVector
+		newServeVectorInit = oldVector
 	})
-	startServeVectorInit = func(ctx context.Context, st *store.Store, path string, tracker scheduler.WorkTracker, server *api.Server, sched *scheduler.Scheduler, openers ...visual.StreamOpener) *vectorInitHandle {
+	newServeVectorInit = func(ctx context.Context, st *store.Store, path string, tracker scheduler.WorkTracker, server *api.Server, sched *scheduler.Scheduler, openers ...visual.StreamOpener) *vectorInitHandle {
 		h := oldVector(ctx, st, path, tracker, server, sched, openers...)
 		go func() {
 			if tracker == nil {

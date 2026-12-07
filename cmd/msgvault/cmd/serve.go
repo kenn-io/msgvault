@@ -138,7 +138,7 @@ var (
 	}
 	prepareServeAnalyticsEngine         = prepareDaemonAnalyticsEngine
 	registerServePersonEnrichmentJob    = registerPersonEnrichmentJob
-	startServeVectorInit                = startVectorInit
+	newServeVectorInit                  = newVectorInit
 	importDiscordSourceForScheduledRun  = importDiscordSource
 	rebuildCacheAfterScheduledSourceRun = rebuildCacheAfterScheduledSync
 	startServeAPIServer                 = func(server *api.Server, listener net.Listener) error {

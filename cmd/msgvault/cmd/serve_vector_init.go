@@ -22,17 +22,30 @@ import (
 var setupVectorFeaturesForRun = setupVectorFeatures
 
 // resolveActiveGeneration is a test seam for the staleness check
-// startVectorInit runs at init completion. It defaults to the same
+// vector init runs at init completion. It defaults to the same
 // vector.ResolveActiveForFingerprint the hybrid engine calls at query time,
 // so init-time detection and query-time 503s share one comparison.
 var resolveActiveGeneration = vector.ResolveActiveForFingerprint
 
-// vectorInitHandle tracks the background vector init goroutine so shutdown
-// can wait for it and close the opened backend.
+// vectorInitHandle is the vector backend while it is prepared in the
+// background. Callers that need the backend wait on the handle; shutdown
+// closes whatever the init opened.
 type vectorInitHandle struct {
 	done chan struct{}
+	// work is the init itself. It is nil when no vector lane is enabled, and
+	// done is then already closed.
+	work func()
 	mu   sync.Mutex
 	vf   *vectorFeatures
+}
+
+// run performs the init. The daemon calls it once, from a background worker.
+func (h *vectorInitHandle) run() {
+	if h.work == nil {
+		return
+	}
+	defer close(h.done)
+	h.work()
 }
 
 // WaitContext blocks until the init goroutine finishes or ctx is done.
@@ -83,15 +96,15 @@ func (h *vectorInitHandle) CloseFeatures(logger *slog.Logger) {
 	}
 }
 
-// startVectorInit runs the expensive vector backend setup (open, schema
-// migrations, embed_gen backfill) in the background so the daemon API can
-// serve archive requests immediately. The tracker (idle tracker + operation
+// newVectorInit prepares the expensive vector backend setup (open, schema
+// migrations, embed_gen backfill) to run in the background, so the daemon API
+// can serve archive requests immediately. The tracker (idle tracker + operation
 // gate) serializes the init's msgvault.db writes against scheduled syncs
 // and keeps a background daemon from idle-stopping mid-migration. On
 // success the components are installed into apiServer and the embed job is
 // registered; on failure the daemon keeps serving with vector endpoints
 // reporting the error.
-func startVectorInit(
+func newVectorInit(
 	ctx context.Context,
 	s *store.Store,
 	dbPath string,
@@ -112,8 +125,7 @@ func startVectorInit(
 		close(h.done)
 		return h
 	}
-	go func() {
-		defer close(h.done)
+	h.work = func() {
 		logger.Info("daemon startup step",
 			"step", "init_vector_backend",
 			"detail", "running in background; may run vector schema migrations and embed_gen backfill on large archives")
@@ -154,7 +166,7 @@ func startVectorInit(
 		}
 		publishVisualVectorFeatures(s, apiServer, sched, vf, state)
 		logger.Info("daemon startup step complete", "step", "init_vector_backend")
-	}()
+	}
 	return h
 }
 

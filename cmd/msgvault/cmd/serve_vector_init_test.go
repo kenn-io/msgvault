@@ -1037,3 +1037,13 @@ message_types = ["email"]
 		})
 	}
 }
+
+// startVectorInit runs vector init the way the daemon's worker does.
+func startVectorInit(
+	ctx context.Context, s *store.Store, dbPath string, tracker scheduler.WorkTracker,
+	apiServer *api.Server, sched *scheduler.Scheduler,
+) *vectorInitHandle {
+	h := newVectorInit(ctx, s, dbPath, tracker, apiServer, sched)
+	go h.run()
+	return h
+}

@@ -26,9 +26,13 @@ func TestMetaWebhookReceiverHoldsOffIdleShutdown(t *testing.T) {
 	cfg.MetaWebhooks.Apps = []config.MetaWebhookApp{{AppID: "1234567890", AppSecretEnv: "MSGVAULT_TEST_META_APP_SECRET", VerifyTokenEnv: "MSGVAULT_TEST_META_VERIFY_TOKEN"}}
 	fired := make(chan struct{})
 	idle := api.NewIdleTracker(timeout, func() { close(fired) }) //nolint:kennlint // deadlinetest: the idle timeout expiring is the asserted result
-	receiver, err := startMetaWebhooks(t.Context(), cfg, testutil.NewTestStore(t), idle, idle)
+	receiver, err := newMetaWebhooks(t.Context(), cfg, testutil.NewTestStore(t), idle, idle)
 	require.NoError(err)
 	require.NotNil(receiver.server, "receiver did not start")
+	serveCtx, stopServing := context.WithCancel(t.Context())
+	defer stopServing()
+	served := make(chan error, 1)
+	go func() { served <- receiver.run(serveCtx) }()
 	idle.Touch()
 	go idle.Run(t.Context())
 
@@ -37,9 +41,9 @@ func TestMetaWebhookReceiverHoldsOffIdleShutdown(t *testing.T) {
 		assert.Fail("idle shutdown fired while the receiver was listening")
 	case <-time.After(5 * timeout): //nolint:kennlint // deadlinetest: absence check: the listening receiver holds off idle shutdown
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	require.NoError(receiver.Shutdown(ctx))
+	stopServing()
+	require.NoError(<-served)
+	receiver.close()
 	select {
 	case <-fired:
 	case <-time.After(30 * time.Second):

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -24,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -64,8 +64,8 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			initializer := completedDaemonAnalyticsInitHandle()
 			ready := make(chan struct{})
 			close(ready)
-			adapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(c, s, server, ready, ready, &initializer)
-			t.Cleanup(func() { require.NoError(closeDaemonAnalyticsEngines(server, initial, initializer)) })
+			adapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(c, s, server, ready, initializer)
+			t.Cleanup(func() { require.NoError(closeDaemonAnalyticsEngines(initial, initializer)) })
 
 			old := executeBuildCacheSubprocessMode
 			executeBuildCacheSubprocessMode = func(ctx context.Context, mode buildCacheMode) error {
@@ -107,11 +107,8 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
-	ready := make(chan struct{})
-	close(ready)
 	upgradeReady := make(chan struct{})
-	initializer := newDaemonAnalyticsInitHandle()
-	activate := newDaemonAnalyticsCacheActivator(c, st, nil, ready, upgradeReady, &initializer)
+	activate := newDaemonAnalyticsCacheActivator(c, st, nil, upgradeReady, newDaemonAnalyticsInitHandle())
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	require.NoError(t, activate(ctx))
@@ -225,7 +222,7 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	assert.True(h.Swapped())
 	assert.Equal(api.AnalyticsModeDuckDB, srv.AnalyticsMode())
 	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
-	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+	require.NoError(closeDaemonAnalyticsEngines(initial, h))
 }
 
 func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
@@ -293,7 +290,7 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 				<-started
 				cancel()
 				requirements.True(h.WaitContext(t.Context()))
-				requirements.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+				requirements.NoError(closeDaemonAnalyticsEngines(initial, h))
 			})
 		})
 	}
@@ -351,7 +348,7 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 	_, err = live.Explore(snapshot, query.ExploreRequest{})
 	requirements.NoError(err, "an in-flight live request survives the swap")
 	releaseSnapshot()
-	requirements.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+	requirements.NoError(closeDaemonAnalyticsEngines(initial, h))
 	_, err = live.Explore(t.Context(), query.ExploreRequest{})
 	assertions.ErrorIs(err, sql.ErrConnDone)
 }
@@ -427,7 +424,6 @@ func (e *closeOrderAnalyticsEngine) Close() error {
 func TestCloseDaemonAnalyticsEnginesRequiresInitializerCompletion(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	c := lifecycleTestConfig(t.TempDir())
 	var httpShutdown bool
 	var workerDone bool
 	var closed bool
@@ -441,58 +437,17 @@ func TestCloseDaemonAnalyticsEnginesRequiresInitializerCompletion(t *testing.T) 
 			return nil
 		},
 	}
-	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config:        c,
-		Engine:        engine,
-		AnalyticsMode: api.AnalyticsModeSQLFallback,
-		Logger:        slog.Default(),
-	})
 	h := newDaemonAnalyticsInitHandle()
 
-	err := closeDaemonAnalyticsEngines(srv, engine, h)
+	err := closeDaemonAnalyticsEngines(engine, h)
 	require.Error(err)
 	assert.False(closed)
 
 	close(h.done)
 	httpShutdown = true
 	workerDone = true
-	require.NoError(closeDaemonAnalyticsEngines(srv, engine, h))
+	require.NoError(closeDaemonAnalyticsEngines(engine, h))
 	assert.True(closed)
-}
-
-func TestCloseDaemonStoreAfterAnalyticsInitSkipsRunningWorker(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	s, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(err)
-	h := newDaemonAnalyticsInitHandle()
-
-	err = closeDaemonStoreAfterInitializers(s, h, nil)
-	require.Error(err)
-	require.ErrorContains(err, "analytics initialization is still running")
-	require.NoError(s.DB().PingContext(t.Context()), "store must remain open while worker runs")
-
-	close(h.done)
-	require.NoError(closeDaemonStoreAfterInitializers(s, h, nil))
-	assert.Error(s.DB().PingContext(t.Context()), "store must close after worker joins")
-}
-
-func TestCloseDaemonStoreAfterAnalyticsInitSkipsRunningVectorWorker(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	s, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(err)
-	analytics := completedDaemonAnalyticsInitHandle()
-	vector := &vectorInitHandle{done: make(chan struct{})}
-
-	err = closeDaemonStoreAfterInitializers(s, analytics, vector)
-	require.Error(err)
-	require.ErrorContains(err, "vector initialization is still running")
-	require.NoError(s.DB().PingContext(t.Context()), "store must remain open while vector worker runs")
-
-	close(vector.done)
-	require.NoError(closeDaemonStoreAfterInitializers(s, analytics, vector))
-	assert.Error(s.DB().PingContext(t.Context()), "store must close after both workers join")
 }
 
 func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
@@ -528,7 +483,7 @@ func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
 	require.True(h.WaitContext(t.Context()))
 	require.NoError(h.Err())
 	assert.IsType(t, &query.DuckDBEngine{}, srv.QueryEngine())
-	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+	require.NoError(closeDaemonAnalyticsEngines(initial, h))
 }
 
 func TestStartDaemonAnalyticsInitializerFullRebuildFailure(t *testing.T) {
@@ -568,7 +523,7 @@ func TestStartDaemonAnalyticsInitializerFullRebuildFailure(t *testing.T) {
 				srv.Router().ServeHTTP(response, req)
 				assertions.Equal(http.StatusOK, response.Code, response.Body.String())
 			}
-			require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+			require.NoError(closeDaemonAnalyticsEngines(initial, h))
 		})
 	}
 }
@@ -667,4 +622,16 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 	var page api.ExploreHTTPResponse
 	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
 	assert.Len(t, page.Rows, 51)
+}
+
+// startDaemonAnalyticsInitializer runs the initializer the way the daemon's
+// worker does, and returns once it has published its startup barrier.
+func startDaemonAnalyticsInitializer(
+	ctx context.Context, c *config.Config, s *store.Store, intent startupCacheBuildIntent, apiServer *api.Server,
+	ownership *serveOwnership, tracker scheduler.WorkTracker, liveNow bool,
+) *daemonAnalyticsInitHandle {
+	h := newDaemonAnalyticsInitHandle()
+	go runDaemonAnalyticsInitializer(ctx, c, s, intent, apiServer, ownership, tracker, liveNow, h)
+	<-h.started
+	return h
 }

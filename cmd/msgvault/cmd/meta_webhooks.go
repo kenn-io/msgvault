@@ -22,20 +22,20 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// metaWebhookRuntime is the daemon's Meta webhook listener and worker.
+// metaWebhookRuntime is the daemon's Meta webhook listener and worker. Its
+// server is nil when the receiver is not configured.
 type metaWebhookRuntime struct {
-	server  *http.Server
-	cancel  context.CancelFunc
-	release func() // ends the receiver's hold on idle shutdown
-	done    chan struct{}
-	errs    chan error
+	server   *http.Server
+	listener net.Listener
+	worker   *metawebhook.Worker
+	release  func() // ends the receiver's hold on idle shutdown
 }
 
-// startMetaWebhooks starts the receiver when [meta_webhooks] sets a listen
+// newMetaWebhooks binds the receiver when [meta_webhooks] sets a listen
 // address. The returned runtime does nothing when the receiver is not
 // configured, or when an app's secret or verify token is missing from the
-// daemon environment.
-func startMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store, idle *api.IdleTracker, work scheduler.WorkTracker) (*metaWebhookRuntime, error) {
+// daemon environment. Nothing is served until run.
+func newMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store, idle *api.IdleTracker, work scheduler.WorkTracker) (*metaWebhookRuntime, error) {
 	if cfg.MetaWebhooks.ListenAddr == "" {
 		return &metaWebhookRuntime{}, nil
 	}
@@ -79,56 +79,60 @@ func startMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store,
 	if idle != nil {
 		slog.Info("Meta webhook receiver keeps the daemon from idle shutdown while it listens")
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	r := &metaWebhookRuntime{
-		server: &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second},
-		cancel: cancel, release: release, done: make(chan struct{}), errs: make(chan error, 2),
+	return &metaWebhookRuntime{
+		server:   &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second},
+		listener: listener, worker: worker, release: release,
+	}, nil
+}
+
+// run serves deliveries until ctx ends, then stops accepting them and stops
+// the worker. Deliveries not yet applied stay on disk for the next start. It
+// returns the failure of a listener or worker that stopped on its own.
+func (r *metaWebhookRuntime) run(ctx context.Context) error {
+	if r.server == nil {
+		return nil
 	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, 2)
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		if err := r.server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-			release()
-			r.errs <- fmt.Errorf("meta webhook listener: %w", err)
+		if err := r.server.Serve(r.listener); !errors.Is(err, http.ErrServerClosed) {
+			errs <- fmt.Errorf("meta webhook listener: %w", err)
 		}
 	})
 	wg.Go(func() {
-		if err := worker.Run(runCtx); runCtx.Err() == nil {
-			release()
-			r.errs <- fmt.Errorf("meta webhook worker: %w", err)
+		if err := r.worker.Run(runCtx); runCtx.Err() == nil {
+			errs <- fmt.Errorf("meta webhook worker: %w", err)
 		}
 	})
-	go func() {
-		wg.Wait()
-		close(r.done)
-	}()
-	slog.Info("Meta webhook receiver listening", "addr", listener.Addr().String())
-	return r, nil
-}
-
-// Errors reports a listener or worker failure. The channel is nil, so it
-// never reports, when the receiver did not start.
-func (r *metaWebhookRuntime) Errors() <-chan error {
-	if r == nil {
-		return nil
-	}
-	return r.errs
-}
-
-// Shutdown stops accepting deliveries, then stops the worker. Deliveries not
-// yet applied stay on disk for the next start.
-func (r *metaWebhookRuntime) Shutdown(ctx context.Context) error {
-	if r == nil || r.server == nil {
-		return nil
-	}
-	err := r.server.Shutdown(ctx)
-	r.cancel()
-	r.release()
+	slog.Info("Meta webhook receiver listening", "addr", r.listener.Addr().String())
+	var failure error
 	select {
-	case <-r.done:
-		return err
+	case failure = <-errs:
 	case <-ctx.Done():
-		return errors.Join(err, ctx.Err())
 	}
+	// A delivery in flight finishes: the server's read and write timeouts
+	// bound it, and the caller's deadline bounds this worker.
+	shutdownErr := r.server.Shutdown(context.WithoutCancel(ctx))
+	cancel()
+	wg.Wait()
+	if failure != nil {
+		return failure
+	}
+	if shutdownErr != nil {
+		return fmt.Errorf("stop Meta webhook listener: %w", shutdownErr)
+	}
+	return nil
+}
+
+// close releases the listener and the receiver's hold on idle shutdown.
+func (r *metaWebhookRuntime) close() {
+	if r.server == nil {
+		return
+	}
+	_ = r.listener.Close()
+	r.release()
 }
 
 // pageCommentsHandler applies Page changes with apply to the comment source
