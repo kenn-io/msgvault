@@ -441,65 +441,6 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 	}
 }
 
-func TestImportMovedRootSettlesMissingFailures(t *testing.T) {
-	for _, format := range []string{"eml", "maildir"} {
-		t.Run(format, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			root := filepath.Join(tmp, "original")
-			mailbox := filepath.Join(root, "Inbox.mailbox")
-			message := filepath.Join(mailbox, "1.eml")
-			importDir := ImportEMLDir
-			if format == "maildir" {
-				importDir = ImportMaildir
-				email.Maildir(t, mailbox)
-				message = filepath.Join(mailbox, "new", "one")
-			} else {
-				require.NoError(t, os.MkdirAll(mailbox, 0o700))
-			}
-			writeTestEML(t, message, "One")
-			opts := EMLImportOptions{Identifier: "resume@example.test", NoResume: true, MaxMessageBytes: 1}
-			first, err := importDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			other := filepath.Join(tmp, "other")
-			otherMailbox := filepath.Join(other, "Inbox.mailbox")
-			otherMessage := filepath.Join(otherMailbox, "1.eml")
-			if format == "maildir" {
-				email.Maildir(t, otherMailbox)
-				otherMessage = filepath.Join(otherMailbox, "new", "one")
-			} else {
-				require.NoError(t, os.MkdirAll(otherMailbox, 0o700))
-			}
-			writeTestEML(t, otherMessage, "Other")
-			opts.MaxMessageBytes = 0
-			_, err = importDir(t.Context(), st, other, opts)
-			require.NoError(t, err)
-			unresolved, err := st.SummarizeUnresolved(t.Context(), first.SourceID)
-			require.NoError(t, err)
-			require.Equal(t, int64(1), unresolved.Messages)
-			moved := filepath.Join(tmp, "moved")
-			require.NoError(t, os.Rename(root, moved))
-			opts.MaxMessageBytes = 1
-			_, err = importDir(t.Context(), st, moved, opts)
-			require.NoError(t, err)
-			unresolved, err = st.SummarizeUnresolved(t.Context(), first.SourceID)
-			require.NoError(t, err)
-			require.Equal(t, int64(1), unresolved.Messages)
-			items, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
-			require.NoError(t, err)
-			require.Len(t, items, 1)
-			rel, err := filepath.Rel(root, message)
-			require.NoError(t, err)
-			assert.Equal(t, filepath.Join(moved, rel), items[0].SourceMessageID)
-			opts.MaxMessageBytes = 0
-			_, err = importDir(t.Context(), st, moved, opts)
-			require.NoError(t, err)
-			unresolved, err = st.SummarizeUnresolved(t.Context(), first.SourceID)
-			require.NoError(t, err)
-			assert.Empty(t, unresolved.Groups)
-		})
-	}
-}
-
 func TestImportEMLDirRejectsCheckpointForDifferentRoot(t *testing.T) {
 	require := require.New(t)
 	st, tmp := openTestStore(t)

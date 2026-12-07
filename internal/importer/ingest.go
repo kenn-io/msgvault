@@ -49,7 +49,7 @@ func rawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 
 func strictRawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
 	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
-		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, rules)
+		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, true, rules)
 	}
 }
 
@@ -73,18 +73,19 @@ func ingestRawMessage(
 	log *slog.Logger, images *remoteimage.Fetcher, threadID string, rules []mime.RelayedSenderRule,
 ) error {
 	return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs,
-		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, rules)
+		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, false, rules)
 }
 
 // ingestRawMessageWithCompletion reports, when strict, attachment storage and
-// search-index failures as retryable errors after the raw message commits.
+// search-index failures as retryable errors after the raw message commits,
+// and remote-image failures too when requireImages is set.
 // Other importers retain the shared path's best-effort postcommit behavior.
 // Fatally malformed MIME is complete once its raw and salvaged headers are
 // archived: the same bytes always fail the same way.
 func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	sourceID int64, identifier, attachmentsDir string, labelIDs []int64,
 	sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
-	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict bool, rules []mime.RelayedSenderRule,
+	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict, requireImages bool, rules []mime.RelayedSenderRule,
 ) error {
 	parsed, parseErr := mime.ParseWithRecovery(raw, "(MIME parse error)")
 	parsed.OmitNULIdentities()
@@ -292,6 +293,9 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
 		for _, imageErr := range result.Errors {
 			log.Warn("failed to archive remote image", "message", messageID, "error", imageErr)
+		}
+		if requireImages && len(result.Errors) > 0 {
+			incomplete(&attachmentCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
 		}
 	}
 

@@ -1005,13 +1005,6 @@ func (s *Store) UpdateSyncCheckpoint(syncID int64, cp *Checkpoint) error {
 	return s.UpdateSyncCheckpointContext(context.Background(), syncID, cp)
 }
 
-// SyncRunCursor returns the saved checkpoint for a sync run.
-func (s *Store) SyncRunCursor(ctx context.Context, syncID int64) (string, error) {
-	var cursor sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT cursor_before FROM sync_runs WHERE id = ?`, syncID).Scan(&cursor)
-	return cursor.String, err
-}
-
 // UpdateSyncCheckpointContext is the request-aware form of
 // UpdateSyncCheckpoint.
 func (s *Store) UpdateSyncCheckpointContext(ctx context.Context, syncID int64, cp *Checkpoint) error {

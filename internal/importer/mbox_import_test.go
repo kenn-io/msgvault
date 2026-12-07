@@ -965,40 +965,8 @@ func TestImportMbox_FailureRecordingErrorFailsRun(t *testing.T) {
 	}
 }
 
-func TestImportMbox_HashMarkerInFilenameSettlesFailures(t *testing.T) {
-	for _, kind := range []string{"read", "ingest"} {
-		t.Run(kind, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			path := filepath.Join(tmp, "mail#sha256=export.mbox")
-			require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
-			opts := MboxImportOptions{Identifier: "me@example.com"}
-			if kind == "read" {
-				opts.MaxMessageBytes = 1
-			} else {
-				opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-					return errors.New("ingest failed")
-				}
-			}
-			summary, err := ImportMbox(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			opts.MaxMessageBytes, opts.IngestFunc = 0, nil
-			if kind == "ingest" {
-				other := filepath.Join(tmp, "other.mbox")
-				raw, err := os.ReadFile(path)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(other, raw, 0o600))
-				path, opts.NoResume = other, true
-			}
-			_, err = ImportMbox(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
-			require.NoError(t, err)
-			assert.Empty(t, unresolved.Groups)
-		})
-	}
-}
-
-func TestImportMbox_SettlesRecoveredPositionWhileAnotherFails(t *testing.T) {
+// A rerun with any error settles nothing, even positions it imported.
+func TestImportMbox_RunWithErrorsSettlesNothing(t *testing.T) {
 	st, tmp := openTestStore(t)
 	path := filepath.Join(tmp, "export.mbox")
 	message := func(subject string) string {
@@ -1013,7 +981,7 @@ func TestImportMbox_SettlesRecoveredPositionWhileAnotherFails(t *testing.T) {
 	require.NoError(t, err)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(t, err)
-	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"export.mbox, message 2"}}}, unresolved.Groups)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseTooLarge, Count: 2, Examples: []string{"export.mbox, message 1", "export.mbox, message 2"}}}, unresolved.Groups)
 }
 
 func TestImportMbox_RepairedZipSettlesOnlyItsOwnFailure(t *testing.T) {
@@ -1041,49 +1009,6 @@ func TestImportMbox_RepairedZipSettlesOnlyItsOwnFailure(t *testing.T) {
 	require.NoError(err)
 	require.Equal(int64(1), unresolved.Messages)
 	require.Equal([]string{"other.mbox, message 1"}, unresolved.Groups[0].Examples)
-}
-
-func TestImportMbox_ArchivedHashSettlesFailure(t *testing.T) {
-	t.Run("another file", func(t *testing.T) {
-		testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-		require := require.New(t)
-		tmp := t.TempDir()
-		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
-		first, second := filepath.Join(tmp, "first.mbox"), filepath.Join(tmp, "second.mbox")
-		contents := []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n")
-		require.NoError(os.WriteFile(first, contents, 0o600))
-		require.NoError(os.WriteFile(second, contents, 0o600))
-		opts := MboxImportOptions{Identifier: "me@example.com", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-			return errors.New("disk full")
-		}}
-		summary, err := ImportMbox(t.Context(), st, first, opts)
-		require.NoError(err)
-		opts.IngestFunc, opts.NoResume = nil, true
-		_, err = ImportMbox(t.Context(), st, second, opts)
-		require.NoError(err)
-		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
-		require.NoError(err)
-		require.Empty(unresolved.Groups)
-	})
-	t.Run("duplicate in same file", func(t *testing.T) {
-		st, dir := openTestStore(t)
-		path := filepath.Join(dir, "input.mbox")
-		msg := "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n\n"
-		require.NoError(t, os.WriteFile(path, []byte(strings.Repeat(msg, 2)), 0600))
-		calls := 0
-		opts := MboxImportOptions{Identifier: "me@example.com", IngestFunc: func(ctx context.Context, st *store.Store, id int64, identifier, dir string, labels []int64, key, hash string, msg *mbox.Message, log *slog.Logger) error {
-			calls++
-			if calls == 1 {
-				return errors.New("temporary failure")
-			}
-			return ingestRawEmail(ctx, st, id, identifier, dir, labels, key, hash, msg, log)
-		}}
-		summary, err := ImportMbox(t.Context(), st, path, opts)
-		require.NoError(t, err)
-		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
-		require.NoError(t, err)
-		require.Zero(t, unresolved.Messages)
-	})
 }
 
 func TestImportMbox_GoogleGroupsLabelFailureSettlesOnRetry(t *testing.T) {

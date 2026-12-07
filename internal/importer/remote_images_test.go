@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/remoteimage"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -128,4 +130,42 @@ func TestRawImportRemoteImagesRequireOptIn(t *testing.T) {
 			assert.Equal(raw, saved)
 		})
 	}
+}
+
+func TestImportEMLRemoteImageFailureStaysUnresolved(t *testing.T) {
+	st, tmp := openTestStore(t)
+	var failing atomic.Bool
+	failing.Store(true)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+	}))
+	defer upstream.Close()
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	mailbox := filepath.Join(tmp, "export", "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(mailbox, "1.eml"), []byte("From: a@example.test\r\nTo: b@example.test\r\nSubject: Chart\r\nContent-Type: text/html\r\n\r\n<img src=\"http://images.example/chart\">"), 0o600))
+	opts := EMLImportOptions{Identifier: "me@example.test", NoResume: true, RemoteImages: fetcher, AttachmentsDir: filepath.Join(tmp, "attachments")}
+	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), opts)
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"1.eml"}}}, unresolved.Groups)
+
+	failing.Store(false)
+	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), opts)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
 }

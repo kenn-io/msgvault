@@ -218,7 +218,8 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	if saved.FailedFiles == nil {
 		saved.FailedFiles = make(map[string]bool)
 	}
-	// A file an earlier run failed stays unresolved until a run stores it or finds it gone.
+	// A file under this root that an earlier run failed stays unresolved
+	// until an import of this root stores it or finds it gone.
 	unresolved, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, source.ID)
 	if err != nil {
 		failSync(err.Error())
@@ -226,7 +227,8 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	pending := make(map[string]bool)
 	for _, item := range unresolved {
-		if filepath.IsAbs(item.SourceMessageID) && strings.HasPrefix(item.ErrorKind, "directory_") {
+		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
+		if err == nil && filepath.IsAbs(item.SourceMessageID) && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
 			pending[item.SourceMessageID] = true
 		}
 	}
