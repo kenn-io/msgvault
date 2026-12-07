@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,11 +25,11 @@ func TestPersonProviderCodexEnrollRejectsNoninteractiveBeforeLogin(t *testing.T)
 	opened := false
 	command := newPersonProviderCodexEnrollCommand(codexEnrollDeps{
 		isTerminal: func(*cobra.Command) bool { return false },
-		openBackend: func(context.Context) (tui.PeopleInferenceBackend, func(), error) {
-			opened = true
-			return nil, nil, nil
-		},
 	})
+	command.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (codexEnrollBackend, error) {
+		opened = true
+		return nil, errors.New("connected to the daemon")
+	})))
 	command.SetArgs([]string{
 		"codex-profile", "--source", "conversation_text", "--source-since", "2025-01-01",
 		"--retention-posture", "operator assertion", "--training-posture", "operator assertion",
@@ -49,11 +50,11 @@ func TestPersonProviderCodexEnrollRejectsBlankPolicyBeforeLogin(t *testing.T) {
 	opened := false
 	command := newPersonProviderCodexEnrollCommand(codexEnrollDeps{
 		isTerminal: func(*cobra.Command) bool { return true },
-		openBackend: func(context.Context) (tui.PeopleInferenceBackend, func(), error) {
-			opened = true
-			return nil, nil, nil
-		},
 	})
+	command.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (codexEnrollBackend, error) {
+		opened = true
+		return nil, errors.New("connected to the daemon")
+	})))
 	command.SetArgs([]string{
 		"codex-profile", "--source", "conversation_text", "--source-since", "2025-01-01",
 		"--retention-posture", " ", "--training-posture", "operator assertion", "--allow-sensitive=false",
@@ -147,12 +148,10 @@ func testPersonProviderCodexEnrollDaemonJourney(t *testing.T, consentAnswer stri
 	t.Cleanup(server.Close)
 	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
 	command := newPersonProviderCodexEnrollCommand(codexEnrollDeps{
-		isTerminal: func(*cobra.Command) bool { return true },
-		openBackend: func(context.Context) (tui.PeopleInferenceBackend, func(), error) {
-			return backend, func() {}, nil
-		},
+		isTerminal:   func(*cobra.Command) bool { return true },
 		pollInterval: time.Millisecond,
 	})
+	command.SetContext(replacingCLIGraph(t.Context(), graphValue[codexEnrollBackend](backend)))
 	command.SetArgs([]string{
 		"codex-profile", "--source", "conversation_text", "--source-since", "2025-01-01",
 		"--retention-posture", "operator assertion: no retention", "--training-posture", "operator assertion: no training",
@@ -221,6 +220,6 @@ func TestCodexProductionClientsRefuseUnreleasedBuild(t *testing.T) {
 	}
 	_, err := defaultPersonProviderCommandDeps().newCodexClient(peoplesweep.Config{}, personProviderSetupDeps{})
 	require.ErrorIs(t, err, peoplesweep.ErrCodexIsolationUnreleased)
-	_, _, err = defaultCodexEnrollDeps().openBackend(t.Context())
+	err = withClient(t.Context(), func(context.Context, codexEnrollBackend) error { return nil })
 	require.ErrorIs(t, err, peoplesweep.ErrCodexIsolationUnreleased)
 }

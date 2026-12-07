@@ -13,10 +13,14 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/tui"
+	"go.uber.org/fx"
 )
 
+// codexEnrollBackend is the daemon's people inference settings, which Codex
+// enrollment reads and changes.
+type codexEnrollBackend interface{ tui.PeopleInferenceBackend }
+
 type codexEnrollDeps struct {
-	openBackend  func(context.Context) (tui.PeopleInferenceBackend, func(), error)
 	isTerminal   func(*cobra.Command) bool
 	pollInterval time.Duration
 }
@@ -34,20 +38,20 @@ type codexEnrollOptions struct {
 }
 
 func defaultCodexEnrollDeps() codexEnrollDeps {
-	return codexEnrollDeps{
-		openBackend: func(ctx context.Context) (tui.PeopleInferenceBackend, func(), error) {
-			if !peoplesweep.CodexReleaseAvailable() {
-				return nil, nil, peoplesweep.ErrCodexIsolationUnreleased
-			}
-			client, _, err := OpenHTTPStore(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			return newTUISettingsBackend(client), func() { _ = client.Close() }, nil
-		},
-		isTerminal:   commandStdinIsTerminal,
-		pollInterval: time.Second,
+	return codexEnrollDeps{isTerminal: commandStdinIsTerminal, pollInterval: time.Second}
+}
+
+// provideCodexEnrollBackend connects to the daemon for Codex enrollment. A
+// build without a released Codex isolation refuses before it connects.
+func provideCodexEnrollBackend(ctx context.Context, intent startupCacheBuildIntent, lc fx.Lifecycle) (codexEnrollBackend, error) {
+	if !peoplesweep.CodexReleaseAvailable() {
+		return nil, &openError{peoplesweep.ErrCodexIsolationUnreleased}
 	}
+	call, err := provideDaemonCall(ctx, intent, lc)
+	if err != nil {
+		return nil, err
+	}
+	return newTUISettingsBackend(call.client), nil
 }
 
 func newPersonProviderCodexEnrollCommand(deps codexEnrollDeps) *cobra.Command {
@@ -98,110 +102,98 @@ func runPersonProviderCodexEnroll(
 			return errors.New("--source-until must be a valid date on or after --source-since")
 		}
 	}
-	if deps.openBackend == nil {
-		return errors.New("daemon people enrollment client is unavailable")
-	}
-	backend, closeBackend, err := deps.openBackend(command.Context())
-	if err != nil {
-		return err
-	}
-	if closeBackend != nil {
-		defer closeBackend()
-	}
-	if backend == nil {
-		return errors.New("daemon people enrollment client is unavailable")
-	}
-	ctx := command.Context()
-	login, err := backend.StartCodexLogin(ctx, name)
-	if err != nil {
-		return err
-	}
-	sessionActive := true
-	defer func() {
-		if sessionActive {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = backend.CancelCodexLogin(cancelCtx, login.SessionID)
-		}
-	}()
-	out := command.OutOrStdout()
-	_, _ = fmt.Fprintf(out, "Verification URL: %s\nUser code: %s\nLocal deadline: %s\n",
-		login.URL, login.Code, login.Deadline.UTC().Format(time.RFC3339))
-	interval := deps.pollInterval
-	if interval <= 0 {
-		interval = time.Second
-	}
-	for {
-		if !login.Deadline.IsZero() && time.Now().After(login.Deadline) {
-			return errors.New("codex device login reached its local deadline")
-		}
-		poll, err := backend.PollCodexLogin(ctx, login.SessionID)
+	return withClient(command.Context(), func(ctx context.Context, backend codexEnrollBackend) error {
+		login, err := backend.StartCodexLogin(ctx, name)
 		if err != nil {
 			return err
 		}
-		if poll.Complete {
-			break
+		sessionActive := true
+		defer func() {
+			if sessionActive {
+				cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = backend.CancelCodexLogin(cancelCtx, login.SessionID)
+			}
+		}()
+		out := command.OutOrStdout()
+		_, _ = fmt.Fprintf(out, "Verification URL: %s\nUser code: %s\nLocal deadline: %s\n",
+			login.URL, login.Code, login.Deadline.UTC().Format(time.RFC3339))
+		interval := deps.pollInterval
+		if interval <= 0 {
+			interval = time.Second
 		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		for {
+			if !login.Deadline.IsZero() && time.Now().After(login.Deadline) {
+				return errors.New("codex device login reached its local deadline")
+			}
+			poll, err := backend.PollCodexLogin(ctx, login.SessionID)
+			if err != nil {
+				return err
+			}
+			if poll.Complete {
+				break
+			}
+			timer := time.NewTimer(interval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
-	}
-	models, err := backend.ListCodexModels(ctx, login.SessionID)
-	if err != nil {
-		return err
-	}
-	reader := bufio.NewReader(command.InOrStdin())
-	model, effort, err := chooseCodexEnrollmentModel(out, reader, models, options.model, options.reasoningEffort)
-	if err != nil {
-		return err
-	}
-	profile, err := backend.SaveCodexProfile(ctx, login.SessionID, tui.CodexProfileRequest{
-		Name: name, Model: model, ReasoningEffort: effort,
-		RetentionPosture: strings.TrimSpace(options.retentionPosture),
-		TrainingPosture:  strings.TrimSpace(options.trainingPosture),
-		AllowedSources:   append([]string(nil), options.allowedSources...),
-		SourceSince:      options.sourceSince, SourceUntil: options.sourceUntil,
-		AllowSensitive: options.allowSensitive,
+		models, err := backend.ListCodexModels(ctx, login.SessionID)
+		if err != nil {
+			return err
+		}
+		reader := bufio.NewReader(command.InOrStdin())
+		model, effort, err := chooseCodexEnrollmentModel(out, reader, models, options.model, options.reasoningEffort)
+		if err != nil {
+			return err
+		}
+		profile, err := backend.SaveCodexProfile(ctx, login.SessionID, tui.CodexProfileRequest{
+			Name: name, Model: model, ReasoningEffort: effort,
+			RetentionPosture: strings.TrimSpace(options.retentionPosture),
+			TrainingPosture:  strings.TrimSpace(options.trainingPosture),
+			AllowedSources:   append([]string(nil), options.allowedSources...),
+			SourceSince:      options.sourceSince, SourceUntil: options.sourceUntil,
+			AllowSensitive: options.allowSensitive,
+		})
+		if err != nil {
+			return err
+		}
+		sessionActive = false // Profile creation consumes the daemon login draft.
+		disclosure, err := backend.CheckCodexProfile(ctx, profile)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "Synthetic check passed for %s (fingerprint %s).\n%s\n",
+			profile, disclosure.Fingerprint, disclosure.Text)
+		if !options.yes {
+			confirmed, err := promptCodexEnrollmentYes(reader, out, "Grant consent and select this profile? [y/N]: ")
+			if err != nil {
+				return err
+			}
+			if !confirmed {
+				return errors.New("consent declined; profile was saved but not selected")
+			}
+		}
+		if err := backend.ConsentCodexProfile(ctx, disclosure.Profile, disclosure.Fingerprint); err != nil {
+			return err
+		}
+		if err := backend.SelectCodexProfile(ctx, profile); err != nil {
+			return err
+		}
+		status, err := backend.LoadPeopleInferenceStatus(ctx)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "Selected profile: %s\nConfigured: %s  Running: %s\n",
+			profile, status.Configured, status.Running)
+		if status.PendingRestart {
+			_, _ = fmt.Fprintln(out, "Restart the daemon to use the selected profile.")
+		}
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	sessionActive = false // Profile creation consumes the daemon login draft.
-	disclosure, err := backend.CheckCodexProfile(ctx, profile)
-	if err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(out, "Synthetic check passed for %s (fingerprint %s).\n%s\n",
-		profile, disclosure.Fingerprint, disclosure.Text)
-	if !options.yes {
-		confirmed, err := promptCodexEnrollmentYes(reader, out, "Grant consent and select this profile? [y/N]: ")
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			return errors.New("consent declined; profile was saved but not selected")
-		}
-	}
-	if err := backend.ConsentCodexProfile(ctx, disclosure.Profile, disclosure.Fingerprint); err != nil {
-		return err
-	}
-	if err := backend.SelectCodexProfile(ctx, profile); err != nil {
-		return err
-	}
-	status, err := backend.LoadPeopleInferenceStatus(ctx)
-	if err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(out, "Selected profile: %s\nConfigured: %s  Running: %s\n",
-		profile, status.Configured, status.Running)
-	if status.PendingRestart {
-		_, _ = fmt.Fprintln(out, "Restart the daemon to use the selected profile.")
-	}
-	return nil
 }
 
 func chooseCodexEnrollmentModel(

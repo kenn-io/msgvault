@@ -56,6 +56,7 @@ var cliProviders = fx.Provide(
 	daemonView(func(c *daemonclient.Client) messageArchiveBackend { return c }),
 	daemonView(func(c *daemonclient.Client) messageTagBackend { return c }),
 	daemonView(func(c *daemonclient.Client) personFilesClient { return c }),
+	provideCodexEnrollBackend,
 )
 
 // daemonView provides the daemon connection as the interface C, which names
