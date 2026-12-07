@@ -21,6 +21,7 @@ import (
 
 	"github.com/jhillyerd/enmime/v2"
 	_ "github.com/mattn/go-sqlite3"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 type PythonMessage struct {
@@ -94,7 +95,11 @@ func main() {
 		Level: slog.LevelInfo,
 	}))
 
-	db, err := sql.Open("sqlite3", dbPath+"?mode=ro")
+	var db *sql.DB
+	dsn, err := sqliteutil.DatabaseDSN(dbPath, "mode=ro&_query_only=1")
+	if err == nil {
+		db, err = sql.Open("sqlite3", dsn)
+	}
 	if err != nil {
 		logger.Error("failed to open database", "error", err, "path", dbPath)
 		os.Exit(1)

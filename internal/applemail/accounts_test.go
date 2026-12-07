@@ -198,9 +198,71 @@ func TestResolveAccounts(t *testing.T) {
 	}
 }
 
-func TestResolveAccounts_BadPath(t *testing.T) {
-	_, err := ResolveAccounts(t.Context(), "/nonexistent/path/Accounts4.sqlite", []string{"some-guid"})
-	require.Error(t, err, "expected error for bad DB path")
+func TestResolveAccounts_MissingPathDoesNotCreateFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "Accounts4.sqlite")
+	_, err := ResolveAccounts(t.Context(), missing, []string{"some-guid"})
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(missing)
+	assert.ErrorIs(t, err, os.ErrNotExist, "a wrong path must not create a database")
+}
+
+func TestResolveAccounts_LeavesWALDatabaseUnchanged(t *testing.T) {
+	require := require.New(t)
+	// Apple keeps Accounts4.sqlite in WAL mode. Copy the main file and a WAL
+	// holding a committed row while the writer is open, so the copy is a
+	// database whose last reader would checkpoint the WAL into the main file
+	// on close unless the connection is read-only.
+	src := filepath.Join(t.TempDir(), "src.sqlite")
+	writer, err := sql.Open("sqlite3", "file:"+src+"?_journal_mode=WAL")
+	require.NoError(err)
+	writer.SetMaxOpenConns(1)
+	_, err = writer.ExecContext(t.Context(), `
+		PRAGMA wal_autocheckpoint=0;
+		CREATE TABLE ZACCOUNT (
+			Z_PK INTEGER PRIMARY KEY,
+			ZIDENTIFIER TEXT,
+			ZUSERNAME TEXT,
+			ZACCOUNTDESCRIPTION TEXT,
+			ZPARENTACCOUNT INTEGER
+		);
+		INSERT INTO ZACCOUNT VALUES (1, 'GUID-1', 'user@example.com', 'Example', NULL);
+	`)
+	require.NoError(err)
+
+	// '#' and '?' in the directory must not end the file name in the URI.
+	dir := filepath.Join(t.TempDir(), "Accounts # ?dir")
+	mustMkdirAll(t, dir)
+	dbPath := filepath.Join(dir, "Accounts4.sqlite")
+	for _, suffix := range []string{"", "-wal"} {
+		data, readErr := os.ReadFile(src + suffix)
+		require.NoError(readErr)
+		require.NotEmpty(data)
+		require.NoError(os.WriteFile(dbPath+suffix, data, 0o600))
+	}
+	require.NoError(writer.Close())
+	before, err := os.ReadFile(dbPath)
+	require.NoError(err)
+
+	got, err := ResolveAccounts(t.Context(), dbPath, []string{"GUID-1"})
+	require.NoError(err)
+	assert.Equal(t, "user@example.com", got["GUID-1"].Email)
+
+	after, err := os.ReadFile(dbPath)
+	require.NoError(err)
+	assert.Equal(t, before, after, "reading accounts must not change the database file")
+}
+
+func TestOpenAccountsDBRejectsWrites(t *testing.T) {
+	dbPath := createTestAccountsDB(t, nil)
+	db, err := openAccountsDB(dbPath)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+
+	_, err = db.ExecContext(t.Context(), `INSERT INTO ZACCOUNT (Z_PK, ZIDENTIFIER) VALUES (1, 'GUID-1')`)
+	require.Error(t, err)
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ZACCOUNT`).Scan(&count))
+	assert.Equal(t, 0, count)
 }
 
 func TestAccountInfo_Identifier(t *testing.T) {

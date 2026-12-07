@@ -12,6 +12,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3" // SQLite driver (database/sql)
 	"go.kenn.io/msgvault/internal/emlx"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 // AccountInfo describes an Apple Mail account resolved from Accounts4.sqlite.
@@ -55,9 +56,9 @@ func ResolveAccounts(ctx context.Context, dbPath string, guids []string) (map[st
 		return map[string]AccountInfo{}, nil
 	}
 
-	db, err := sql.Open("sqlite3", dbPath+"?mode=ro")
+	db, err := openAccountsDB(dbPath)
 	if err != nil {
-		return nil, fmt.Errorf("open accounts db: %w", err)
+		return nil, err
 	}
 	defer func() { _ = db.Close() }()
 
@@ -102,6 +103,27 @@ func ResolveAccounts(ctx context.Context, dbPath string, guids []string) (map[st
 	}
 
 	return result, nil
+}
+
+// openAccountsDB opens Apple's live Accounts4.sqlite without changing it.
+// The DSN must be a file: URI, because go-sqlite3 drops SQLite URI options
+// such as mode=ro from plain paths and would open the file read-write,
+// creating it when missing. mode=ro also stops this connection from
+// checkpointing Apple's WAL on close; _query_only rejects write SQL.
+func openAccountsDB(dbPath string) (*sql.DB, error) {
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil, fmt.Errorf("open accounts db: %w", err)
+	}
+	dsn, err := sqliteutil.DatabaseDSN(dbPath, "mode=ro&_query_only=1")
+	if err != nil {
+		return nil, fmt.Errorf("open accounts db %s: %w", dbPath, err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open accounts db %s: %w", dbPath, err)
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
 }
 
 // DiscoverV10Accounts scans mailDir for V10-style directories containing
