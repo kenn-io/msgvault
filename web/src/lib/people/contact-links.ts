@@ -6,7 +6,7 @@ export interface ContactRoutes { call: ContactRoute[]; message: ContactRoute[]; 
 function dialTarget(value: string, normalized?: string): string | null {
   const raw = value.trim().replace(/^tel:/i, '').replace(/^(\+\d{1,3})\s*\(0\)/, '$1');
   if (!/^\+?[\d\s().-]+$/.test(raw)) return null;
-  if (normalized !== undefined) return /^\+[1-9]\d{6,14}$/.test(normalized) ? normalized : null;
+  if (normalized && /^\+[1-9]\d{6,14}$/.test(normalized)) return normalized;
   const phone = raw.replace(/[\s().-]/g, '').replace(/^00(?=[1-9]\d{2,14}$)/, '+');
   return /^(\+[1-9]\d{2,14}|(?:00)?\d{3,15})$/.test(phone) ? phone : null;
 }
@@ -28,7 +28,7 @@ function routeValues(points?: PersonContactPoint[], identifiers?: PersonIdentifi
       const ext = param('ext');
       const value = /^tel:/i.test(head) && number.replace(/[\s().-]/g, '') === p.original_value.replace(/[\s().-]/g, '') && /^\d+$/.test(ext ?? '')
         ? `tel:${number};ext=${ext}` : p.original_value;
-      return { kind: p.address_kind, value, normalized: p.normalization === 'phone_e164' || p.normalization === 'by_address_kind' ? p.normalized_value : undefined };
+      return { kind: p.address_kind, value, normalized: !p.original_value.includes(';') && (p.normalization === 'phone_e164' || p.normalization === 'by_address_kind') ? p.normalized_value : undefined };
     });
   }
   return (identifiers ?? []).map(i => ({ kind: i.type, value: i.value, normalized: undefined }));
@@ -42,7 +42,7 @@ export function contactRoutes(points?: PersonContactPoint[], identifiers?: Perso
   for (const { kind, value, normalized } of routeValues(points, identifiers)) {
     if (kind === 'phone') {
       const extension = value.trim().match(/^(tel:[^;]+)(;ext=(\d+))$/i);
-      const phone = dialTarget(extension?.[1] ?? value, extension ? undefined : normalized);
+      const phone = dialTarget(extension?.[1] ?? value, normalized);
       if (phone) {
         const label = extension ? extension[1].slice(4) : value;
         add(routes.call, extension ? `${label} ext. ${extension[3]}` : label, `tel:${phone}${extension?.[2] ?? ''}`);
