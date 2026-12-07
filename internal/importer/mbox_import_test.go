@@ -1072,6 +1072,20 @@ func TestImportMbox_AttachmentRetry(t *testing.T) {
 		require.Len(t, unresolved.Groups, 1)
 		assert.Equal(t, store.UnresolvedCauseAttachments, unresolved.Groups[0].Cause)
 	})
+	t.Run("another failure in between keeps the failure", func(t *testing.T) {
+		st, _, path, opts := setup(t)
+		failing := opts
+		failing.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			return errors.New("disk full")
+		}
+		_, err := ImportMbox(t.Context(), st, path, failing)
+		require.NoError(t, err)
+		summary, err := ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(t, err)
+		assert.Contains(t, unresolved.Groups, store.UnresolvedItemGroup{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"export.mbox, message 1"}})
+	})
 	t.Run("retry keeps labels", func(t *testing.T) {
 		st, dir, path, opts := setup(t)
 		var messageID, sourceID int64

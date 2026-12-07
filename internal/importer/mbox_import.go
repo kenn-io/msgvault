@@ -246,17 +246,15 @@ func ImportMbox(
 	if err != nil {
 		return summary, fmt.Errorf("list unresolved mbox items: %w", err)
 	}
-	// While this file has archived messages missing attachments, every
-	// archived message in it is imported again, so a clean read proves the
-	// file complete.
+	// While this file has failures, every archived message in it is
+	// imported again, so a clean read proves the file complete.
 	unresolvedHere := make(map[string]bool)
-	retryArchived := false
 	for _, item := range unresolvedBefore {
 		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
 			unresolvedHere[item.SourceMessageID] = true
-			retryArchived = retryArchived || item.ErrorKind == "mbox_attachment"
 		}
 	}
+	retryArchived := len(unresolvedHere) > 0
 	recordItem := func(id, status, kind string, seq int64) error {
 		if err := startRun(); err != nil {
 			return err

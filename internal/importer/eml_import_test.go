@@ -680,12 +680,22 @@ func TestImportEmptiedRootSettlesMissingFailures(t *testing.T) {
 			opts := EMLImportOptions{Identifier: "me@example.test", NoResume: true, MaxMessageBytes: 1}
 			first, err := importDir(t.Context(), st, root, opts)
 			require.NoError(t, err)
-			require.NoError(t, os.RemoveAll(mailbox))
-			_, err = importDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			unresolved, err := st.SummarizeUnresolved(t.Context(), first.SourceID)
-			require.NoError(t, err)
-			assert.Empty(t, unresolved.Groups)
+			for _, removed := range []string{mailbox, root} {
+				writeTestEML(t, message, "One")
+				_, err = importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				require.NoError(t, os.RemoveAll(removed))
+				_, err = importDir(t.Context(), st, root, opts)
+				require.NoError(t, err, removed)
+				unresolved, err := st.SummarizeUnresolved(t.Context(), first.SourceID)
+				require.NoError(t, err)
+				assert.Empty(t, unresolved.Groups, removed)
+				if format == "maildir" {
+					email.Maildir(t, mailbox)
+				} else {
+					require.NoError(t, os.MkdirAll(mailbox, 0o700))
+				}
+			}
 		})
 	}
 }

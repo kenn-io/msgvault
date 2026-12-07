@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -32,11 +33,14 @@ func ImportMaildir(ctx context.Context, st *store.Store, root string, opts Maild
 	}
 	// Confinement also protects against files replaced with external symlinks
 	// between discovery and read.
+	// A missing root reaches the import, which settles failures recorded under it.
 	dir, err := os.OpenRoot(absRoot)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("open Maildir root: %w", err)
 	}
-	defer func() { _ = dir.Close() }()
+	if dir != nil {
+		defer func() { _ = dir.Close() }()
+	}
 	return importRawDirectory(ctx, st, absRoot, opts, rawDirectoryLayout{
 		sourceType: "maildir",
 		discover: func(root string) ([]directoryMailbox, error) {
@@ -49,6 +53,9 @@ func ImportMaildir(ctx context.Context, st *store.Store, root string, opts Maild
 		},
 		labels: maildir.Flags,
 		read: func(path string, maxBytes int64) ([]byte, error) {
+			if dir == nil {
+				return nil, fs.ErrNotExist
+			}
 			rel, err := filepath.Rel(absRoot, path)
 			if err != nil {
 				return nil, err

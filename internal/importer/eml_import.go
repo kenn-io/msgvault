@@ -141,7 +141,8 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	// Absolute file paths name failures in Sources.
 	mailboxes, err := layout.discover(absRoot)
 	discoveryErr := err
-	if err != nil && !errors.Is(err, eml.ErrNoMailboxes) && !errors.Is(err, maildir.ErrNoMailboxes) {
+	// A missing root can still settle the failures recorded under it.
+	if err != nil && !errors.Is(err, eml.ErrNoMailboxes) && !errors.Is(err, maildir.ErrNoMailboxes) && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("discover directory mailboxes: %w", err)
 	}
 	summary := &EMLImportSummary{MailboxesTotal: len(mailboxes)}
