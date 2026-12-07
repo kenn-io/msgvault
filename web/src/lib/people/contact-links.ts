@@ -42,7 +42,7 @@ export function contactRoutes(points?: PersonContactPoint[], identifiers?: Perso
   for (const { kind, value, normalized } of routeValues(points, identifiers)) {
     if (kind === 'phone') {
       const extension = value.trim().match(/^(tel:[^;]+)(;ext=(\d+))$/i);
-      const phone = dialTarget(extension?.[1] ?? value, normalized);
+      const phone = dialTarget(extension?.[1] ?? value, extension ? undefined : normalized);
       if (phone) {
         const label = extension ? extension[1].slice(4) : value;
         add(routes.call, extension ? `${label} ext. ${extension[3]}` : label, `tel:${phone}${extension?.[2] ?? ''}`);

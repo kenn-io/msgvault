@@ -51,6 +51,10 @@ describe('contact links', () => {
     ]);
     expect(routes.call.map(route => route.href)).toEqual(['tel:+15550102030;ext=42', 'tel:+15550102030;ext=43']);
   });
+  it('keeps a saved extension out of the base number', () => {
+    const routes = contactRoutes([point('phone', 'tel:2025550102;ext=42', 'phone_e164', '+202555010242')]);
+    expect([routes.call[0]?.href, routes.message[0]?.href]).toEqual(['tel:2025550102;ext=42', 'sms:2025550102']);
+  });
   it('prefers saved points, deduplicates exact targets, and falls back to identifiers', () => {
     expect(contactRoutes([point('phone', '(555) 010-2030', 'phone_e164', '+15550102030'), point('phone', '5550102030', 'phone_e164', '+15550102030')], [identifier('email', 'a@example.com')])).toEqual({
       call: [{ label: '(555) 010-2030', href: 'tel:+15550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:+15550102030' }], email: []
