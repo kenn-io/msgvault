@@ -4498,7 +4498,7 @@ func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
 			// A previous version advanced its cursor past the failed deletion.
 			// Seed that completed run, then exercise a full sync to repair it.
 			baseline := NewSyncState()
-			baseline.SetChatCursor("chat1", "2025-01-02T00:00:00Z")
+			baseline.SetChatCursor("chat1", "2025-01-02T00:00:10Z")
 			baseline.SetChannelDelta("team1/chan1", f.serverURL+"/delta?token=1")
 			blob, err := baseline.Marshal()
 			require.NoError(t, err)
