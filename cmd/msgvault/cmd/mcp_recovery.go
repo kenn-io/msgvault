@@ -10,19 +10,18 @@ import (
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 )
 
-// openMCPHTTPStore gives a long-lived local proxy the same runtime discovery
-// policy as a fresh CLI invocation. Configured remote and delegated endpoints
-// retain their fixed URL and authentication behavior.
-func openMCPHTTPStore(ctx context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
-	client, info, err := OpenHTTPStore(ctx)
-	if err != nil || info.Kind != HTTPStoreLocalDaemon {
-		return client, info, err
+// enableMCPDaemonRecovery gives a long-lived local proxy the same runtime
+// discovery policy as a fresh CLI invocation. Configured remote and delegated
+// endpoints retain their fixed URL and authentication behavior.
+func enableMCPDaemonRecovery(ctx context.Context, call daemonCall) {
+	if call.info.Kind != HTTPStoreLocalDaemon {
+		return
 	}
 	invocation := invocationFromContext(ctx)
 	// Discovery refreshes credentials. Keep those mutations private to the
 	// serialized resolver rather than changing the shared invocation config.
 	cfg := *invocation.cfg
-	client.EnableLocalDaemonRecovery(func(ctx context.Context) (daemonclient.LocalDaemonEndpoint, error) {
+	call.client.EnableLocalDaemonRecovery(func(ctx context.Context) (daemonclient.LocalDaemonEndpoint, error) {
 		// MCP tool contexts carry request cancellation but not command metadata.
 		// Reattach the original invocation so a replacement daemon honors flags
 		// such as --config while retaining the request's cancellation chain.
@@ -42,5 +41,4 @@ func openMCPHTTPStore(ctx context.Context) (*daemonclient.Client, HTTPStoreInfo,
 		}
 		return endpoint, nil
 	})
-	return client, info, nil
 }

@@ -85,50 +85,49 @@ Add to Claude Desktop config:
 		if err != nil {
 			return usageErr(cmd, err)
 		}
-		st, info, err := openMCPHTTPStore(cmd.Context())
-		if err != nil {
-			return fmt.Errorf("open daemon: %w", err)
-		}
-		defer func() { _ = st.Close() }()
-		if httpAddr != "" {
-			if !cmd.Flags().Changed("http-token-file") && !cmd.Flags().Changed("http-token-env") {
-				// Local startup may have created the key. OpenHTTPStore refreshes
-				// it after discovering or starting the daemon that owns the archive.
-				inboundKey = cfg.Server.AuthenticationKey()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			enableMCPDaemonRecovery(cmd.Context(), call)
+			st, info := call.client, call.info
+			if httpAddr != "" {
+				if !cmd.Flags().Changed("http-token-file") && !cmd.Flags().Changed("http-token-env") {
+					// Local startup may have created the key. OpenHTTPStore refreshes
+					// it after discovering or starting the daemon that owns the archive.
+					inboundKey = cfg.Server.AuthenticationKey()
+				}
+				httpAddr, err = normalizeMCPHTTPAddr(httpAddr, mcpHTTPAllowInsecure, inboundKey != "")
+				if err != nil {
+					return usageErr(cmd, err)
+				}
 			}
-			httpAddr, err = normalizeMCPHTTPAddr(httpAddr, mcpHTTPAllowInsecure, inboundKey != "")
-			if err != nil {
-				return usageErr(cmd, err)
+
+			// Derive from cmd.Context() so signal handling installed by
+			// the cobra root command (SIGINT/SIGTERM → ctx.Done()) reaches
+			// the MCP transport and can trigger ServeHTTPWithOptions's
+			// graceful shutdown.
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+
+			var opts mcpserver.ServeOptions
+			if isAgentMode(state) {
+				if opts, err = delegatedMCPServeOptions(ctx, st); err != nil {
+					return err
+				}
+			} else {
+				opts = daemonMCPServeOptions(ctx, st, state)
 			}
-		}
+			applyMCPWriteFlags(cmd, "", &opts)
 
-		// Derive from cmd.Context() so signal handling installed by
-		// the cobra root command (SIGINT/SIGTERM → ctx.Done()) reaches
-		// the MCP transport and can trigger ServeHTTPWithOptions's
-		// graceful shutdown.
-		ctx, cancel := context.WithCancel(cmd.Context())
-		defer cancel()
-
-		var opts mcpserver.ServeOptions
-		if isAgentMode(state) {
-			if opts, err = delegatedMCPServeOptions(ctx, st); err != nil {
-				return err
+			if httpAddr != "" {
+				return serveMCPHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{
+					Addr:               httpAddr,
+					DiscoveryDirectory: filepath.Join(cfg.HomeDir, "mcp"),
+					BackendURL:         info.URL,
+					APIKey:             inboundKey,
+					AllowWrites:        mcpHTTPAllowWrites,
+				})
 			}
-		} else {
-			opts = daemonMCPServeOptions(ctx, st, state)
-		}
-		applyMCPWriteFlags(cmd, "", &opts)
-
-		if httpAddr != "" {
-			return serveMCPHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{
-				Addr:               httpAddr,
-				DiscoveryDirectory: filepath.Join(cfg.HomeDir, "mcp"),
-				BackendURL:         info.URL,
-				APIKey:             inboundKey,
-				AllowWrites:        mcpHTTPAllowWrites,
-			})
-		}
-		return serveMCPStdioWithOptions(ctx, opts)
+			return serveMCPStdioWithOptions(ctx, opts)
+		}, openErrorf("open daemon: %w"))
 	},
 }
 

@@ -51,6 +51,17 @@ func publishMCPRecoveryDaemon(t *testing.T, cfg *config.Config, count int) *http
 	return server
 }
 
+// openMCPDaemon connects to the daemon and enables recovery the way the MCP
+// command does, and keeps the connection open until the test ends.
+func openMCPDaemon(ctx context.Context, t *testing.T) (*daemonclient.Client, HTTPStoreInfo) {
+	t.Helper()
+	client, info, err := OpenHTTPStore(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	enableMCPDaemonRecovery(ctx, daemonCall{client: client, info: info})
+	return client, info
+}
+
 func TestMCPLocalRecoveryUsesCurrentRuntime(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -59,9 +70,7 @@ func TestMCPLocalRecoveryUsesCurrentRuntime(t *testing.T) {
 	cfg.Server.DaemonAutoStart = new(false)
 	ctx := withStoreResolverConfig(t, cfg)
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
-	client, info, err := openMCPHTTPStore(ctx)
-	requirements.NoError(err)
-	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	client, info := openMCPDaemon(ctx, t)
 	assertions.Equal(HTTPStoreLocalDaemon, info.Kind)
 	initial.Close()
 	publishMCPRecoveryDaemon(t, cfg, 7)
@@ -112,13 +121,11 @@ func TestMCPLocalRecoveryHonorsDisabledAutostart(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Server.DaemonAutoStart = new(false)
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
-	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
-	requirements.NoError(err)
-	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	client, _ := openMCPDaemon(withStoreResolverConfig(t, cfg), t)
 	initial.Close()
 	// The fixture uses this test process; mimic the runtime cleanup on daemon exit.
 	removeDaemonRuntime(cfg.Data.DataDir)
-	_, err = client.GetStats()
+	_, err := client.GetStats()
 	var unavailable *daemonclient.LocalDaemonUnavailableError
 	requirements.ErrorAs(err, &unavailable)
 	requirements.ErrorContains(err, "daemon_unavailable")
@@ -133,15 +140,13 @@ func TestMCPRecoveryLeavesConfiguredRemoteFixed(t *testing.T) {
 	initial := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(initial.Close)
 	cfg.Remote = config.RemoteConfig{URL: initial.URL, AllowInsecure: true}
-	client, info, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
-	requirements.NoError(err)
-	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	client, info := openMCPDaemon(withStoreResolverConfig(t, cfg), t)
 	assertions.Equal(HTTPStoreConfiguredRemote, info.Kind)
 	// Bind the local daemon while the remote still owns its port. Otherwise the
 	// local fixture can reuse that port and answer the fixed remote URL.
 	publishMCPRecoveryDaemon(t, cfg, 8)
 	initial.Close()
-	_, err = client.GetStats()
+	_, err := client.GetStats()
 	requirements.Error(err)
 	var unavailable *daemonclient.LocalDaemonUnavailableError
 	assertions.NotErrorAs(err, &unavailable)
@@ -162,9 +167,7 @@ func TestMCPLocalRecoveryStartsReplacementDaemon(t *testing.T) {
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
 	ctx := withStoreResolverConfig(t, cfg)
 	invocationFromContext(ctx).options = invocationOptions{cfgFile: path, cfgFileChanged: true}
-	client, _, err := openMCPHTTPStore(ctx)
-	requirements.NoError(err)
-	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	client, _ := openMCPDaemon(ctx, t)
 	initial.Close()
 	// The fixture uses this test process; mimic the runtime cleanup on daemon exit.
 	removeDaemonRuntime(cfg.Data.DataDir)
