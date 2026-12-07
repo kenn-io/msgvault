@@ -9,6 +9,25 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
+  it('shows a logout failure and allows retry', async () => {
+    let attempts = 0;
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const request = input as Request;
+      if (new URL(request.url).pathname === '/api/session') {
+        if (request.method === 'DELETE') return ++attempts === 1 ? new Response(null, { status: 500 }) : new Response(null, { status: 204 });
+        return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    render(App, { session: createSessionController(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    const failure = await screen.findByText('Log out failed');
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeDefined();
+    await fireEvent.click(within(failure.closest('[role="status"]')!).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
+    expect(attempts).toBe(2);
+  });
+
   it('logs out a browser session and returns to login', async () => {
     const fetchFn = vi.fn<typeof fetch>(async input => {
       const request = input as Request;

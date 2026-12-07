@@ -1651,7 +1651,7 @@
         active={exploreState.current.workspace}
         collapsed={false}
         onCloseNavigation={() => void closeDrawer()}
-        {onLogout}
+        onLogout={onLogout ? () => { void closeDrawer().then(onLogout); } : undefined}
         showCollapseToggle={false}
         jobs={shellData.jobs}
         duplicateCount={shellData.duplicateCount}
