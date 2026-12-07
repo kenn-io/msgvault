@@ -4680,6 +4680,8 @@ func TestSchedulerJobNameForSource(t *testing.T) {
 		{"beeper", "beeper", "beeper-account-1", "beeper", true},
 		{"matrix", "matrix", "@archive:example.org", "matrix", true},
 		{"slack", "slack", "T01:U01", "slack", true},
+		{"facebook comments", "facebook_comments", "app:9:page:100", "facebook_comments:app:9:page:100", true},
+		{"facebook messages", "facebook_messages", "app:9:page:100", "facebook_messages:app:9:page:100", true},
 		{"account scheduler type", "gmail", "alice@example.com", "", false},
 	}
 	for _, tc := range cases {

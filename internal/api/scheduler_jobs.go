@@ -134,15 +134,13 @@ func SchedulerJobNameForSource(sourceType, identifier string) (string, bool) {
 		if _, _, ok := meta.ParseSourceIdentifier(identifier); !ok {
 			return "", false
 		}
-
-		return meta.SourceType + ":" + identifier, true
+		return sourceType + ":" + identifier, true
 	case youtube.SourceType:
 		channelID, ok := youtube.ParseSourceIdentifier(identifier)
 		if !ok {
 			return "", false
 		}
 		return YouTubeJobNameForChannel(channelID)
-
 	case chatwoot.SourceType:
 		baseURL, accountID, _, ok := chatwoot.ParseSourceIdentifier(identifier)
 		if !ok {
