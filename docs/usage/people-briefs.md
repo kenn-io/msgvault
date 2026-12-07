@@ -11,8 +11,12 @@ memory on what was going on and what you might ask about next.
 Briefs draw from the person's own messages across supported chat and text
 sources: Apple Messages/iMessage, Beeper, Discord, Facebook Messenger, Google
 Messages, iMazing Messages, Inline, Matrix, Signal, Slack/Slackdump, SyncTech SMS,
-Teams, Telegram, and WhatsApp. Email, meeting transcripts, documents, and your
-own replies are excluded, and an email-only contact cannot receive a brief yet.
+Teams, Telegram, and WhatsApp. Email, meeting transcripts, and documents are
+excluded, and an email-only contact cannot receive a brief yet. In a direct
+conversation with a complete provider roster, a brief may also check your own
+messages for a specific earlier thank-you; those messages do not become facts
+about the other person. After upgrading, verify your provider again and
+explicitly consent to this expanded disclosure before generating briefs.
 
 ## Generate your first brief
 
@@ -78,6 +82,19 @@ TUI also turns on tracking.
 Every command accepts `--json` to print the daemon's response. MCP assistants can read the current brief with `get_person_profile`; see
 [MCP access](#mcp-access) for the other brief tools. See [MCP brief text](/docs/usage/chat/#brief-text-is-data)
 and the [brief API](/docs/api-server/#get-apiv1peopleidbrief) for response details.
+
+## Review reasons to say thanks
+
+A brief may suggest up to three specific things the person did for you, with
+the exact contribution cited. A later specific thank-you can be shown as
+already thanked when the archive proves the direct conversation and sender.
+Otherwise the prior-thanks status is unknown. The owner API can list and dismiss
+these suggestions; see [appreciation suggestions](/docs/api-server/#person-appreciation-suggestions).
+The provider judges whether a message describes completed help and whether a
+thank-you refers to that help. If it incorrectly pairs a bare “Thanks!” with a
+contribution, the suggestion can appear as already thanked.
+Dismissal persists across later briefs. The current brief hides dismissed or
+unsupported suggestions, while its history remains an immutable snapshot.
 
 ## Follow up on temporary events
 

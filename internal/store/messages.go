@@ -1396,8 +1396,11 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 	}
 	var existed bool
 	// Deleting a legacy copy and repointing its replies can lower activity in
-	// several rooms, so this marks them under the shared policy fence.
-	err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
+	// several rooms, so this marks them under the shared policy fence. The
+	// source lock then orders it with appreciation dismissals, whose keys move.
+	err := s.withConversationPolicySharedTx(ctx, func(tx *loggedTx) error {
+		return s.lockAttributionTx(ctx, tx, attributionLock{Sources: []int64{sourceID}})
+	}, func(tx *loggedTx) error {
 		var newID int64
 		err := tx.QueryRowContext(
 			ctx,
@@ -1452,6 +1455,9 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 				if err := s.copyLoopDecisionTx(ctx, tx, legacyID, newID); err != nil {
 					return fmt.Errorf("transfer legacy loop decision: %w", err)
 				}
+				if err := copyAppreciationMessageDismissalTx(ctx, tx, legacyID, newID); err != nil {
+					return err
+				}
 			}
 
 			if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ? AND conversation_id = ? AND source_message_id = ?`, sourceID, conversationID, legacySourceMessageID); err != nil {
@@ -1485,6 +1491,24 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, rooms)
 		}
 
+		// A dismissal is keyed by the source message ID, so the renamed row
+		// carries its legacy key's dismissal forward.
+		var legacyID int64
+		var oldKey string
+		legacyErr := tx.QueryRowContext(
+			ctx,
+			`SELECT id FROM messages
+			 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
+			sourceID, conversationID, legacySourceMessageID,
+		).Scan(&legacyID)
+		switch {
+		case legacyErr == nil:
+			if oldKey, err = appreciationMessageKeyTx(ctx, tx, legacyID); err != nil {
+				return err
+			}
+		case !errors.Is(legacyErr, sql.ErrNoRows):
+			return fmt.Errorf("find legacy message id: %w", legacyErr)
+		}
 		result, err := tx.ExecContext(
 			ctx,
 			`UPDATE messages
@@ -1500,7 +1524,14 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			return fmt.Errorf("count migrated messages: %w", err)
 		}
 		existed = rows > 0
-		return nil
+		if !existed || oldKey == "" {
+			return nil
+		}
+		newKey, err := appreciationMessageKeyTx(ctx, tx, legacyID)
+		if err != nil {
+			return err
+		}
+		return copyAppreciationDismissalTx(ctx, tx, oldKey, newKey)
 	})
 	return existed, err
 }

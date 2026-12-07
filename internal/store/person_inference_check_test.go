@@ -55,7 +55,9 @@ func TestPersonInferenceProviderV2PersistsCanonicalFields(t *testing.T) {
 	checks.Equal(profile.ProgramFingerprint, programFingerprint)
 	checks.JSONEq(`[
 		"person_id", "program_identity", "catalog", "current_projection",
-		"unresolved_claims", "seed_evidence", "retrieved_context"
+		"unresolved_claims", "seed_evidence", "retrieved_context",
+		"brief_context", "appreciation_peers", "appreciation_owners",
+		"appreciation_owners.exact_excerpt: bounded owner-authored direct-chat text for prior-thanks checks"
 	]`, disclosedFields)
 
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`

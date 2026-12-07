@@ -113,48 +113,54 @@ func (st *attributionLockState) holds(sourceID int64) bool {
 func (s *Store) withAttributionTxContext(
 	ctx context.Context, lock attributionLock, fn func(*loggedTx) error,
 ) error {
-	sources := slices.Clone(lock.Sources)
-	slices.Sort(sources)
-	sources = slices.Compact(sources)
-	if lock.Exclusive {
-		sources = nil
-	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
-		if lock.Exclusive {
-			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
-				return err
-			}
-		} else if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
-			return err
-		}
-		// A joined transaction keeps the locks its owner already took.
-		state := tx.attribution
-		if state == nil {
-			state = &attributionLockState{exclusive: lock.Exclusive, sources: make(map[int64]struct{}, len(sources))}
-		}
-		for _, sourceID := range sources {
-			if state.holds(sourceID) {
-				continue
-			}
-			// The same row lock lockSyncSourceTx takes. A missing source has
-			// no rows to derive, so callers keep reporting their own error.
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE sources SET updated_at = updated_at WHERE id = ?`, sourceID); err != nil {
-				return fmt.Errorf("lock source %d for account attribution: %w", sourceID, err)
-			}
-			state.sources[sourceID] = struct{}{}
-		}
-		tx.attribution = state
-		if s.attributionAfterLockHook != nil {
-			s.attributionAfterLockHook(sources)
-		}
-		return nil
+		return s.lockAttributionTx(ctx, tx, lock)
 	}, func(tx *loggedTx) error {
 		if err := fn(tx); err != nil {
 			return err
 		}
 		return s.applyAttributionFlipsTx(tx)
 	})
+}
+
+// lockAttributionTx takes withAttributionTxContext's identity and source
+// locks before the sync fence, for a writer that needs another fence first.
+func (s *Store) lockAttributionTx(ctx context.Context, tx *loggedTx, lock attributionLock) error {
+	sources := slices.Clone(lock.Sources)
+	slices.Sort(sources)
+	sources = slices.Compact(sources)
+	if lock.Exclusive {
+		sources = nil
+	}
+	if lock.Exclusive {
+		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+	} else if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
+		return err
+	}
+	// A joined transaction keeps the locks its owner already took.
+	state := tx.attribution
+	if state == nil {
+		state = &attributionLockState{exclusive: lock.Exclusive, sources: make(map[int64]struct{}, len(sources))}
+	}
+	for _, sourceID := range sources {
+		if state.holds(sourceID) {
+			continue
+		}
+		// The same row lock lockSyncSourceTx takes. A missing source has
+		// no rows to derive, so callers keep reporting their own error.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sources SET updated_at = updated_at WHERE id = ?`, sourceID); err != nil {
+			return fmt.Errorf("lock source %d for account attribution: %w", sourceID, err)
+		}
+		state.sources[sourceID] = struct{}{}
+	}
+	tx.attribution = state
+	if s.attributionAfterLockHook != nil {
+		s.attributionAfterLockHook(sources)
+	}
+	return nil
 }
 
 // applyAttributionFlipsTx applies the label changes an attribution

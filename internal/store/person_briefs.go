@@ -212,7 +212,7 @@ func (s *Store) SetPersonBriefEnrollmentContext(
 }
 
 // ListPersonBriefEnrollmentsContext returns a bounded ascending page of enrolled
-// people.
+// people who are still tracked.
 func (s *Store) ListPersonBriefEnrollmentsContext(
 	ctx context.Context, afterID int64, limit int,
 ) ([]PersonBriefEnrollment, error) {
@@ -222,9 +222,13 @@ func (s *Store) ListPersonBriefEnrollmentsContext(
 			maxPersonBriefEnrollmentList)
 	}
 	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT person_id, enabled_at, actor FROM person_brief_enrollments
-		WHERE person_id > ?
-		ORDER BY person_id
+		SELECT enrollment.person_id, enrollment.enabled_at, enrollment.actor
+		FROM person_brief_enrollments enrollment
+		WHERE enrollment.person_id > ?
+		  AND EXISTS (
+			SELECT 1 FROM person_tracking tracking
+			WHERE tracking.person_id = enrollment.person_id)
+		ORDER BY enrollment.person_id
 		LIMIT ?`), afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list person brief enrollments: %w", err)

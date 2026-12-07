@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,6 +25,15 @@ const (
 	defaultPersonBriefVersionLimit = 20
 	maxPersonBriefVersionLimit     = 200
 )
+
+var errUnsupportedPersonBriefVersion = errors.New("person brief has unsupported program version")
+
+func requireSupportedPersonBriefVersion(brief store.PersonBrief) error {
+	if peoplesweep.SupportedBriefProgramVersion(brief.ProgramVersion) {
+		return nil
+	}
+	return fmt.Errorf("%w %q", errUnsupportedPersonBriefVersion, brief.ProgramVersion)
+}
 
 // PersonBriefStore is the feature-local person brief capability: immutable
 // dated versions, their evidence pointers, the owner's rejection, and the
@@ -45,6 +55,9 @@ type PersonBriefStore interface {
 	GetPersonBriefEnrollmentContext(
 		ctx context.Context, personID int64,
 	) (*store.PersonBriefEnrollment, error)
+	ListPersonBriefEnrollmentsContext(
+		ctx context.Context, afterID int64, limit int,
+	) ([]store.PersonBriefEnrollment, error)
 	SetPersonBriefEnrollmentContext(
 		ctx context.Context, personID int64, enabled bool, actor string, track bool,
 	) (*store.PersonBriefEnrollment, error)
@@ -83,23 +96,25 @@ type PersonBriefSentence struct {
 // sentence-to-item map, the validated structure, and the cited archive items —
 // including short evidence-backed event quotes when present.
 type PersonBrief struct {
-	Version          int                                `json:"version"`
-	Status           string                             `json:"status"`
-	GeneratedAt      time.Time                          `json:"generated_at"`
-	RenderedText     string                             `json:"rendered_text"`
-	RendererPolicy   string                             `json:"renderer_policy"`
-	Sentences        []PersonBriefSentence              `json:"sentences"`
-	Structured       jsontext.Value                     `json:"structured"`
-	Evidence         []store.PersonBriefEvidencePointer `json:"evidence"`
-	Boundary         jsontext.Value                     `json:"boundary"`
-	DroppedItemCount int                                `json:"dropped_item_count"`
-	ProgramID        string                             `json:"program_id"`
-	ProgramVersion   string                             `json:"program_version"`
-	Provider         string                             `json:"provider"`
-	Model            string                             `json:"model"`
-	RejectedAt       *time.Time                         `json:"rejected_at"`
-	RejectedReason   string                             `json:"rejected_reason"`
-	SupersededAt     *time.Time                         `json:"superseded_at"`
+	Version                   int                                `json:"version"`
+	Status                    string                             `json:"status"`
+	GeneratedAt               time.Time                          `json:"generated_at"`
+	RenderedText              string                             `json:"rendered_text"`
+	RendererPolicy            string                             `json:"renderer_policy"`
+	Sentences                 []PersonBriefSentence              `json:"sentences"`
+	Structured                jsontext.Value                     `json:"structured"`
+	Evidence                  []store.PersonBriefEvidencePointer `json:"evidence"`
+	Boundary                  jsontext.Value                     `json:"boundary"`
+	DroppedItemCount          int                                `json:"dropped_item_count"`
+	ProgramID                 string                             `json:"program_id"`
+	ProgramVersion            string                             `json:"program_version"`
+	Provider                  string                             `json:"provider"`
+	Model                     string                             `json:"model"`
+	RejectedAt                *time.Time                         `json:"rejected_at"`
+	RejectedReason            string                             `json:"rejected_reason"`
+	SupersededAt              *time.Time                         `json:"superseded_at"`
+	HistoricalSnapshot        bool                               `json:"historical_snapshot,omitempty"`
+	AppreciationDismissalKeys []string                           `json:"appreciation_dismissal_keys,omitzero"`
 }
 
 // PersonBriefVersionsResponse is the newest-first version history.
@@ -123,7 +138,20 @@ type PutPersonBriefEnrollmentRequest struct {
 	Track    bool `json:"track" required:"false"`
 }
 
+// PersonBriefEnrollmentsResponse is one ascending page of enrolled people.
+type PersonBriefEnrollmentsResponse struct {
+	Enrollments []store.PersonBriefEnrollment `json:"enrollments"`
+}
+
 func (s *Server) registerPersonBriefRoutes(api huma.API) {
+	s.registerPersonAppreciationRoutes(api)
+	listEnrollment := rawAPIV1Operation("listPersonBriefEnrollments", http.MethodGet,
+		"/people/brief-enrollments", "List people enrolled in briefs")
+	listEnrollment.Parameters = []*huma.Param{contactIntegerParam("after_id", 0, 0), contactIntegerParam("limit", 1, 1000)}
+	listEnrollment.Responses = jsonResponsesFor[PersonBriefEnrollmentsResponse](api)
+	addErrorResponses(api, listEnrollment.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	registerRawHumaRoute(api, listEnrollment, s.handleListPersonBriefEnrollments)
+
 	current := rawAPIV1Operation("getPersonBrief", http.MethodGet,
 		"/people/{id}/brief", "Get a person's current brief version")
 	addPersonIDParameter(&current)
@@ -180,6 +208,34 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	registerRawHumaRoute(api, setEnrollment, s.handleSetPersonBriefEnrollment)
 }
 
+func (s *Server) handleListPersonBriefEnrollments(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	afterID, err := contactQueryInteger(r, "after_id", 0, 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid after_id")
+		return
+	}
+	limit, err := contactQueryInteger(r, "limit", 1, 1000)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid limit")
+		return
+	}
+	if limit == 0 {
+		limit = 20
+	}
+	briefs, ok := s.store.(PersonBriefStore)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "briefs_unavailable", "Person briefs are unavailable")
+		return
+	}
+	enrollments, err := briefs.ListPersonBriefEnrollmentsContext(r.Context(), afterID, int(limit))
+	if err != nil {
+		s.writePersonBriefError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, PersonBriefEnrollmentsResponse{Enrollments: enrollments})
+}
+
 func (s *Server) handleGetPersonBrief(w http.ResponseWriter, r *http.Request) {
 	briefs, personID, ok := s.personBriefRequestStore(w, r)
 	if !ok {
@@ -190,8 +246,28 @@ func (s *Server) handleGetPersonBrief(w http.ResponseWriter, r *http.Request) {
 		s.writePersonBriefError(w, err)
 		return
 	}
+	if err := requireSupportedPersonBriefVersion(*brief); err != nil {
+		s.writePersonBriefError(w, err)
+		return
+	}
+	var appreciationProjection *store.PersonAppreciationProjection
+	if brief.ProgramVersion == "v3" {
+		projection := store.PersonAppreciationProjection{Brief: *brief}
+		if _, err := s.cfg.People.Sweep.Profile(); err == nil {
+			var ok bool
+			projection, ok = s.loadPersonAppreciations(w, r, personID)
+			if !ok {
+				return
+			}
+			brief = &projection.Brief
+		}
+		appreciationProjection = &projection
+	}
 	response, ok := s.personBriefDTO(w, r, briefs, *brief)
 	if !ok {
+		return
+	}
+	if appreciationProjection != nil && !s.projectCurrentBrief(w, &response, *appreciationProjection) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -236,8 +312,15 @@ func (s *Server) handleListPersonBriefVersions(w http.ResponseWriter, r *http.Re
 		}
 	}
 	for _, row := range rows {
+		if err := requireSupportedPersonBriefVersion(row); err != nil {
+			s.writePersonBriefError(w, err)
+			return
+		}
 		version, ok := s.personBriefDTO(w, r, briefs, row)
 		if !ok {
+			return
+		}
+		if !s.addBriefHistoryOverlay(w, r, &version, row) {
 			return
 		}
 		response.Versions = append(response.Versions, version)
@@ -255,6 +338,15 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 	if !decodePersonRequest(w, r, &request) {
 		return
 	}
+	current, err := briefs.GetPersonBriefContext(r.Context(), personID, 0)
+	if err != nil {
+		s.writePersonBriefError(w, err)
+		return
+	}
+	if err := requireSupportedPersonBriefVersion(*current); err != nil {
+		s.writePersonBriefError(w, err)
+		return
+	}
 	brief, err := briefs.RejectPersonBriefContext(r.Context(), personID,
 		request.Reason, s.clockNow().UTC())
 	if err != nil {
@@ -263,6 +355,9 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 	}
 	response, ok := s.personBriefDTO(w, r, briefs, *brief)
 	if !ok {
+		return
+	}
+	if !s.addBriefHistoryOverlay(w, r, &response, *brief) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -380,7 +475,7 @@ func (s *Server) personBriefDTO(
 		Sentences:        sentences,
 		Structured:       s.sanitizedPersonBriefStructure(brief),
 		Evidence:         pointers,
-		Boundary:         personBriefJSON(brief.Boundary),
+		Boundary:         sanitizedPersonBriefBoundary(brief.Boundary, brief.ProgramVersion),
 		DroppedItemCount: brief.DroppedItemCount,
 		ProgramID:        brief.ProgramID,
 		ProgramVersion:   brief.ProgramVersion,
@@ -403,6 +498,9 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 	}
 	var output peoplesweep.BriefOutput
 	if err := json.Unmarshal(brief.Structured, &output); err != nil {
+		if brief.ProgramVersion == "v3" {
+			return jsontext.Value(`{}`)
+		}
 		return personBriefJSON(brief.Structured)
 	}
 	if output.LastMeaningfulInteraction != nil {
@@ -419,6 +517,9 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 	for index := range output.Appreciations {
 		output.Appreciations[index].Text = textutil.SanitizeTerminal(output.Appreciations[index].Text)
 	}
+	for index := range output.ThanksSuggestions {
+		sanitizeBriefThanksSuggestion(&output.ThanksSuggestions[index])
+	}
 	for index := range output.Uncertainties {
 		output.Uncertainties[index].Text = textutil.SanitizeTerminal(output.Uncertainties[index].Text)
 	}
@@ -426,6 +527,9 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 	if err != nil {
 		s.logger.Error("person brief structure could not be re-encoded",
 			"person_id", brief.PersonID, "version", brief.Version)
+		if brief.ProgramVersion == "v3" {
+			return jsontext.Value(`{}`)
+		}
 		return personBriefJSON(brief.Structured)
 	}
 	return encoded
@@ -441,6 +545,28 @@ func sanitizeBriefHighlight(highlight *peoplesweep.BriefHighlight) {
 			event.Resolution.Quote = textutil.SanitizeTerminal(event.Resolution.Quote)
 		}
 	}
+}
+
+// sanitizedPersonBriefBoundary hides owner evidence, which only the
+// eligibility-checked appreciation projection may expose. Briefs before v3
+// never store it, so their boundaries pass through unchanged.
+func sanitizedPersonBriefBoundary(raw jsontext.Value, programVersion string) jsontext.Value {
+	if programVersion != "v3" || len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return personBriefJSON(raw)
+	}
+	var boundary peoplesweep.BriefBoundary
+	if err := json.Unmarshal(raw, &boundary); err != nil {
+		return jsontext.Value(`{}`)
+	}
+	if len(boundary.AppreciationMemory) == 0 {
+		return raw
+	}
+	boundary.AppreciationMemory = nil
+	encoded, err := json.Marshal(boundary, json.Deterministic(true))
+	if err != nil {
+		return jsontext.Value(`{}`)
+	}
+	return encoded
 }
 
 func personBriefJSON(raw jsontext.Value) jsontext.Value {
@@ -471,7 +597,7 @@ func (s *Server) personBriefSentences(
 	brief store.PersonBrief, pointers []store.PersonBriefEvidencePointer,
 ) []PersonBriefSentence {
 	empty := []PersonBriefSentence{}
-	if brief.RendererPolicy != peoplesweep.BriefRendererPolicyV1 && brief.RendererPolicy != peoplesweep.BriefRendererPolicyV2 {
+	if brief.RendererPolicy != peoplesweep.BriefRendererPolicyV1 && brief.RendererPolicy != peoplesweep.BriefRendererPolicyV2 && brief.RendererPolicy != peoplesweep.BriefRendererPolicyV3 {
 		return empty
 	}
 	var output peoplesweep.BriefOutput
@@ -519,7 +645,7 @@ func (s *Server) personBriefSentences(
 		head = strings.TrimSuffix(brief.RenderedText, " "+tail)
 	}
 	citations, _ := peoplesweep.BriefCitationOrdinals(output, len(pointers))
-	if brief.RendererPolicy == peoplesweep.BriefRendererPolicyV2 {
+	if brief.RendererPolicy == peoplesweep.BriefRendererPolicyV2 || brief.RendererPolicy == peoplesweep.BriefRendererPolicyV3 {
 		ordinals := make(map[string]int, len(pointers))
 		for _, pointer := range pointers {
 			ordinals[pointer.PacketEvidenceID] = pointer.Ordinal

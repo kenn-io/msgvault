@@ -1183,6 +1183,17 @@ and the next scheduled event transition when present. Event prose lives in
 `structured`. See
 [People briefs](usage/people-briefs.md) for event states and retention limits.
 
+### Person appreciation suggestions {#person-appreciation-suggestions}
+
+**Endpoints:** `GET /api/v1/people/{id}/appreciations` and
+`POST /api/v1/people/{id}/appreciations/{key}/dismiss`
+
+The read endpoint lists exact, source-backed suggestions from the person's
+current brief. Each suggestion includes its contribution key and peer citation,
+and may include a later owner thank-you citation. Dismissal records the owner's
+decision for that contribution key and returns the durable dismissal state.
+Dismissed suggestions are omitted from future projections.
+
 ---
 
 ### Person brief version history {#get-apiv1peopleidbriefversions}

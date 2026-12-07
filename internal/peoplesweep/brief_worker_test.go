@@ -254,7 +254,7 @@ func TestPersonSweepWorkerAppendsBriefAfterExtractionBatches(t *testing.T) {
 	require.NotNil(applied.Brief)
 	assert.Equal(BriefProgramID, applied.Brief.ProgramID)
 	assert.Equal(BriefProgramFingerprint(), applied.Brief.ProgramFingerprint)
-	assert.Equal(BriefRendererPolicyV2, applied.Brief.Rendered.Policy)
+	assert.Equal(BriefRendererPolicyV3, applied.Brief.Rendered.Policy)
 	assert.NotEmpty(applied.Brief.Rendered.Text)
 	assert.Equal(int64(90), applied.Brief.Boundary.ThroughSequence,
 		"the boundary records the archive high water the plan captured")
@@ -441,6 +441,14 @@ func TestPersonSweepWorkerSkipsBriefUnderMinInterval(t *testing.T) {
 			brief: &briefFakeStore{enrolled: true, highWater: 90, changedAfter: 90,
 				eligibility: BriefEligibility{Version: 3, Status: "current", GeneratedAt: &generated,
 					Boundary: &BriefBoundary{ThroughSequence: 40}}},
+		},
+		"active appreciation with new activity": {
+			mode: BriefModeAuto,
+			brief: &briefFakeStore{enrolled: true, highWater: 90, changedAfter: 90,
+				eligibility: BriefEligibility{Version: 3, Status: "current", GeneratedAt: &generated,
+					Boundary: &BriefBoundary{ThroughSequence: 40, AppreciationMemory: []BriefAppreciationMemory{{
+						Suggestion: BriefThanksSuggestion{State: "suggested", PriorThanks: "unknown"},
+					}}}}},
 		},
 		"no new activity": {
 			mode: BriefModeAuto,

@@ -14,7 +14,7 @@ import (
 )
 
 func emptyEventBrief() json.RawMessage {
-	return json.RawMessage(`{"last_meaningful_interaction":null,"highlights":[],"follow_ups":[],"appreciations":[],"uncertainties":[],"possible_attributes":[]}`)
+	return json.RawMessage(`{"last_meaningful_interaction":null,"highlights":[],"follow_ups":[],"appreciations":[],"thanks_suggestions":[],"uncertainties":[],"possible_attributes":[]}`)
 }
 
 func storeEventCandidate(t *testing.T, packet map[string]any, announcement, date, text, question string) json.RawMessage {
@@ -100,7 +100,7 @@ func TestPersonSweepEventLifecyclePersistsDateOnlyRefreshAndResolution(t *testin
 	require.Equal(1, first.PeopleSucceeded)
 	upcoming, err := st.GetPersonBriefContext(t.Context(), person, 0)
 	require.NoError(err)
-	assert.Equal("v2", upcoming.ProgramVersion)
+	assert.Equal("v3", upcoming.ProgramVersion)
 	assert.Contains(upcoming.RenderedText, "Upcoming:")
 	assert.NotContains(upcoming.RenderedText, "How did the interview go?")
 	var initialBoundary peoplesweep.BriefBoundary
@@ -385,7 +385,7 @@ func TestPersonSweepEventUpgradesLegacyBriefLazilyOnQualifyingActivity(t *testin
 	current, err = st.GetPersonBriefContext(t.Context(), person, 0)
 	require.NoError(err)
 	assert.Equal(2, current.Version)
-	assert.Equal("v2", current.ProgramVersion)
+	assert.Equal("v3", current.ProgramVersion)
 	require.NoError(json.Unmarshal(current.Boundary, &boundary))
 	require.Len(boundary.EventMemory, 1)
 	assert.Contains(current.RenderedText, "How did the interview go?")

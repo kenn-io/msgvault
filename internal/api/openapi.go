@@ -475,7 +475,8 @@ import (
 // 5.60.0 adds unresolved mail by cause to source status.
 // 5.61.0 adds PST import omissions to source status: folders and attachments_too_large causes, from_pst, and imports_need_attachments.
 // 5.62.0 includes Discord package skips in the source summary.
-const APISchemaVersion = "5.62.0"
+// 5.77.0 adds person appreciation listing and dismissal routes and nullable thanks evidence.
+const APISchemaVersion = "5.77.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -483,6 +484,7 @@ func OpenAPIDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(false)
 	hardenSourceStatusPublicSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, false)
+	nullablePublicObjectRefs(doc, "BriefThanksSuggestion", "thanked")
 	relaxResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	return doc
@@ -492,10 +494,33 @@ func openAPIClientDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(true)
 	hardenSourceStatusClientSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, true)
+	hardenNullableClientObjectRef(doc, "BriefThanksSuggestion", "thanked")
 	clearResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	applyClientCodegenExtensions(doc)
 	return doc
+}
+
+func hardenNullableClientObjectRef(doc *huma.OpenAPI, schemaName string, name string) {
+	if doc == nil || doc.Components == nil || doc.Components.Schemas == nil {
+		return
+	}
+	schema := doc.Components.Schemas.Map()[schemaName]
+	if schema == nil {
+		return
+	}
+	property := schema.Properties[name]
+	if property == nil {
+		return
+	}
+	if property.Ref != "" {
+		property.AllOf = []*huma.Schema{{Ref: property.Ref}}
+		property.Ref = ""
+		property.Type = "object"
+	}
+	property.Nullable = true
+	schema.Required = slices.DeleteFunc(schema.Required, func(required string) bool { return required == name })
+	nullableSchemaProperty(schema, name)
 }
 
 func hardenOperationSchemas(doc *huma.OpenAPI) {

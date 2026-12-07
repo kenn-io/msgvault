@@ -361,6 +361,26 @@ func (s *Store) applyPersonSweepWithAligner(
 			VCardRevisionBumped:        facts.vcardRevisionBumped,
 		}
 
+		if request.Brief != nil && len(request.Brief.Boundary.AppreciationMemory) > 0 {
+			current, err := s.revalidateAppreciationMemoryTxWithProof(ctx, tx, request.Lease.PersonID, request.Brief, false, true, true, true)
+			if err != nil {
+				return fmt.Errorf("revalidate person brief appreciations: %w", err)
+			}
+			if err := peoplesweep.FilterBriefAppreciations(request.Brief, current); err != nil {
+				return fmt.Errorf("filter person brief appreciations: %w", err)
+			}
+			if strings.TrimSpace(request.Brief.Rendered.Text) == "" {
+				return errors.Join(peoplesweep.ErrEmptyBrief, peoplesweep.ErrInvalidStructuredOutput)
+			}
+			// The transaction already holds the source and evidence locks. Bind
+			// alignment reads to it so a single-connection SQLite database does
+			// not deadlock trying to acquire a second connection.
+			briefEvidence, err = preparePersonSweepBriefEvidence(
+				withWritableSnapshot(ctx, s.db.DB, tx), request, aligner)
+			if err != nil {
+				return err
+			}
+		}
 		if request.Brief != nil {
 			briefIDs, evidenceErr := s.insertPersonSweepBriefEvidenceTx(
 				ctx, tx, request.Lease.PersonID, briefEvidence)
@@ -377,6 +397,9 @@ func (s *Store) applyPersonSweepWithAligner(
 			}
 			result.Mutations.BriefVersion = brief.Version
 			result.Mutations.BriefEvidenceRowsInserted = len(briefIDs)
+			if err := recordAppreciationProofsTx(ctx, tx, brief.ID, request.Brief.Boundary.AppreciationMemory); err != nil {
+				return err
+			}
 			if err := personSweepApplyStage(ctx, "brief"); err != nil {
 				return err
 			}
@@ -982,6 +1005,12 @@ func preparePersonSweepBriefEvidence(
 	}
 	if aligner == nil {
 		return nil, errors.New("apply person sweep brief: archive evidence aligner is required")
+	}
+	// The brief window admits owner-authored messages, such as a tracked
+	// owner's last contact or event, so its citations must align against them.
+	if archive, ok := aligner.(PersonSweepEvidenceAligner); ok {
+		archive.IncludeNativeOwner = true
+		aligner = archive
 	}
 	mandatory := make(map[string]bool)
 	for _, memory := range request.Brief.Boundary.EventMemory {

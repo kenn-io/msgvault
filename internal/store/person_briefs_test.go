@@ -160,6 +160,13 @@ func TestPersonBriefEnrollmentListIsBoundedAndAscending(t *testing.T) {
 	require.Len(rest, 1)
 	assert.Equal(max(f.personID, bob.ID), rest[0].PersonID)
 
+	_, err = f.store.SetPersonTrackingContext(t.Context(), bob.ID, false)
+	require.NoError(err)
+	tracked, err := f.store.ListPersonBriefEnrollmentsContext(t.Context(), 0, 10)
+	require.NoError(err)
+	require.Len(tracked, 1)
+	assert.Equal(f.personID, tracked[0].PersonID)
+
 	_, err = f.store.ListPersonBriefEnrollmentsContext(t.Context(), 0, 0)
 	assert.Error(err, "an unbounded listing must be refused")
 }

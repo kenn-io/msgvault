@@ -24,14 +24,14 @@ func TestPersonBriefEventDetailsPreserveQuestionStateAndEvidence(t *testing.T) {
 	structured, err := json.Marshal(output)
 	require.NoError(err)
 	sentences, err := json.Marshal([]map[string]any{{"kind": "highlight", "index": 0,
-		"text": "You may want to ask: How did the interview go?", "evidence_ordinals": []int{0}}})
+		"text": "You may want to ask about their interview: How did the interview go?", "evidence_ordinals": []int{0}}})
 	require.NoError(err)
 	var payload map[string]any
 	require.NoError(json.Unmarshal([]byte(briefResponseFixtureWithSentences(
 		string(sentences), string(structured), briefEvidenceFixture)), &payload))
 	payload["program_version"] = "v2"
 	payload["renderer_policy"] = peoplesweep.BriefRendererPolicyV2
-	payload["rendered_text"] = "You may want to ask: How did the interview go?"
+	payload["rendered_text"] = "You may want to ask about their interview: How did the interview go?"
 	response, err := json.Marshal(payload)
 	require.NoError(err)
 	engine := newPeopleBrowserTestEngine(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -41,7 +41,7 @@ func TestPersonBriefEventDetailsPreserveQuestionStateAndEvidence(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(brief)
 	require.Len(brief.Items, 1)
-	assert.Equal("You may want to ask: How did the interview go?", brief.Items[0].Text)
+	assert.Equal("You may want to ask about their interview: How did the interview go?", brief.Items[0].Text)
 	assert.Equal(peoplebrowser.PersonBriefHighlight, brief.Items[0].Kind)
 	require.Len(brief.Items[0].Evidence, 1)
 	assert.Equal("message:1", brief.Items[0].Evidence[0].SourceRef)
@@ -367,4 +367,25 @@ func TestPeopleBrowserProfileCarriesTheCurrentBrief(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(profile)
 	assert.Nil(profile.Brief, "a person without a brief still has a profile")
+}
+
+func TestPersonBriefThanksSuggestionMapsSentenceAndCitation(t *testing.T) {
+	output := peoplesweep.BriefOutput{ThanksSuggestions: []peoplesweep.BriefThanksSuggestion{{
+		Text: "carrying the boxes", AnchorID: "evidence:aaa", State: "already_thanked", PriorThanks: "evidenced",
+	}}}
+	structured, err := json.Marshal(output)
+	require.NoError(t, err)
+	sentences, err := json.Marshal([]map[string]any{{"kind": "thanks_suggestion", "index": 0,
+		"text": "You already thanked them for carrying the boxes.", "evidence_ordinals": []int{0}}})
+	require.NoError(t, err)
+	engine := newPeopleBrowserTestEngine(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writePeopleBrowserJSON(t, w, http.StatusOK, briefResponseFixtureWithSentences(string(sentences), string(structured), briefEvidenceFixture))
+	}))
+	brief, err := engine.GetPersonBrief(t.Context(), 51)
+	require.NoError(t, err)
+	require.Len(t, brief.Items, 1)
+	assert.Equal(t, peoplebrowser.PersonBriefThanksSuggestion, brief.Items[0].Kind)
+	assert.Equal(t, "You already thanked them for carrying the boxes.", brief.Items[0].Text)
+	require.Len(t, brief.Items[0].Evidence, 1)
+	assert.Equal(t, int64(11), brief.Items[0].Evidence[0].EvidenceID)
 }

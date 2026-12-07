@@ -85,6 +85,10 @@ func (s *Store) PersonSweepBriefEligibility(
 	if len(versions) == 0 {
 		return eligibility, true, nil
 	}
+	if !peoplesweep.SupportedBriefProgramVersion(versions[0].ProgramVersion) {
+		return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
+			"person %d brief has unsupported program version %q", personID, versions[0].ProgramVersion)
+	}
 	var boundary peoplesweep.BriefBoundary
 	if err := json.Unmarshal(versions[0].Boundary, &boundary); err != nil {
 		return peoplesweep.BriefEligibility{}, false, fmt.Errorf(

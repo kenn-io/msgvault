@@ -149,8 +149,8 @@ func (f *personBriefAPIFixture) seedBrief(t *testing.T, seed personBriefAPISeed)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+bind+`, `+bind+`, ?, ?, ?, ?)
 		RETURNING id`),
 		f.personID, version, f.generationID(t), store.PersonBriefStatusCurrent,
-		peoplesweep.BriefProgramID, peoplesweep.BriefProgramVersion,
-		peoplesweep.BriefProgramFingerprint(), "openai_chat", "provider-v1",
+		peoplesweep.BriefProgramID, "v2",
+		"5793d30ee16ebf84c88bed72238bdc32911608598e0d6d3afc6b4961b5132f13", "openai_chat", "provider-v1",
 		"gpt-test", "model-v1", "policy-fingerprint", seed.boundary, seed.structured,
 		seed.rendered, peoplesweep.BriefRendererPolicyV1, seed.dropped,
 		seed.generatedAt.UTC()).Scan(&briefID))
@@ -303,7 +303,7 @@ func TestPersonBriefHTTPReturnsCurrentVersionWithSentencesAndEvidence(t *testing
 	assertions.Equal(seed.rendered, brief.RenderedText)
 	assertions.Equal(2, brief.DroppedItemCount)
 	assertions.Equal(peoplesweep.BriefProgramID, brief.ProgramID)
-	assertions.Equal(peoplesweep.BriefProgramVersion, brief.ProgramVersion)
+	assertions.Equal("v2", brief.ProgramVersion)
 	assertions.Equal("openai_chat", brief.Provider)
 	assertions.Equal("gpt-test", brief.Model)
 	assertions.Nil(brief.RejectedAt)
@@ -373,6 +373,32 @@ func TestPersonBriefHTTPOmitsSentenceOrdinalsWhenTheCitationOrderCannotBeRebuilt
 	for _, sentence := range brief.Sentences {
 		assertions.Empty(sentence.EvidenceOrdinals, "sentence %s", sentence.Kind)
 	}
+
+	output.ThanksSuggestions = []peoplesweep.BriefThanksSuggestion{{
+		Text: "carrying boxes", AnchorID: "evidence-3", Quote: "carried boxes", Key: strings.Repeat("a", 64), State: "suggested", PriorThanks: "unknown",
+	}}
+	seed := personBriefAPISeedFor(t, output, personBriefAPINow, []int64{f.evidence[0].ID})
+	rendered, err := peoplesweep.RenderBrief(peoplesweep.ParsedBrief{Output: output}, peoplesweep.BriefWindow{})
+	requirements.NoError(err)
+	seed.rendered = rendered.Text
+	requirements.Contains(seed.rendered, "carrying boxes")
+	requirements.Len(rendered.Sentences, 5)
+	f.seedBrief(t, seed)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_briefs SET program_version = 'v3' WHERE person_id = ? AND status = 'current'`), f.personID)
+	requirements.NoError(err)
+	response = doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
+	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &brief))
+	assertions.NotContains(brief.RenderedText, "carrying boxes")
+	assertions.Contains(brief.RenderedText, "role change")
+	requirements.Empty(brief.Evidence, "the dropped citation has no surviving pointer")
+	requirements.Len(brief.Sentences, 4)
+	wantTexts := []string{rendered.Sentences[0].Text, rendered.Sentences[1].Text, rendered.Sentences[2].Text, rendered.Sentences[4].Text}
+	for i, sentence := range brief.Sentences {
+		assertions.Equal(wantTexts[i], sentence.Text)
+		assertions.Empty(sentence.EvidenceOrdinals)
+	}
+	assertions.Equal(strings.Join(wantTexts, " "), brief.RenderedText)
 }
 
 func TestPersonBriefHTTPWithoutLastInteraction(t *testing.T) {
@@ -424,6 +450,43 @@ func TestPersonBriefHTTPReportsMissingCurrentVersion(t *testing.T) {
 		"/api/v1/people/0/brief", nil, nil)
 	assertions.Equal(http.StatusBadRequest, invalid.Code)
 	assertions.Contains(invalid.Body.String(), "invalid_person_id")
+}
+
+func TestPersonBriefHTTPFailsClosedForUnknownProgramVersion(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		method string
+		suffix string
+		body   []byte
+	}{
+		{name: "current", method: http.MethodGet},
+		{name: "history", method: http.MethodGet, suffix: "/versions"},
+		{name: "reject", method: http.MethodPost, suffix: "/reject", body: []byte(`{"reason":"synthetic"}`)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newPersonBriefAPIFixture(t)
+			f.seedBrief(t, personBriefAPISeedFor(t, personBriefAPIStructure(),
+				personBriefAPINow, []int64{f.evidence[0].ID}))
+			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+				`UPDATE person_briefs SET program_version = ? WHERE person_id = ? AND status = ?`),
+				"v99", f.personID, store.PersonBriefStatusCurrent)
+			require.NoError(t, err)
+
+			response := doRequest(t, f.server.Router(), test.method,
+				personBriefPath(f.personID, test.suffix), test.body, nil)
+			assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "person_brief_failed")
+			assert.NotContains(t, response.Body.String(), "v99")
+			if test.name == "reject" {
+				var status string
+				require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
+					`SELECT status FROM person_briefs WHERE person_id = ? AND program_version = ?`),
+					f.personID, "v99").Scan(&status))
+				assert.Equal(t, store.PersonBriefStatusCurrent, status)
+			}
+		})
+	}
 }
 
 func TestPersonBriefHTTPListsVersionsNewestFirst(t *testing.T) {
@@ -590,6 +653,28 @@ func TestPersonBriefEnrollmentHTTPGetsAndReplacesState(t *testing.T) {
 	requirements.NoError(json.Unmarshal(unenrolled.Body.Bytes(), &state))
 	assertions.False(state.Enrolled)
 	assertions.Nil(state.EnabledAt)
+}
+
+func TestPersonBriefEnrollmentCollectionHTTP(t *testing.T) {
+	t.Parallel()
+	f := newPersonBriefAPIFixture(t)
+	path := "/api/v1/people/brief-enrollments"
+	response := doRequest(t, f.server.Router(), http.MethodGet, path+"?limit=1", nil, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	var page PersonBriefEnrollmentsResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	require.Len(t, page.Enrollments, 1)
+	assert.Equal(t, f.personID, page.Enrollments[0].PersonID)
+	response = doRequest(t, f.server.Router(), http.MethodGet,
+		fmt.Sprintf("%s?after_id=%d", path, f.personID), nil, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	assert.Empty(t, page.Enrollments)
+	for _, query := range []string{"?limit=0", "?limit=1001", "?after_id=-1", "?after_id=1&after_id=2"} {
+		response = doRequest(t, f.server.Router(), http.MethodGet, path+query, nil, nil)
+		assert.Equal(t, http.StatusBadRequest, response.Code, query)
+	}
 }
 
 func TestPersonBriefEnrollmentHTTPValidatesRequests(t *testing.T) {
@@ -770,6 +855,15 @@ func TestPersonBriefOpenAPIContract(t *testing.T) {
 	assertions.Equal("getPersonBriefEnrollment", enrollment.Get.OperationID)
 	assertions.Equal("setPersonBriefEnrollment", enrollment.Put.OperationID)
 
+	appreciations := document.Paths["/api/v1/people/{id}/appreciations"]
+	requirements.NotNil(appreciations)
+	requirements.NotNil(appreciations.Get)
+	assertions.Equal("listPersonAppreciations", appreciations.Get.OperationID)
+	dismiss := document.Paths["/api/v1/people/{id}/appreciations/{key}/dismiss"]
+	requirements.NotNil(dismiss)
+	requirements.NotNil(dismiss.Post)
+	assertions.Equal("dismissPersonAppreciation", dismiss.Post.OperationID)
+
 	// The handlers accept an absent reason and an absent track, so the schema
 	// generated clients are built from must not demand either.
 	schemas := document.Components.Schemas.Map()
@@ -826,4 +920,14 @@ func TestPersonBriefIsReachableOnlyThroughItsOwnRoutes(t *testing.T) {
 	for path := range allowed {
 		assert.Contains(paths, path)
 	}
+}
+
+func TestPersonBriefBoundaryMalformedLegacyFallback(t *testing.T) {
+	raw := []byte(`{"event_memory":"not an array"}`)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			assert.JSONEq(t, string(raw), string(sanitizedPersonBriefBoundary(raw, version)))
+		})
+	}
+	assert.JSONEq(t, `{}`, string(sanitizedPersonBriefBoundary(raw, "v3")))
 }

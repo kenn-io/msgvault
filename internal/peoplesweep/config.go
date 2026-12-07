@@ -43,6 +43,7 @@ const (
 
 	CodexExecutionBoundaryV1     = "codex-app-server-packet-only-v1"
 	PacketRendererPolicyV1       = "person-sweep-packet-v1"
+	PacketRendererPolicyV2       = "person-sweep-packet-owner-direct-chat-v2"
 	reasoningModeProviderDefault = "provider_default"
 
 	SourceConversationText  SourceClass = "conversation_text"
@@ -52,7 +53,7 @@ const (
 	SourceAttachmentOCR     SourceClass = "attachment_ocr"
 )
 
-var disclosedPacketFieldsV1 = []string{
+var disclosedPacketFieldsV2 = []string{
 	"person_id",
 	"program_identity",
 	"catalog",
@@ -60,6 +61,10 @@ var disclosedPacketFieldsV1 = []string{
 	"unresolved_claims",
 	"seed_evidence",
 	"retrieved_context",
+	"brief_context",
+	"appreciation_peers",
+	"appreciation_owners",
+	"appreciation_owners.exact_excerpt: bounded owner-authored direct-chat text for prior-thanks checks",
 }
 
 var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -644,8 +649,8 @@ func (c Config) Profile() (ProviderProfile, error) {
 		TrainingPosture: strings.TrimSpace(provider.TrainingPosture), AllowedSources: sources,
 		SourceSince: provider.SourceSince, SourceUntil: provider.SourceUntil,
 		AllowSensitive: provider.AllowSensitive, ExecutionBoundary: provider.ExecutionBoundary,
-		PacketRendererPolicy: PacketRendererPolicyV1, ProgramFingerprint: ProgramFingerprint(),
-		DisclosedPacketFields: slices.Clone(disclosedPacketFieldsV1),
+		PacketRendererPolicy: PacketRendererPolicyV2, ProgramFingerprint: ProgramFingerprint(),
+		DisclosedPacketFields: slices.Clone(disclosedPacketFieldsV2),
 	}
 	if endpoint != nil {
 		profile.Endpoint = canonicalEndpoint(endpoint)

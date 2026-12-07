@@ -32,6 +32,7 @@ type identityCacheTestStore interface {
 	PersonTierStore
 	PersonTrackingStore
 	PersonBriefStore
+	personAppreciationStore
 	OrganizationStore
 	EmploymentStore
 	StandalonePersonStore

@@ -41,7 +41,7 @@ func briefRetainedEvents(
 	byID := make(map[string]EvidenceItem)
 	items := make([]EvidenceItem, 0)
 	for _, id := range ids {
-		hydrated, err := archive.HydratePersonSweepMessages(ctx, request.PersonID, []int64{id}, request.ThroughSequence)
+		hydrated, err := archive.HydratePersonSweepMessagesForBrief(ctx, request.PersonID, []int64{id}, request.ThroughSequence)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, nil, nil, ctx.Err()
@@ -163,7 +163,7 @@ func briefDropUnprotected(items []EvidenceItem, mandatory *EvidenceItem, protect
 }
 
 func briefEventContext(request BriefWindowRequest) *BriefEventContext {
-	context := &BriefEventContext{AsOf: request.AsOf.UTC(), Bootstrap: true, Events: request.retainedEvents}
+	context := &BriefEventContext{AsOf: request.AsOf.UTC(), Bootstrap: true, Events: request.retainedEvents, Appreciations: request.retainedAppreciations}
 	if request.Previous != nil && request.Previous.EventMemoryVersion > 0 {
 		context.Bootstrap = false
 		context.AdmissionThrough = request.Previous.AdmissionThroughEventTime
