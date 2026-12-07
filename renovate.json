@@ -3,7 +3,7 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["dockerfile", "github-actions", "gomod", "pep621"],
+  "enabledManagers": ["bun", "dockerfile", "github-actions", "gomod", "pep621"],
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
@@ -15,6 +15,11 @@
     }
   },
   "packageRules": [
+    {
+      "matchManagers": ["bun"],
+      "matchPackageNames": ["!@kenn-io/kit-ui"],
+      "enabled": false
+    },
     {
       "matchManagers": ["dockerfile"],
       "groupName": "Dockerfile dependencies",
