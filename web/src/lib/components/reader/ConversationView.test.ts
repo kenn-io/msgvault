@@ -755,11 +755,14 @@ describe('ConversationView', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Page unavailable');
     expect(screen.getByRole('article', { name: 'Message 2' })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry earlier messages' }));
+    expect(screen.getByRole('button', { name: 'Load earlier messages' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Load later messages' }).getAttribute('aria-disabled')).toBe('true');
     await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
     expect(pages).toBe(2);
     expect(fetchFn).toHaveBeenCalledTimes(3);
     resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: true, total: 3 }));
     await screen.findByRole('button', { name: /Expand message 1/ });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load later messages' }).getAttribute('aria-disabled')).toBeNull());
   });
 
   it('discards a page response after changing conversations', async () => {

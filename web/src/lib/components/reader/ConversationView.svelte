@@ -436,7 +436,7 @@
       label={pageError?.direction === direction ? `Retry ${side} messages` : `Load ${side} messages`}
       size="sm"
       surface="outline"
-      busy={paging === direction}
+      busy={paging !== ''}
       onclick={() => void loadPage(direction)}
     />
   </div>
