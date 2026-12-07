@@ -271,3 +271,11 @@ func TestNormalizePersonMergeSnapshotJSONPreservesLargeIntegers(t *testing.T) {
 	require.NotNil(t, value.Text)
 	assert.Equal(t, `{"large":9007199254740993,"small":1}`, *value.Text)
 }
+
+func TestObservationRecoveryAcceptsVersionOneJournal(t *testing.T) {
+	snapshot := personMergeSnapshot{Version: 1, Persons: []personMergeSnapshotPerson{{ID: 1}, {ID: 2}}}
+	compressed, hash := encodeUncheckedPersonMergeSnapshot(t, snapshot)
+	decoded, err := decodePersonMergeSnapshot(compressed, hash)
+	require.NoError(t, err)
+	assert.Equal(t, snapshot, decoded)
+}

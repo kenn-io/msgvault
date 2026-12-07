@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -206,6 +207,8 @@ func TestSubsetPersonMergePacketCanSplitAfterNewPersonCreation(t *testing.T) {
 	require.NoError(err)
 	absorbed, _, err := source.CreatePersonFromParticipant(2)
 	require.NoError(err)
+	observation, err := source.AddOwnerObservation(ctx, personobs.OwnerInput{PersonID: absorbed.ID, Content: "[PERSON] prefers morning calls", Actor: "owner"})
+	require.NoError(err)
 	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
 		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
 		ExpectedSurvivorRevision: survivor.Revision,
@@ -248,6 +251,10 @@ func TestSubsetPersonMergePacketCanSplitAfterNewPersonCreation(t *testing.T) {
 	require.NoError(err)
 	assert.True(split.ExactReversal)
 	assert.Contains(split.NewPerson.ParticipantIDs, int64(2))
+	restoredObservation, err := destination.GetPersonObservation(ctx, observation.ID)
+	require.NoError(err)
+	assert.Equal(split.NewPerson.ID, restoredObservation.PersonID)
+	assert.Equal(observation.Content, restoredObservation.Content)
 }
 
 func TestSubsetPersonMergePacketReservesRestorableRowIDs(t *testing.T) {

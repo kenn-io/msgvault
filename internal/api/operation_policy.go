@@ -225,6 +225,13 @@ var operationPolicies = map[string]OperationPolicy{
 	"mergePersons":               {},
 	"splitPersonMerge":           {},
 
+	"listPersonObservations":      {},
+	"getPersonObservation":        {},
+	"addOwnerObservation":         {},
+	"decidePersonObservation":     {},
+	"listObservationSuppressions": {},
+	"clearObservationSuppression": {},
+
 	"getPersonNetwork": {},
 
 	"getPersonProfileHistory":      {},

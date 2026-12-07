@@ -16,6 +16,15 @@ func (s *Store) PersonProvenanceForMessages(
 	messageIDs []int64,
 	scope personscope.Scope,
 ) (map[int64]*personscope.Provenance, error) {
+	return s.personProvenanceForMessages(ctx, s.db, messageIDs, scope)
+}
+
+func (s *Store) personProvenanceForMessages(
+	ctx context.Context,
+	queryer contextRowsQuerier,
+	messageIDs []int64,
+	scope personscope.Scope,
+) (map[int64]*personscope.Provenance, error) {
 	if len(messageIDs) == 0 {
 		return map[int64]*personscope.Provenance{}, nil
 	}
@@ -26,7 +35,7 @@ func (s *Store) PersonProvenanceForMessages(
 	slices.Sort(messageIDs)
 	messageIDs = slices.Compact(messageIDs)
 	query, args := s.personProvenanceQuery(messageIDs, scope)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := queryer.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read person message provenance: %w", err)
 	}

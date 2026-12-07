@@ -28,6 +28,7 @@ type identityCacheTestStore interface {
 	PersonRelationshipStore
 	PersonAttributeStore
 	PersonFactStore
+	PersonObservationStore
 	PersonNetworkStore
 	PersonTierStore
 	PersonTrackingStore

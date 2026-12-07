@@ -145,6 +145,9 @@ type Store struct {
 	// accountRepairPageSizeOverride shrinks account-attribution repair pages in tests.
 	accountRepairPageSizeOverride     int
 	rfc822IDBackfillBatchSizeOverride int
+	// personFactEvidenceMessageBackfillChunkOverride shrinks the evidence
+	// message-link backfill chunk in tests.
+	personFactEvidenceMessageBackfillChunkOverride int
 	// Zero means "use the production limit"; tests shrink these so paging and
 	// cap paths run against small fixtures.
 	filenameDiscoveryBatchSizeOverride    int
@@ -2061,6 +2064,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return nil
 	}); err != nil {
 		return err
+	}
+	if err := s.runOnceMigration(ctx, migrationPersonFactEvidenceMessageIDV1, 1, false, s.migratePersonFactEvidenceMessageIDV1); err != nil {
+		return fmt.Errorf("migrate person fact evidence message links: %w", err)
 	}
 	// account: and received: filter on the account columns, and each sync
 	// looks up pending rows; created here because the columns arrive through

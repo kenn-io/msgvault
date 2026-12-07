@@ -40,7 +40,7 @@ type archiveEvidenceCitation struct {
 // checkCitedMessageTx.
 func (s *Store) eraseDeletedMessageEvidence(ctx context.Context, q ConversationPolicyTx) error {
 	citations, err := s.archiveEvidenceCitations(ctx, q)
-	if err != nil || len(citations) == 0 {
+	if err != nil {
 		return err
 	}
 	messageIDs := make([]int64, 0, len(citations))
@@ -63,6 +63,11 @@ func (s *Store) eraseDeletedMessageEvidence(ctx context.Context, q ConversationP
 				}
 			}
 		}
+	}
+	// Observations keep their own quote copies; erase those while the
+	// evidence excerpts they were cut from are still readable.
+	if err := s.eraseDeletedObservationQuotesTx(ctx, q, erase); err != nil {
+		return err
 	}
 	for chunk := range slices.Chunk(erase, personFactEvidenceEraseChunk) {
 		if _, err := q.ExecContext(ctx, s.dialect.Rebind(

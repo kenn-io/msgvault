@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.59.0**.
+it is separate from the binary release version. The current schema is **5.61.0**.
+
+Schema 5.61.0 adds owner-only [person observations](#person-observations).
 
 Schema 5.59.0 adds optional approval state fencing to CardDAV writes (`expected` on `PATCH /api/v1/carddav/books/{id}` returning `409 carddav_roles_changed`, `review_revision` on conflict detail and `expected_review_revision` on `POST /api/v1/carddav/conflicts/{id}/resolve` returning `409 carddav_conflict_stale`, and `expected_address_book_id` on `DELETE /api/v1/carddav/publications/{person_id}` returning `409 carddav_publication_changed`; see [CardDAV Contacts](usage/people-carddav.md#resolve-competing-edits)). It also keeps saved CardDAV books and sync runs readable after a connection is removed from configuration and returns empty lists for configured connections before initial discovery.
 
@@ -585,6 +587,34 @@ Readback failures return `remote_unknown`, mismatches return
 `remote_accepted_local_failed`, with the last observed label result when available
 to owners or grants with `message.read`. Archive-only grants receive the error code
 without label state.
+
+### Person observations
+
+API schema 5.61.0 adds owner-only statements about saved people. Observations
+never update profile fields. Delegated tokens receive `401 unauthorized` on
+all observation and suppression routes.
+
+| Method and path | Contract |
+|---|---|
+| `GET /api/v1/people/{id}/observations` | List observations and a total count |
+| `GET /api/v1/observations/{id}` | Read the statement, citations, premises, dependents, and events |
+| `POST /api/v1/people/{id}/observations` | Add an owner statement; returns `201` |
+| `POST /api/v1/observations/{id}/decisions` | Apply an owner decision at `expected_updated_at` |
+| `GET /api/v1/people/{id}/observation-suppressions` | List active hash-only suppressions |
+| `DELETE /api/v1/people/{id}/observation-suppressions/{key}` | Clear a suppression; returns `204` |
+
+Lists accept comma-separated `level`, `status`, and `kind`, an RFC3339 `as_of`,
+`limit` (1–500, default 100), and `offset` (default 0). List and detail reads
+hide sensitive statements unless `include_sensitive=true`; a hidden detail
+returns `404`. Responses use `Cache-Control: no-store`.
+
+Add requires `content` with `[PERSON]` and 1–500 characters. Optional fields
+are `subject_ref`, `kind`, `categories`, `stability`, `valid_from`, `valid_until`,
+and `occurs_on`. Decisions require `action` and `expected_updated_at`; optional
+`reason` and `end_at` refine rejection or ending. Invalid input returns `400`,
+a stale revision returns `409 observation_conflict`, and absent records return
+`404`. See [person observations](usage/people-observations.md) for action and
+suppression semantics; OpenAPI owns the complete field shapes.
 
 ### Native email tags
 
