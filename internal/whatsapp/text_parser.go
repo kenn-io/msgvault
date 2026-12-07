@@ -34,7 +34,7 @@ func textLocation(order, zone string) (*time.Location, error) {
 	}
 	loc, err := time.LoadLocation(zone)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load time zone %q: %w", zone, err)
 	}
 	return loc, nil
 }

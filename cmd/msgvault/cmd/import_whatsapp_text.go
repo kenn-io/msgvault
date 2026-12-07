@@ -9,6 +9,12 @@ import (
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
 
+// Status words for the WhatsApp TXT import summary line.
+const (
+	whatsappTextImportComplete   = "complete"
+	whatsappTextImportIncomplete = "incomplete"
+)
+
 func runWhatsAppTextImport(cmd *cobra.Command, args []string, opts whatsapp.TextOptions) error {
 	state := invocationFromCommand(cmd)
 	if !isDaemonCLISubprocess() && (isRemoteModeFor(state) || isAgentMode(state)) {
@@ -43,9 +49,9 @@ func runWhatsAppTextImport(cmd *cobra.Command, args []string, opts whatsapp.Text
 	migrationErr := runPostSourceCreateMigrationsForInvocation(post, st, state)
 	cacheErr := rebuildCacheAfterWrite(post, state.cfg.DatabaseDSN(), state)
 	resultErr := errors.Join(importErr, migrationErr, cacheErr)
-	status := "complete"
+	status := whatsappTextImportComplete
 	if resultErr != nil {
-		status = "incomplete"
+		status = whatsappTextImportIncomplete
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Import %s: %d records, %d notices, %d added, %d unchanged\n", status, summary.Records, summary.Notices, summary.Added, summary.Unchanged)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Indistinguishable duplicates: %d\n", summary.DuplicateAmbiguity)
