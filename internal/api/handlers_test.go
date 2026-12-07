@@ -3910,6 +3910,7 @@ func TestHandleSourceStatusSummarizesUnresolvedMail(t *testing.T) {
 		{"hey", "import-mbox", true},
 		{"maildir", "import-maildir", true},
 		{"yahoo", "import-mbox", true},
+		{"pst", "import-pst", true},
 		{"gmail", "full", true},
 		{"", "full", true},
 		{"discord", "full", false},

@@ -109,3 +109,31 @@ func TestSummarizeUnresolvedKeepsFileFailuresThroughIncrementalSync(t *testing.T
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, summary.Messages, "an incremental sync rereads no file")
 }
+
+func TestSummarizeUnresolvedSeparatesPstOmissions(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(t, err)
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "pst-a-1", ErrorKind: "pst_too_large", ErrorMessage: `a.pst › "Big" in Inbox`},
+		{SourceMessageID: "pst-a-2#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Same" in Inbox`},
+		{SourceMessageID: "pst-a-3#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Same" in Inbox`},
+		{SourceMessageID: "pst-a-1#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Big" in Inbox`},
+		{SourceMessageID: "pst-a-4#attachments", ErrorKind: "pst_attachments_unreadable", ErrorMessage: `a.pst › "Pics" in Inbox`},
+		{SourceMessageID: "pst-folder-a-Archive", ErrorKind: "pst_folder_unreadable", ErrorMessage: "a.pst › Archive"},
+	} {
+		item.SyncRunID, item.Phase, item.Status = run, "ingest", "error"
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseFolders, Count: 1, Examples: []string{"a.pst › Archive"}},
+		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{`a.pst › "Big" in Inbox`}},
+		{Cause: store.UnresolvedCauseAttachmentsTooLarge, Count: 3, Examples: []string{`a.pst › "Same" in Inbox`, `a.pst › "Big" in Inbox`}},
+		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}},
+	}, summary.Groups)
+	assert.Equal(t, int64(4), summary.Messages, "a message in two groups counts once, and folders are not messages")
+	assert.True(t, summary.FromImports)
+	assert.False(t, summary.FromSyncs)
+}

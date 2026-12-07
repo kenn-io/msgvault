@@ -474,3 +474,126 @@ func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
 	require.True(resumed.WasResumed)
 	assert.Equal(want, messageLabels(), "every message must regain its folder labels")
 }
+
+func TestImportPst_OmissionsLastUntilCompleteImport(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.NotEmpty(summary.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Len(unresolved.Groups, 1)
+	require.Equal(store.UnresolvedCauseTooLarge, unresolved.Groups[0].Cause)
+	require.Equal(int64(len(summary.NotImported)), unresolved.Groups[0].Count)
+	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages`}, unresolved.Groups[0].Examples)
+
+	opts.MaxMessageBytes = 0
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
+}
+
+// pstOmission records an omission for the first archived message, as an earlier import would.
+func pstOmission(t *testing.T, st *store.Store, sourceID int64, suffix, kind string) string {
+	t.Helper()
+	var messageID string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages ORDER BY id LIMIT 1`).Scan(&messageID))
+	run, err := st.StartSync(sourceID, "import-pst")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: messageID + suffix, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: "earlier"}))
+	require.NoError(t, st.FailSync(run, "completed with 1 errors"))
+	return messageID
+}
+
+func TestImportPst_RetrySettlesAttachmentOmissionAndKeepsLabels(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	messageID := pstOmission(t, st, summary.SourceID, "#attachments", "pst_attachments_unreadable")
+	var archivedID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = ?`, messageID).Scan(&archivedID))
+	label, err := st.EnsureLabel(t.Context(), summary.SourceID, "Kept", "Kept", "user")
+	require.NoError(err)
+	require.NoError(st.AddMessageLabels(t.Context(), archivedID, []int64{label}))
+
+	// The rerun imports the archived message again, reading its attachments.
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Empty(rerun.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
+	labels, err := st.MessageLabelIDsContext(t.Context(), archivedID)
+	require.NoError(err)
+	require.Contains(labels, label)
+}
+
+func TestImportPst_RunWithErrorsKeepsEarlierOmissions(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, SkipFolders: []string{"Sent Messages"}}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+
+	// The oversized message fails this run, so the earlier omission stays.
+	opts.SkipFolders, opts.MaxMessageBytes = nil, 4096
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Contains(rerun.NotImported, "earlier: couldn't save the message")
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(2, unresolved.Messages)
+}
+
+func TestImportPst_PartialImportListsEarlierOmissions(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096}
+	first, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Len(first.NotImported, 1)
+
+	// A run that skips the omitted message's folder still lists it.
+	opts.SkipFolders = []string{"Sent Messages"}
+	second, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Equal(first.NotImported, second.NotImported)
+}
+
+func TestImportPst_LowerLimitLeavesArchivedMessagesAlone(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	opts.MaxMessageBytes = 4096
+	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Empty(rerun.NotImported, "the archived copy is complete")
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
+}
+
+func TestImportPst_UnrecordedOmissionStillListed(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(err)
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096})
+	require.NoError(err)
+	require.Len(summary.NotImported, 1)
+	require.True(summary.HardErrors, "an omission Sources can't show fails the run")
+}

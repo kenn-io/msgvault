@@ -188,6 +188,22 @@ describe('SourcesWorkspace', () => {
     const summary = await screen.findByRole('region', { name: '1 message not imported' });
     expect(within(summary).getByText('1 message is over the size limit. To retry, import the file again.')).toBeDefined();
   });
+  it('says attachment omissions leave messages not fully imported', async () => {
+    const fetchFn = api([source({ source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 3),
+      unresolved: { total: 2, from_imports: true, groups: [{ cause: 'folders', count: 1, examples: ['a.pst › Archive'] }, { cause: 'attachments_too_large', count: 2, examples: ['a.pst › "Plans" in Sent Messages'] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '2 messages not fully imported' });
+    expect(within(summary).getByText("Left out attachments from 2 messages because they're over the size limit.")).toBeDefined();
+    expect(within(summary).getByText("Couldn't read 1 folder. Import this file again to retry.")).toBeDefined();
+  });
+  it('names folder-only omissions without a message count', async () => {
+    const fetchFn = api([source({ source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
+      unresolved: { total: 0, from_imports: true, groups: [{ cause: 'folders', count: 1, examples: ['a.pst › Archive'] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(await screen.findByRole('region', { name: 'Not imported' })).toBeDefined();
+  });
   it('says missing attachments leave messages not fully imported', async () => {
     const fetchFn = api([source({ source_type: 'imap', scheduled: false, sync_unavailable_reason: 'scheduler_unavailable', latest_sync: run('completed', 3), unresolved: { total: 3, attachments_dir: '/archive/attachments', remote_images_off: true, groups: [{ cause: 'attachments', count: 2, examples: [] }, { cause: 'download', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });

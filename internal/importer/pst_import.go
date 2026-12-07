@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,6 +82,9 @@ type PstImportSummary struct {
 	MessagesSkipped   int64
 	Errors            int64
 	HardErrors        bool
+	// NotImported names each message, attachment set, or folder this archive
+	// still leaves out, with the reason.
+	NotImported []string
 }
 
 // pstCheckpoint tracks resume state for PST imports. ArchiveID is the
@@ -265,6 +270,40 @@ func importPstWithBatchSize(
 		}
 	}
 
+	// Sources shows each omission of this archive until a complete, error-free
+	// import of it. While any remain, archived messages are imported again so
+	// that import retries their missing content.
+	messagePrefix, folderPrefix := fmt.Sprintf("pst-%s-", archiveID), fmt.Sprintf("pst-folder-%s-", archiveID)
+	unresolvedBefore, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, src.ID)
+	if err != nil {
+		failSync(err.Error())
+		return nil, fmt.Errorf("list unresolved pst items: %w", err)
+	}
+	unresolvedHere := make(map[string]store.SyncRunItem)
+	for _, item := range unresolvedBefore {
+		if strings.HasPrefix(item.SourceMessageID, messagePrefix) || strings.HasPrefix(item.SourceMessageID, folderPrefix) {
+			unresolvedHere[item.SourceMessageID] = item
+		}
+	}
+	retryArchive := len(unresolvedHere) > 0
+	var (
+		hardErrors        bool
+		checkpointBlocked bool
+	)
+	reported := make(map[string]bool)
+	omit := func(id, kind, where string) {
+		cp.ErrorsCount++
+		summary.Errors++
+		summary.NotImported = append(summary.NotImported, where+": "+pstOmissionReasons[kind])
+		reported[id] = true
+		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: where}); err != nil {
+			// Sources can't show it, so the run fails.
+			hardErrors = true
+			log.Warn("failed to record pst omission", "error", err)
+		}
+	}
+	folderWhere := func(path string) string { return pstBase + " › " + pstFolderName(path) }
+
 	// Save initial checkpoint only for new syncs; resuming preserves the existing cursor.
 	if !summary.WasResumed {
 		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
@@ -287,7 +326,7 @@ func importPstWithBatchSize(
 	}
 	var folders []folderRecord
 
-	if err := pstFile.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+	if err := pstFile.WalkFoldersReportingSkips(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
 		if skipFolders[strings.ToLower(entry.Name)] {
 			log.Debug("skipping folder", "path", entry.Path)
 			return nil
@@ -298,6 +337,9 @@ func importPstWithBatchSize(
 			folders = append(folders, folderRecord{Entry: entry, Folder: &f})
 		}
 		return nil
+	}, func(entry pstreader.FolderEntry, err error) {
+		omit(folderPrefix+entry.Path+"#subfolders", "pst_subfolders_unreadable", folderWhere(entry.Path))
+		log.Warn("read subfolders failed", "path", entry.Path, "error", err)
 	}); err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("walk folders: %w", err)
@@ -329,22 +371,23 @@ func importPstWithBatchSize(
 	const batchBytes = 32 << 20 // 32 MiB
 
 	type pendingPstMessage struct {
-		Raw          []byte
-		RawHash      string
-		SourceMsgID  string
-		FallbackDate time.Time
-		LabelID      int64
-		FolderIndex  int
-		FolderPath   string
-		MsgIndex     int64
+		Raw         []byte
+		RawHash     string
+		SourceMsgID string
+		Where       string
+		// AttachmentKind names attachments left out of Raw, recorded once the message is saved.
+		AttachmentKind string
+		FallbackDate   time.Time
+		LabelID        int64
+		FolderIndex    int
+		FolderPath     string
+		MsgIndex       int64
 	}
 
 	var (
-		pending           []pendingPstMessage
-		pendingBytes      int64
-		checkpointBlocked bool
-		hardErrors        bool
-		currentMsgIdx     int64
+		pending       []pendingPstMessage
+		pendingBytes  int64
+		currentMsgIdx int64
 	)
 
 	saveCp := func(fi int, fp string, mi int64) {
@@ -403,7 +446,7 @@ func importPstWithBatchSize(
 					existingID, exists = one[p.SourceMsgID]
 				}
 			}
-			if exists {
+			if exists && !retryArchive {
 				if err := recordPstMessageHeadersByID(ctx, st, src.ID, existingID, p.Raw); err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
@@ -436,16 +479,26 @@ func importPstWithBatchSize(
 			if p.LabelID != 0 {
 				lblIDs = []int64{p.LabelID}
 			}
-
-			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir,
-				lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log,
-			); err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
+			var err error
+			if exists {
+				// A retry keeps the labels the archived message already has.
+				var current []int64
+				current, err = st.MessageLabelIDsContext(ctx, existingID)
+				lblIDs = slices.Concat(current, store.MissingLabelIDs(current, lblIDs))
+			}
+			if err == nil {
+				err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir,
+					lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log)
+			}
+			if err != nil {
+				omit(p.SourceMsgID, "pst_ingest", p.Where)
 				log.Warn("failed to ingest message", "source_msg_id", p.SourceMsgID, "error", err)
 				checkpointBlocked = true
 				hardErrors = true
 				continue
+			}
+			if p.AttachmentKind != "" {
+				omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where)
 			}
 
 			if alreadyExists {
@@ -504,9 +557,7 @@ func importPstWithBatchSize(
 
 		msgIter, err := folder.GetMessageIterator()
 		if err != nil {
-			// ErrMessagesNotFound is expected for empty folders.
-			cp.ErrorsCount++
-			summary.Errors++
+			omit(folderPrefix+entry.Path, "pst_folder_unreadable", folderWhere(entry.Path))
 			log.Warn("get message iterator failed", "path", entry.Path, "error", err)
 			continue
 		}
@@ -533,10 +584,32 @@ func importPstWithBatchSize(
 				continue
 			}
 
+			// PST EntryIDs are unique only within a single PST file, so a bare
+			// "pst-<EntryID>" key would collide across archives sharing one
+			// source. Prefix with the archive fingerprint to keep dedup
+			// idempotent for re-imports of the same file while isolating
+			// different files imported under the same identifier.
+			sourceMsgID := messagePrefix + entry.EntryID
+			where := fmt.Sprintf("%s › %q in %s", pstBase, entry.Subject, pstFolderName(fr.Entry.Path))
+			// An archived copy needs nothing from a message that can't be read
+			// now, unless it still misses content from an earlier import.
+			archivedComplete := func() bool {
+				_, earlier := unresolvedHere[sourceMsgID]
+				_, earlierAttachments := unresolvedHere[sourceMsgID+"#attachments"]
+				if earlier || earlierAttachments {
+					return false
+				}
+				found, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{sourceMsgID})
+				_, ok := found[sourceMsgID]
+				return err == nil && ok
+			}
+
 			attachments, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
-			if err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
+			attachmentKind := ""
+			if errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
+				attachmentKind = "pst_attachments_too_large"
+			} else if err != nil {
+				attachmentKind = "pst_attachments_unreadable"
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
 				// Continue without attachments rather than skipping the message.
 				attachments = nil
@@ -544,15 +617,17 @@ func importPstWithBatchSize(
 
 			raw, err := pstreader.BuildRFC5322(entry, attachments)
 			if err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
+				if !archivedComplete() {
+					omit(sourceMsgID, "pst_build_failed", where)
+				}
 				log.Warn("build RFC5322 failed", "entry_id", entry.EntryID, "error", err)
 				continue
 			}
 
 			if opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
-				cp.ErrorsCount++
-				summary.Errors++
+				if !archivedComplete() {
+					omit(sourceMsgID, "pst_too_large", where)
+				}
 				log.Warn("message exceeds size limit; skipping",
 					"entry_id", entry.EntryID,
 					"size", len(raw),
@@ -563,12 +638,6 @@ func importPstWithBatchSize(
 
 			sum := sha256.Sum256(raw)
 			rawHash := hex.EncodeToString(sum[:])
-			// PST EntryIDs are unique only within a single PST file, so a bare
-			// "pst-<EntryID>" key would collide across archives sharing one
-			// source. Prefix with the archive fingerprint to keep dedup
-			// idempotent for re-imports of the same file while isolating
-			// different files imported under the same identifier.
-			sourceMsgID := fmt.Sprintf("pst-%s-%s", archiveID, entry.EntryID)
 
 			fallbackDate := entry.SentAt
 			if fallbackDate.IsZero() {
@@ -579,14 +648,16 @@ func importPstWithBatchSize(
 			}
 
 			pending = append(pending, pendingPstMessage{
-				Raw:          raw,
-				RawHash:      rawHash,
-				SourceMsgID:  sourceMsgID,
-				FallbackDate: fallbackDate,
-				LabelID:      labelID,
-				FolderIndex:  fi,
-				FolderPath:   fr.Entry.Path,
-				MsgIndex:     currentMsgIdx,
+				Raw:            raw,
+				RawHash:        rawHash,
+				SourceMsgID:    sourceMsgID,
+				Where:          where,
+				AttachmentKind: attachmentKind,
+				FallbackDate:   fallbackDate,
+				LabelID:        labelID,
+				FolderIndex:    fi,
+				FolderPath:     fr.Entry.Path,
+				MsgIndex:       currentMsgIdx,
 			})
 			pendingBytes += int64(len(raw))
 
@@ -599,8 +670,7 @@ func importPstWithBatchSize(
 		}
 
 		if err := msgIter.Err(); err != nil {
-			cp.ErrorsCount++
-			summary.Errors++
+			omit(folderPrefix+fr.Entry.Path, "pst_folder_unreadable", folderWhere(fr.Entry.Path))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
 		}
 	}
@@ -618,6 +688,22 @@ func importPstWithBatchSize(
 	// from the last checkpoint, matching an interruption inside a batch.
 	if ctx.Err() != nil {
 		return summary, nil
+	}
+	// A complete, error-free import of every folder settles the archive's
+	// earlier omissions. Otherwise they stay listed with this run's.
+	complete := !summary.WasResumed && len(skipFolders) == 0 && summary.Errors == 0 && !hardErrors
+	for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
+		item := unresolvedHere[id]
+		if complete {
+			err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusResolved})
+			if err == nil {
+				continue
+			}
+			log.Warn("failed to resolve pst omission", "error", err)
+		}
+		if !reported[id] {
+			summary.NotImported = append(summary.NotImported, item.ErrorMessage+": "+pstOmissionReasons[store.UnresolvedBaseKind(item.ErrorKind)])
+		}
 	}
 	finalMsg := fmt.Sprintf("folders:%d messages:%d", summary.FoldersImported, summary.MessagesProcessed)
 	if hardErrors {
@@ -655,6 +741,25 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 		return fmt.Errorf("reconcile PST email threads: %w", err)
 	}
 	return nil
+}
+
+// pstOmissionReasons gives the reason the import summary shows for each omission kind.
+var pstOmissionReasons = map[string]string{
+	"pst_ingest":                 "couldn't save the message",
+	"pst_build_failed":           "couldn't convert the message",
+	"pst_too_large":              "the message is over the size limit",
+	"pst_attachments_too_large":  "some attachments are over the size limit",
+	"pst_attachments_unreadable": "couldn't read the attachments",
+	"pst_folder_unreadable":      "couldn't read the folder's messages",
+	"pst_subfolders_unreadable":  "couldn't read its subfolders",
+}
+
+// pstFolderName drops the root folder and top-of-store levels every PST mail folder path starts with.
+func pstFolderName(path string) string {
+	if parts := strings.SplitN(path, "/", 3); len(parts) == 3 {
+		return parts[2]
+	}
+	return path
 }
 
 // pstArchiveFingerprint returns a short stable identifier for a PST file,

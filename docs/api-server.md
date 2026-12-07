@@ -2953,11 +2953,12 @@ with a run-level error.
 
 Mail sources include `unresolved` while messages that a sync or import left
 out are still missing: `total`, and `groups` by `cause` (`unreadable`,
-`too_large`, `download`, `save`, `attachments`, or `other`), each with a
-`count` and up to three `examples`. `attachments_dir` names the attachment
+`folders`, `too_large`, `attachments_too_large`, `download`, `save`,
+`attachments`, or `other`), each with a `count` and up to three `examples`. A
+`folders` count is folders; `total` counts messages. `attachments_dir` names the attachment
 folder, and `remote_images_off` is true when linked images wait on the Archive
 remote images setting. `from_imports` and `from_syncs` say whether the remaining
-messages came from MBOX, EML, or Maildir imports, which only importing the same
+messages came from MBOX, EML, Maildir, or PST imports, which only importing the same
 file again retries, or from syncs.
 
 ---

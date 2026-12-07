@@ -74,6 +74,12 @@ You can resume an interrupted PST import. msgvault records a
 content-based archive fingerprint so a rerun only resumes when the file still
 matches the checkpointed archive.
 
+When the importer leaves out a message, a message's attachments, or a folder,
+the summary lists each one under "Not imported" with the reason, and Sources
+shows them until a complete, error-free run of the same PST that skips no
+folders and doesn't resume. While any remain, that run imports the PST's
+archived messages again too.
+
 The importer keeps existing transport threading headers and fills in missing
 `Message-ID`, `In-Reply-To`, and `References` fields from the PST's stored
 email metadata (MAPI properties). Because it groups replies by archived email

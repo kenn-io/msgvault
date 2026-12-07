@@ -15,19 +15,26 @@ const sourceTypeIMAP = "imap"
 const (
 	UnresolvedCauseUnreadable = "unreadable"
 	UnresolvedCauseTooLarge   = "too_large"
-	UnresolvedCauseDownload   = "download"
-	UnresolvedCauseSave       = "save"
+	// UnresolvedCauseAttachmentsTooLarge counts archived messages missing attachments over the size limit.
+	UnresolvedCauseAttachmentsTooLarge = "attachments_too_large"
+	// UnresolvedCauseFolders counts folders that couldn't be read, rather than messages.
+	UnresolvedCauseFolders  = "folders"
+	UnresolvedCauseDownload = "download"
+	UnresolvedCauseSave     = "save"
 	// UnresolvedCauseAttachments counts archived messages missing attachments or images.
 	UnresolvedCauseAttachments = "attachments"
 	UnresolvedCauseOther       = "other"
 )
 
-var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther}
+var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseFolders, UnresolvedCauseTooLarge, UnresolvedCauseAttachmentsTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther}
 
 // unresolvedCauses maps each recorded error kind to its cause. Other kinds are UnresolvedCauseOther.
 var unresolvedCauses = map[string]string{
 	"mbox_read": UnresolvedCauseUnreadable, "directory_read_error": UnresolvedCauseUnreadable,
 	"mbox_too_large": UnresolvedCauseTooLarge, "directory_too_large": UnresolvedCauseTooLarge,
+	"pst_too_large": UnresolvedCauseTooLarge, "pst_build_failed": UnresolvedCauseUnreadable, "pst_ingest": UnresolvedCauseSave,
+	"pst_attachments_too_large": UnresolvedCauseAttachmentsTooLarge, "pst_attachments_unreadable": UnresolvedCauseAttachments,
+	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders,
 	"fetch_error": UnresolvedCauseDownload, "batch_fetch_error": UnresolvedCauseDownload, "msmail_download": UnresolvedCauseDownload,
 	"ingest_error": UnresolvedCauseSave, "mbox_ingest": UnresolvedCauseSave, "directory_ingest_error": UnresolvedCauseSave,
 	"attachment_error": UnresolvedCauseAttachments, "msmail_attachment": UnresolvedCauseAttachments,
@@ -41,7 +48,7 @@ var unresolvedCauses = map[string]string{
 // imports, which can use any source type, such as import-mbox --source-type yahoo.
 func (s *Store) HasMailImportsContext(ctx context.Context, sourceID int64) (bool, error) {
 	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-mbox', 'import-eml', 'import-maildir'))`, sourceID).Scan(&found)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-mbox', 'import-eml', 'import-maildir', 'import-pst'))`, sourceID).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("find mail imports: %w", err)
 	}
@@ -156,8 +163,11 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 			groups[cause] = group
 		}
 		group.Count++
-		messages[item.SourceMessageID] = true
-		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") {
+		// A folder isn't a message, and a message missing attachments counts once.
+		if cause != UnresolvedCauseFolders {
+			messages[strings.TrimSuffix(item.SourceMessageID, "#attachments")] = true
+		}
+		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") || strings.HasPrefix(base, "pst_") {
 			summary.FromImports = true
 		} else {
 			summary.FromSyncs = true
@@ -170,7 +180,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		switch {
 		case strings.HasPrefix(item.ErrorKind, "directory_"):
 			example = item.SourceMessageID
-		case strings.HasPrefix(item.ErrorKind, "mbox_"):
+		case strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
 			example = item.ErrorMessage
 		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID

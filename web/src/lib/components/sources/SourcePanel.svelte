@@ -96,12 +96,14 @@
   const CAUSES: Record<string, (n: number) => string> = {
     unreadable: n => `Couldn't read ${messages(n)} from the file.${mail ? ` To retry, ${reimport}.` : ''}`,
     too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.${mail ? ` To retry, ${reimport}.` : ''}`,
+    attachments_too_large: n => `Left out attachments from ${messages(n)} because they're over the size limit.`,
+    folders: n => `Couldn't read ${n.toLocaleString()} ${n === 1 ? 'folder' : 'folders'}.`,
     download: n => `Couldn't download ${messages(n)}. To retry, ${again}.`,
     save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? `, then ${retry}` : ''}.`,
     attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` ${imagesHint}` : mail ? ` To retry, ${retry}.` : ''}`,
   };
   // Causes where the message is archived but some of its content is missing.
-  const PARTIAL = ['attachments'];
+  const PARTIAL = ['attachments', 'attachments_too_large'];
 </script>
 
 <SidePanel {title} {onclose}>
@@ -119,7 +121,7 @@
     {/if}
     {#if unresolved}
       <section class="block" aria-labelledby="unresolved-heading">
-        <h3 id="unresolved-heading">{messages(unresolved.total)} not {unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported</h3>
+        <h3 id="unresolved-heading">{unresolved.total ? `${messages(unresolved.total)} not ${unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported` : 'Not imported'}</h3>
         <ul class="causes">
           {#each unresolved.groups as group, index (group.cause)}
             <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ' Import this file again to retry.' : ''}

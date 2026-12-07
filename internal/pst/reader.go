@@ -129,14 +129,21 @@ type WalkFolderFunc func(entry FolderEntry, folder *pstlib.Folder) error
 // slash-separated folder paths. Search folders are skipped automatically.
 // Returns the first non-nil error returned by fn.
 func (f *File) WalkFolders(fn WalkFolderFunc) error {
+	return f.WalkFoldersReportingSkips(fn, nil)
+}
+
+// WalkFoldersReportingSkips walks like WalkFolders and calls skipped, when
+// non-nil, for each folder whose subfolders can't be read. The walk continues
+// through its readable siblings.
+func (f *File) WalkFoldersReportingSkips(fn WalkFolderFunc, skipped func(entry FolderEntry, err error)) error {
 	rootFolder, err := f.pstFile.GetRootFolder()
 	if err != nil {
 		return fmt.Errorf("get root folder: %w", err)
 	}
-	return walkFoldersRecursive(&rootFolder, "", fn)
+	return walkFoldersRecursive(&rootFolder, "", fn, skipped)
 }
 
-func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolderFunc) error {
+func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolderFunc, skipped func(FolderEntry, error)) error {
 	// Search folders are saved queries over messages stored in real folders.
 	// go-pst refuses to iterate them even when their stored count is nonzero.
 	if folder.Identifier.GetType() == pstlib.IdentifierTypeSearchFolder {
@@ -165,11 +172,14 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 	subFolders, err := folder.GetSubFolders()
 	if err != nil {
 		// Some PST variants (e.g. 32-bit) can fail to read sub-folder
-		// metadata; log and continue rather than aborting the walk.
-		return nil //nolint:nilerr // intentional: keep walking sibling folders
+		// metadata; report it and keep walking sibling folders.
+		if skipped != nil {
+			skipped(entry, err)
+		}
+		return nil
 	}
 	for i := range subFolders {
-		if err := walkFoldersRecursive(&subFolders[i], path, fn); err != nil {
+		if err := walkFoldersRecursive(&subFolders[i], path, fn, skipped); err != nil {
 			return err
 		}
 	}
@@ -250,10 +260,14 @@ func noAttachments(err error) bool {
 		eris.Is(err, pstlib.ErrTableContextNoRows)
 }
 
+// ErrAttachmentsOverLimit reports attachments left out because they would exceed the size limit.
+var ErrAttachmentsOverLimit = errors.New("attachments exceed the size limit")
+
 // ReadAttachments reads all attachments from a pstlib.Message into memory.
 // Returns an empty slice (not an error) when there are no attachments,
 // including a message flagged with attachments whose table has no rows.
 // Individual attachment read errors are returned as a non-nil error.
+// Attachments past maxBytes are left out, with the ones read and ErrAttachmentsOverLimit.
 func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, error) {
 	iter, err := msg.GetAttachmentIterator()
 	if noAttachments(err) {
@@ -284,7 +298,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		if maxBytes > 0 {
 			estimatedSize := int64(att.GetAttachSize())
 			if estimatedSize > 0 && totalBytes+estimatedSize > maxBytes {
-				break
+				return attachments, ErrAttachmentsOverLimit
 			}
 		}
 
@@ -299,7 +313,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		if err != nil {
 			// ErrAttachmentTooLarge means we hit the cap; stop reading further attachments.
 			if errors.Is(err, errAttachmentTooLarge) {
-				break
+				return attachments, ErrAttachmentsOverLimit
 			}
 			return nil, fmt.Errorf("read attachment %q: %w", filename, err)
 		}

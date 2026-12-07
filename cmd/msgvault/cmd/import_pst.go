@@ -138,7 +138,7 @@ Examples:
 		switch {
 		case ctx.Err() != nil:
 			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
-		case summary.HardErrors:
+		case summary.HardErrors || len(summary.NotImported) > 0:
 			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 		default:
 			_, _ = fmt.Fprintln(out, "Import complete.")
@@ -154,6 +154,12 @@ Examples:
 		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", summary.MessagesUpdated)
 		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", summary.MessagesSkipped)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", summary.Errors)
+		if len(summary.NotImported) > 0 {
+			_, _ = fmt.Fprintln(out, "  Not imported:")
+			for _, line := range summary.NotImported {
+				_, _ = fmt.Fprintf(out, "    %s\n", line)
+			}
+		}
 		_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))
 
 		if ctx.Err() != nil {

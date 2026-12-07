@@ -14,7 +14,7 @@ func latestSyncItemIDsQuery(forMessage bool) string {
 	identity := ""
 	latest := " GROUP BY i.source_message_id"
 	// An incremental sync rereads no file, so file imports' outcomes outlast it.
-	bound := "(r.id >= ? OR r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir'))"
+	bound := "(r.id >= ? OR r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir', 'import-pst'))"
 	if forMessage {
 		// Keep the unit lookup's early-stop plan instead of grouping the source.
 		selection = "SELECT i.id"
