@@ -17,6 +17,7 @@
       listedInDetails?: Pick<import('../../api/generated/models').PersonContactPoint, 'address_kind' | 'normalized_value'>[];
     } = $props();
   let confirmingParticipantID = $state<number | null>(null);
+  let expanded = $state<Record<string, boolean>>({});
   let unlinking = $state(false);
   let unlinkError = $state<string | null>(null);
 
@@ -89,6 +90,7 @@
     lastPersonID = currentID;
     confirmingParticipantID = null;
     unlinkError = null;
+    expanded = {};
   });
 
   function startUnlink(participantID: number): void {
@@ -163,12 +165,23 @@
           {@const chipName = opaque
             ? `${text.title} identifier for ${memberName ? `${memberName} (profile ${identifier.participant_id})` : `profile ${identifier.participant_id}`}`
             : identifier.display_value?.trim() || identifier.value}
+          {@const identityKey = JSON.stringify([identifier.participant_id, identifier.type, identifier.value])}
+          {@const distinct = !opaque && text.title !== identifier.value}
+          {@const scopeDetail = distinct ? text.detail.slice(identifier.value.length).replace(/^ · /, '') : text.detail}
           {@const relation = isOtherMember ? (edges.some((edge) => edge.link_origin) ? '' : 'linked') : 'this profile'}
           {@const label = identifier.service_label || (identifier.type === 'email' ? 'Email' : identifier.type === 'phone' ? 'Phone' : 'Address')}
           <DetailRow label={label === text.title ? undefined : label}>
-            <div class="identity" role="group" aria-label={`Identity ${chipName}`}>{#if !opaque && text.title === identifier.value}<CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} /><Disclosure variant="plain">{#snippet summary()}Details{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure>{:else}<Disclosure variant="plain">{#snippet summary()}{text.title}{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure>{/if}</div>
+            <div class="identity" role="group" aria-label={`Identity ${chipName}`}>
+              {#if !opaque && !distinct}<CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} wrap />{/if}
+              <Disclosure variant="plain" open={!!expanded[identityKey]} ontoggle={(open) => { expanded[identityKey] = open; }}>
+                {#snippet summary()}{!opaque && !distinct ? 'Details' : text.title}{/snippet}
+                {#if distinct}
+                  <p>{[text.subtitle, relation].filter(Boolean).join(' · ')}{#if text.subtitle || relation}{' · '}{/if}{#if expanded[identityKey]}<CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} wrap />{/if}{#if scopeDetail}{' · '}{scopeDetail}{/if}{' · '}{identifierTooltip(identifier)}</p>
+                {:else}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p>{/if}
+              </Disclosure>
+            </div>
             {#snippet actions()}
-              {#if opaque || text.title !== identifier.value}<Button label="Copy" ariaLabel={`Copy ${opaque ? chipName : identifier.value}`} size="sm" onclick={() => void copyIdentifier(identifier.value)} />{/if}
+              {#if opaque || (distinct && !expanded[identityKey])}<Button label="Copy" ariaLabel={`Copy ${opaque ? chipName : identifier.value}`} size="sm" onclick={() => void copyIdentifier(identifier.value)} />{/if}
               {#if isOtherMember && confirmingParticipantID !== identifier.participant_id}<Button label="Unlink" ariaLabel={`Unlink ${chipName}`} size="sm" onclick={() => startUnlink(identifier.participant_id)} />{/if}
             {/snippet}
             {#if isOtherMember && confirmingParticipantID === identifier.participant_id}
@@ -226,9 +239,8 @@
   p { margin: 0; }
   .identities, .identifiers, .identity { min-width: 0; }
   .identifiers { display: grid; }
-  .identity :global(.kit-copy-value-wrap) { max-width: calc(100% - 14px - var(--space-3) + var(--space-2) + 1px); margin-left: calc(14px + var(--space-3) - var(--space-2) - 1px); }
+  .identity > :global(.kit-copy-value-wrap) { max-width: calc(100% - 14px - var(--space-3) + var(--space-2) + 1px); margin-left: calc(14px + var(--space-3) - var(--space-2) - 1px); }
   .identity :global(.kit-copy-value) { height: auto; white-space: normal; }
-  .identity :global(.kit-copy-value__value) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .identity :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) { flex: none; white-space: nowrap; }
   .chip-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
   .unlink-error { color: var(--text-danger); }

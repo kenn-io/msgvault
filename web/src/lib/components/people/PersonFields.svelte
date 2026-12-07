@@ -234,7 +234,7 @@
       <!-- Clicking a copyable value copies it, so its row says Edit; that cue sits in the value, which passes clicks to the row. -->
       <DetailRow label={rows[index - 1]?.label === row.label ? '' : row.label}
         actionLabel={`Edit ${valueLabel}`} onclick={canEdit(row) && !sensitive(row) ? () => startEdit(row) : undefined}>
-        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<span class="contact-value"><CopyValue value={point.original_value} label={row.label} ariaLabel={`Copy ${point.original_value}`} /></span>{#if canEdit(row)}<span class="edit-hint" aria-hidden="true">Edit</span>{/if}{:else}{row.value}{/if}
+        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<span class="contact-value"><CopyValue value={point.original_value} label={row.label} ariaLabel={`Copy ${point.original_value}`} wrap /></span>{#if canEdit(row)}<span class="edit-hint" aria-hidden="true">Edit</span>{/if}{:else}{row.value}{/if}
         {#if scope}<small>{scope}</small>{/if}
         {#if overdue && row.kind === 'attribute' && row.definition.slug === 'contact_frequency'}<span class="overdue">Overdue</span>{/if}
         {#snippet actions()}
@@ -332,9 +332,6 @@
   }
 
   .contact-value :global(.kit-copy-value__value) {
-    overflow: visible;
-    white-space: normal;
-    overflow-wrap: anywhere;
     padding-right: 5.5em;
   }
 

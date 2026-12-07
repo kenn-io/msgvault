@@ -184,7 +184,7 @@
               <li>In <a href="https://portal.azure.com/" target="_blank" rel="noreferrer">Microsoft Entra</a>, open App registrations → New registration. Choose accounts in any organizational directory and personal Microsoft accounts.</li>
               <li>Choose Mobile and desktop applications for the redirect URI and enter:</li>
             </ol>
-            <div class="wrap-value"><CopyValue value={status.microsoft_redirect_uri} label="redirect URI" /></div>
+            <div class="wrap-value"><CopyValue value={status.microsoft_redirect_uri} label="redirect URI" wrap /></div>
             <ol start="3">
               <li>Add the delegated permission IMAP.AccessAsUser.All. Under Authentication, enable Allow public client flows.</li>
               <li>Copy the Application (client) ID from Overview and paste it here.</li>
@@ -236,7 +236,6 @@
   /* A long redirect URI wraps inside its copy control so all of it stays readable. */
   .wrap-value { min-width: 0; }
   .wrap-value :global(.kit-copy-value) { height: auto; white-space: normal; }
-  .wrap-value :global(.kit-copy-value__value) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .wrap-value :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) { flex: none; white-space: nowrap; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
