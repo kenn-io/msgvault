@@ -335,6 +335,7 @@
     overflow: visible;
     white-space: normal;
     overflow-wrap: anywhere;
+    padding-right: 5.5em;
   }
 
   /* The copy icon and "Copied" keep their own line width while the address wraps beside them. */
@@ -346,17 +347,19 @@
   .contact-value :global(.kit-copy-value__icon) {
     position: absolute;
     right: var(--space-2);
-    top: 0;
-    transform: translateY(-100%);
+    top: 50%;
+    transform: translateY(-50%);
   }
 
   .contact-value :global(.kit-copy-value__feedback:not(.kit-sr-only)) {
     position: absolute;
     right: 0;
-    bottom: 100%;
-    padding: 0 var(--space-2) 0 var(--space-pane);
-    border-radius: var(--radius-sm);
-    background: var(--bg-inset);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  .contact-value :global(.kit-copy-value__icon:has(+ .kit-copy-value__feedback:not(.kit-sr-only))) {
+    display: none;
   }
 
   .edit-hint {

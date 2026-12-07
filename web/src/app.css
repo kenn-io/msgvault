@@ -40,6 +40,11 @@ textarea {
   .touch-controls .kit-icon-button:not(.kit-popover-card *) { min-width: 44px; }
 }
 
+/* Keep the copy cue distinct from the value it acts on. */
+body .kit-copy-value.kit-button.kit-button--soft.kit-button--neutral {
+  gap: var(--space-group);
+}
+
 /* Keep unstyled section headings below the page title (h1, --font-size-xl). */
 h2 {
   font-size: var(--font-size-lg);

@@ -334,7 +334,7 @@
       </div>
       {#if microsoftCode}
         <div class="device-code">
-          <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <CopyValue value={microsoftCode.code} label="code" ariaLabel="Copy code" />.</p>
+          <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <CopyValue value={microsoftCode.code} label="code" ariaLabel="Copy code" /></p>
         </div>
       {/if}
       <p class="field__hint">Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft Contacts setup</a></p>
@@ -440,6 +440,5 @@
     flex-wrap: wrap;
     gap: var(--space-tight);
   }
-  .device-code :global(.kit-copy-value-wrap) { vertical-align: -0.2em; }
-  .device-code :global(.kit-copy-value.kit-button.kit-button--soft) { gap: var(--space-2); }
+  .device-code :global(.kit-copy-value-wrap) { vertical-align: -0.05em; }
 </style>
