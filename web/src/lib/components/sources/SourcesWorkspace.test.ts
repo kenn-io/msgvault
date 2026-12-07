@@ -166,7 +166,7 @@ describe('SourcesWorkspace', () => {
     const first = within(summary).getByText("Couldn't read 2 messages from the file. Import this file again to retry.");
     expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
-    expect(screen.queryByText('bad header')).toBeNull();
+    expect(screen.getByText('1 item failed')).toBeDefined();
   });
   it('says missing attachments leave messages not fully imported', async () => {
     const fetchFn = api([source({ source_type: 'imap', scheduled: false, sync_unavailable_reason: 'scheduler_unavailable', latest_sync: run('completed', 3), unresolved: { total: 3, attachments_dir: '/archive/attachments', remote_images_off: true, groups: [{ cause: 'attachments', count: 2, examples: [] }, { cause: 'download', count: 1, examples: [] }] } })]);
@@ -176,7 +176,7 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't archive attachments or images from 2 messages. Check disk space and permissions for /archive/attachments. Turn on Archive remote images in Settings › Sources, then run the sync command below.")).toBeDefined();
     expect(within(summary).getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
   });
-  it('keeps remote image failure details beside the summary', async () => {
+  it('keeps failure details beside the summary', async () => {
     const fetchFn = api([source({ source_type: 'gmail', latest_sync: run('completed', 1, { item_errors: [{ source_message_id: 'm', phase: 'fetch', error_kind: 'remote_image_error', error_message: 'image exceeds size limit', created_at: '2026-07-19T10:01:00Z' }] }),
       unresolved: { total: 1, groups: [{ cause: 'attachments', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });

@@ -159,7 +159,7 @@
           {#each runs as run (run.id)}
             {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}</span>
-              {#if run.id === latest?.id && run.item_errors?.length && (!unresolved || run.item_errors.some(item => item.error_kind.includes('remote_image')))}
+              {#if run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}
                 <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
               {/if}
