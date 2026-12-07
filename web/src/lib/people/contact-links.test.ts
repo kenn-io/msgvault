@@ -14,6 +14,14 @@ describe('contact links', () => {
     expect(contactRoutes([point('phone', '(555) 010-2030', 'phone_e164', '+15550102030')]).call[0].href).toBe('tel:+15550102030');
     expect(contactRoutes([point('phone', '(555) 010-2030', 'other', '+15550102030')]).call[0].href).toBe('tel:5550102030');
   });
+  it('validates the length of the normalized dial target', () => {
+    const value = '00123456789012345';
+    expect(contactRoutes([point('phone', value, 'phone_e164', '+123456789012345')])).toEqual({
+      call: [{ label: value, href: 'tel:+123456789012345' }],
+      message: [{ label: value, href: 'sms:+123456789012345' }], email: []
+    });
+    expect(telHref(value)).toBeNull();
+  });
   it('rejects phone fields containing multiple numbers', () => {
     const value = '5550101 / 5550102';
     expect(telHref(value)).toBeNull();

@@ -305,3 +305,29 @@ it.each([{ touch: true, domain: false, visible: true }, { touch: false, domain: 
     expect(Boolean(screen.queryByRole('button', { name: 'Call Saved Person' }))).toBe(visible);
   } finally { view.unmount(); controller.destroy(); directory.destroy(); vi.restoreAllMocks(); }
 });
+
+it.each(['saved', 'empty', 'failed'] as const)('waits for saved contacts before offering cluster actions: %s', async result => {
+  const original = window.matchMedia;
+  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === '(hover: none), (pointer: coarse)' }));
+  const person = { id: 7, revision: 1, display_name: 'Saved Person', participant_ids: [1], vcard_uid: 'saved-7', created_at: when, updated_at: when };
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => release = resolve);
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input); const path = new URL(request.url).pathname;
+    if (path === '/api/v1/participants/1') return Response.json({ id: 1, display_label: 'Saved Person', identifiers: [{ type: 'phone', value: '5550102030' }], profile: person, activity_count: 0, file_count: 0, source_counts: [] });
+    if (path === '/api/v1/people/7') return Response.json(person, { headers: { ETag: '"person-7-r1"' } });
+    if (path.endsWith('/profile')) return pending;
+    return meetingFixtureResponse(path) ?? Response.json({ rows: [] });
+  });
+  const directory = new DirectoryController(client); const controller = new RelationshipsController(client, () => 'UTC');
+  await controller.openTarget('cluster:1', {});
+  const loading = directory.loadSelection(7);
+  const view = render(PersonPage, { props: { client, directory, controller, target: 'cluster:1', filesOpen: true, predicate: {}, onFilesToggle: vi.fn(), onFiltersChange: vi.fn(), onReconcilePersonMerge: context => controller.reconcilePersonMerge(context) } });
+  try {
+    expect(screen.queryByRole('button', { name: 'Call Saved Person' })).toBeNull();
+    const response = result === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 500 }) : Response.json({ ...emptyProfile(person), contact_points: result === 'saved' ? [{ address_kind: 'email', original_value: 'saved@example.com' }] : [] }, { headers: { ETag: '"person-7-r1"' } });
+    await act(async () => { release(response); await loading; });
+    expect(Boolean(screen.queryByRole('button', { name: 'Call Saved Person' }))).toBe(result === 'empty');
+    expect(Boolean(screen.queryByRole('button', { name: 'Email Saved Person' }))).toBe(result === 'saved');
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); vi.restoreAllMocks(); }
+});

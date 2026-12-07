@@ -6,8 +6,8 @@ export interface ContactRoutes { call: ContactRoute[]; message: ContactRoute[]; 
 function phoneValue(value: string, normalized?: string): string | null {
   const raw = value.trim().replace(/^tel:/i, '').replace(/^(\+\d{1,3})\s*\(0\)/, '$1');
   if (/[^\d+\s().-]/.test(raw)) return null;
-  const cleaned = raw.replace(/[\s().-]/g, '');
-  return /^\+?\d{3,15}$/.test(cleaned) ? normalized || cleaned : null;
+  const phone = normalized || raw.replace(/[\s().-]/g, '');
+  return /^\+?\d{3,15}$/.test(phone) ? phone : null;
 }
 
 export function telHref(value: string, normalized?: string): string | null {
