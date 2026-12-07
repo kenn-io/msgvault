@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-07"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -677,6 +677,7 @@ open.
 | Slug | Label | Type | Cardinality | Sensitive | Behavior |
 |---|---|---|---|---|---|
 | `primary_channel` | Primary channel | text choice | single | no | Writable: email, phone, SMS, chat, or in person |
+| `pronouns` | Pronouns | text | single | no | How this person refers to themselves |
 | `contact_frequency` | Contact frequency | integer days | single | no | Writable |
 | `ask_me_about` | Ask me about | text | multiple | no | Writable and searchable |
 | `last_contacted` | Last contacted | timestamp | single | no | Read-only derived field; it remains empty until its producer supplies a value |

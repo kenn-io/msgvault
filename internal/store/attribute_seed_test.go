@@ -31,6 +31,7 @@ func TestInitSchemaSeedsTheSystemPersonCatalog(t *testing.T) {
 	}
 	assert.Equal([]string{
 		store.AttributeSlugPrimaryChannel,
+		store.AttributeSlugPronouns,
 		store.AttributeSlugContactFrequency,
 		store.AttributeSlugAskMeAbout,
 		store.AttributeSlugLastContacted,
@@ -128,6 +129,36 @@ func TestSeededAttributeDefinitionsIncludeHowWeMet(t *testing.T) {
 	assert.False(definition.IsDeletable)
 	assert.True(definition.IsActive)
 	assert.Nil(definition.DerivedSource)
+	require.NotNil(definition.Options)
+	assert.Equal(280, definition.Options.MaxLength)
+}
+
+func TestSeededAttributeDefinitionsIncludePronouns(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+
+	definition, err := st.GetAttributeDefinitionBySlugContext(
+		t.Context(), store.AttributeObjectPerson, store.AttributeSlugPronouns)
+	require.NoError(err)
+	assert.Equal("5260f45d-7647-4929-9f06-7ebd4d0bd654", definition.UniversalID)
+	assert.Equal(store.AttributeUniversalIDPronouns, definition.UniversalID)
+	assert.Equal("Pronouns", definition.Label)
+	require.NotNil(definition.Description)
+	assert.Equal("How this person refers to themselves, such as she/her", *definition.Description)
+	assert.Equal(store.AttributeValueText, definition.ValueType)
+	assert.Equal(store.AttributeFieldText, definition.FieldType)
+	assert.Equal(store.AttributeCardinalitySingle, definition.Cardinality)
+	assert.Equal(int64(15), definition.DisplayOrder)
+	assert.Equal(store.AttributeOwnershipSystem, definition.Ownership)
+	assert.True(definition.UICreatable)
+	assert.True(definition.UIEditable)
+	assert.True(definition.APIMutable)
+	assert.False(definition.IsSearchable)
+	assert.False(definition.IsSensitive)
+	assert.True(definition.IsAudited)
+	assert.False(definition.IsDeletable)
+	assert.True(definition.IsActive)
 	require.NotNil(definition.Options)
 	assert.Equal(280, definition.Options.MaxLength)
 }
@@ -289,6 +320,7 @@ func TestReSeedingWidensTextCapsOnExistingArchives(t *testing.T) {
 		store.AttributeSlugLocation,
 		store.AttributeSlugPersonality,
 		store.AttributeSlugHowWeMet,
+		store.AttributeSlugPronouns,
 	}
 	before := make(map[string]int64, len(narrowed))
 	for _, slug := range narrowed {

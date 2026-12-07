@@ -16,6 +16,7 @@ var errSeededAttributeDefinitionCreateConflict = errors.New(
 const maxSeededAttributeDefinitionAttempts = 5
 
 const (
+	AttributeUniversalIDPronouns              = "5260f45d-7647-4929-9f06-7ebd4d0bd654"
 	AttributeUniversalIDPrimaryChannel        = "59e9a7d3-4904-4d0e-97d1-d0680e1e9e55"
 	AttributeUniversalIDContactFrequency      = "34b52841-dcf5-40c6-a24e-628b049e85b2"
 	AttributeUniversalIDAskMeAbout            = "93c658a1-2346-4a6e-98c2-abfa29209334"
@@ -36,6 +37,7 @@ const (
 )
 
 const (
+	AttributeSlugPronouns              = "pronouns"
 	AttributeSlugPrimaryChannel        = "primary_channel"
 	AttributeSlugContactFrequency      = "contact_frequency"
 	AttributeSlugAskMeAbout            = "ask_me_about"
@@ -199,6 +201,8 @@ func SeededAttributeDefinitions() []AttributeDefinitionInput {
 		profileText(AttributeUniversalIDFavoritesPlace, AttributeSlugFavoritesPlace, "Favorite place",
 			"Places this person especially likes", 150, AttributeCardinalityMulti, false, true),
 		howWeMetDefinition(),
+		profileText(AttributeUniversalIDPronouns, AttributeSlugPronouns, "Pronouns",
+			"How this person refers to themselves, such as she/her", 15, AttributeCardinalitySingle, false, false),
 	)
 }
 
