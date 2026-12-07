@@ -933,3 +933,57 @@ func TestImportPst_ImageNeedLastsUntilImagesCanBeSaved(t *testing.T) {
 	require.NoError(err)
 	require.Empty(unresolved.Groups)
 }
+
+func TestImportPst_RetryKeepsArchivedCopyWhenAttachmentsReadShort(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	// Storing the attachment files fails, so the message is saved with an omission of its own.
+	notADir := filepath.Join(t.TempDir(), "attachments")
+	require.NoError(os.WriteFile(notADir, nil, 0o600))
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: notADir}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	rawLength := func() (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT length(r.raw_data) FROM messages m JOIN message_raw r ON r.message_id = m.id WHERE m.source_message_id = ?`, supportImportantID).Scan(&n))
+		return n
+	}
+	before := rawLength()
+
+	// The retry can't read the attachments, so the saved copy is their only one.
+	failAttachmentReads(t)
+	opts.AttachmentsDir = t.TempDir()
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Equal(before, rawLength())
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages)
+}
+
+func TestImportPst_InterruptedRetryKeepsThreads(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, IngestFunc: threadPstChain("")}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+
+	// The retry saves the reply that ends the chain again, then is interrupted.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	chain := threadPstChain("")
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		err := chain(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+		if sourceMsgID == "pst-e892af7026d8-2097284" {
+			cancel()
+		}
+		return err
+	}
+	_, err = importPstWithBatchSize(ctx, st, pstPath, opts, 1)
+	require.NoError(err)
+	var conversations int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&conversations))
+	require.Equal(1, conversations)
+}

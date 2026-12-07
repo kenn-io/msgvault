@@ -301,6 +301,16 @@ func importPstWithBatchSize(
 		incompleteRead bool
 	)
 	reported, resolved := make(map[string]bool), make(map[string]bool)
+	// A retry saves archived messages again, which can move a reply out of a
+	// conversation an earlier import joined, so an interrupted retry still
+	// threads what it saved.
+	defer func() {
+		if retryArchive && ctx.Err() != nil {
+			if err := finishPstThreads(context.WithoutCancel(ctx), st, src.ID); err != nil {
+				log.Warn("failed to thread pst messages", "error", err)
+			}
+		}
+	}()
 	// Every summary lists the earlier omissions this run didn't settle, including an interrupted run's.
 	defer func() {
 		for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
@@ -479,8 +489,8 @@ func importPstWithBatchSize(
 				}
 			}
 			// A retry imports archived messages again, except one that reads
-			// short now and was complete, so its archived copy isn't cut down.
-			retry := retryArchive && (p.AttachmentKind == "" || earlierOmission(p.SourceMsgID))
+			// short now, so its archived copy is never cut down.
+			retry := retryArchive && p.AttachmentKind == ""
 			if exists && !retry {
 				if p.AttachmentKind != "" {
 					incompleteRead = true
