@@ -32,11 +32,10 @@ describe('application foundation', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
       await waitFor(() => expect(finishLogout).toBeDefined());
       expect(field.closest('[inert]')).not.toBeNull();
-      finishLogout(new Response(null, { status: 500 }));
-      await screen.findByText('Log out failed');
-      expect(field.closest('[inert]')).toBeNull();
+      finishLogout(new Response(null, { status: 204 }));
+      await screen.findByRole('form', { name: 'Log in' });
     } finally {
-      finishLogout?.(new Response(null, { status: 500 }));
+      finishLogout?.(new Response(null, { status: 204 }));
       rendered.unmount();
     }
   });
