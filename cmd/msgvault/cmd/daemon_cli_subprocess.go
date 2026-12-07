@@ -54,6 +54,19 @@ func runDaemonCLISubprocessStreamWithEnv(
 	if err != nil {
 		return err
 	}
+	// When ctx ends the command is asked to stop, so it can save its progress.
+	// It is ended only if it is still running after WaitDelay.
+	requestStop, releaseStop, err := prepareDaemonCLIStop(cmd)
+	if err != nil {
+		return err
+	}
+	defer releaseStop()
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		return requestStop(cmd.Process)
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("open CLI subprocess stdout: %w", err)
@@ -152,12 +165,6 @@ func newDaemonCLISubprocessCommand(ctx context.Context, commandArgs []string, en
 		cmd.Dir = cwd
 	}
 	cmd.Env = daemonRuntimeChildEnv(ctx, daemonCLIChildEnv(os.Environ(), os.Getpid(), env))
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return os.ErrProcessDone
-		}
-		return signalDaemonProcess(cmd.Process)
-	}
 	cmd.WaitDelay = 30 * time.Second
 	consolewindow.Hide(cmd)
 	return cmd, nil

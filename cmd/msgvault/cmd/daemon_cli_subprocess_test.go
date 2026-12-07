@@ -8,11 +8,15 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -39,6 +43,22 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(0)
 	case "block":
 		select {}
+	case "wait-daemon-stop":
+		// The process root of the CLI: signals and the daemon's stop request
+		// both end the context every command runs under.
+		os.Exit(func() int {
+			ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			ctx, err := WithDaemonStop(ctx)
+			if err != nil {
+				return 12
+			}
+			if err := os.WriteFile(os.Getenv("GO_HELPER_READY_PATH"), nil, 0o600); err != nil {
+				return 13
+			}
+			<-ctx.Done()
+			return ExitCodeInterrupted
+		}())
 	case "spawn-blocking-child":
 		child := helperProcessCommand(t.Context(), "block")
 		if err := child.Start(); err != nil {
@@ -262,4 +282,36 @@ func TestStreamDaemonCLIPipeDrainsAfterEmitFailure(t *testing.T) {
 	assert.Zero(t, r1.Len())
 	assert.Zero(t, r2.Len())
 	assert.Zero(t, r3.Len())
+}
+
+// The daemon must be able to ask a command it runs to stop, and the command
+// must see that as the end of its context, so it can save its progress. On
+// Windows the daemon cannot send a signal the command can handle.
+func TestDaemonStopRequestEndsTheContextOfTheCommandItRuns(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd := helperProcessCommand(t.Context(), "wait-daemon-stop")
+	cmd.Env = append(daemonCLIChildEnv(cmd.Env, os.Getpid(), nil), "GO_HELPER_READY_PATH="+ready)
+	requestStop, releaseStop, err := prepareDaemonCLIStop(cmd)
+	require.NoError(t, err)
+	defer releaseStop()
+	require.NoError(t, cmd.Start())
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	}, 30*time.Second, 10*time.Millisecond, "the command did not start")
+
+	require.NoError(t, requestStop(cmd.Process))
+
+	err = cmd.Wait()
+	waited = true
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, ExitCodeInterrupted, exitErr.ExitCode())
 }
