@@ -192,6 +192,7 @@ func TestFTSBackfillRetainsImportedTerms(t *testing.T) {
 		{"facebook_messages", "messengersnapshot"},
 		{"instagram_messages", "instagramdmsnapshot"},
 		{"instagram_mentions", "mentionsnapshot"},
+		{"youtube", "youtubesnapshot"},
 		{"fbmessenger", "messengertitle"},
 		{"imessage", "15550100777"},
 		{"beeper", "beepersnapshot"},
@@ -213,6 +214,12 @@ func TestFTSBackfillRetainsImportedTerms(t *testing.T) {
 					mentioned := f.EnsureParticipant("mention@example.test", "Mention", "example.test")
 					require.NoError(f.Store.ReplaceMessageRecipients(id, "mention", []int64{mentioned}, []string{"discordmention"}))
 				}
+			case "youtube":
+				// YouTube authors have a channel name but no email or phone.
+				pid := f.EnsureParticipant("youtube@example.test", "Participant", "example.test")
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE participants SET email_address = NULL WHERE id = ?`), pid)
+				require.NoError(err)
+				require.NoError(f.Store.ReplaceMessageRecipients(id, "from", []int64{pid}, []string{tc.term}))
 			case "fbmessenger":
 				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE conversations SET title = ? WHERE id = ?`), tc.term, f.ConvID)
 				require.NoError(err)
