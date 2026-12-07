@@ -9,6 +9,36 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
+  it('sends one logout while pending and keeps a later login', async () => {
+    window.history.replaceState(null, '', '/');
+    let finishLogout!: (response: Response) => void;
+    const requests: Request[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/session' && request.method === 'DELETE') {
+        requests.push(request);
+        return new Promise<Response>(resolve => { finishLogout = resolve; });
+      }
+      if (path === '/api/session' || path === '/api/session/login') return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      return Response.json({}, { status: 404 });
+    });
+    render(App, { session: createSessionController(fetchFn) });
+    const button = await screen.findByRole('button', { name: 'Log out' });
+    await fireEvent.click(button);
+    await fireEvent.click(button);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].headers.get('X-CSRF-Token')).toBe('csrf-token');
+    finishLogout(new Response(null, { status: 204 }));
+    await screen.findByRole('form', { name: 'Log in' });
+    await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'test-key' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    expect(await screen.findByRole('button', { name: 'Log out' })).toBeDefined();
+    expect(requests).toHaveLength(1);
+  });
+
   it('guards new Settings edits after a logout failure', async () => {
     let attempts = 0;
     window.history.replaceState(null, '', '/?workspace=settings');
@@ -49,7 +79,7 @@ describe('application foundation', () => {
     expect(attempts).toBe(2);
   });
 
-  it.each(['loopback', 'api_key'])('hides log out in %s mode', async auth_mode => {
+  it.each(['loopback', 'api_key', 'delegated', 'caller'])('hides log out in %s mode', async auth_mode => {
     const session = createSessionController(async input =>
       new URL((input as Request).url).pathname === '/api/session'
         ? Response.json({ auth_mode, https: false })

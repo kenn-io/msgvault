@@ -125,6 +125,7 @@
     if (mode) rememberSearchMode(mode, availableSearchModeStorage());
   }
   async function logout(): Promise<void> {
+    if (session.loading) return;
     if (!await session.logout()) {
       showFlash('Log out failed', { tone: 'danger', durationMs: 8000 });
     }
