@@ -698,16 +698,83 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('notes bounded windows with quiet notices instead of chrome', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      id: 7, anchor_id: 2, messages: [message(2)], has_before: true, has_after: true, total: 40
-    }));
-    render(ConversationView, {
-      props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 }
+  it('pages through messages while preserving bodies and scroll position', async () => {
+    const requests: Request[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input as Request;
+      requests.push(request);
+      const url = new URL(request.url);
+      if (url.pathname === '/api/v1/messages/2') return Response.json({ ...message(2), body: 'Fetched body', body_html: '' });
+      if (url.searchParams.get('anchor') === '2' && url.searchParams.get('after') === '0') {
+        return Response.json({ id: 7, anchor_id: 2, messages: [message(1), omittedMessage(2)], has_before: false, has_after: true, total: 3 });
+      }
+      if (url.searchParams.get('before') === '0') return Response.json({ id: 7, anchor_id: 2, messages: [omittedMessage(2), message(3)], has_before: true, has_after: false, total: 3 });
+      return Response.json({ id: 7, anchor_id: 2, messages: [omittedMessage(2)], has_before: true, has_after: true, total: 3 });
     });
+    render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, start: '2026-01-01', end: '2026-01-05' } });
+    await screen.findByText('Fetched body');
+    expect(screen.getByRole('status').textContent).toBe('Showing 1 of 3 messages');
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    const card = scroller.querySelector<HTMLElement>('[data-message-id="2"]')!;
+    Object.defineProperty(card, 'offsetTop', { configurable: true, get: () => scroller.querySelector('[data-message-id="1"]') ? 320 : 200 });
+    scroller.scrollTop = 70;
+    await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    await screen.findByRole('button', { name: /Expand message 1/ });
+    await waitFor(() => expect(scroller.scrollTop).toBe(190));
+    expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
+    expect(screen.getAllByRole('article', { name: 'Message 2' })).toHaveLength(1);
+    expect(screen.getByText('Fetched body')).toBeTruthy();
+    let url = new URL(requests.at(-1)!.url);
+    expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after')]).toEqual(['2', '25', '0']);
+    await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
+    await screen.findByRole('button', { name: /Expand message 3/ });
+    expect(screen.queryByRole('button', { name: 'Load later messages' })).toBeNull();
+    url = new URL(requests.at(-1)!.url);
+    expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after'), url.searchParams.get('start'), url.searchParams.get('end')]).toEqual(['2', '0', '25', '2026-01-01', '2026-01-05']);
+  });
 
-    await screen.findByRole('article', { name: 'Message 2' });
-    expect(screen.getByText(/Earlier messages are outside this view — showing 1 of 40./)).toBeTruthy();
-    expect(screen.getByText(/Later messages are outside this view./)).toBeTruthy();
+  it('keeps messages on failure and disables page buttons while retrying', async () => {
+    let resolvePage!: (response: Response) => void;
+    let pages = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.searchParams.get('after') === '0') {
+        pages++;
+        if (pages === 1) return Response.json({ message: 'Page unavailable' }, { status: 500 });
+        return new Promise<Response>(resolve => { resolvePage = resolve; });
+      }
+      return Response.json({ id: 7, anchor_id: 2, messages: [message(2)], has_before: true, has_after: true, total: 3 });
+    });
+    render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Load earlier messages' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Page unavailable');
+    expect(screen.getByRole('article', { name: 'Message 2' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry earlier messages' }));
+    expect(screen.getByRole('button', { name: 'Load earlier messages' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Load later messages' }).getAttribute('aria-disabled')).toBe('true');
+    await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: true, total: 3 }));
+    await screen.findByRole('button', { name: /Expand message 1/ });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load later messages' }).getAttribute('aria-disabled')).toBeNull());
+  });
+
+  it('discards a page response after changing conversations', async () => {
+    let resolvePage!: (response: Response) => void;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.pathname.endsWith('/8')) return Response.json({ id: 8, anchor_id: 3, messages: [message(3)], has_before: false, has_after: false, total: 1 });
+      if (url.searchParams.get('after') === '0') return new Promise<Response>(resolve => { resolvePage = resolve; });
+      return Response.json({ id: 7, anchor_id: 2, messages: [message(2)], has_before: true, has_after: false, total: 2 });
+    });
+    const client = createAPIClient(fetchFn);
+    const view = render(ConversationView, { props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Load earlier messages' }));
+    await view.rerender({ client, conversationId: 8, anchorId: 3, titleAnchorId: 3 });
+    await screen.findByRole('article', { name: 'Message 3' });
+    resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: false, total: 2 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('button', { name: /Expand message 1/ })).toBeNull();
+    expect(screen.getByRole('article', { name: 'Message 3' })).toBeTruthy();
   });
 });
