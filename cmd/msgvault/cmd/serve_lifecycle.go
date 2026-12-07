@@ -27,14 +27,30 @@ const statusValue = "status"
 
 const (
 	backgroundServeReadyTimeout = 5 * time.Second
-	serveAPIShutdownTimeout     = 10 * time.Second
-	serveSchedulerStopTimeout   = 30 * time.Second
-	serveOperationDrainTimeout  = 30 * time.Minute
-	serveStopGraceTimeout       = serveAPIShutdownTimeout + serveSchedulerStopTimeout + serveOperationDrainTimeout + 5*time.Second
 	serveBackgroundChildEnv     = "MSGVAULT_BACKGROUND_DAEMON"
 	// servePersistentChildEnv is an internal detached-child flag.
 	servePersistentChildEnv = "MSGVAULT_PERSISTENT_DAEMON"
 )
+
+// serveStopTimeout is the one deadline a stopping daemon has, counted from
+// the stop request. Workers and scheduled jobs are cancelled at once, and a
+// read request still running after serveReadGrace is ended. The rest of the
+// time is for an archive operation a client asked for (an import, a sync, a
+// deletion run, an embedding build), which is not cancelled and runs to its
+// end. A daemon
+// with something still running at the deadline exits with an error that
+// names it and releases nothing, because the straggler may still be using
+// the archive. Variable only so tests can shorten it.
+var serveStopTimeout = 30 * time.Minute
+
+// serveReadGrace is how long a read in flight has to finish once the daemon
+// begins to stop. It is part of the stop deadline, not added to it.
+var serveReadGrace = api.DefaultShutdownReadGrace
+
+// serveStopGraceTimeout is how long `daemon stop` waits before it kills the
+// daemon: the daemon's own deadline, and time for the process to exit after
+// it.
+func serveStopGraceTimeout() time.Duration { return serveStopTimeout + 15*time.Second }
 
 // serveStopQuietWindow is how long `daemon stop` waits silently before
 // explaining what the daemon is still doing; serveStopProgressInterval paces
@@ -533,7 +549,7 @@ func stopLiveDaemonsWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string
 	stopped := 0
 	skipped := 0
 	for _, rec := range records {
-		if err := stopDaemonRuntimeRecord(cmd.OutOrStdout(), dataDir, rec, apiKey, serveStopGraceTimeout, logger); err != nil {
+		if err := stopDaemonRuntimeRecord(cmd.OutOrStdout(), dataDir, rec, apiKey, serveStopGraceTimeout(), logger); err != nil {
 			if !errors.Is(err, errDaemonIdentityUnconfirmed) {
 				return fmt.Errorf("stop pid %d: %w", rec.PID, err)
 			}
@@ -561,7 +577,7 @@ func stopDaemonRuntimeForUpgradeImpl(c config.Config, rt *DaemonRuntime, logger 
 		return fmt.Errorf("validate replacement daemon: %w", err)
 	}
 	if err := stopDaemonRuntimeRecord(os.Stdout, c.Data.DataDir, rt.Record,
-		c.Server.AuthenticationKey(), serveStopGraceTimeout, logger); err != nil {
+		c.Server.AuthenticationKey(), serveStopGraceTimeout(), logger); err != nil {
 		return fmt.Errorf("stop pid %d: %w", rt.Record.PID, err)
 	}
 	return nil

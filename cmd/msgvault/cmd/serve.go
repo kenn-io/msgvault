@@ -146,10 +146,6 @@ var (
 	}
 )
 
-type serveRuntimeAPIServer interface {
-	Shutdown(ctx context.Context) error
-}
-
 type serveRuntimeScheduler interface {
 	Stop() context.Context
 }
@@ -189,11 +185,6 @@ func newServeSchedulers(
 		}
 	}
 	return sched, media
-}
-
-type serveRuntimeOperationGate interface {
-	StartDrain()
-	Wait(ctx context.Context) error
 }
 
 func init() {
@@ -402,61 +393,6 @@ func daemonStartupDatabaseLabel(dsn string) string {
 		return "postgres://<redacted>"
 	}
 	return dsn
-}
-
-func shutdownServeRuntime(
-	ctx context.Context,
-	out io.Writer,
-	apiServer serveRuntimeAPIServer,
-	sched serveRuntimeScheduler,
-	gate serveRuntimeOperationGate,
-	restarting bool,
-) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if out == nil {
-		out = io.Discard
-	}
-	if gate != nil {
-		gate.StartDrain()
-	}
-	_, _ = fmt.Fprintln(out, "Shutting down API server...")
-	shutdownCtx := ctx
-	if !restarting {
-		var shutdownCancel context.CancelFunc
-		shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
-		defer shutdownCancel()
-	}
-	var shutdownErr error
-	if apiServer != nil {
-		shutdownErr = apiServer.Shutdown(shutdownCtx)
-	}
-
-	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
-	var schedCtx context.Context
-	if sched != nil {
-		schedCtx = sched.Stop()
-	}
-	if schedCtx != nil {
-		select {
-		case <-schedCtx.Done():
-		case <-time.After(serveSchedulerStopTimeout):
-			_, _ = fmt.Fprintln(out, "Shutdown timed out after 30 seconds.")
-		}
-	}
-
-	if gate != nil {
-		_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
-		if err := gate.Wait(ctx); err != nil {
-			return fmt.Errorf("wait for active archive operations: %w", err)
-		}
-	}
-	_, _ = fmt.Fprintln(out, "Shutdown complete.")
-	if shutdownErr != nil {
-		return fmt.Errorf("API server shutdown: %w", shutdownErr)
-	}
-	return nil
 }
 
 type daemonSQLQueryOptions struct {

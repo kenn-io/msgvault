@@ -129,6 +129,37 @@ migrations directly; `schema-version --database` reads its completion marker
 without migrations or daemon startup. See the [CLI contracts](../cli-reference.md#schema-version). The
 [daemon guide](../guides/daemon-migration.md) owns those lifecycle rules.
 
+### The daemon starts and stops in a defined order
+
+The daemon is assembled from components that declare what they need. A
+component starts after everything it depends on, and stops before it. The
+order is:
+
+1. Read the configuration and reject settings the daemon cannot run with.
+2. Bind the API port, then take ownership of the archive.
+3. Open the archive and build the components that serve requests.
+4. Serve the API and report the daemon as started.
+5. Start background work: deferred archive upgrade steps, analytics and vector
+   index preparation, schedulers, heartbeats, and webhook delivery.
+
+Background work never delays the first response. A request that needs a part
+still being prepared gets a structured `503` that names what is not ready.
+
+A stopping daemon has one deadline of 30 minutes, counted from the stop
+request. In order, the daemon:
+
+1. Refuses new archive operations and cancels background work and scheduled
+   jobs. A read request in flight has 10 seconds to finish and is then ended.
+2. Waits for an archive operation a client requested, such as an import, a
+   sync, or a deletion run. Such an operation is not cancelled.
+3. Waits for every background task to return.
+4. Closes the analytics engines, the archive, and releases ownership.
+
+A step that passes the deadline is named in the error, and no later step runs.
+The archive then stays open and owned until the process exits, so nothing is
+closed under work that may still be using it. `msgvault daemon stop` waits 15
+seconds past the deadline before it ends the process.
+
 ### Archive records and derived indexes have different lifetimes
 
 The database and attachment bytes preserve source content and user curation.

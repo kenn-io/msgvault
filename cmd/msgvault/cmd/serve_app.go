@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -47,6 +48,15 @@ import (
 // run: serve the API, then start the background workers. A daemon that
 // fails to start has run no worker, and slow work never delays the first
 // response.
+//
+// Shutdown has one deadline, serveStopTimeout. The first stop hook refuses
+// new archive operations, cancels every worker and scheduled job, ends the
+// read requests still running after serveReadGrace, and joins the request
+// handlers. The next joins the workers. The
+// rest release resources. A request or worker still running at the deadline
+// is named in the error, and no later hook runs: the archive database and
+// daemon ownership stay as they are until the process exits, because the
+// straggler may still be using them.
 
 // serveFlags is the command that asked for the daemon.
 type serveFlags struct {
@@ -74,22 +84,17 @@ type serveLifetime struct {
 	cancel context.CancelFunc
 }
 
-// serveRun is what the drain tells the release hooks: whether it left
-// anything running that may still use the archive.
-type serveRun struct {
-	cleanupSafe bool
-}
-
 // serveExit records the failure that stops a running daemon.
 type serveExit struct {
 	shutdown fx.Shutdowner
 	logger   *slog.Logger
+	out      io.Writer
 	mu       stdsync.Mutex
 	err      error
 }
 
 func provideServeExit(launch serveLaunch, shutdown fx.Shutdowner) *serveExit {
-	return &serveExit{shutdown: shutdown, logger: launch.logger}
+	return &serveExit{shutdown: shutdown, logger: launch.logger, out: launch.cmd.OutOrStdout()}
 }
 
 // fail stops the daemon and makes err the result of the serve command. The
@@ -111,6 +116,7 @@ func (e *serveExit) result(stopErr error) error {
 		e.logger.Error("daemon stopped with an error", "error", stopErr)
 		return stopErr
 	}
+	_, _ = fmt.Fprintln(e.out, "Shutdown complete.")
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.err != nil {
@@ -130,17 +136,18 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	var exit *serveExit
 	app, err := lifecycle.New(ctx, state.logger,
-		fx.StopTimeout(serveOperationDrainTimeout),
+		fx.StopTimeout(serveStopTimeout),
 		fx.Supply(
 			serveFlags{cmd: cmd, state: state},
 			&serveLifetime{ctx: lifetime, cancel: cancel},
-			&serveRun{cleanupSafe: true},
 		),
 		serveComponents,
 		fx.Populate(&exit),
 	)
 	if err != nil {
-		return err
+		// The error is the one a component returned, worded for the user, and
+		// callers match on its type.
+		return err //nolint:wrapcheck // see above
 	}
 	return exit.result(app.Run(ctx))
 }
@@ -357,7 +364,7 @@ type serveArchiveUpgrade struct {
 // installs the schema requests need, and recovers what the previous daemon
 // left unfinished.
 func provideServeStore(
-	launch serveLaunch, life *serveLifetime, ownership *serveOwnership, run *serveRun, lc fx.Lifecycle,
+	launch serveLaunch, life *serveLifetime, ownership *serveOwnership, lc fx.Lifecycle,
 ) (*store.Store, *serveArchiveUpgrade, error) {
 	cfg, logger := launch.cfg, launch.logger
 	dbPath := cfg.DatabaseDSN()
@@ -368,10 +375,6 @@ func provideServeStore(
 		return nil, nil, fmt.Errorf("open database: %w", err)
 	}
 	lc.Append(fx.StopHook(func() {
-		if !run.cleanupSafe {
-			logger.Warn("archive database cleanup skipped", "error", "daemon shutdown did not complete safely")
-			return
-		}
 		if err := s.Close(); err != nil {
 			logger.Warn("close archive database failed", "error", err)
 		}
@@ -436,17 +439,13 @@ func provideServeIdle(launch serveLaunch, life *serveLifetime, workers *lifecycl
 // provideServeAttachments opens attachment maintenance. It is closed on
 // shutdown so cached pack readers don't hold attachment pack files open past
 // the daemon's lifetime, which blocks deletion on Windows.
-func provideServeAttachments(launch serveLaunch, s *store.Store, run *serveRun, lc fx.Lifecycle) (*attachmentMaintenance, error) {
+func provideServeAttachments(launch serveLaunch, s *store.Store, lc fx.Lifecycle) (*attachmentMaintenance, error) {
 	cfg := launch.cfg
 	maintenance, err := newAttachmentMaintenance(s, cfg.AttachmentsDir(), launch.logger, !cfg.Data.LooseAttachments)
 	if err != nil {
 		return nil, fmt.Errorf("open attachment maintenance: %w", err)
 	}
-	lc.Append(fx.StopHook(func() {
-		if run.cleanupSafe {
-			_ = maintenance.close()
-		}
-	}))
+	lc.Append(fx.StopHook(func() { _ = maintenance.close() }))
 	return maintenance, nil
 }
 
@@ -454,16 +453,16 @@ func provideServeAttachments(launch serveLaunch, s *store.Store, run *serveRun, 
 // scheduled job that asked for them, so a sync never holds the operation
 // gate for a cache build.
 func provideServeCacheRefresher(
-	life *serveLifetime, idle *api.IdleTracker, upgrade *serveArchiveUpgrade, run *serveRun, lc fx.Lifecycle,
+	life *serveLifetime, idle *api.IdleTracker, upgrade *serveArchiveUpgrade, lc fx.Lifecycle,
 ) *backgroundCacheRefresher {
 	refresher := newBackgroundCacheRefresher(life.ctx, nil, afterArchiveUpgrade{ready: upgrade.policyReady, work: idle})
 	daemonCacheRefresher = refresher
-	lc.Append(fx.StopHook(func(ctx context.Context) {
-		defer func() { daemonCacheRefresher = nil }()
+	lc.Append(fx.StopHook(func(ctx context.Context) error {
 		if err := refresher.Shutdown(ctx); err != nil {
-			loggerFromContext(life.ctx).Warn("analytics cache refresh did not stop within the shutdown drain timeout", "error", err)
-			run.cleanupSafe = false
+			return fmt.Errorf("analytics cache refresh did not stop: %w", err)
 		}
+		daemonCacheRefresher = nil
+		return nil
 	}))
 	return refresher
 }
@@ -481,7 +480,7 @@ type serveAnalytics struct {
 
 func provideServeAnalytics(
 	launch serveLaunch, life *serveLifetime, s *store.Store, ownership *serveOwnership,
-	upgrade *serveArchiveUpgrade, run *serveRun, lc fx.Lifecycle,
+	upgrade *serveArchiveUpgrade, lc fx.Lifecycle,
 ) (serveAnalytics, error) {
 	cfg, logger := launch.cfg, launch.logger
 	setServeStartupPhase(ownership, logger, "building analytics cache")
@@ -512,12 +511,7 @@ func provideServeAnalytics(
 		logger.Info("daemon startup step complete", "step", "init_analytics_engine")
 	}
 	// Every request and worker that reads an engine has been joined by now.
-	lc.Append(fx.StopHook(func() error {
-		if !run.cleanupSafe {
-			return nil
-		}
-		return closeDaemonAnalyticsEngines(engine, init)
-	}))
+	lc.Append(fx.StopHook(func() error { return closeDaemonAnalyticsEngines(engine, init) }))
 	return serveAnalytics{engine: engine, mode: mode, async: async, init: init}, nil
 }
 
@@ -595,6 +589,10 @@ func provideServeSchedulers(in serveSchedulerParams) (daemonSchedulers, error) {
 			fmt.Printf("  %s: next sync at %s\n", status.Email, status.NextRun.Local().Format("2006-01-02 15:04:05"))
 		}
 		fmt.Println()
+		// Stopping cancels the running jobs. The worker returns once they
+		// have, so a job that ignores cancellation is named at the deadline.
+		<-ctx.Done()
+		<-serveSchedulers{sched, mediaSched}.Stop().Done()
 	})
 	return daemonSchedulers{jobs: sched, media: mediaSched, accounts: count}, nil
 }
@@ -719,6 +717,7 @@ func provideServeAPI(in serveAPIParams) (*api.Server, *storeAPIAdapter) {
 			return runDaemonSQLQueryWithJobs(requestCtx, cfg, s, nil, sql, daemonSQLQueryOptions{fresh: fresh, archiveOnly: true}, cacheJobs)
 		},
 		CacheBuildStatusReader: cacheJobs.status,
+		ShutdownReadGrace:      serveReadGrace,
 		BackupQuiesce:          daemonBackupQuiesce(in.CacheRefresher, cacheJobs, cfg.AnalyticsDir()),
 		ShutdownToken:          in.Ownership.shutdownToken,
 		ShutdownFunc:           func() { _ = in.Shutdown.Shutdown() },
@@ -837,7 +836,7 @@ func provideServeAPI(in serveAPIParams) (*api.Server, *storeAPIAdapter) {
 // worker opens, migrates, and backfills after the daemon is serving. Vector
 // endpoints report it as initializing until then.
 func provideServeVectorInit(
-	launch serveLaunch, life *serveLifetime, run *serveRun, s *store.Store, upgrade *serveArchiveUpgrade,
+	launch serveLaunch, life *serveLifetime, s *store.Store, upgrade *serveArchiveUpgrade,
 	gate *api.SerialOperationGate, idle *api.IdleTracker, attachments *attachmentMaintenance,
 	analytics serveAnalytics, schedulers daemonSchedulers, server *api.Server,
 	workers *lifecycle.Workers, lc fx.Lifecycle,
@@ -858,11 +857,7 @@ func provideServeVectorInit(
 		handle.run()
 	})
 	// The worker has been joined, so the backend it opened is final.
-	lc.Append(fx.StopHook(func() {
-		if run.cleanupSafe {
-			handle.CloseFeatures(launch.logger)
-		}
-	}))
+	lc.Append(fx.StopHook(func() { handle.CloseFeatures(launch.logger) }))
 	return handle
 }
 
@@ -1017,15 +1012,15 @@ func watchServeSignals(launch serveLaunch, life *serveLifetime, shutdown fx.Shut
 type serveDaemonParams struct {
 	fx.In
 
-	Lifecycle  fx.Lifecycle
-	Launch     serveLaunch
-	Life       *serveLifetime
-	Run        *serveRun
-	Exit       *serveExit
-	Workers    *lifecycle.Workers
-	Listener   serveListener
-	Ownership  *serveOwnership
-	Gate       *api.SerialOperationGate
+	Lifecycle fx.Lifecycle
+	Launch    serveLaunch
+	Life      *serveLifetime
+	Exit      *serveExit
+	Workers   *lifecycle.Workers
+	Listener  serveListener
+	Ownership *serveOwnership
+	Gate      *api.SerialOperationGate
+	// The schedulers start and stop in a worker.
 	Schedulers daemonSchedulers
 	CacheJobs  *cacheBuildJobs
 	Server     *api.Server
@@ -1040,7 +1035,7 @@ type serveDaemonParams struct {
 // hooks stop in the reverse order, so the drain begins first, and requests
 // and workers are joined before any component they use is released.
 func serveDaemon(in serveDaemonParams) {
-	cfg, logger, state := in.Launch.cfg, in.Launch.logger, in.Launch.state
+	cfg, logger := in.Launch.cfg, in.Launch.logger
 	// served is closed when the listener goroutine returns. It is nil until
 	// the daemon serves.
 	var served chan struct{}
@@ -1092,27 +1087,53 @@ func serveDaemon(in serveDaemonParams) {
 		fmt.Println()
 		return nil
 	}))
+	// Every holder of the operation gate is a request or a worker, and both
+	// have been joined when this hook runs. It is the last check before the
+	// components they wrote through are released.
+	in.Lifecycle.Append(fx.StopHook(func(ctx context.Context) error {
+		if err := in.Gate.Wait(ctx); err != nil {
+			label, _, _ := in.Gate.Holder()
+			return fmt.Errorf("archive operation %q did not finish: %w", label, err)
+		}
+		return nil
+	}))
 	in.Workers.Attach(in.Lifecycle)
 	in.Lifecycle.Append(fx.StopHook(func(ctx context.Context) error {
-		// Stop background work first: vector init honors the daemon
-		// lifetime, so cancelling lets the operation-gate drain complete.
-		in.Life.cancel()
-		err := shutdownServeRuntime(ctx, in.Launch.cmd.OutOrStdout(), in.Server,
-			serveSchedulers{in.Schedulers.jobs, in.Schedulers.media}, in.Gate, state.restart.Load() != nil)
-		if !in.CacheJobs.waitContext(ctx) {
-			logger.Warn("analytics cache build did not stop within the shutdown drain timeout")
-			err = errors.Join(err, errors.New("analytics cache build did not stop during shutdown"))
-		}
-		if served != nil {
-			select {
-			case <-served:
-			case <-ctx.Done():
-				err = errors.Join(err, fmt.Errorf("API listener did not stop: %w", context.Cause(ctx)))
-			}
-		}
-		if err != nil {
-			in.Run.cleanupSafe = false
-		}
-		return err
+		return drainServe(ctx, in.Launch.cmd.OutOrStdout(), in.Gate, in.Life.cancel, in.Server, served, in.CacheJobs)
 	}))
+}
+
+// drainServe is the first step of a daemon stop. It refuses new archive
+// operations, tells the workers and the scheduled jobs to stop, and waits
+// for the request handlers. A request that only reads has serveReadGrace to
+// finish and is then ended.
+//
+// An archive operation a client asked for is not cancelled. It runs to its
+// end, and the stop deadline is how long it has: its caller is still
+// waiting on the result, and shutdown does not get to decide that a
+// half-finished import or deletion run is acceptable.
+func drainServe(
+	ctx context.Context, out io.Writer, gate *api.SerialOperationGate, cancel context.CancelFunc,
+	server *api.Server, served <-chan struct{}, cacheJobs *cacheBuildJobs,
+) error {
+	gate.StartDrain()
+	cancel()
+	_, _ = fmt.Fprintln(out, "Shutting down API server...")
+	if label, _, busy := gate.Holder(); busy {
+		_, _ = fmt.Fprintf(out, "Waiting for %s to complete...\n", label)
+	}
+	if err := server.Shutdown(ctx); err != nil {
+		return fmt.Errorf("API requests did not finish: %w", err)
+	}
+	if served != nil {
+		select {
+		case <-served:
+		case <-ctx.Done():
+			return fmt.Errorf("API listener did not stop: %w", context.Cause(ctx))
+		}
+	}
+	if !cacheJobs.waitContext(ctx) {
+		return fmt.Errorf("analytics cache build did not stop: %w", context.Cause(ctx))
+	}
+	return nil
 }
