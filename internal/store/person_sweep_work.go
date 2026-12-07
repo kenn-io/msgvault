@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -594,7 +595,7 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 
 	var result peoplesweep.GapResult
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		people, err := scanTrackedPersonIDs(ctx, tx, s, request.AfterPersonID, request.Limit)
+		people, err := scanTrackedPersonIDs(ctx, tx, s, request.AfterPersonID, request.PersonID, request.Limit)
 		if err != nil {
 			return err
 		}
@@ -660,11 +661,15 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 }
 
 func scanTrackedPersonIDs(
-	ctx context.Context, tx *loggedTx, s *Store, after int64, limit int,
+	ctx context.Context, tx *loggedTx, s *Store, after, only int64, limit int,
 ) ([]int64, error) {
+	upper := int64(math.MaxInt64)
+	if only > 0 {
+		after, upper = max(after, only-1), only
+	}
 	rows, err := tx.QueryContext(ctx, s.Rebind(`
 		SELECT person_id FROM person_tracking
-		WHERE person_id > ? ORDER BY person_id LIMIT ?`), after, limit)
+		WHERE person_id > ? AND person_id <= ? ORDER BY person_id LIMIT ?`), after, upper, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scan tracked people for sweep: %w", err)
 	}

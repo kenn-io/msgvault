@@ -9,6 +9,8 @@ for the people you choose to track. A people sweep reads a limited amount of
 archived text, asks your chosen model for supported facts, and updates eligible
 profile fields. Each update keeps its evidence and decision history.
 
+An owner assistant can inspect and run sweeps using the [MCP guide](chat.md#people-sweep).
+
 Two related features have separate controls:
 
 - [Person briefs](/docs/usage/people-briefs/) summarize recent conversations.

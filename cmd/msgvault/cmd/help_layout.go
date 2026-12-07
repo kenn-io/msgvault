@@ -148,7 +148,7 @@ var topLevelCommandGroups = map[string]string{
 	"openapi":                  helpGroupOperations,
 	"organization":             helpGroupPeople,
 	"pack-attachments":         helpGroupMaintenance,
-	"person":                   helpGroupPeople,
+	personValue:                helpGroupPeople,
 	"policy":                   helpGroupMaintenance,
 	"purge-excluded-media":     helpGroupMaintenance,
 	"query":                    helpGroupRead,

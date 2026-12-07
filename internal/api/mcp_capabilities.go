@@ -16,8 +16,9 @@ func (s *Server) registerMCPCapabilitiesRoute(root, apiV1 huma.API) {
 		"getMCPCapabilities", http.MethodGet, "/mcp/capabilities",
 		"Describe supported MCP daemon operations", func(w http.ResponseWriter, _ *http.Request) {
 			response := MCPCapabilitiesResponse{
-				Version: 1,
-				Routes:  mcpRouteDescriptors(root.OpenAPI()),
+				Version:      1,
+				Routes:       mcpRouteDescriptors(root.OpenAPI()),
+				CLIContracts: []string{apiprotocol.MCPCLIContractPeopleSweep},
 			}
 			writeJSON(w, http.StatusOK, response)
 		})

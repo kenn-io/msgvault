@@ -7694,6 +7694,10 @@ components:
       type: object
     MCPCapabilities:
       properties:
+        cli_contracts:
+          items:
+            type: string
+          type: array
         routes:
           items:
             $ref: "#/components/schemas/MCPRouteDescriptor"
@@ -17784,7 +17788,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.54.0
+  version: 5.55.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

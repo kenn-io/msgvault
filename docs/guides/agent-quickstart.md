@@ -308,6 +308,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_operation_run` | read | — | owner-only |
 | `get_operation_status` | read | — | owner-only |
 | `get_participant_identity` | read | — | owner-only |
+| `get_people_sweep_status` | read | — | owner-only |
 | `get_person_agenda` | read | — | owner-only |
 | `get_person_edit_context` | read | — | owner-only |
 | `get_person_merge_context` | read | — | owner-only |
@@ -336,6 +337,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_open_loops` | read | — | owner-only |
 | `list_operation_runs` | read | — | owner-only |
 | `list_organizations` | read | — | owner-only |
+| `list_people_sweep_history` | read | — | owner-only |
 | `list_person_attributes` | read | — | owner-only |
 | `list_person_brief_versions` | read | — | owner-only |
 | `list_saved_views` | read | — | owner-only |
@@ -362,6 +364,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `suggest_meeting_links` | read | — | message.read |
 | `sync_source` | source_write | `--allow-source-writes` | owner-only |
 | `update_slack_sync_policy` | source_write | `--allow-source-writes` | owner-only |
+| `run_people_sweep` | sweep_write | `--allow-sweep-writes` | owner-only |
 | `archive_message` | write | — | message.archive |
 | `create_saved_view` | write | — | owner-only |
 | `delete_saved_view` | write | — | owner-only |
