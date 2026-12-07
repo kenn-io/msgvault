@@ -115,7 +115,16 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, retried: map[string]bool{}}
+	// A message with an earlier failure settles when its content stores, with or without a retry marker.
+	failures, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	if err != nil {
+		return sum, fmt.Errorf("list unresolved messages: %w", err)
+	}
+	unresolved := make(map[string]bool, len(failures))
+	for _, item := range failures {
+		unresolved[item.SourceMessageID] = true
+	}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, retried: map[string]bool{}, unresolved: unresolved}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -271,8 +280,10 @@ type syncer struct {
 	log      *slog.Logger
 	sourceID int64
 	syncID   int64
-	sum      *Summary
-	labels   map[string]int64 // Graph folder ID -> label ID
+	// unresolved holds message IDs with failures from earlier runs.
+	unresolved map[string]bool
+	sum        *Summary
+	labels     map[string]int64 // Graph folder ID -> label ID
 
 	// drafts is the Drafts folder. A draft keeps its ID while it is edited,
 	// so a known draft is downloaded again when delta reports it.
@@ -730,7 +741,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			recordErr = s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "msmail_attachment")
 		} else {
 			s.clearRetry(r.msg.ID)
-			if retried {
+			if retried || s.unresolved[r.msg.ID] {
 				recordErr = s.record(ctx, r.msg.ID, store.SyncRunItemStatusResolved, "")
 			}
 		}
