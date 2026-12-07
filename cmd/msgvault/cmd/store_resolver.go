@@ -286,7 +286,7 @@ func openHTTPStoreWithStartupCacheIntent(
 	if err != nil {
 		return nil, HTTPStoreInfo{}, err
 	}
-	reportRetainedDaemonVersion(ctx, os.Stderr, rt)
+	reportRetainedDaemonVersion(ctx, daemonNotices(ctx), rt)
 	return st, HTTPStoreInfo{
 		Kind:                     HTTPStoreLocalDaemon,
 		URL:                      url,
@@ -448,7 +448,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 		}
 	}
 	if !ok {
-		_, _ = fmt.Fprintf(os.Stderr,
+		_, _ = fmt.Fprintf(daemonNotices(ctx),
 			"Another msgvault daemon start is in progress; waiting up to %s for readiness.\n",
 			compactDuration(localDaemonAutoStartReadyTimeout))
 		rt, acquiredLock, err := waitForUsableBackgroundRuntimeOrLaunchLock(
@@ -556,7 +556,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	stopProgress()
 	stopProgress = func() {}
 	if intent != startupCacheBuildIntentNone {
-		_, _ = fmt.Fprintf(os.Stderr, "Daemon ready after %s.\n",
+		_, _ = fmt.Fprintf(daemonNotices(ctx), "Daemon ready after %s.\n",
 			time.Since(startedAt).Round(time.Second))
 	}
 	return rt, localDaemonStartupInfo{
@@ -711,9 +711,9 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 		return func() {}
 	}
 	if proc.LogPath != "" {
-		_, _ = fmt.Fprintf(os.Stderr, "Starting local msgvault daemon (pid %d). Logs: %s\n", proc.PID, proc.LogPath)
+		_, _ = fmt.Fprintf(daemonNotices(ctx), "Starting local msgvault daemon (pid %d). Logs: %s\n", proc.PID, proc.LogPath)
 	} else {
-		_, _ = fmt.Fprintf(os.Stderr, "Starting local msgvault daemon (pid %d).\n", proc.PID)
+		_, _ = fmt.Fprintf(daemonNotices(ctx), "Starting local msgvault daemon (pid %d).\n", proc.PID)
 	}
 
 	if ctx == nil {
@@ -741,7 +741,7 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 			// preamble; fast starts stay to a single announce line.
 			if !announced {
 				announced = true
-				_, _ = fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(daemonNotices(ctx),
 					"Waiting for the daemon to become ready (large archives may run migrations; timeout %s).\n",
 					compactDuration(localDaemonAutoStartReadyTimeout))
 			}
@@ -749,11 +749,11 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 			elapsed := time.Since(started).Round(time.Second)
 			message := state.Next(latestDaemonLogLine(proc.LogPath))
 			if message == "still waiting" && proc.LogPath != "" {
-				_, _ = fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(daemonNotices(ctx),
 					"Daemon startup (%s): still waiting. Logs: %s\n",
 					elapsed, proc.LogPath)
 			} else {
-				_, _ = fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(daemonNotices(ctx),
 					"Daemon startup (%s): %s\n", elapsed, message)
 			}
 			timer.Reset(localDaemonStartupProgressInterval)

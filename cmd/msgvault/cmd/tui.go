@@ -88,58 +88,30 @@ HTTP Mode:
 		if err != nil {
 			return fmt.Errorf("read --local flag: %w", err)
 		}
-		backend, err := openTUIBackendWithLocal(withInvocation(cmd.Context(), state), local)
-		if err != nil {
-			return err
+		// The UI draws before it has a daemon: connecting can start one, and
+		// that takes long enough to look like a hang on a blank terminal.
+		connecting := &tuiConnecting{target: "the local msgvault daemon"}
+		if isRemoteModeFor(state) && !local {
+			connecting.target = "remote " + currentCfg.Remote.URL
 		}
-		defer backend.cleanup()
-		if backend.info.Kind == HTTPStoreConfiguredRemote {
-			fmt.Printf("Connected to remote: %s\n", currentCfg.Remote.URL)
-		}
-
-		// The shipped daemon engine provides Texts directly. People uses the
-		// focused wrapper because Engine.Search has a different query contract.
-		var textEngine query.TextEngine = backend.engine
-		peopleBackend := tuiPeopleBackend(backend.client, backend.engine)
-
-		notice := analyticsCacheNotice(cmd.Context(), backend.client)
-		if notice != "" {
-			fmt.Println(notice)
-		}
-
-		// Create and run TUI
-		semanticSearch := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
-		collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
-		gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
-		localTimezone, _ := resolveLocalTimezone()
-		model := tui.New(backend.engine, tui.Options{
-			DataDir:               currentCfg.Data.DataDir,
-			ExportDir:             currentCfg.ExportDir(),
-			Version:               Version,
-			Distribution:          Distribution,
-			TextEngine:            textEngine,
-			PeopleBackend:         peopleBackend,
-			LocalTimezone:         localTimezone,
-			ManifestSaver:         backend.client,
-			AttachmentReader:      tuiAttachmentOpener{client: backend.client},
-			SemanticSearch:        semanticSearch,
-			AnalyticsNotice:       notice,
-			SettingsBackend:       backend.settings,
-			CollectionScopeLister: collectionScopes,
-			ReportScreen:          tuiScreenReporter(gate, backend.client),
-			ReportAction:          tuiActionReporter(gate, backend.client),
-		})
-		p := tea.NewProgram(model)
-		noticeCtx, stopNoticeRefresh := context.WithCancel(cmd.Context())
-		defer stopNoticeRefresh()
-		if notice != "" {
-			go refreshAnalyticsCacheNotice(
-				noticeCtx,
-				backend.client,
-				analyticsCacheNoticeRefreshInterval,
-				p.Send,
-			)
-		}
+		p := tea.NewProgram(connecting)
+		runCtx, stop := context.WithCancel(withInvocation(cmd.Context(), state))
+		defer stop()
+		var (
+			backend *tuiBackend
+			gate    *tuiTelemetryGate
+		)
+		connected := make(chan struct{})
+		go func() {
+			defer close(connected)
+			opened, openedGate, browser, err := openTUIBrowser(runCtx, currentCfg, local, p.Send)
+			if err != nil {
+				p.Send(tuiConnectFailedMsg{err: err})
+				return
+			}
+			backend, gate = opened, openedGate
+			p.Send(tuiConnectedMsg{browser: browser})
+		}()
 
 		// Swap the slog default to a file-only logger for the
 		// duration of the TUI. Bubble Tea owns the terminal in
@@ -147,22 +119,70 @@ HTTP Mode:
 		// the render. The daily log file still receives
 		// everything, so 'msgvault logs -f' in another pane
 		// continues to work for diagnostics.
-		if err := withTUIFileLogger(currentLogResult, func() error {
+		runErr := withTUIFileLogger(currentLogResult, func() error {
 			started := time.Now()
 			_, err := p.Run()
-			if err == nil || errors.Is(err, tea.ErrInterrupted) {
-				reportTUISession(cmd.Context(), currentCfg, backend.info, time.Since(started), gate)
+			// The connection is abandoned if the UI ended first.
+			stop()
+			<-connected
+			if backend != nil {
+				defer backend.cleanup()
+				if err == nil || errors.Is(err, tea.ErrInterrupted) {
+					reportTUISession(cmd.Context(), currentCfg, backend.info, time.Since(started), gate)
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("run tui: %w", err)
 			}
 			return nil
-		}); err != nil {
-			return err
+		})
+		if connecting.err != nil {
+			return connecting.err
 		}
-
-		return nil
+		return runErr
 	},
+}
+
+// openTUIBrowser connects to the daemon and builds the browser on it.
+// Connection progress and later notices reach the UI through send.
+func openTUIBrowser(
+	ctx context.Context, cfg *config.Config, local bool, send func(tea.Msg),
+) (*tuiBackend, *tuiTelemetryGate, tea.Model, error) {
+	backend, err := openTUIBackendWithLocal(withDaemonNotices(ctx, tuiNoticeWriter{send: send}), local)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	// The shipped daemon engine provides Texts directly. People uses the
+	// focused wrapper because Engine.Search has a different query contract.
+	var textEngine query.TextEngine = backend.engine
+	peopleBackend := tuiPeopleBackend(backend.client, backend.engine)
+	notice := analyticsCacheNotice(ctx, backend.client)
+	semanticSearch := tuiSemanticSearcher(ctx, backend.client, backend.engine)
+	collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
+	gate := newTUITelemetryGate(cfg.Data.DataDir, backend.client.BaseURL())
+	localTimezone, _ := resolveLocalTimezone()
+	model := tui.New(backend.engine, tui.Options{
+		DataDir:               cfg.Data.DataDir,
+		ExportDir:             cfg.ExportDir(),
+		Version:               Version,
+		Distribution:          Distribution,
+		TextEngine:            textEngine,
+		PeopleBackend:         peopleBackend,
+		LocalTimezone:         localTimezone,
+		ManifestSaver:         backend.client,
+		AttachmentReader:      tuiAttachmentOpener{client: backend.client},
+		SemanticSearch:        semanticSearch,
+		AnalyticsNotice:       notice,
+		SettingsBackend:       backend.settings,
+		CollectionScopeLister: collectionScopes,
+		ReportScreen:          tuiScreenReporter(gate, backend.client),
+		ReportAction:          tuiActionReporter(gate, backend.client),
+	})
+	if notice != "" {
+		go refreshAnalyticsCacheNotice(ctx, backend.client, analyticsCacheNoticeRefreshInterval, send)
+	}
+	return backend, gate, model, nil
 }
 
 func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInfo, duration time.Duration, gate *tuiTelemetryGate) {
