@@ -8,9 +8,19 @@ export type ListLoopsParams = {
    */
   person_id?: number;
   /**
-   * Maximum loops to return
+   * Include done and snoozed commitments
+   */
+  include_closed?: boolean;
+  /**
+   * Maximum loops and commitments to return per collection
    * @minimum 1
    * @maximum 200
    */
   limit?: number;
+  /**
+   * Promises to skip in list order, to page past the limit; reply loops are not paged
+   * @minimum 0
+   * @maximum 10000
+   */
+  commitment_offset?: number;
 };

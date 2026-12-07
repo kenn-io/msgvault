@@ -121,6 +121,24 @@ func TestLoopsDoneAndSnooze(t *testing.T) {
 	require.Error(err)
 }
 
+func TestLoopsListEmptyPromisePage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/health" {
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": api.APISchemaVersion}))
+			return
+		}
+		assert.Equal(t, "5", r.URL.Query().Get("commitment_offset"))
+		_, err := w.Write([]byte(`{"items":[],"commitments":[],"commitments_complete":true,"commitments_since":"2026-10-19T12:00:00Z","skipped_unparseable":1,"coverage_incomplete":true}`))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	output, err := runLoops(ctx, t, "list", "--promise-offset", "5")
+	require.NoError(t, err)
+	assert.Equal(t, "No promises at offset 5.\nPromises checked since 2026-10-19.\n1 stored message could not be read, so a reply in it may have settled a loop.\nMore history remains. Run the list again to continue checking.\n", output)
+}
+
 func TestWriteLoopsLayout(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -136,25 +154,25 @@ func TestWriteLoopsLayout(t *testing.T) {
 	require.NoError(writeLoops(&out, generated.LoopListResponse{Truncated: true, Items: []generated.LoopItem{
 		item("awaiting_reply", "email", "Lunch Friday?", 120*time.Hour, "Sam Rivera", "", 4380),
 		item("reply_owed", "email", "Contract draft", 72*time.Hour, "Alex Example", "alex@example.test", 4521),
-	}}, 50, now))
+	}}, 50, 0, now))
 	assert.Equal(`Waiting on you
   3d   Alex Example <alex@example.test>   Contract draft   4521
 Waiting on them
   5d   Sam Rivera                         Lunch Friday?    4380
 
-Showing the oldest 50. Use --limit up to 200 to see more.
+Showing up to 50 reply loops and 50 cited promises. Use --limit up to 200 to see more.
 `, out.String(), "a truncated page does not claim totals")
 
 	out.Reset()
 	require.NoError(writeLoops(&out, generated.LoopListResponse{Truncated: true, Items: []generated.LoopItem{
 		item("awaiting_reply", "email", "Lunch Friday?", 120*time.Hour, "Sam Rivera", "", 4380),
-	}}, loops.MaxLimit, now))
-	assert.Contains(out.String(), "Showing the oldest 200; more loops remain.\n")
+	}}, loops.MaxLimit, 0, now))
+	assert.Contains(out.String(), "Showing up to 200 reply loops and 200 cited promises; more remain. Use --promise-offset to see later promises.\n")
 
 	out.Reset()
 	require.NoError(writeLoops(&out, generated.LoopListResponse{SkippedUnparseable: 2, Items: []generated.LoopItem{
 		item("reply_owed", "email", "Contract draft", 72*time.Hour, "Alex Example", "alex@example.test", 4521),
-	}}, 50, now))
+	}}, 50, 0, now))
 	assert.Equal(`Waiting on you
   3d   Alex Example <alex@example.test>   Contract draft   4521
 
@@ -164,27 +182,62 @@ Showing the oldest 50. Use --limit up to 200 to see more.
 	out.Reset()
 	require.NoError(writeLoops(&out, generated.LoopListResponse{Items: []generated.LoopItem{
 		item("reply_owed", "chat", strings.Repeat("x", 80), 5*time.Hour, "", "+15550100", 4600),
-	}}, 50, now))
+	}}, 50, 0, now))
 	assert.Contains(out.String(), "  5h   +15550100   "+strings.Repeat("x", 57)+"...   4600\n", "a chat snippet is cut to 60 runes")
 
 	out.Reset()
-	require.NoError(writeLoops(&out, generated.LoopListResponse{}, 50, now))
+	require.NoError(writeLoops(&out, generated.LoopListResponse{}, 50, 0, now))
 	assert.Equal("No open loops.\n", out.String(), "no line about unreadable messages when there are none")
 
 	out.Reset()
-	require.NoError(writeLoops(&out, generated.LoopListResponse{SkippedUnparseable: 1}, 50, now))
+	incomplete := false
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CommitmentsComplete: &incomplete}, 50, 0, now))
+	assert.Equal("No open reply loops.\nPromise discovery has not started.\n", out.String())
+
+	out.Reset()
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CommitmentsSince: &now, CommitmentsComplete: &incomplete}, 50, 0, now))
+	assert.Contains(out.String(), "Promise discovery since 2026-10-19 is incomplete.")
+
+	out.Reset()
+	paused, oversized := true, int64(2)
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CommitmentsSince: &now, CommitmentsComplete: &incomplete, CommitmentsPaused: &paused}, 50, 0, now))
+	assert.Contains(out.String(), "Promise discovery is paused until commitment consent is restored; check msgvault person provider status.")
+	assert.NotContains(out.String(), "incomplete", "paused discovery is not reported as progress")
+
+	out.Reset()
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CommitmentsSince: &now, CommitmentsComplete: &incomplete, CommitmentsOversized: &oversized}, 50, 0, now))
+	assert.Contains(out.String(), "2 messages exceed people.sweep.commitments.max_bytes; raise it to check them.")
+
+	out.Reset()
+	until := now.AddDate(0, 0, -1)
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CommitmentsSince: &now, CommitmentsUntil: &until, CommitmentsComplete: &incomplete}, 50, 0, now))
+	assert.Contains(out.String(), "Promise discovery since 2026-10-19 (messages sent through 2026-10-18) is incomplete.", "a provider sent-date limit before the window does not empty it")
+
+	out.Reset()
+	require.NoError(writeLoops(&out, generated.LoopListResponse{SkippedUnparseable: 1}, 50, 0, now))
 	assert.Equal("No open loops.\n1 stored message could not be read, so a reply in it may have settled a loop.\n", out.String())
 
 	out.Reset()
-	require.NoError(writeLoops(&out, generated.LoopListResponse{CoverageIncomplete: true}, 50, now))
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CoverageIncomplete: true}, 50, 0, now))
 	assert.Equal("No open loops.\nMore history remains. Run the list again to continue checking.\n", out.String())
 
 	out.Reset()
 	require.NoError(writeLoops(&out, generated.LoopListResponse{Items: []generated.LoopItem{
 		item("awaiting_reply", "email", "", 80*time.Hour, "", "", 1),
-	}}, 50, now))
+	}}, 50, 0, now))
 	assert.Contains(out.String(), "(unknown)   (no subject)")
 	assert.NotContains(out.String(), "Waiting on you")
+
+	out.Reset()
+	const promise = "I will send the draft."
+	require.NoError(writeLoops(&out, generated.LoopListResponse{Commitments: []generated.LoopCommitment{{
+		ID: "c12", PersonID: 7, Direction: "owed_to", Freshness: "fresh", State: "done", Summary: "Send the draft",
+		Promise: generated.CommitmentQuote{MessageID: 19, Text: promise, Start: 0, End: int64(len(promise))},
+	}}}, 50, 0, now))
+	assert.Contains(out.String(), "c12   person 7 (done)")
+	assert.Contains(out.String(), "message 19: "+promise)
+	assert.NotContains(out.String(), "Send the draft")
+	assert.Equal(1, strings.Count(out.String(), promise), "the exact quote appears once")
 }
 
 func TestLoopsReopenClearsDecision(t *testing.T) {

@@ -164,6 +164,11 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 			if err := s.coalescePersonSweepPeopleTx(ctx, tx, []int64{personID}); err != nil {
 				return err
 			}
+			// A profile that gathers linked owner addresses can make other
+			// people's conversations direct exchanges with you.
+			if err := markOwnerCommitmentScopeChangedTx(ctx, tx, personID); err != nil {
+				return err
+			}
 		}
 		person, err = s.getPersonTx(ctx, tx, personID)
 		return err

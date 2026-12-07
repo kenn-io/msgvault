@@ -3216,6 +3216,55 @@ components:
         - default_reasoning_effort
         - supported_efforts
       type: object
+    CommitmentDecisionRequest:
+      additionalProperties: false
+      properties:
+        state:
+          enum:
+            - open
+            - done
+            - snoozed
+          type: string
+        until:
+          format: date-time
+          type: string
+      required:
+        - state
+      type: object
+    CommitmentDecisionResponse:
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        snoozed_until:
+          format: date-time
+          type: string
+        state:
+          type: string
+      required:
+        - id
+        - state
+      type: object
+    CommitmentQuote:
+      additionalProperties: true
+      properties:
+        end:
+          format: int64
+          type: integer
+        message_id:
+          format: int64
+          type: integer
+        start:
+          format: int64
+          type: integer
+        text:
+          type: string
+      required:
+        - message_id
+        - text
+        - start
+        - end
+      type: object
     CommunicationService:
       additionalProperties: true
       properties:
@@ -7866,6 +7915,55 @@ components:
         - done_bytes
         - total_bytes
       type: object
+    LoopCommitment:
+      additionalProperties: true
+      properties:
+        direction:
+          enum:
+            - owed_by
+            - owed_to
+          type: string
+        due_on:
+          type: string
+        freshness:
+          enum:
+            - fresh
+            - stale
+          type: string
+        id:
+          type: string
+        overdue:
+          type: boolean
+        person_id:
+          format: int64
+          type: integer
+        promise:
+          $ref: "#/components/schemas/CommitmentQuote"
+        promised_at:
+          format: date-time
+          type: string
+        snoozed_until:
+          format: date-time
+          type: string
+        state:
+          enum:
+            - open
+            - done
+            - snoozed
+          type: string
+        summary:
+          type: string
+      required:
+        - id
+        - person_id
+        - direction
+        - summary
+        - promise
+        - promised_at
+        - freshness
+        - state
+        - overdue
+      type: object
     LoopCounterparty:
       additionalProperties: true
       properties:
@@ -7959,6 +8057,27 @@ components:
     LoopListResponse:
       additionalProperties: true
       properties:
+        commitments:
+          items:
+            $ref: "#/components/schemas/LoopCommitment"
+          type: array
+        commitments_complete:
+          type: boolean
+        commitments_oversized:
+          description: Messages too large for people.sweep.commitments.max_bytes; raising it checks them
+          format: int64
+          type: integer
+        commitments_paused:
+          description: Promise discovery waits for commitment consent, which is not active
+          type: boolean
+        commitments_since:
+          description: Start of the rolling promise search window
+          format: date-time
+          type: string
+        commitments_until:
+          description: Last sent date the provider profile allows; recently archived older mail stays eligible, so this is not the end of the search window
+          format: date-time
+          type: string
         coverage_incomplete:
           description: True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
           type: boolean
@@ -7971,7 +8090,7 @@ components:
           format: int64
           type: integer
         truncated:
-          description: True when more loops are open than limit returned
+          description: True when more reply loops or promises remain than the limit returned
           type: boolean
       required:
         - items
@@ -12875,6 +12994,7 @@ components:
             - fact
             - event
             - preference
+            - commitment
           type: string
         latest_supported_at:
           format: date-time
@@ -18443,7 +18563,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.78.0
+  version: 5.79.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -26028,7 +26148,12 @@ paths:
           schema:
             format: int64
             type: integer
-        - description: Maximum loops to return
+        - description: Include done and snoozed commitments
+          in: query
+          name: include_closed
+          schema:
+            type: boolean
+        - description: Maximum loops and commitments to return per collection
           in: query
           name: limit
           schema:
@@ -26036,6 +26161,15 @@ paths:
             format: int64
             maximum: 200
             minimum: 1
+            type: integer
+        - description: Promises to skip in list order, to page past the limit; reply loops are not paged
+          in: query
+          name: commitment_offset
+          schema:
+            default: 0
+            format: int64
+            maximum: 10000
+            minimum: 0
             type: integer
       responses:
         "200":
@@ -26083,6 +26217,88 @@ paths:
       security:
         - apiKey: []
       summary: List conversations waiting on a reply
+      tags:
+        - API
+  /api/v1/loops/commitments/{commitment_id}/decision:
+    post:
+      operationId: setCommitmentDecision
+      parameters:
+        - description: The commitment ID, for example c12
+          in: path
+          name: commitment_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommitmentDecisionRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitmentDecisionResponse"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "413":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Set an owner decision on a cited promise
       tags:
         - API
   /api/v1/loops/{message_id}/done:

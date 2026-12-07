@@ -576,17 +576,51 @@ func (s *Store) ListPersonFactClaimsContext(
 		return nil, err
 	}
 	claims := make([]personfacts.Claim, 0)
+	now := time.Now()
 	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		claims, err = s.listPersonFactClaimsTx(ctx, tx, personID, filter, "", nil, limit, offset)
 		if err != nil {
 			return err
 		}
-		return s.hydratePersonFactFreshnessTx(ctx, tx, claims, time.Now())
+		return s.hydratePersonFactFreshnessTx(ctx, tx, claims, now)
 	})
 	if err != nil {
 		return nil, err
 	}
+	if err := s.staleUncitedCommitmentClaims(ctx, claims, now); err != nil {
+		return nil, err
+	}
 	return claims, nil
+}
+
+// staleUncitedCommitmentClaims marks a promise stale once its source no
+// longer carries the cited quote, as Open Loops does. Deleting or editing a
+// message records no support change for promises, so the saved evidence alone
+// would keep them fresh.
+func (s *Store) staleUncitedCommitmentClaims(ctx context.Context, claims []personfacts.Claim, now time.Time) error {
+	for i := range claims {
+		claim := &claims[i]
+		if claim.Target.Kind != personfacts.TargetCommitment || claim.Freshness.Status != personfacts.StatusFresh {
+			continue
+		}
+		// Each recorded claim is checked against its own citation: an older
+		// record whose quote no longer matches stays stale even when a newer
+		// record for the same promise is fresh.
+		candidate := commitmentCandidate{commitment: PersonCommitment{PersonID: claim.PersonID, TargetKey: claim.Target.Key}, claimID: claim.ID}
+		if err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+			return s.loadCommitmentCandidateEvidenceTx(ctx, tx, &candidate)
+		}); err != nil {
+			return err
+		}
+		current, visible, err := s.hydrateCommitmentCandidate(ctx, candidate, now)
+		if err != nil {
+			return err
+		}
+		if !visible || current.Freshness == personfacts.StatusStale {
+			claim.Freshness.Status = personfacts.StatusStale
+		}
+	}
+	return nil
 }
 
 // ListPersonFactDecisionsContext returns a bounded newest-first decision page.
@@ -699,15 +733,10 @@ func (s *Store) hydratePersonFactEvidenceStatusTx(
 		evidence[index].PolicyExcluded = !eligible
 		evidence[index].Supported = eligible
 		row := tx.QueryRowContext(ctx, `
-			SELECT latest.id, latest.person_id, latest.generation_id, latest.evidence_id,
-			       latest.evidence_key, latest.source_version, latest.supported,
-			       latest.reason, latest.created_at
-			FROM person_fact_evidence_status_events latest
-			JOIN person_fact_generations generation ON generation.id = latest.generation_id
-			WHERE latest.person_id = ? AND latest.evidence_key = ? AND latest.source_version = ?
-			ORDER BY generation.resolved_at DESC, latest.id DESC
-			LIMIT 1
-		`, evidence[index].PersonID, evidence[index].Key, evidence[index].Input.SourceVersion)
+			SELECT status.id, status.person_id, status.generation_id, status.evidence_id,
+			       status.evidence_key, status.source_version, status.supported,
+			       status.reason, status.created_at
+			`+latestPersonFactEvidenceStatusSQL("?", "?", "?"), evidence[index].PersonID, evidence[index].Key, evidence[index].Input.SourceVersion)
 		event, err := scanPersonFactStatusEvent(row)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
@@ -1518,12 +1547,28 @@ func (s *Store) hydratePersonFactFreshnessTx(ctx context.Context, tx *loggedTx, 
 	return nil
 }
 
+// latestPersonFactEvidenceStatusSQL is the shared status precedence contract.
+// Expressions are internal SQL identifiers or placeholders, never user input.
+func latestPersonFactEvidenceStatusSQL(person, key, version string) string {
+	return fmt.Sprintf(`FROM person_fact_evidence_status_events status
+ JOIN person_fact_generations generation ON generation.id = status.generation_id
+ WHERE status.person_id = %s AND status.evidence_key = %s AND status.source_version = %s
+ ORDER BY generation.resolved_at DESC, status.id DESC LIMIT 1`, person, key, version)
+}
+
+const commitmentFreshnessDays = 90
+
 // describePersonFactFreshness uses the newest currently supported evidence, not the date
 // of extraction. Expiry takes precedence, including at the exact boundary.
 func describePersonFactFreshness(target personfacts.TargetRef, validUntil, latestSupported *time.Time, now time.Time) personfacts.Freshness {
+	if latestSupported != nil && latestSupported.After(now) {
+		latestSupported = nil
+	}
 	kind := personfacts.KindFact
 	days := 365
 	switch {
+	case target.Kind == personfacts.TargetCommitment:
+		kind, days = personfacts.KindCommitment, commitmentFreshnessDays
 	case target.Kind == personfacts.TargetAttribute && seededPreference(target.Key):
 		kind, days = personfacts.KindPreference, 90
 	case validUntil != nil && target.Kind != personfacts.TargetEmployment:

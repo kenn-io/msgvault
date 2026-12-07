@@ -478,7 +478,8 @@ import (
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
 // 5.78.0 adds person fact kinds and evidence freshness.
-const APISchemaVersion = "5.78.0"
+// 5.79.0 adds cited commitments and their decisions.
+const APISchemaVersion = "5.79.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1461,6 +1462,8 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		}
 	}
 	for schemaName, properties := range map[string]map[string][]any{
+		"CommitmentDecisionRequest": {"state": qualifiedEnumNames("CommitmentDecisionRequestState", []string{"open", "done", "snoozed"})},
+		"LoopCommitment":            {"state": qualifiedEnumNames("LoopCommitmentState", []string{"open", "done", "snoozed"})},
 		"CreateAttributeDefinitionRequest": {
 			"cardinality": {"Single", "Multi"},
 		},

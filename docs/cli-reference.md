@@ -44,15 +44,21 @@ what counts as a loop.
 msgvault loops list
 msgvault loops list --limit 10 --json
 msgvault loops list --person 42
+msgvault loops list --include-closed
 msgvault loops done 4521
 msgvault loops done 4521 --questions 4521,4530
 msgvault loops snooze 4521 --until 48h
 msgvault loops reopen 4521
+msgvault loops done c12
 ```
+
+A number targets a reply loop by the message ID in the last column of its row.
+A promise row starts with its own ID, such as `c12`; pass that ID, not the
+message number below it, to mark the promise.
 
 | Command | What it does |
 |---|---|
-| `list` | Lists loops. `--limit` from 1 to 200 (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
+| `list` | Lists loops and cited promises. `--limit` applies separately to each collection (1 to 200, default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
 | `done <message-id>` | Marks the loop done. `--questions <ids>` marks only those questions: the item's `question_message_ids` from `list --json`. |
 | `snooze <message-id> --until <when>` | Hides the loop until a duration such as `48h`, a date (`YYYY-MM-DD`, midnight local time), or an RFC3339 time. Takes `--questions` like `done`. |
 | `reopen <message-id>` | Clears the done or snooze decision on one question. |
@@ -63,9 +69,16 @@ when `--limit` cuts the list, when it cannot read stored messages, or when more
 history remains. The daemon keeps checking in the background and reuses
 completed work on later requests, while JSON output sets `coverage_incomplete`.
 If the daemon stops or its background pass times out, a later incomplete request
-starts another pass. When nothing is open, `list` prints `No open loops.` If you
+starts another pass. When nothing is open, `list` prints `No open loops.` An
+empty promise page at a positive offset prints `No promises at offset N.` If you
 act on a message that does not start an open loop, such as one you already
 answered, the command fails with `<id> isn't an open loop.`
+
+For cited commitments, use the displayed `c<ID>` with `done`, `snooze`, or
+`reopen`. Add `--include-closed` to find done or snoozed promises, and
+`--promise-offset` to page past `--limit`. `--questions` selects reply-loop
+question IDs.
+See [cited commitments](usage/open-loops.md#see-cited-commitments).
 
 ## cli search
 
@@ -4398,8 +4411,8 @@ grant provider consent or enroll a person in briefs.
 | `person provider list` | List configured model profiles |
 | `person provider use <name>` | Select a checked profile and enable sweeps |
 | `person provider check [name]` | Run fixed synthetic input without granting consent |
-| `person provider consent [name] --yes` | Grant consent to the exact checked policy |
-| `person provider revoke [name]` | Revoke that policy's consent; `--all` revokes all stored sweep policies |
+| `person provider consent [name] [--commitments] --yes` | Grant consent to the exact checked policy. `--commitments` grants the two-sided commitment lane. |
+| `person provider revoke [name] [--commitments]` | Revoke consent for that provider. Use `--commitments` to stop only commitment extraction, or `--all` to revoke all stored sweep policies. |
 | `person provider remove <name>` | Remove a configured profile and its stored key. For a profile no longer in the config, delete its leftover stored key and revoke consent for the policies that used it |
 | `person provider history [name] [--person <id>]` | Inspect redacted runs and attempts |
 | `person sweep run [--person <id>] [--limit 25] [--if-fingerprint <fingerprint>]` | Run a bounded maintenance pass for tracked people, or only the one named |
@@ -4414,7 +4427,7 @@ grant provider consent or enroll a person in briefs.
 | `person facts pin <person-id> <kind> <key>` | Protect a field's current or empty value |
 | `person facts unpin <person-id> <kind> <key>` | Allow automatic resolution for the field again |
 
-Claim reads include `kind` (`fact`, `event`, `preference`)
+Claim reads include `kind` (`fact`, `event`, `preference`, or `commitment`)
 and `status` (`fresh`, `stale`, or `expired`). Kind comes from the claim's saved
 identity. The shipped primary channel, contact frequency, “ask me about,” interest, and favorites
 categories are preferences even if renamed. Custom attributes without an end
@@ -4422,7 +4435,7 @@ date are facts. Other time-bounded claims are events, and employment claims
 remain facts regardless of an end date. Preference identity takes precedence.
 
 Freshness uses the newest currently supported evidence that is not future-dated: facts stay fresh for
-365 days, events for 7 days, and preferences for 90 days. A claim
+365 days, events for 7 days, and preferences and commitments for 90 days. A claim
 without eligible evidence is stale. A claim expires exactly at `valid_until`,
 regardless of evidence freshness. `latest_supported_at` reports the evidence
 time when available. These read fields do not change inference packets.

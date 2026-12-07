@@ -4,11 +4,10 @@ title: Open loops
 description: See which conversations still wait on your reply, and which replies you are waiting on.
 ---
 
-Open loops show who is waiting on a reply from you, and who you are waiting on,
-across email and direct chats. msgvault works them out from your archive each
-time you ask, so a newly synced reply clears its loop on the next list. There is
-nothing to turn on, no model is called, and nothing changes at your email
-provider.
+Open loops show who is waiting on a reply from you, and who you are waiting
+on, across email and direct chats. msgvault works them out from your archive
+each time you ask, so a reply that just synced clears its loop on the next
+list. Reply loops are available immediately. They use local wording rules and leave your email provider unchanged.
 
 ## See your open loops
 
@@ -121,6 +120,7 @@ msgvault loops done 4521 --questions 4521,4530
 Decisions follow their questions when duplicates or accounts are merged. If two
 copies of a question carry different decisions, done wins over snooze, and the
 later of two snoozes wins.
+Promise decisions for the absorbed person do not move to the survivor.
 
 ## Use loops from an assistant
 
@@ -157,3 +157,33 @@ Only the owner can use loops. Delegated agent tokens and remote clients can't.
   something starts a loop. Mark it done to clear it.
 - **Email threads and direct chats only.** Group chats, channels, and meetings
   are skipped.
+
+## See cited commitments
+
+Commitments are optional.
+Enable `[people.sweep.commitments]` in [configuration](../configuration.md#commitment-extraction).
+Use `msgvault person provider consent --commitments` to see the provider,
+source dates, and what the request discloses. Repeat with `--yes` to consent
+to sending conversation text from both sides of verified direct chats and
+email in Full conversations. Promises from Cold conversations are hidden until
+the conversation is Full again. Discovery follows each conversation's tier when it scans, so after a Cold conversation becomes Full, its earlier messages in the window are not rescanned and complete promise coverage does not include them. To scan them, change `window` in `[people.sweep.commitments]`, which restarts discovery. The request includes the full eligible message text within the configured byte limit, For email, leading quoted history and whitespace are removed and embedded quoted history is masked. Chat messages are sent as stored, including any quoted text. Messages that exceed the byte limit are skipped until they fit within the configured limit. Each cited quote is limited to 2,000 runes.
+Changing provider source dates or the commitment window restarts recent discovery while keeping saved decisions. Raising the byte limit retries skipped messages without rechecking messages already processed. While messages wait for a higher limit, the person page marks promise coverage incomplete and counts them.
+The profile must allow sensitive `conversation_text` sources. Check the grant
+with `msgvault person provider status`. Use `msgvault person provider revoke`
+to revoke both the ordinary inference and commitment grants for the profile.
+Revoking commitment consent stops future extraction; saved promises remain available to the owner, and the person page shows promise discovery as paused.
+Deleting a message erases the quotes of promises it supported. Merging accounts keeps saved promises and their decisions, including promises cited in a copy the merge hides as a duplicate; the copies of one promise list and are decided as one.
+
+Your own promises from email count only when the message is in a Sent folder or has Gmail's SENT label. Discovery reads Sent evidence when it scans a message, and a Sent label added later does not trigger a rescan. Promises owed to you are found in chats only, not email, because an email From address can be forged. This is a current limit.
+
+Cited promises appear under **Promises you made** and **Promises to you**.
+Each row links to the quoted message. See the [person facts CLI reference](../cli-reference.md#person-track-tiers-provider-sweep-and-facts) for claim kinds
+and freshness. A due date is a calendar date in the configured activity timezone. Open promises remain visible as their evidence ages; evidence older than 90 days is marked stale. Unsupported claims leave the list. If a message edit changes a quote so it can't be matched to the original, rediscovery can list it as a new open promise. The same can happen when an account merge hides the decided copy and an edit to the surviving copy moves an unchanged quote.
+
+The same message can anchor multiple promises and a reply loop. Run `msgvault loops list --include-closed --limit 200` to find done or snoozed promises that you can reopen, adding `--promise-offset 200` for the next page.
+
+```bash
+msgvault loops done c12
+msgvault loops snooze c12 --until 48h
+msgvault loops reopen c12
+```

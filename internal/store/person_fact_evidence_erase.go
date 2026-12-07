@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
@@ -18,6 +21,9 @@ const personFactEvidenceEraseChunk = 500
 type citedMessage struct {
 	sourceID        int64
 	sourceMessageID string
+	// recorded is the archive time of a message a promise cites, in
+	// microseconds. It stands alone: a promise does not cite a provider ID.
+	recorded int64
 }
 
 type archiveEvidenceCitation struct {
@@ -81,7 +87,7 @@ func (s *Store) archiveEvidenceCitations(
 	ctx context.Context, q ConversationPolicyTx,
 ) (map[int64][]archiveEvidenceCitation, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, source_ref FROM person_fact_evidence
+		SELECT id, source_ref, source_version, recorded_time FROM person_fact_evidence
 		WHERE source_class = 'archive' AND (excerpt <> '' OR source_url <> '')`)
 	if err != nil {
 		return nil, fmt.Errorf("list archive person fact evidence: %w", err)
@@ -90,23 +96,41 @@ func (s *Store) archiveEvidenceCitations(
 	citations := map[int64][]archiveEvidenceCitation{}
 	for rows.Next() {
 		var id int64
-		var sourceRef string
-		if err := rows.Scan(&id, &sourceRef); err != nil {
+		var sourceRef, sourceVersion string
+		var recorded requiredTimestamp
+		if err := rows.Scan(&id, &sourceRef, &sourceVersion, &recorded); err != nil {
 			return nil, fmt.Errorf("scan archive person fact evidence: %w", err)
 		}
-		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef)
-		if err != nil {
-			continue
+		messageID, cited, ok := decodeCommitmentCitation(sourceRef, sourceVersion, recorded.Time)
+		if !ok {
+			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef)
+			if err != nil {
+				continue
+			}
+			messageID, cited = ref.MessageID, citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}
 		}
-		citations[ref.MessageID] = append(citations[ref.MessageID], archiveEvidenceCitation{
-			evidenceID: id,
-			cited:      citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID},
-		})
+		citations[messageID] = append(citations[messageID], archiveEvidenceCitation{evidenceID: id, cited: cited})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate archive person fact evidence: %w", err)
 	}
 	return citations, nil
+}
+
+// decodeCommitmentCitation reads the message a promise quote cites. Its
+// source reference holds the message ID, and the evidence records when the
+// message was archived. A provider ID is not part of the citation: an IMAP
+// rekey changes it and keeps the row.
+func decodeCommitmentCitation(sourceRef, sourceVersion string, recorded time.Time) (int64, citedMessage, bool) {
+	idText, ok := strings.CutPrefix(sourceRef, personfacts.CommitmentMessageRefPrefix)
+	if !ok || !strings.HasPrefix(sourceVersion, commitmentBodyVersionPrefix) {
+		return 0, citedMessage{}, false
+	}
+	messageID, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil {
+		return 0, citedMessage{}, false
+	}
+	return messageID, citedMessage{recorded: personFactPortableTime(recorded).UnixMicro()}, true
 }
 
 // liveCitedMessages returns the coordinates each existing message answers to:
@@ -117,7 +141,7 @@ func (s *Store) liveCitedMessages(
 ) (map[int64][]citedMessage, error) {
 	query := `
 		SELECT m.id, m.source_id, COALESCE(m.source_message_id, ''),
-		       COALESCE(sm.original_source_id, 0), COALESCE(sm.original_message_id, '')
+		       COALESCE(sm.original_source_id, 0), COALESCE(sm.original_message_id, ''), m.archived_at
 		FROM messages m
 		LEFT JOIN source_merge_messages sm ON sm.message_id = m.id
 		WHERE m.id IN (` + placeholders(len(messageIDs)) + `)`
@@ -130,11 +154,12 @@ func (s *Store) liveCitedMessages(
 	for rows.Next() {
 		var id int64
 		var current, original citedMessage
+		var archived requiredTimestamp
 		if err := rows.Scan(&id, &current.sourceID, &current.sourceMessageID,
-			&original.sourceID, &original.sourceMessageID); err != nil {
+			&original.sourceID, &original.sourceMessageID, &archived); err != nil {
 			return nil, fmt.Errorf("scan message cited by person fact evidence: %w", err)
 		}
-		live[id] = append(live[id], current)
+		live[id] = append(live[id], current, citedMessage{recorded: personFactPortableTime(archived.Time).UnixMicro()})
 		if original.sourceID != 0 {
 			live[id] = append(live[id], original)
 		}

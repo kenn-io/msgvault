@@ -10,12 +10,14 @@ import (
 )
 
 const (
-	ReplyOwed      = "reply_owed"
-	AwaitingReply  = "awaiting_reply"
-	DefaultLimit   = 50
-	MaxLimit       = 200
-	ReplyOwedAfter = 24 * time.Hour
-	AwaitingAfter  = 72 * time.Hour
+	ReplyOwed     = "reply_owed"
+	AwaitingReply = "awaiting_reply"
+	DefaultLimit  = 50
+	MaxLimit      = 200
+	// MaxCommitmentOffset is the deepest promise page offset.
+	MaxCommitmentOffset = store.MaxPersonCommitmentOffset
+	ReplyOwedAfter      = 24 * time.Hour
+	AwaitingAfter       = 72 * time.Hour
 )
 
 // Loop is one conversation turn that waits on a reply.

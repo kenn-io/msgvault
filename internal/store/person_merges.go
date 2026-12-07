@@ -428,6 +428,9 @@ func (s *Store) mergePersonsOnce(
 			survivor.ID, absorbed.ID); err != nil {
 			return fmt.Errorf("rebind absorbed person participants: %w", err)
 		}
+		if err := markOwnerCommitmentScopeChangedTx(ctx, tx, survivor.ID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE carddav_resources SET person_id = ?, owns_display_name = FALSE WHERE person_id = ?`,
 			survivor.ID, absorbed.ID); err != nil {

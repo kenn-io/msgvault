@@ -87,6 +87,8 @@ import type {
   CliRebuildFTSEvent,
   CliSearchResponse,
   CliStatsResponse,
+  CommitmentDecisionRequest,
+  CommitmentDecisionResponse,
   CommunicationService,
   CommunicationServicesResponse,
   ConsentSettingsPeopleInferenceProviderPathParameters,
@@ -456,6 +458,7 @@ import type {
   SearchMessagesParams,
   SearchResult,
   SearchTextMessagesParams,
+  SetCommitmentDecisionPathParameters,
   SetOrganizationAttributeBody,
   SetOrganizationAttributePathParameters,
   SetPersonAttributeParams,
@@ -2415,6 +2418,24 @@ export const listLoops = (
 ) => {
   return orvalFetch<LoopListResponse>(
     { url: `/api/v1/loops`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * @summary Set an owner decision on a cited promise
+ */
+export const setCommitmentDecision = (
+  { commitmentId }: SetCommitmentDecisionPathParameters,
+  commitmentDecisionRequest: CommitmentDecisionRequest,
+  options?: SecondParameter<typeof orvalFetch<CommitmentDecisionResponse>>,
+) => {
+  return orvalFetch<CommitmentDecisionResponse>(
+    {
+      url: `/api/v1/loops/commitments/${encodeURIComponent(String(commitmentId))}/decision`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: commitmentDecisionRequest,
+    },
     options,
   );
 };

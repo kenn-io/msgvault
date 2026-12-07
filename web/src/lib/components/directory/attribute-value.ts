@@ -37,6 +37,14 @@ export function displayClaimValue(value: unknown, kind: string): string {
     const title = job.title || job.role, organization = typeof job.organization === 'string' ? job.organization : job.organization?.name;
     return title && organization ? `${title} at ${organization}` : title || organization || 'Job';
   }
+  if (kind === 'commitment' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const promise = value as { direction?: string; summary?: string; due_on?: string | null };
+    if (promise.summary) {
+      // Name who must act, since two promises can share a summary.
+      const who = promise.direction === 'owed_by' ? 'You promised: ' : promise.direction === 'owed_to' ? 'Promised to you: ' : '';
+      return `${who}${promise.summary}${promise.due_on ? ` (due ${promise.due_on})` : ''}`;
+    }
+  }
   if (Array.isArray(value)) return value.map(item => displayClaimValue(item, kind)).join(', ');
   return rawValue(typeof value === 'boolean' ? { type: 'boolean', boolean: value } : typeof value === 'string' ? { type: 'text', text: value } : { type: 'json', json: value });
 }

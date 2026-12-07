@@ -259,6 +259,9 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		return nil
 	}
 	for _, personID := range slices.Sorted(maps.Keys(changed)) {
+		if err := markOwnerCommitmentScopeChangedTx(ctx, tx, personID); err != nil {
+			return err
+		}
 		if err := s.advanceCardDAVAutomaticBindingBaselineTx(ctx, tx, personID); err != nil {
 			return err
 		}

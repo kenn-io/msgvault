@@ -20,17 +20,28 @@ const LoopDecisionNotFoundCode = "loop_decision_not_found"
 type LoopListOptions struct {
 	PersonID int64
 	Limit    int
+
+	IncludeClosed bool
+	// CommitmentOffset skips that many promises in list order.
+	CommitmentOffset int
 }
 
 // ListLoops returns the open loops, oldest first.
 func (c *Client) ListLoops(ctx context.Context, opts LoopListOptions) (generated.LoopListResponse, error) {
 	query := &generated.ListLoopsQuery{}
+	if opts.IncludeClosed {
+		query.IncludeClosed = &opts.IncludeClosed
+	}
 	if opts.PersonID != 0 {
 		query.PersonID = &opts.PersonID
 	}
 	if opts.Limit != 0 {
 		limit := int64(opts.Limit)
 		query.Limit = &limit
+	}
+	if opts.CommitmentOffset != 0 {
+		offset := int64(opts.CommitmentOffset)
+		query.CommitmentOffset = &offset
 	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.ListLoopsResp, error) {
 		return client.ListLoopsWithResponse(ctx, &generated.ListLoopsRequestOptions{Query: query})
@@ -92,6 +103,23 @@ func (c *Client) ReopenLoop(ctx context.Context, messageID int64) (generated.Loo
 	}
 	if resp.JSON200 == nil {
 		return generated.LoopDecisionResponse{}, errors.New("empty open loop decision response")
+	}
+	return *resp.JSON200, nil
+}
+
+// SetCommitmentDecision updates a cited promise's owner state.
+func (c *Client) SetCommitmentDecision(ctx context.Context, id, state string, until *time.Time) (generated.CommitmentDecisionResponse, error) {
+	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SetCommitmentDecisionResp, error) {
+		return client.SetCommitmentDecisionWithResponse(ctx, &generated.SetCommitmentDecisionRequestOptions{
+			PathParams: &generated.SetCommitmentDecisionPath{CommitmentID: id},
+			Body:       &generated.SetCommitmentDecisionBody{State: generated.CommitmentDecisionRequestState(state), Until: until},
+		})
+	})
+	if err != nil {
+		return generated.CommitmentDecisionResponse{}, err
+	}
+	if resp.JSON200 == nil {
+		return generated.CommitmentDecisionResponse{}, errors.New("empty commitment decision response")
 	}
 	return *resp.JSON200, nil
 }

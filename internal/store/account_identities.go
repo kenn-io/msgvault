@@ -76,7 +76,12 @@ func (s *Store) bumpAccountIdentityRevisionContext(ctx context.Context, tx *logg
 		accountIdentityRevisionKey); err != nil {
 		return fmt.Errorf("bump account identity revision: %w", err)
 	}
-	return nil
+	// A changed identity can make unseen chats direct. Mark the owner change
+	// apart from the search window, so the next scan restarts its pass while
+	// keeping the window's cutoff and saved retries.
+	_, err := tx.ExecContext(ctx, `UPDATE person_commitment_frontiers
+		SET owner_scope_changed = 1`)
+	return err
 }
 
 // AccountIdentity is one confirmed "me" address for one source.

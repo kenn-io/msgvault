@@ -3114,6 +3114,45 @@ func (c CodexModel) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
+type CommitmentDecisionRequest struct {
+	State CommitmentDecisionRequestState `json:"state" validate:"required"`
+	Until *time.Time                     `json:"until,omitempty"`
+}
+
+func (c CommitmentDecisionRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(c.State).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("State", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type CommitmentDecisionResponse struct {
+	ID           string     `json:"id" validate:"required"`
+	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
+	State        string     `json:"state" validate:"required"`
+}
+
+func (c CommitmentDecisionResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CommitmentQuote struct {
+	End       int64  `json:"end"`
+	MessageID int64  `json:"message_id"`
+	Start     int64  `json:"start"`
+	Text      string `json:"text" validate:"required"`
+}
+
+func (c CommitmentQuote) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type CommunicationService struct {
 	Aliases              []string  `json:"aliases" validate:"required"`
 	CreatedAt            time.Time `json:"created_at" validate:"required"`
@@ -7698,6 +7737,57 @@ func (l LocalEmbeddingsStatus) Validate() error {
 	return errors
 }
 
+type LoopCommitment struct {
+	Direction    LoopCommitmentDirection `json:"direction" validate:"required"`
+	DueOn        *string                 `json:"due_on,omitzero"`
+	Freshness    LoopCommitmentFreshness `json:"freshness" validate:"required"`
+	ID           string                  `json:"id" validate:"required"`
+	Overdue      bool                    `json:"overdue"`
+	PersonID     int64                   `json:"person_id"`
+	Promise      CommitmentQuote         `json:"promise"`
+	PromisedAt   time.Time               `json:"promised_at" validate:"required"`
+	SnoozedUntil *time.Time              `json:"snoozed_until,omitempty"`
+	State        LoopCommitmentState     `json:"state" validate:"required"`
+	Summary      string                  `json:"summary" validate:"required"`
+}
+
+func (l LoopCommitment) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(l.Direction).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Direction", err)
+		}
+	}
+	if v, ok := any(l.Freshness).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Freshness", err)
+		}
+	}
+	if err := typesValidator.Var(l.ID, "required"); err != nil {
+		errors = errors.Append("ID", err)
+	}
+	if v, ok := any(l.Promise).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Promise", err)
+		}
+	}
+	if err := typesValidator.Var(l.PromisedAt, "required"); err != nil {
+		errors = errors.Append("PromisedAt", err)
+	}
+	if v, ok := any(l.State).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("State", err)
+		}
+	}
+	if err := typesValidator.Var(l.Summary, "required"); err != nil {
+		errors = errors.Append("Summary", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type LoopCounterparty struct {
 	Address       string `json:"address"`
 	DisplayName   string `json:"display_name"`
@@ -7781,6 +7871,21 @@ func (l LoopItem) Validate() error {
 }
 
 type LoopListResponse struct {
+	Commitments         []LoopCommitment `json:"commitments,omitempty"`
+	CommitmentsComplete *bool            `json:"commitments_complete,omitempty"`
+
+	// CommitmentsOversized Messages too large for people.sweep.commitments.max_bytes; raising it checks them
+	CommitmentsOversized *int64 `json:"commitments_oversized,omitempty"`
+
+	// CommitmentsPaused Promise discovery waits for commitment consent, which is not active
+	CommitmentsPaused *bool `json:"commitments_paused,omitempty"`
+
+	// CommitmentsSince Start of the rolling promise search window
+	CommitmentsSince *time.Time `json:"commitments_since,omitempty"`
+
+	// CommitmentsUntil Last sent date the provider profile allows; recently archived older mail stays eligible, so this is not the end of the search window
+	CommitmentsUntil *time.Time `json:"commitments_until,omitempty"`
+
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
 	CoverageIncomplete bool       `json:"coverage_incomplete"`
 	Items              []LoopItem `json:"items" validate:"required"`
@@ -7788,12 +7893,19 @@ type LoopListResponse struct {
 	// SkippedUnparseable Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop
 	SkippedUnparseable int64 `json:"skipped_unparseable"`
 
-	// Truncated True when more loops are open than limit returned
+	// Truncated True when more reply loops or promises remain than the limit returned
 	Truncated bool `json:"truncated"`
 }
 
 func (l LoopListResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range l.Commitments {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Commitments[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(l.Items, "required"); err != nil {
 		errors = errors.Append("Items", err)
 	}

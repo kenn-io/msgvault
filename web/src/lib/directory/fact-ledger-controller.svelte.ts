@@ -286,13 +286,17 @@ export class FactLedgerController {
   revealClaim(claimKey: string): void {
     if ([...this.claims.rows, ...this.decisions.rows].some((row) => row.claimKey === claimKey)) this.revealedClaims.add(claimKey);
   }
-  claimSensitivity(row: Pick<FactClaimRow, 'targetCanonical'>): FactClaimSensitivity {
+  claimSensitivity(row: Pick<FactClaimRow, 'targetCanonical'> & { targetKind?: string }): FactClaimSensitivity {
+    // Promises are not catalog fields, and their wording comes from private
+    // messages, so the owner reveals each one.
+    if (row.targetKind === 'commitment') return 'sensitive';
     if (!row.targetCanonical) return 'unknown';
     const target = this.targets.find((candidate) => candidate.canonical === row.targetCanonical);
     if (!target) return 'unknown';
     return target.sensitive ? 'sensitive' : 'non_sensitive';
   }
-  fieldName(row: { targetKey?: string; targetCanonical: string | undefined }, definitions: Pick<AttributeDefinition, 'universal_id' | 'label'>[] = []): string {
+  fieldName(row: { targetKey?: string; targetCanonical: string | undefined; targetKind?: string }, definitions: Pick<AttributeDefinition, 'universal_id' | 'label'>[] = []): string {
+    if (row.targetKind === 'commitment') return 'Promise';
     return definitions.find(definition => definition.universal_id === row.targetKey)?.label
       ?? this.targets.find(target => target.canonical === row.targetCanonical)?.name
       ?? (row.targetCanonical?.startsWith('employment:') ? 'Work' : 'Unknown field');

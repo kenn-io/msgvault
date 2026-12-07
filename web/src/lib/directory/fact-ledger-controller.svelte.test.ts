@@ -396,3 +396,18 @@ describe('FactLedgerController', () => {
   });
 
 });
+
+describe('FactLedgerController promise claims', () => {
+  it('labels promises and lets the owner reveal their values', () => {
+    const value = new FactLedgerController(createAPIClient(vi.fn<typeof fetch>()));
+    const row = { targetCanonical: undefined, targetKind: 'commitment', targetKey: 'promise-key' };
+    expect(value.claimSensitivity(row)).toBe('sensitive');
+    expect(value.fieldName(row)).toBe('Promise');
+    expect(value.claimSensitivity({ targetCanonical: undefined, targetKind: 'attribute' })).toBe('unknown');
+    expect(claimValue('{"direction":"owed_to","summary":"Send the draft","due_on":"2026-11-20"}', 'commitment').displayValue)
+      .toBe('Promised to you: Send the draft (due 2026-11-20)');
+    // Matching summaries still say who must act.
+    expect(claimValue('{"direction":"owed_by","summary":"Send the draft","due_on":null}', 'commitment').displayValue)
+      .toBe('You promised: Send the draft');
+  });
+});

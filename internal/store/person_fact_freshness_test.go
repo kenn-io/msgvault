@@ -25,6 +25,7 @@ func TestClaimFreshness(t *testing.T) {
 		days   int
 		status personfacts.FreshnessStatus
 	}{
+		{"commitment", personfacts.TargetRef{Kind: personfacts.TargetCommitment, Key: "commitment", Revision: revision}, nil, personfacts.KindCommitment, 90, personfacts.StatusFresh},
 		{"expired employment", personfacts.TargetRef{Kind: personfacts.TargetEmployment, Key: "system:employment", Revision: revision}, &now, personfacts.KindFact, 365, personfacts.StatusExpired},
 		{"finite employment", personfacts.TargetRef{Kind: personfacts.TargetEmployment, Key: "system:employment", Revision: revision}, &until, personfacts.KindFact, 365, personfacts.StatusFresh},
 		{"event", personfacts.TargetRef{Kind: personfacts.TargetAttribute, Key: "custom-event", Revision: revision}, &until, personfacts.KindEvent, 7, personfacts.StatusFresh},
@@ -246,4 +247,36 @@ func TestClaimFreshnessExcludesColdConversationEvidence(t *testing.T) {
 	a.Equal(personfacts.StatusFresh, restored["with-fallback"].Freshness.Status)
 	r.NotNil(restored["with-fallback"].Freshness.LatestSupportedAt)
 	a.WithinDuration(recent, *restored["with-fallback"].Freshness.LatestSupportedAt, time.Microsecond)
+}
+
+func TestCommitmentClaimFreshnessFollowsConversationPolicy(t *testing.T) {
+	r, a, ctx := require.New(t), assert.New(t), t.Context()
+	f := newPersonSweepApplyFixture(t, "promise-freshness-policy", false)
+	source, persist := newCommitmentTestConversation(t, f)
+	persist("promise", "I will call.", -time.Hour)
+	cfg, _ := commitmentTestConfig()
+	applyCommitmentTestSources(t, f, cfg.Commitments, nil)
+
+	check := func(excluded bool) {
+		t.Helper()
+		evidence, err := f.store.ListPersonFactEvidenceContext(ctx, f.personID, personfacts.EvidenceFilter{Limit: 10})
+		r.NoError(err)
+		r.Len(evidence, 1)
+		a.Equal(excluded, evidence[0].PolicyExcluded)
+		a.Equal(!excluded, evidence[0].Supported)
+		claims, err := f.store.ListPersonFactClaimsContext(ctx, f.personID, personfacts.ClaimFilter{Limit: 10})
+		r.NoError(err)
+		r.Len(claims, 1)
+		if excluded {
+			a.Nil(claims[0].Freshness.LatestSupportedAt)
+		} else {
+			r.NotNil(claims[0].Freshness.LatestSupportedAt)
+			a.WithinDuration(personFactLedgerNow.Add(-time.Hour), *claims[0].Freshness.LatestSupportedAt, time.Microsecond)
+		}
+	}
+	check(false)
+	r.NoError(f.store.SetConversationPolicyOverride(ctx, source, "direct", conversationpolicy.Cold))
+	check(true)
+	r.NoError(f.store.SetConversationPolicyOverride(ctx, source, "direct", conversationpolicy.Full))
+	check(false)
 }
