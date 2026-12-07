@@ -146,13 +146,17 @@ func TestMailKindAutomaticCandidateScanUsesAuthorizedSourceScope(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{messageB1}, ids)
 
-	_, tokenB1, err := st.MailKindInputContext(sourceBCTX, messageB1)
-	require.NoError(t, err)
-	require.NoError(t, st.CompleteMailKindCandidateContext(sourceBCTX, fingerprint, messageB1, tokenB1, nil))
+	// Finishing A's newer message must leave B's older unfinished message next.
 	_, tokenA1, err := st.MailKindInputContext(sourceACTX, messageA1)
 	require.NoError(t, err)
 	require.NoError(t, st.CompleteMailKindCandidateContext(sourceACTX, fingerprint, messageA1, tokenA1, nil))
-	// Explicit IDs do not consult or advance the automatic cursor.
+	ids, err = st.NextMailKindCandidatesContext(sourceBCTX, fingerprint, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{messageB1}, ids)
+	_, tokenB1, err := st.MailKindInputContext(sourceBCTX, messageB1)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteMailKindCandidateContext(sourceBCTX, fingerprint, messageB1, tokenB1, nil))
+	// Explicit IDs ignore automatic progress.
 	ids, err = st.ListMailKindCandidatesContext(sourceBCTX, 1, []int64{messageB1})
 	require.NoError(t, err)
 	assert.Equal(t, []int64{messageB1}, ids)
