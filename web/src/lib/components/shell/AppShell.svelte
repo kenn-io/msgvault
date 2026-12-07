@@ -136,6 +136,9 @@
   }: Props = $props();
   const ownsState = untrack(() => providedState === undefined);
   const exploreState = untrack(() => providedState ?? new ExploreState());
+  function logOut(): void {
+    if (onLogout && !exploreState.holdNavigation({ workspace: 'everything' }, onLogout)) onLogout();
+  }
   const reportedWorkspace = $derived(exploreState.current.workspace);
   $effect(() => {
     if (!enabled) return;
@@ -1329,7 +1332,7 @@
       onNavigate={openWorkspaceTab}
       onToggleCollapsed={toggleSidebar}
       onOpenHelp={openKeyboardHelp}
-      {onLogout}
+      onLogout={onLogout ? logOut : undefined}
     />
   {/if}
   <div class="app-column" inert={drawerOpen}>
@@ -1651,7 +1654,7 @@
         active={exploreState.current.workspace}
         collapsed={false}
         onCloseNavigation={() => void closeDrawer()}
-        onLogout={onLogout ? () => { void closeDrawer().then(onLogout); } : undefined}
+        onLogout={onLogout ? () => { void closeDrawer().then(logOut); } : undefined}
         showCollapseToggle={false}
         jobs={shellData.jobs}
         duplicateCount={shellData.duplicateCount}

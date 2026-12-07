@@ -3627,6 +3627,34 @@ function settingsWithLeaveGuard(client: ReturnType<typeof createAPIClient>) {
   });
 }
 
+it.each([1024, 480])('asks before logging out with a Settings draft at width %i', async (width) => {
+  const previousWidth = window.innerWidth;
+  window.innerWidth = width;
+  window.history.replaceState(null, '', '/?workspace=settings');
+  const state = new ExploreState(window);
+  const client = settingsLeaveClient();
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, settings: settingsWithLeaveGuard(client), onLogout });
+  try {
+    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+    const logOut = async () => {
+      if (width === 480) await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    };
+    await logOut();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
+    expect(onLogout).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '15m');
+    await logOut();
+    expect(onLogout).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
+    expect(onLogout).toHaveBeenCalledOnce();
+  } finally {
+    rendered.unmount(); state.destroy();
+    window.innerWidth = previousWidth;
+  }
+});
+
 it.each(['Stay', 'Discard and leave'])('restores held Back before a saved view replaces the Settings leave choice, then %s', async (choice) => {
   window.history.replaceState(null, '', '/?workspace=files');
   window.history.pushState({ exploreIndex: 3 }, '', '/?workspace=settings');
