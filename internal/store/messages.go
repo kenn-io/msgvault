@@ -661,6 +661,76 @@ func (s *Store) StoredMessagesContext(
 	return result, nil
 }
 
+// ArchivedMessageRaw identifies one archived message and its decoded raw payload.
+type ArchivedMessageRaw struct {
+	MessageID       int64
+	SourceMessageID string
+	Raw             []byte
+}
+
+// SampleArchivedMessagesRawContext returns up to perEndLimit oldest and up to
+// perEndLimit newest archived messages for sourceID that carry rawFormat data,
+// excluding archive-only copies moved from merged sources. Results are
+// deduplicated by MessageID.
+func (s *Store) SampleArchivedMessagesRawContext(
+	ctx context.Context, sourceID int64, rawFormat string, perEndLimit int,
+) ([]ArchivedMessageRaw, error) {
+	if perEndLimit <= 0 {
+		return nil, nil
+	}
+	result := make([]ArchivedMessageRaw, 0, perEndLimit*2)
+	seen := make(map[int64]struct{}, perEndLimit*2)
+	for _, dir := range []string{"ASC", "DESC"} {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT m.id, m.source_message_id, r.raw_data, r.compression
+			FROM messages m
+			JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
+			WHERE m.source_id = ?
+			  AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id)
+			ORDER BY m.id `+dir+`
+			LIMIT ?`,
+			rawFormat, sourceID, perEndLimit,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("sample archived messages (%s): %w", dir, err)
+		}
+		for rows.Next() {
+			var item ArchivedMessageRaw
+			var raw []byte
+			var compression sql.NullString
+			if err := rows.Scan(&item.MessageID, &item.SourceMessageID, &raw, &compression); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan archived message sample: %w", err)
+			}
+			if _, ok := seen[item.MessageID]; ok {
+				continue
+			}
+			seen[item.MessageID] = struct{}{}
+			if raw != nil {
+				decoded, err := decodeMessageRaw(raw, compression)
+				switch {
+				case errors.Is(err, ErrInvalidMessageRaw):
+					// Leave Raw nil so callers skip unreadable payloads.
+				case err != nil:
+					_ = rows.Close()
+					return nil, fmt.Errorf("decode raw for message %d: %w", item.MessageID, err)
+				default:
+					item.Raw = decoded
+				}
+			}
+			result = append(result, item)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate archived message sample (%s): %w", dir, err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("close archived message sample (%s): %w", dir, err)
+		}
+	}
+	return result, nil
+}
+
 // MessageContentMatchesContext reports whether one message's stored body and
 // search document are what PersistMessage would write for bodyText, a NULL
 // HTML body and doc. The search check is skipped when FTS is unavailable,

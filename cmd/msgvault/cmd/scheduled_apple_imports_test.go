@@ -39,7 +39,7 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	src, err := resolveImessageSource(st)
 	require.NoError(err)
-	oldCursor, err := json.Marshal(imessageCursor{Version: 1, FullReadDay: time.Now().Format(time.DateOnly), ROWID: 1, GUID: "old-message"})
+	oldCursor, err := json.Marshal(imessage.SyncCursor{Version: 1, FullReadDay: time.Now().Format(time.DateOnly), ROWID: 1, GUID: "old-message"})
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(oldCursor)))
 	for range 2 {
@@ -166,7 +166,7 @@ func TestRunScheduledIMessage(t *testing.T) {
 		require.NoError(err)
 		src, err = st.GetSourceByID(src.ID)
 		require.NoError(err)
-		var cursor imessageCursor
+		var cursor imessage.SyncCursor
 		require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
 		cursor.FullReadDay = "2000-01-01"
 		encoded, err := json.Marshal(cursor)
@@ -528,7 +528,7 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	require.NoError(err)
 	src, err = st.GetSourceByID(src.ID)
 	require.NoError(err)
-	var cursor imessageCursor
+	var cursor imessage.SyncCursor
 	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
 	cursor.FullReadDay = "2000-01-01"
 	encoded, err := json.Marshal(cursor)
@@ -569,11 +569,11 @@ func TestScheduledIMessageCursorIdentity(t *testing.T) {
 	previousRun, err := st.GetLatestSync(src.ID)
 	require.NoError(t, err)
 	for _, cursor := range []string{
-		`{"version":3,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"first"}`,
-		`{"version":3,"rowid":"new format"}`,
+		`{"version":4,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"first"}`,
+		`{"version":4,"rowid":"new format"}`,
 	} {
 		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, cursor))
-		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 3")
+		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 4")
 		after, err := st.GetSourceByID(src.ID)
 		require.NoError(t, err)
 		assert.Equal(t, cursor, after.SyncCursor.String)
@@ -583,4 +583,118 @@ func TestScheduledIMessageCursorIdentity(t *testing.T) {
 		assert.Greater(t, lastRun.ID, previousRun.ID)
 		previousRun = lastRun
 	}
+}
+
+func TestScheduledIMessageRefusesReplacedChatDB(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+
+	pathA, chatA := testutil.NewIMessageChatDB(t)
+	_, err := chatA.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+		INSERT INTO message (guid, date, text) VALUES ('guid-a-1', 700000000, 'first from A'), ('guid-a-2', 700000001, 'second from A')`)
+	require.NoError(err)
+	cfg.IMessage.DBPath = pathA
+
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+
+	src, err := resolveImessageSource(st)
+	require.NoError(err)
+	var savedCursor imessage.SyncCursor
+	require.True(src.SyncCursor.Valid)
+	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &savedCursor))
+	assert.Equal(imessage.CursorVersion, savedCursor.Version)
+	assert.Equal(int64(1), savedCursor.FirstROWID)
+	assert.Equal("guid-a-1", savedCursor.FirstGUID)
+	assert.Equal(int64(2), savedCursor.ROWID)
+	assert.Equal("guid-a-2", savedCursor.GUID)
+	cursorBefore := src.SyncCursor.String
+
+	// Build a different chat.db with overlapping ROWIDs and different GUIDs.
+	pathB, chatB := testutil.NewIMessageChatDB(t)
+	_, err = chatB.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+		INSERT INTO message (guid, date, text) VALUES ('guid-b-1', 710000000, 'first from B'), ('guid-b-2', 710000001, 'second from B')`)
+	require.NoError(err)
+	cfg.IMessage.DBPath = pathB
+
+	err = runScheduledIMessage(ctx, st, cfg.IMessage)
+	require.ErrorIs(err, imessage.ErrSourceIdentityMismatch)
+	assert.Contains(err.Error(), "guid-a-1")
+	assert.Contains(err.Error(), "guid-b-1")
+
+	failedRun, err := st.GetLatestSync(src.ID)
+	require.NoError(err)
+	assert.Equal(store.SyncStatusFailed, failedRun.Status)
+	assert.Zero(failedRun.MessagesAdded)
+	assert.Zero(failedRun.MessagesUpdated)
+
+	afterSrc, err := st.GetSourceByID(src.ID)
+	require.NoError(err)
+	assert.Equal(cursorBefore, afterSrc.SyncCursor.String)
+
+	var body1 string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id = '1'`).Scan(&body1))
+	assert.Equal("first from A", body1)
+
+	// Pointing back to the original chat.db resumes cleanly.
+	cfg.IMessage.DBPath = pathA
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+	okRun, err := st.GetLatestSync(src.ID)
+	require.NoError(err)
+	assert.Equal(store.SyncStatusCompleted, okRun.Status)
+}
+
+func TestScheduledIMessageUpgradesVersion2CursorAndGuardsReplacedDB(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+
+	pathA, chatA := testutil.NewIMessageChatDB(t)
+	_, err := chatA.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+		INSERT INTO message (guid, date, text) VALUES ('guid-a-1', 700000000, 'from A')`)
+	require.NoError(err)
+	cfg.IMessage.DBPath = pathA
+
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	src, err := resolveImessageSource(st)
+	require.NoError(err)
+
+	v2Cursor, err := json.Marshal(imessage.SyncCursor{
+		Version:     2,
+		FullReadDay: time.Now().Format(time.DateOnly),
+		ROWID:       1,
+		GUID:        "guid-a-1",
+	})
+	require.NoError(err)
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(v2Cursor)))
+
+	// Even with only a v2 cursor (no archived messages yet), a different DB at ROWID 1 is refused.
+	pathB, chatB := testutil.NewIMessageChatDB(t)
+	_, err = chatB.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+		INSERT INTO message (guid, date, text) VALUES ('guid-b-1', 710000000, 'from B')`)
+	require.NoError(err)
+	cfg.IMessage.DBPath = pathB
+	require.ErrorIs(runScheduledIMessage(ctx, st, cfg.IMessage), imessage.ErrSourceIdentityMismatch)
+
+	// Running against the matching DB A upgrades the v2 cursor to v3 with FirstROWID/FirstGUID.
+	cfg.IMessage.DBPath = pathA
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+	updatedSrc, err := st.GetSourceByID(src.ID)
+	require.NoError(err)
+	var upgraded imessage.SyncCursor
+	require.NoError(json.Unmarshal([]byte(updatedSrc.SyncCursor.String), &upgraded))
+	assert.Equal(imessage.CursorVersion, upgraded.Version)
+	assert.Equal(int64(1), upgraded.FirstROWID)
+	assert.Equal("guid-a-1", upgraded.FirstGUID)
 }

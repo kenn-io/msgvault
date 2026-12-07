@@ -3,6 +3,7 @@ package store_test
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -96,6 +97,68 @@ func TestStoredMessagesContext(t *testing.T) {
 	chunked, err := st.StoredMessagesContext(ctx, source.ID, "whatsapp_apple_json", ids)
 	require.NoError(err)
 	assert.Len(chunked, 1)
+}
+
+func TestSampleArchivedMessagesRawContext(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(err)
+	other, err := st.GetOrCreateSource("apple_messages", "other")
+	require.NoError(err)
+	convID, err := st.EnsureConversationWithType(source.ID, "chat-1", "direct_chat", "")
+	require.NoError(err)
+	otherConvID, err := st.EnsureConversationWithType(other.ID, "chat-1", "direct_chat", "")
+	require.NoError(err)
+
+	empty, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 2)
+	require.NoError(err)
+	assert.Empty(empty)
+
+	zero, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 0)
+	require.NoError(err)
+	assert.Empty(zero)
+
+	// Persist 6 messages in source, 1 archive-only merged message, 1 other format, and 1 other source.
+	for i := 1; i <= 6; i++ {
+		raw := fmt.Appendf(nil, `{"rowid":%d,"guid":"guid-%d"}`, i, i)
+		persistStoredMessage(t, st, source.ID, convID, strconv.Itoa(i), raw, "imessage_json")
+	}
+	mergedID := persistStoredMessage(t, st, source.ID, convID, "99", []byte(`{"rowid":99,"guid":"guid-merged"}`), "imessage_json")
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO source_merge_archive_only_messages (message_id, original_source_message_id) VALUES (?, ?)`), mergedID, "99")
+	require.NoError(err)
+	persistStoredMessage(t, st, source.ID, convID, "other-fmt", []byte(`{"guid":"other-fmt"}`), "other_json")
+	persistStoredMessage(t, st, other.ID, otherConvID, "1", []byte(`{"rowid":1,"guid":"guid-other-src"}`), "imessage_json")
+
+	// perEndLimit=2 must pick oldest 2 (1, 2) and newest 2 (6, 5), skipping middle (3, 4), merged, other format, and other source.
+	samples, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 2)
+	require.NoError(err)
+	gotIDs := make([]string, 0, len(samples))
+	rawByID := make(map[string]string, len(samples))
+	for _, s := range samples {
+		gotIDs = append(gotIDs, s.SourceMessageID)
+		rawByID[s.SourceMessageID] = string(s.Raw)
+	}
+	assert.Equal([]string{"1", "2", "6", "5"}, gotIDs)
+	assert.JSONEq(`{"rowid":1,"guid":"guid-1"}`, rawByID["1"])
+	assert.JSONEq(`{"rowid":6,"guid":"guid-6"}`, rawByID["6"])
+
+	// When perEndLimit exceeds total rows, results are deduplicated.
+	all, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 10)
+	require.NoError(err)
+	assert.Len(all, 6)
+
+	// Corrupt raw payload leaves Raw nil without failing the sample query.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE message_raw SET raw_data = ?, compression = 'zlib' WHERE message_id = ?`), []byte("not zlib"), all[0].MessageID)
+	require.NoError(err)
+	withCorrupt, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 1)
+	require.NoError(err)
+	require.Len(withCorrupt, 2)
+	assert.Nil(withCorrupt[0].Raw)
+	assert.JSONEq(`{"rowid":6,"guid":"guid-6"}`, string(withCorrupt[1].Raw))
 }
 
 func TestMessageContentMatchesContext(t *testing.T) {

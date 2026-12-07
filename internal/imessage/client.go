@@ -194,6 +194,15 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
+	identity, err := c.verifySourceIdentity(ctx, s, sourceID)
+	if err != nil {
+		return summary, err
+	}
+	if identity.hasDBFirst {
+		summary.FirstROWID, summary.FirstGUID = identity.dbFirst.ROWID, identity.dbFirst.GUID
+	} else {
+		return summary, nil
+	}
 
 	// Pre-create iMessage and SMS labels
 	imessageLabelID, err := s.EnsureLabel(
@@ -272,9 +281,12 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		for _, msg := range rows {
 			messageIDs = append(messageIDs, strconv.FormatInt(msg.ROWID, 10))
 		}
-		stored, err := s.StoredMessagesContext(ctx, sourceID, "imessage_json", messageIDs)
+		stored, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, messageIDs)
 		if err != nil {
 			return summary, fmt.Errorf("load stored messages: %w", err)
+		}
+		if err := checkPageGUIDs(rows, stored); err != nil {
+			return summary, err
 		}
 		storedIDs := make([]int64, 0, len(stored))
 		for _, message := range stored {
@@ -337,6 +349,19 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 
 		if onProgress != nil {
 			onProgress(*summary)
+		}
+	}
+
+	if !identity.hasCursor && identity.hasDBFirst && identity.dbFirst.GUID != "" && summary.MessagesImported > 0 {
+		encoded, marshalErr := json.Marshal(SyncCursor{
+			Version:    CursorVersion,
+			FirstROWID: identity.dbFirst.ROWID,
+			FirstGUID:  identity.dbFirst.GUID,
+		})
+		if marshalErr == nil {
+			if saveErr := s.UpdateSourceSyncState(ctx, sourceID, string(encoded)); saveErr != nil {
+				c.logger.Warn("could not save iMessage source identity", "error", saveErr)
+			}
 		}
 	}
 
@@ -574,7 +599,7 @@ func (c *Client) importMessage(
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
 		Message: message, BodyText: sql.NullString{String: body, Valid: true},
-		RawMIME: raw, RawFormat: "imessage_json", Recipients: recipients,
+		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
 	})
 	if err != nil {

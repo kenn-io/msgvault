@@ -304,6 +304,14 @@ text and counts the message under `Unreadable text` in the import summary.
 Each unreadable message counts as one run error. Sources lists up to 10 unreadable messages, and each run reports them until
 their text can be read.
 
+An iMessage source stays bound to one `chat.db` database because archived
+messages are keyed by `chat.db` row ID. Before writing, `import-imessage` checks
+that incoming row IDs match the archived message GUIDs and that the database
+matches the source's saved identity. If `chat.db` was rebuilt or belongs to a
+different Mac or backup, the import stops with an error and leaves the archive
+unchanged. Point `--db-path` (or `db_path` under `[imessage]`) back to the
+original `chat.db` to resume importing into that source.
+
 ### Flags
 
 | Flag | Default | Description |

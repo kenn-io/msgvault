@@ -311,3 +311,42 @@ func TestImessageMaxMediaMBRejectedBeforeStoreOpens(t *testing.T) {
 		})
 	}
 }
+
+func TestImportImessageCLIRefusesDifferentChatDB(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	home := t.TempDir()
+	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte("[analytics]\nauto_build_cache = false\n"), 0o600))
+
+	pathA, chatA := testutil.NewIMessageChatDB(t)
+	_, err := chatA.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES ('guid-a', 700000000, 'original from A')`)
+	require.NoError(err)
+
+	pathB, chatB := testutil.NewIMessageChatDB(t)
+	_, err = chatB.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES ('guid-b', 710000000, 'unrelated from B')`)
+	require.NoError(err)
+
+	runImessageImport(t, home, "--no-attachments", "--db-path", pathA)
+
+	restoreImessageFlags(t)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	rootCmd.SetArgs([]string{"--home", home, "import-imessage", "--no-attachments", "--db-path", pathB})
+	done := captureStdout(t)
+	err = executeRootContext(t.Context(), rootCmd)
+	_ = done()
+	require.ErrorIs(err, imessage.ErrSourceIdentityMismatch)
+	assert.Contains(err.Error(), "ROWID 1")
+	assert.Contains(err.Error(), "guid-a")
+	assert.Contains(err.Error(), "guid-b")
+
+	st, err := store.Open(filepath.Join(home, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	src, err := resolveImessageSource(st)
+	require.NoError(err)
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.source_id = ? AND m.source_message_id = '1'`, src.ID).Scan(&body))
+	assert.Equal("original from A", body)
+	run, err := st.GetLatestSync(src.ID)
+	require.NoError(err)
+	assert.Equal(store.SyncStatusFailed, run.Status)
+}
