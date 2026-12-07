@@ -52,26 +52,6 @@ describe('application foundation', () => {
     await screen.findByText('Log out failed');
     expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-  });
-
-  it('does not report a logout failure when the session has expired', async () => {
-    const session = createSessionController(async input => {
-      const request = input as Request;
-      const path = new URL(request.url).pathname;
-      if (path === '/api/session' && request.method === 'DELETE') return Response.json({ error: 'unauthorized' }, { status: 401 });
-      if (path === '/api/session' || path === '/api/session/login') return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
-      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
-      return Response.json({}, { status: 404 });
-    });
-    render(App, { session });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
-    await screen.findByRole('form', { name: 'Log in' });
-    await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'test-key' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-    await screen.findByRole('button', { name: 'Log out' });
-    expect(screen.queryByText('Log out failed')).toBeNull();
   });
 
   it.each(['loopback', 'api_key', 'delegated', 'caller'])('hides log out in %s mode', async auth_mode => {
