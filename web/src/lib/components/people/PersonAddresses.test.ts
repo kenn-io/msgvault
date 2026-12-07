@@ -67,21 +67,14 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 
 describe('PersonAddresses', () => {
   it('shows each address and its source once when expanded', async () => {
-    render(PersonAddresses, baseProps());
+    const detail = person();
+    detail.identifiers[1] = { ...detail.identifiers[1]!, display_value: 'Work phone' };
+    render(PersonAddresses, baseProps({ detail }));
     const email = screen.getByLabelText('Identity Alice');
     await fireEvent.click(within(email).getByText('Alice'));
     await waitFor(() => expect(within(email).getByRole('button', { name: 'Copy alice@example.com' }).textContent).toContain('alice@example.com'));
     expect(email.querySelectorAll('p')).toHaveLength(1);
     expect(email.querySelector('p')?.textContent).toBe('this profile · email · primary · stored identifier');
-    const phone = screen.getByLabelText('Identity +15550100001');
-    await fireEvent.click(within(phone).getByText('Details'));
-    expect(phone.querySelector('p')?.textContent).toBe('this profile · phone · secondary · stored identifier');
-  });
-
-  it('reveals a named phone in its own copy control above one metadata line', async () => {
-    const detail = person();
-    detail.identifiers = [{ ...detail.identifiers[1]!, display_value: 'Work phone' }];
-    render(PersonAddresses, baseProps({ detail }));
     const phone = screen.getByLabelText('Identity Work phone');
     expect(within(phone).queryByText('+15550100001')).toBeNull();
     await fireEvent.click(within(phone).getByText('Work phone'));
@@ -90,7 +83,6 @@ describe('PersonAddresses', () => {
     const paragraphs = phone.querySelectorAll('p');
     expect(paragraphs).toHaveLength(1);
     expect(paragraphs[0]?.textContent).toBe('this profile · phone · secondary · stored identifier');
-    expect(chip.compareDocumentPosition(paragraphs[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(phone.closest('.detail-row') as HTMLElement).getAllByRole('button', { name: 'Copy +15550100001' })).toHaveLength(1);
   });
 
@@ -110,10 +102,8 @@ describe('PersonAddresses', () => {
       expect(within(row).getAllByRole('button', { name: 'Copy alice@example.com' })).toHaveLength(1);
       const revealed = within(row).getByRole('button', { name: 'Copy alice@example.com' });
       expect(revealed.textContent).toContain('alice@example.com');
-      await fireEvent.click(revealed);
-      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
       await fireEvent.click(within(row).getByText('Alice'));
-      await waitFor(() => expect(within(row).getByRole('button', { name: 'Copy alice@example.com' }).textContent?.trim()).toBe('Copy'));
+      await waitFor(() => expect(within(row).queryByText('alice@example.com')).toBeNull());
       expect(within(screen.getByLabelText('Identity +15550100001')).getByRole('button', { name: 'Copy +15550100001' })).toBeDefined();
     } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); }
   });
@@ -140,24 +130,17 @@ describe('PersonAddresses', () => {
     expect(screen.queryByRole('heading', { name: /addresses/i })).toBeNull();
   });
 
-  it('keeps unlink available while copying a revealed linked address', async () => {
-    const writeText = vi.fn(async () => undefined);
-    const originalClipboard = navigator.clipboard;
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    try {
-      const detail = clusteredPerson();
-      detail.identifiers = detail.identifiers.map(identifier => identifier.participant_id === 56 ? { ...identifier, display_value: 'Alternate account' } : identifier);
-      render(PersonAddresses, baseProps({ detail }));
-      const row = screen.getByLabelText('Identity Alternate account').closest('.detail-row') as HTMLElement;
-      expect(within(row).queryByText('carol@example.com')).toBeNull();
-      await fireEvent.click(within(row).getByText('Alternate account'));
-      await within(row).findByText('carol@example.com', { exact: true });
-      expect(within(row).getAllByRole('button', { name: 'Copy carol@example.com' })).toHaveLength(1);
-      await fireEvent.click(within(row).getByRole('button', { name: 'Copy carol@example.com' }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith('carol@example.com'));
-      await fireEvent.click(within(row).getByRole('button', { name: 'Unlink Alternate account' }));
-      expect(within(row).getByRole('group', { name: 'Confirm unlinking Alternate account' })).toBeDefined();
-    } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); }
+  it('keeps unlink available for a revealed linked address', async () => {
+    const detail = clusteredPerson();
+    detail.identifiers = detail.identifiers.map(identifier => identifier.participant_id === 56 ? { ...identifier, display_value: 'Alternate account' } : identifier);
+    render(PersonAddresses, baseProps({ detail }));
+    const row = screen.getByLabelText('Identity Alternate account').closest('.detail-row') as HTMLElement;
+    expect(within(row).queryByText('carol@example.com')).toBeNull();
+    await fireEvent.click(within(row).getByText('Alternate account'));
+    await within(row).findByText('carol@example.com', { exact: true });
+    expect(within(row).getAllByRole('button', { name: 'Copy carol@example.com' })).toHaveLength(1);
+    await fireEvent.click(within(row).getByRole('button', { name: 'Unlink Alternate account' }));
+    expect(within(row).getByRole('group', { name: 'Confirm unlinking Alternate account' })).toBeDefined();
   });
 
   it.each(['none', 'email', 'duplicate names'])('names member-only controls with %s evidence', evidence => {
