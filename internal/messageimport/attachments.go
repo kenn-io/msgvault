@@ -125,6 +125,13 @@ func attachFile(ctx context.Context, st *store.Store, files *attachmentFiles, me
 	if !ok || files.root == nil {
 		return false, fmt.Errorf("%w: %s is outside the attachments root", ErrAttachmentUnreadable, file.Path)
 	}
+	// Check the type before opening: opening a FIFO with no writer blocks
+	// and cannot be cancelled. Stat follows a symlink, within the root.
+	if info, err := files.root.Stat(rel); err != nil {
+		return false, fmt.Errorf("%w: %w", ErrAttachmentUnreadable, err)
+	} else if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: %s is not a regular file", ErrAttachmentUnreadable, file.Path)
+	}
 	source, err := files.root.Open(rel)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrAttachmentUnreadable, err)
