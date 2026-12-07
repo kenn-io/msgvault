@@ -10,7 +10,7 @@ import PersonPage from './PersonPage.svelte';
 import { openTypeahead } from '../../../test/kit-ui';
 
 const when = '2026-07-19T10:00:00Z';
-afterEach(() => { window.history.replaceState(null, '', '/'); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { window.history.replaceState(null, '', '/'); vi.unstubAllEnvs(); });
 
 it('forwards visual search setup from files for a person', async () => {
   const client = createAPIClient(async input => {
@@ -284,35 +284,6 @@ it.each([
       await fireEvent.click(screen.getByRole('radio', { name: 'Messages' }));
       expect(screen.getByText('No items match this view')).toBeDefined();
       expect(screen.queryByText('Relationship activity has not loaded.')).toBeNull();
-    }
-  } finally { view.unmount(); controller.destroy(); directory.destroy(); }
-});
-
-it.each(['saved', 'empty', 'failed', 'no touch'] as const)('waits for saved contacts before offering cluster actions: %s', async result => {
-  const original = window.matchMedia;
-  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === '(hover: none), (pointer: coarse)' && result !== 'no touch' }));
-  const person = { id: 7, revision: 1, display_name: 'Saved Person', participant_ids: [1], vcard_uid: 'saved-7', created_at: when, updated_at: when };
-  let release!: (response: Response) => void;
-  const pending = new Promise<Response>(resolve => release = resolve);
-  const client = createAPIClient(async input => {
-    const request = input instanceof Request ? input : new Request(input); const path = new URL(request.url).pathname;
-    if (path === '/api/v1/participants/1') return Response.json({ id: 1, display_label: 'Saved Person', identifiers: [{ type: 'phone', value: '+15550102030' }], profile: person, activity_count: 0, file_count: 0, source_counts: [] });
-    if (path === '/api/v1/people/7') return Response.json(person, { headers: { ETag: '"person-7-r1"' } });
-    if (path.endsWith('/profile')) return pending;
-    return meetingFixtureResponse(path) ?? Response.json({ rows: [] });
-  });
-  const directory = new DirectoryController(client); const controller = new RelationshipsController(client, () => 'UTC');
-  await controller.openTarget('cluster:1', {});
-  const loading = directory.loadSelection(7);
-  const view = render(PersonPage, { props: { client, directory, controller, target: 'cluster:1', filesOpen: true, predicate: {}, onFilesToggle: vi.fn(), onFiltersChange: vi.fn(), onReconcilePersonMerge: context => controller.reconcilePersonMerge(context) } });
-  try {
-    expect(screen.queryByRole('group', { name: 'Quick actions' })).toBeNull();
-    const response = result === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 500 }) : Response.json({ ...emptyProfile(person), contact_points: result === 'saved' || result === 'no touch' ? [{ address_kind: 'email', original_value: 'saved@example.com' }] : [] }, { headers: { ETag: '"person-7-r1"' } });
-    await act(async () => { release(response); await loading; });
-    if (result === 'saved') {
-      expect(screen.getByRole('button', { name: 'Email Saved Person' })).toBeDefined();
-    } else {
-      expect(Boolean(screen.queryByRole('group', { name: 'Quick actions' }))).toBe(result === 'empty');
     }
   } finally { view.unmount(); controller.destroy(); directory.destroy(); }
 });

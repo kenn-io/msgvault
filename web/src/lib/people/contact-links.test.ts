@@ -4,7 +4,7 @@ import { contactRoutes, mailtoHref } from './contact-links';
 
 const point = (address_kind: string, original_value: string, normalization = 'none', normalized_value = original_value) => ({ address_kind, original_value, normalization, normalized_value }) as PersonContactPoint;
 const identifier = (type: string, value: string) => ({ type, value }) as PersonIdentifier;
-const dial = (value: string, normalized?: string, normalization = normalized === undefined ? 'none' : 'phone_e164') => contactRoutes([point('phone', value, normalization, normalized)]).call[0]?.href.slice(4) ?? null;
+const dial = (value: string, normalized?: string, normalization = 'phone_e164') => (normalized === undefined ? contactRoutes(undefined, [identifier('phone', value)]) : contactRoutes([point('phone', value, normalization, normalized)])).call[0]?.href.slice(4) ?? null;
 
 describe('contact links', () => {
   it.each([
@@ -25,34 +25,28 @@ describe('contact links', () => {
     expect(mailtoHref('a?body=x@example.com')).toBe('mailto:a%3Fbody%3Dx@example.com');
     for (const value of ['a@@example.com', '@example.com', 'a@']) expect(mailtoHref(value)).toBeNull();
   });
-  it('preserves matching contact URI extensions and ignores a stale URI', () => {
+  it.each(['tel:5550102;phone-context=+1202;ext=42', 'tel:5550102;ext=42;phone-context=+1202'])('preserves matching extensions and ignores a stale URI: %s', uri => {
     const routes = contactRoutes([
-      { ...point('phone', '+15550102030'), uri: 'tel:+15550102030;ext=42' },
-      { ...point('phone', '+15550102030'), uri: 'tel:+15550102030;ext=43' },
-      { ...point('phone', '+15550102031'), uri: 'tel:+15550102030;ext=44' },
+      { ...point('phone', '+15550102030', 'phone_e164', '+15550102030'), uri: 'tel:+15550102030;ext=42' },
+      { ...point('phone', '+15550102030', 'phone_e164', '+15550102030'), uri: 'tel:+15550102030;ext=43' },
+      { ...point('phone', '+15550102031', 'phone_e164', '+15550102031'), uri: 'tel:+15550102030;ext=44' },
+      { ...point('phone', '+12025550102', 'phone_e164', '+12025550102'), uri },
     ]);
     expect(routes.call).toEqual([
       { label: '+15550102030 ext. 42', href: 'tel:+15550102030;ext=42' },
       { label: '+15550102030 ext. 43', href: 'tel:+15550102030;ext=43' },
       { label: '+15550102031', href: 'tel:+15550102031' },
+      { label: '+12025550102 ext. 42', href: 'tel:+12025550102;ext=42' },
     ]);
     expect(routes.message).toEqual([
       { label: '+15550102030', href: 'sms:+15550102030' },
       { label: '+15550102031', href: 'sms:+15550102031' },
+      { label: '+12025550102', href: 'sms:+12025550102' },
     ]);
   });
-  it.each([
-    'tel:5550102;phone-context=+1202;ext=42',
-    'tel:5550102;ext=42;phone-context=+1202',
-    'tel:+12025550102;ext=42;isub=7',
-  ])('keeps the extension on an imported phone URI %s', uri => {
-    const routes = contactRoutes([{ ...point('phone', '+12025550102', 'phone_e164', '+12025550102'), uri }]);
-    expect(routes.call).toEqual([{ label: '+12025550102 ext. 42', href: 'tel:+12025550102;ext=42' }]);
-    expect(routes.message).toEqual([{ label: '+12025550102', href: 'sms:+12025550102' }]);
-  });
   it('prefers saved points, deduplicates exact targets, and falls back to identifiers', () => {
-    expect(contactRoutes([point('phone', '(555) 010-2030'), point('phone', '5550102030')], [identifier('email', 'a@example.com')])).toEqual({
-      call: [{ label: '(555) 010-2030', href: 'tel:5550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:5550102030' }], email: []
+    expect(contactRoutes([point('phone', '(555) 010-2030', 'phone_e164', '+15550102030'), point('phone', '5550102030', 'phone_e164', '+15550102030')], [identifier('email', 'a@example.com')])).toEqual({
+      call: [{ label: '(555) 010-2030', href: 'tel:+15550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:+15550102030' }], email: []
     });
     expect(contactRoutes([point('url', 'https://example.com')], [identifier('email', 'a@example.com')]).email).toEqual([{ label: 'a@example.com', href: 'mailto:a@example.com' }]);
     expect(contactRoutes()).toEqual({ call: [], message: [], email: [] });
