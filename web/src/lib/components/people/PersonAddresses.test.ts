@@ -70,10 +70,28 @@ describe('PersonAddresses', () => {
     render(PersonAddresses, baseProps());
     const email = screen.getByLabelText('Identity Alice');
     await fireEvent.click(within(email).getByText('Alice'));
-    await waitFor(() => expect(email.querySelector('p')?.textContent?.replace(/\s+/g, ' ')).toBe('this profile · alice@example.com · email · primary · stored identifier'));
+    await waitFor(() => expect(within(email).getByRole('button', { name: 'Copy alice@example.com' }).textContent).toContain('alice@example.com'));
+    expect(email.querySelectorAll('p')).toHaveLength(1);
+    expect(email.querySelector('p')?.textContent).toBe('this profile · email · primary · stored identifier');
     const phone = screen.getByLabelText('Identity +15550100001');
     await fireEvent.click(within(phone).getByText('Details'));
     expect(phone.querySelector('p')?.textContent).toBe('this profile · phone · secondary · stored identifier');
+  });
+
+  it('reveals a named phone in its own copy control above one metadata line', async () => {
+    const detail = person();
+    detail.identifiers = [{ ...detail.identifiers[1]!, display_value: 'Work phone' }];
+    render(PersonAddresses, baseProps({ detail }));
+    const phone = screen.getByLabelText('Identity Work phone');
+    expect(within(phone).queryByText('+15550100001')).toBeNull();
+    await fireEvent.click(within(phone).getByText('Work phone'));
+    const chip = await within(phone).findByRole('button', { name: 'Copy +15550100001' });
+    expect(chip.textContent).toContain('+15550100001');
+    const paragraphs = phone.querySelectorAll('p');
+    expect(paragraphs).toHaveLength(1);
+    expect(paragraphs[0]?.textContent).toBe('this profile · phone · secondary · stored identifier');
+    expect(chip.compareDocumentPosition(paragraphs[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(phone.closest('.detail-row') as HTMLElement).getAllByRole('button', { name: 'Copy +15550100001' })).toHaveLength(1);
   });
 
   it('keeps a distinct address hidden until expanded while allowing it to be copied', async () => {
