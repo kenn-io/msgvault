@@ -205,9 +205,7 @@
       {/if}
       <div class="id">
         <span class="muted">Batch ID</span>
-        <span class="id__value">
-          <CopyValue value={selectedBatch.id} label="batch ID" />
-        </span>
+        <CopyValue value={selectedBatch.id} label="batch ID" wrap />
       </div>
     </div>
   </SidePanel>
@@ -320,13 +318,8 @@
   }
   .id {
     display: grid;
+    justify-items: start;
     gap: var(--label-gap);
-  }
-  .id__value {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--control-gap);
-    min-width: 0;
   }
   code {
     min-width: 0;

@@ -323,10 +323,10 @@
     max-width: 100%;
     min-width: 0;
     margin-left: calc(-1 * (var(--space-2) + 1px));
+    margin-right: var(--space-group);
   }
 
   .edit-hint {
-    margin-left: 0;
     color: var(--text-muted);
     font-size: var(--type-meta-size);
     line-height: var(--type-meta-line);
