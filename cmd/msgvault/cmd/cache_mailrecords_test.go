@@ -121,10 +121,19 @@ func testMailRecordsCache(t *testing.T) {
 	_, err = buildCacheAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{int64(1)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", coded)))
-	_, err = st.DB().ExecContext(ctx, `UPDATE conversations SET title = 'Your sign-in code', updated_at = datetime('now', '+1 minute') WHERE id = ?`, codes)
+	// The rename keeps an old timestamp; the title comparison still finds it.
+	_, err = st.DB().ExecContext(ctx, `UPDATE conversations SET title = 'Your sign-in code', updated_at = '2000-01-01 00:00:00' WHERE id = ?`, codes)
 	require.NoError(t, err)
 	require.NoError(t, st.UpsertMessageBody(third, sql.NullString{String: "Order B-42", Valid: true}, sql.NullString{String: order + " ", Valid: true}))
 	_, err = buildCacheAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{{int64(0)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", coded)))
+
+	// Email rows with an empty message type count as email too.
+	untyped := insert("untyped", "email", "Order", "Order B-42, 19.95 USD", order)
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET message_type = '' WHERE id = ?`, untyped)
+	require.NoError(t, err)
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{int64(1)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", untyped)))
 }

@@ -98,9 +98,9 @@ date without a time is stored as midnight UTC. `extra` holds the whole record as
 JSON, including fields without their own column and each field's trust and
 `markup_only` hint. Messages that carry a sign-in code or credential link, or
 whose HTML is over 1 MiB, have no rows. URLs are never fetched. The records
-exist only in the cache. The next cache refresh re-reads a message whose body
-or attachments change. A build that exports new messages also re-reads messages
-whose conversation changed, and `build-cache --full-rebuild` re-reads all.
+exist only in the cache. The next cache refresh re-reads a message whose body,
+attachments or conversation title changed, and `build-cache --full-rebuild`
+re-reads all.
 
 For example, count claimed shipments by carrier:
 

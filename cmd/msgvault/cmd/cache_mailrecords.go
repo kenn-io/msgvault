@@ -72,11 +72,14 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 				journaled = fmt.Sprintf(` OR m.id IN (SELECT message_id FROM cache_related_change_journal
 					WHERE dataset = 'message_records' AND seq > %d)`, refresh.JournalAfter)
 			}
-			changedWhere := `m.id <= ? AND m.message_type = 'email' AND (datetime(m.last_modified) >= datetime(?)
-				OR EXISTS (SELECT 1 FROM conversations c WHERE c.id = m.conversation_id
-					AND datetime(c.updated_at) >= datetime(?))` + journaled + `)`
+			retitled, err := retitledConversations(ctx, snapshot, analyticsDir)
+			if err != nil {
+				return false, err
+			}
+			changedWhere := `m.id <= ? AND COALESCE(m.message_type, '') IN ('', 'email') AND (datetime(m.last_modified) >= datetime(?)
+				OR m.conversation_id IN (SELECT value FROM json_each(?))` + journaled + `)`
 			if err := queryIDs(ctx, snapshot, &changed, `SELECT m.id FROM messages m WHERE `+changedWhere,
-				refresh.KeepThrough, since, since); err != nil {
+				refresh.KeepThrough, since, retitled); err != nil {
 				return false, fmt.Errorf("read changed message records: %w", err)
 			}
 			// Only changed messages whose body still carries JSON-LD can
@@ -84,7 +87,7 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 			if err := queryIDs(ctx, snapshot, &reread, `SELECT m.id FROM messages m WHERE `+changedWhere+`
 				AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
 					AND instr(lower(b.body_html), 'application/ld+json') > 0)`,
-				refresh.KeepThrough, since, since); err != nil {
+				refresh.KeepThrough, since, retitled); err != nil {
 				return false, fmt.Errorf("read changed message records: %w", err)
 			}
 			keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s') WHERE message_id <= %d",
@@ -114,7 +117,7 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 		}
 		var ids []int64
 		if err := queryIDs(ctx, snapshot, &ids, `SELECT m.id FROM messages m
-			WHERE m.id > ? AND m.id <= ? AND m.message_type = 'email' AND `+exportableMessageWhere("m")+`
+			WHERE m.id > ? AND m.id <= ? AND COALESCE(m.message_type, '') IN ('', 'email') AND `+exportableMessageWhere("m")+`
 			AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
 				AND length(CAST(b.body_html AS BLOB)) <= ?
 				AND instr(lower(b.body_html), 'application/ld+json') > 0)
@@ -132,6 +135,45 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 		}
 		after = ids[len(ids)-1]
 	}
+}
+
+// retitledConversations returns, as a JSON array, the conversations whose
+// title differs from the committed cache. Titles feed the credential check,
+// and comparing them catches renames whatever their timestamps say.
+func retitledConversations(ctx context.Context, snapshot *cacheSourceSnapshot, analyticsDir string) (string, error) {
+	pattern := filepath.Join(analyticsDir, tableConversations, "*.parquet")
+	files, err := filepath.Glob(pattern)
+	if err != nil {
+		return "", fmt.Errorf("list committed conversations: %w", err)
+	}
+	if len(files) == 0 {
+		return "[]", nil
+	}
+	var committedJSON, currentJSON string
+	if err := snapshot.DuckDB().QueryRowContext(ctx, `SELECT COALESCE(CAST(json_group_object(id, titles) AS VARCHAR), '{}')
+		FROM (SELECT CAST(id AS VARCHAR) AS id, list(DISTINCT title) AS titles
+			FROM read_parquet('`+quoteCacheSQL(filepath.ToSlash(pattern))+`') GROUP BY id)`).Scan(&committedJSON); err != nil {
+		return "", fmt.Errorf("read committed conversation titles: %w", err)
+	}
+	if err := snapshot.QueryRowContext(ctx, `SELECT COALESCE(json_group_object(id, COALESCE(title, '')), '{}')
+		FROM conversations`).Scan(&currentJSON); err != nil {
+		return "", fmt.Errorf("read conversation titles: %w", err)
+	}
+	var committed map[string][]string
+	var current map[string]string
+	if err := json.Unmarshal([]byte(committedJSON), &committed, jsontext.AllowInvalidUTF8(true)); err != nil {
+		return "", fmt.Errorf("decode committed conversation titles: %w", err)
+	}
+	if err := json.Unmarshal([]byte(currentJSON), &current, jsontext.AllowInvalidUTF8(true)); err != nil {
+		return "", fmt.Errorf("decode conversation titles: %w", err)
+	}
+	retitled := []string{}
+	for id, titles := range committed {
+		if title, ok := current[id]; ok && (len(titles) != 1 || titles[0] != title) {
+			retitled = append(retitled, id)
+		}
+	}
+	return "[" + strings.Join(retitled, ",") + "]", nil
 }
 
 // queryIDs reads a whole ID list as one value, so no SQLite reader stays open
