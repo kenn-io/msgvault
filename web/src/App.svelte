@@ -35,7 +35,6 @@
   // svelte-ignore state_referenced_locally
   provideVisualReadiness(session.client);
   let oauthCallback = $state(false);
-  let shellContainer = $state<HTMLDivElement>();
   const messageID = Number(/^\/messages\/([1-9]\d*)\/?$/.exec(window.location.pathname)?.[1]);
   if (messageID) {
     const search = new URLSearchParams(serializeExploreURLState({
@@ -126,12 +125,8 @@
     if (mode) rememberSearchMode(mode, availableSearchModeStorage());
   }
   async function logout(): Promise<void> {
-    if (session.loading || !shellContainer) return;
-    const shell = shellContainer;
-    shell.setAttribute('inert', '');
-    const success = await session.logout();
-    shell.removeAttribute('inert');
-    if (!success) {
+    if (session.loading) return;
+    if (!await session.logout()) {
       showFlash('Log out failed', { tone: 'danger', durationMs: 8000 });
     }
   }
@@ -158,7 +153,7 @@
 {:else if session.authMode === 'required'}
   <Login {session} />
 {:else if shellMounted}
-  <div bind:this={shellContainer} style="display: contents">
+  <div inert={session.loading} style="display: contents">
   <AppShell client={session.client} {appearanceDefaults} {searchModeDefault} onLogout={session.authMode === 'session' ? logout : undefined}>
     {#snippet settings(cardDAVRequest, onCardDAVRequestConsumed, navigationTarget, category, onCategoryChange, onSources, onOpenStatus, onStatusChange, operationsController, onDirectoryChange, onOpenPerson)}
       <SettingsWorkspace
