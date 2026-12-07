@@ -9,13 +9,13 @@ replace github.com/emersion/go-imap/v2 => github.com/mariusvniekerk/go-imap/v2 v
 replace github.com/mattn/go-sqlite3 v1.14.53 => github.com/mattn/go-sqlite3 v1.14.52
 
 require (
-	github.com/adrg/xdg v0.5.3
 	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.1.1
 	charm.land/glamour/v2 v2.0.1
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/BurntSushi/toml v1.6.0
+	github.com/adrg/xdg v0.5.3
 	github.com/asg017/sqlite-vec-go-bindings v0.1.6
 	github.com/aymerick/douceur v0.2.0
 	github.com/cenkalti/backoff/v4 v4.3.0
@@ -66,6 +66,8 @@ require (
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
+	go.uber.org/dig v1.19.0
+	go.uber.org/fx v1.24.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
