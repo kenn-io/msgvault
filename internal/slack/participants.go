@@ -11,7 +11,8 @@ import (
 
 // participantIdentifierType namespaces Slack user IDs in
 // participant_identifiers. IDs are only unique per workspace, so the stored
-// identifier value is "<team_id>:<user_id>".
+// identifier value is "<team_id>:<user_id>". Known bots also carry
+// "<team_id>:bot:<user_id>" so who-knows excludes automated participants.
 const participantIdentifierType = "slack"
 
 // participantResolver resolves Slack user IDs to msgvault participant IDs,
@@ -178,7 +179,14 @@ func (r *participantResolver) resolveID(ctx context.Context, userID string, room
 	if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
 		email = u.Profile.Email
 	}
-	return r.resolveIdentity(ctx, room, userID, u.DisplayName(), email)
+	pid, err := r.resolveIdentity(ctx, room, userID, u.DisplayName(), email)
+	if err != nil || !u.IsBot || r.page != nil {
+		return pid, err
+	}
+	if err := r.store.SetParticipantIdentifierContext(ctx, pid, participantIdentifierType, r.identifierValue("bot:"+userID)); err != nil {
+		return 0, err
+	}
+	return pid, nil
 }
 
 func (r *participantResolver) resolveBot(ctx context.Context, botID, username string, room int64) (int64, error) {

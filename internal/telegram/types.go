@@ -58,6 +58,7 @@ type Message struct {
 	ReplyToPeerID       string         `json:"reply_to_peer_id"`
 	FromName            string         `json:"from"`
 	FromID              string         `json:"from_id"`
+	FromBot             bool           `json:"-"`
 	RawText             jsontext.Value `json:"text"`
 	RichMessage         jsontext.Value `json:"rich_message,omitempty"`
 	Poll                jsontext.Value `json:"poll,omitempty"`

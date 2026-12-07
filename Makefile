@@ -219,6 +219,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vector/sqlitevec \
 	./internal/vector/visual \
 	./internal/whatsapp \
+	./internal/whoknows \
 	./internal/xarchive \
 	./pkg/archive \
 	./pkg/mcp \

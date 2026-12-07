@@ -1468,7 +1468,12 @@ func identityOf(set *IdentitySet) *Identity {
 	if set.User != nil {
 		return set.User
 	}
-	return set.Application
+	if set.Application == nil {
+		return nil
+	}
+	application := *set.Application
+	application.UserIdentityType = "application"
+	return &application
 }
 
 // messageCount formats n with a singular or plural noun for progress lines.

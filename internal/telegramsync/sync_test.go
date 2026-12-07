@@ -739,3 +739,29 @@ func TestSyncRecordsEarlyStopsAsRunsAndKeepsCursor(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncGroupBotSenderExcludedFromWhoKnows(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	mock := tgmock.New(t)
+	mock.Expect().ThenResult(&tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 42, Self: true, FirstName: "Me"}}})
+	mock.Expect().ThenResult(&tg.MessagesDialogs{
+		Dialogs:  []tg.DialogClass{&tg.Dialog{Peer: &tg.PeerChat{ChatID: 7}, TopMessage: 1}},
+		Messages: []tg.MessageClass{&tg.Message{ID: 1, PeerID: &tg.PeerChat{ChatID: 7}}},
+		Chats:    []tg.ChatClass{&tg.Chat{ID: 7, Title: "Group", Photo: &tg.ChatPhotoEmpty{}}},
+	})
+	expectHistory(t, mock, 0, &tg.MessagesMessages{
+		Users:    []tg.UserClass{&tg.User{ID: 11, FirstName: "Notifier", Bot: true}},
+		Messages: []tg.MessageClass{&tg.Message{ID: 1, PeerID: &tg.PeerChat{ChatID: 7}, FromID: &tg.PeerUser{UserID: 11}, Date: int(syncStart.Unix()), Message: "topic"}},
+	})
+	expectHistory(t, mock, 1, &tg.MessagesMessages{})
+	_, err := Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{})
+	require.NoError(t, err)
+	var message, sender int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT id, sender_id FROM messages WHERE source_message_id = 'chat7:1'").Scan(&message, &sender))
+	var marker string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT identifier_value FROM participant_identifiers WHERE participant_id = ? AND identifier_type = 'telegram_bot_id'"), sender).Scan(&marker))
+	assert.Equal(t, "user11", marker)
+	authors, err := st.TopicAuthorsContext(t.Context(), []int64{message}, nil)
+	require.NoError(t, err)
+	assert.False(t, authors[message].Counts)
+}

@@ -477,7 +477,8 @@ import (
 // 5.62.0 includes Discord package skips in the source summary.
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
-const APISchemaVersion = "5.74.0"
+// 5.76.0 adds owner-only people/who-knows, a ranking of authors by cited topic evidence.
+const APISchemaVersion = "5.76.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

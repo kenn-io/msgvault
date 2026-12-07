@@ -92,21 +92,28 @@ func (r *participantResolver) resolve(ctx context.Context, id *Identity, room in
 		return 0, nil
 	}
 	email := ""
+	if id.UserIdentityType == "application" {
+		pid, err := r.resolveIdentity(ctx, room, id.ID, id.DisplayName, "", "application:"+id.ID)
+		if err != nil {
+			return 0, err
+		}
+		return r.store.AssociateParticipantIdentifierContext(ctx, "teams_application_id", id.ID, pid)
+	}
 	switch id.UserIdentityType {
 	case "emailUser":
 		email = id.ID
 	case "aadUser", "onPremiseAadUser":
 		email = r.lookupMail(ctx, id.ID)
 	}
-	return r.resolveIdentity(ctx, room, id.ID, id.DisplayName, email)
+	return r.resolveIdentity(ctx, room, id.ID, id.DisplayName, email, "user:"+id.ID)
 }
 
-func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, id, name, email string) (int64, error) {
+func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, id, name, email, cacheKey string) (int64, error) {
 	result, err := r.store.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: id, DisplayName: name, Email: email, PreserveEmailOwner: true})
 	if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
 		pid, fallbackErr := r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id, "")
 		if fallbackErr == nil {
-			r.cache[id] = pid
+			r.cache[cacheKey] = pid
 		}
 		return pid, fallbackErr
 	}
@@ -114,8 +121,10 @@ func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, i
 		return 0, err
 	}
 	r.recordMerge(result.MergedParticipantID, result.ParticipantID)
-	r.cache[id] = result.ParticipantID
-	r.mail[id] = email
+	r.cache[cacheKey] = result.ParticipantID
+	if cacheKey == "user:"+id {
+		r.mail[id] = email
+	}
 	return result.ParticipantID, nil
 }
 
@@ -164,5 +173,5 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember, r
 	} else {
 		r.fetched[id] = email
 	}
-	return r.resolveIdentity(ctx, room, id, m.DisplayName, email)
+	return r.resolveIdentity(ctx, room, id, m.DisplayName, email, "user:"+id)
 }

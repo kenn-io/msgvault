@@ -132,7 +132,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 			return err
 		}
 		if current < cp.NextChat {
-			return nil
+			return markBotPeer(ctx, st, resolve, chat)
 		}
 		if chat.PeerKey() == "" {
 			summary.ChatsSkipped++
@@ -157,12 +157,27 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 
 var errLimitReached = errors.New("telegram: import limit reached")
 
+func markBotPeer(ctx context.Context, st *store.Store, resolve func(string, string) (int64, error), chat *Chat) error {
+	if chat.Type != "bot_chat" {
+		return nil
+	}
+	peer := chat.PeerKey()
+	pid, err := resolve(peer, chat.Name)
+	if err != nil {
+		return err
+	}
+	return st.SetParticipantIdentifierContext(ctx, pid, "telegram_bot_id", peer)
+}
+
 func importChat(ctx context.Context, st *store.Store, resolve func(string, string) (int64, error), sourceID, ownerPID int64, ownerName string, chat *Chat, opts ImportOptions, summary *ImportSummary) error {
 	_, err := importChatProgress(ctx, st, resolve, sourceID, ownerPID, ownerName, chat, opts, summary)
 	return err
 }
 
 func importChatProgress(ctx context.Context, st *store.Store, resolve func(string, string) (int64, error), sourceID, ownerPID int64, ownerName string, chat *Chat, opts ImportOptions, summary *ImportSummary) (int64, error) {
+	if err := markBotPeer(ctx, st, resolve, chat); err != nil {
+		return 0, err
+	}
 	peer := chat.PeerKey()
 	summary.ChatsProcessed++
 	direct := chat.Type == "personal_chat" || chat.Type == "bot_chat"
@@ -225,6 +240,11 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 		sender, err := resolve(m.FromID, m.FromName)
 		if err != nil {
 			return lastFlushedID, err
+		}
+		if m.FromBot && sender != 0 {
+			if err := st.SetParticipantIdentifierContext(ctx, sender, "telegram_bot_id", m.FromID); err != nil {
+				return lastFlushedID, err
+			}
 		}
 		if direct && peerPID == 0 {
 			peerPID, err = resolve(peer, chat.Name)
