@@ -326,8 +326,9 @@ func importPstWithBatchSize(
 		reported[id] = true
 		kind = failureKind(kind, unresolvedHere[id].ErrorKind)
 		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: where}); err != nil {
-			// Sources can't show it, so the run fails.
+			// Sources can't show it, so the run fails, and a resume comes back to it.
 			hardErrors = true
+			checkpointBlocked = true
 			log.Warn("failed to record pst omission", "error", err)
 			return false
 		}

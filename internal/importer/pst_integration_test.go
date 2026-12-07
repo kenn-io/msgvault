@@ -1049,3 +1049,26 @@ func TestImportPst_FailedRetryThreadsThroughCancel(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&conversations))
 	require.Equal(1, conversations)
 }
+
+func TestImportPst_ResumeRevisitsUnrecordedOmission(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(err)
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096, CheckpointInterval: 1}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.True(summary.HardErrors)
+
+	// Once the ledger works again, resuming reaches the oversized message and records it.
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_omission`)
+	require.NoError(err)
+	opts.NoResume = false
+	resumed, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.True(resumed.WasResumed)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages)
+}
