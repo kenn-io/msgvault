@@ -47,7 +47,7 @@ is also a separate opt-in, because downloading an image can trigger email tracki
 | Matrix | [Matrix sync](../usage/matrix.md) | Joined-room history on any homeserver, with encrypted messages recovered from the account's key backup |
 | Reddit account export | [Reddit import](../usage/text-messages.md#import-reddit) | Chat, legacy PMs, own posts/comments from extracted CSVs; links only; unreleased |
 | Telegram | [Telegram sync](../usage/telegram.md) | Text messages from your own account through a separate session that msgvault uses only to read; you choose the chats |
-| WhatsApp, Signal (unreleased on `main`), iMessage, iMazing CSV, Google Voice, Messenger, Telegram, X DMs | [Text message imports](../usage/text-messages.md) | Supported backups or exports, with your identity supplied where required |
+| WhatsApp, Signal (unreleased on `main`), iMessage, iMazing CSV, Google Voice, Messenger, Telegram, LINE (unreleased on `main`), X DMs | [Text message imports](../usage/text-messages.md) | Supported backups or exports, with your identity supplied where required |
 | TikTok data export | [TikTok export import](../usage/tiktok-export.md) | Local ZIP or extracted folder; DMs, your own comments, and profile identity |
 | LinkedIn member export | [LinkedIn import](../usage/linkedin.md) | Local ZIP or extracted folder; DMs, your own posts and comments, and optional connection identities |
 | SMS Backup & Restore | [Android SMS and call logs](../usage/text-messages.md) | Local XML/ZIP or scheduled imports from a configured Drive folder |
