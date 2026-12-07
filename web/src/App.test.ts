@@ -9,7 +9,7 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
-  it('sends one logout while pending and keeps a later login', async () => {
+  it('sends one logout when clicked again while pending', async () => {
     window.history.replaceState(null, '', '/');
     let finishLogout!: (response: Response) => void;
     const requests: Request[] = [];
