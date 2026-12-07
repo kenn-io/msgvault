@@ -681,7 +681,7 @@ func TestImportEMLAndMaildirAttachmentRecovery(t *testing.T) {
 				require.NoError(t, os.MkdirAll(filepath.Join(path, "cur"), 0700))
 				require.NoError(t, os.Mkdir(filepath.Join(path, "new"), 0700))
 				require.NoError(t, os.Mkdir(filepath.Join(path, "tmp"), 0700))
-				require.NoError(t, os.WriteFile(filepath.Join(path, "cur", "one:2,S"), raw, 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(path, "cur", "one"), raw, 0600))
 			}
 			bad := filepath.Join(dir, "blocked")
 			require.NoError(t, os.WriteFile(bad, []byte("x"), 0600))

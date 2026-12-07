@@ -56,8 +56,7 @@ func strictRawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedS
 type attachmentCompletionError struct{ error }
 
 func importErrorKind(prefix string, err error) string {
-	var incomplete *attachmentCompletionError
-	if errors.As(err, &incomplete) {
+	if _, incomplete := errors.AsType[*attachmentCompletionError](err); incomplete {
 		return prefix + "_attachment"
 	}
 	if prefix == "directory" {

@@ -386,7 +386,7 @@ func outboundEvidenceExistsSQL(m, src string) string {
 func accountSink(sourceType, identifier string) string {
 	address := strings.TrimSpace(identifier)
 	switch sourceType {
-	case "imap", "imaps", "imap+starttls":
+	case sourceTypeIMAP, "imaps", "imap+starttls":
 		address = imapIdentifierUser(address)
 	}
 	if !isExactMailbox(address) {

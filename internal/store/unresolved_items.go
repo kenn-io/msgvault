@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+const sourceTypeIMAP = "imap"
+
 // Causes that Sources shows for mail a sync or import left out.
 const (
 	UnresolvedCauseUnreadable = "unreadable"
@@ -82,7 +84,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	if err != nil {
 		return summary, err
 	}
-	if source.SourceType == "imap" {
+	if source.SourceType == sourceTypeIMAP {
 		mailboxes := make(map[string][]uint32)
 		for _, item := range items {
 			if mailbox, uid, ok := decodeIMAPSourceKey(item.SourceMessageID); ok && messageErrorKinds[item.ErrorKind] {
@@ -143,7 +145,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID
 			described[example] = true
-		case source.SourceType == "imap" && messageErrorKinds[item.ErrorKind]:
+		case source.SourceType == sourceTypeIMAP && messageErrorKinds[item.ErrorKind]:
 			example, _, _ = decodeIMAPSourceKey(item.SourceMessageID)
 		}
 		if example != "" && len(group.Examples) < 3 && !slices.Contains(group.Examples, example) {

@@ -135,7 +135,7 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	require.NoError(err, "attachment file missing")
 }
 
-func TestImportMboxCmd_AttachmentFailureIsBestEffort(t *testing.T) {
+func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 	cfg := testConfigValue()
 	cfgFile := ""
 	homeDir := ""
@@ -209,9 +209,7 @@ func TestImportMboxCmd_AttachmentFailureIsBestEffort(t *testing.T) {
 		"--checkpoint-interval", "1",
 	})
 
-	// Attachment storage failures are best-effort: the import
-	// succeeds even though the attachment file can't be written.
-	require.NoError(t, rootCmd.ExecuteContext(t.Context()), "expected success")
+	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 errors")
 }
 
 func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
