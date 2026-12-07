@@ -374,7 +374,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	for op := range allowed {
 		assertions.True(seen[op], "missing preexisting delegated operation: "+op)
 	}
-	assertions.Len(reads, 23)
+	assertions.Len(reads, 24)
 	assertions.Equal(len(reads), testedReads)
 	assertions.Greater(denied, 10)
 }
