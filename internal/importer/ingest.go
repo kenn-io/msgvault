@@ -300,7 +300,9 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	}
 
 	// Correct attachment count if disk storage filtered some out
-	if attachmentsDir != "" && len(parsed.Attachments) > 0 {
+	// A retry of an archived message also restores counts that include its
+	// archived remote images.
+	if attachmentsDir != "" && len(parsed.Attachments) > 0 || strict {
 		var storedCount int
 		if err := st.DB().QueryRowContext(
 			postCommit,
@@ -311,7 +313,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 			log.Warn("failed to count stored attachments",
 				"message", messageID, "error", err,
 			)
-		} else if storedCount != attachmentCount {
+		} else if storedCount != attachmentCount && (attachmentsDir != "" || storedCount > attachmentCount) {
 			if err := st.RecomputeMessageAttachmentStatsContext(postCommit, messageID); err != nil {
 				incomplete(fmt.Errorf("attachment metadata: %w", err))
 				log.Warn("failed to update attachment metadata",
@@ -326,7 +328,8 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		for _, imageErr := range result.Errors {
 			log.Warn("failed to archive remote image", "message", messageID, "error", imageErr)
 		}
-		if requireImages && len(result.Errors) > 0 {
+		// Without attachment storage, images are opted out along with attachments.
+		if requireImages && attachmentsDir != "" && len(result.Errors) > 0 {
 			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
 		}
 	}

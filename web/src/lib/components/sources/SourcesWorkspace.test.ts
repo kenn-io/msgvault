@@ -176,6 +176,14 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't archive attachments or images from 2 messages. Check disk space and permissions for /archive/attachments. Turn on Archive remote images in Settings › Sources, then run the sync command below.")).toBeDefined();
     expect(within(summary).getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
   });
+  it('shows the remote images setting when another cause hides the image failure', async () => {
+    const fetchFn = api([source({ source_type: 'mbox', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
+      unresolved: { total: 1, remote_images_off: true, groups: [{ cause: 'too_large', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message not imported' });
+    expect(within(summary).getByText('Turn on Archive remote images in Settings › Sources, then sync again.')).toBeDefined();
+  });
   it('keeps failure details beside the summary', async () => {
     const fetchFn = api([source({ source_type: 'gmail', latest_sync: run('completed', 1, { item_errors: [{ source_message_id: 'm', phase: 'fetch', error_kind: 'remote_image_error', error_message: 'image exceeds size limit', created_at: '2026-07-19T10:01:00Z' }] }),
       unresolved: { total: 1, groups: [{ cause: 'attachments', count: 1, examples: [] }] } })]);

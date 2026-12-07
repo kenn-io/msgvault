@@ -122,6 +122,7 @@
             </li>
           {/each}
         </ul>
+        {#if unresolved.remote_images_off && !unresolved.groups.some(group => group.cause === 'attachments')}<p class="causes">Turn on Archive remote images in Settings › Sources, then {again}.</p>{/if}
       </section>
     {/if}
     {@render notice()}

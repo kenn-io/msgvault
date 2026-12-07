@@ -262,3 +262,54 @@ func TestImportContentFailureNeedsStorageThroughLaterFailures(t *testing.T) {
 	require.EqualValues(t, 1, unresolved(EMLImportOptions{AttachmentsDir: attachments}).Messages, "a clean read without image archiving")
 	assert.Empty(t, unresolved(EMLImportOptions{RemoteImages: remoteimage.NewFetcher(), AttachmentsDir: attachments}).Groups)
 }
+
+func imageServerFetcher(t *testing.T) *remoteimage.Fetcher {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+	}))
+	t.Cleanup(upstream.Close)
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	return fetcher
+}
+
+func TestImportWithoutAttachmentStorageRecordsNoImageFailure(t *testing.T) {
+	st, tmp := openTestStore(t)
+	mailbox := filepath.Join(tmp, "export", "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	writeTestEML(t, filepath.Join(mailbox, "1.eml"), "Plain")
+	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), EMLImportOptions{Identifier: "me@example.test", NoResume: true, RemoteImages: imageServerFetcher(t)})
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
+}
+
+func TestImportMboxRetryKeepsArchivedImageCount(t *testing.T) {
+	st, tmp := openTestStore(t)
+	path := filepath.Join(tmp, "export.mbox")
+	html := "From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nTo: b@example.com\nSubject: Chart\nContent-Type: text/html\n\n<img src=\"http://images.example/chart\">\n\n"
+	large := "From a@example.com Mon Jan 1 00:00:01 2024\nSubject: " + strings.Repeat("x", 1000) + "\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(html+large), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, MaxMessageBytes: 500, RemoteImages: imageServerFetcher(t), AttachmentsDir: filepath.Join(tmp, "attachments")}
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	count := func() int {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT attachment_count FROM messages WHERE subject = 'Chart'`).Scan(&n))
+		return n
+	}
+	archived := count()
+	require.Positive(t, archived)
+	opts.MaxMessageBytes, opts.RemoteImages = 0, nil
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, archived, count())
+}
