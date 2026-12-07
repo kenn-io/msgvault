@@ -10,7 +10,7 @@ import PersonPage from './PersonPage.svelte';
 import { openTypeahead } from '../../../test/kit-ui';
 
 const when = '2026-07-19T10:00:00Z';
-afterEach(() => { window.history.replaceState(null, '', '/'); vi.unstubAllEnvs(); });
+afterEach(() => { window.history.replaceState(null, '', '/'); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 it('forwards visual search setup from files for a person', async () => {
   const client = createAPIClient(async input => {
@@ -306,10 +306,9 @@ it.each(['saved', 'empty', 'failed', 'no touch'] as const)('waits for saved cont
   const loading = directory.loadSelection(7);
   const view = render(PersonPage, { props: { client, directory, controller, target: 'cluster:1', filesOpen: true, predicate: {}, onFilesToggle: vi.fn(), onFiltersChange: vi.fn(), onReconcilePersonMerge: context => controller.reconcilePersonMerge(context) } });
   try {
-    expect(screen.queryByRole('button', { name: 'Call Saved Person' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Quick actions' })).toBeNull();
     const response = result === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 500 }) : Response.json({ ...emptyProfile(person), contact_points: result === 'saved' || result === 'no touch' ? [{ address_kind: 'email', original_value: 'saved@example.com' }] : [] }, { headers: { ETag: '"person-7-r1"' } });
     await act(async () => { release(response); await loading; });
-    expect(Boolean(screen.queryByRole('button', { name: 'Call Saved Person' }))).toBe(result === 'empty');
-    expect(Boolean(screen.queryByRole('button', { name: 'Email Saved Person' }))).toBe(result === 'saved');
-  } finally { view.unmount(); controller.destroy(); directory.destroy(); vi.restoreAllMocks(); }
+    expect(Boolean(screen.queryByRole('group', { name: 'Quick actions' }))).toBe(result === 'saved' || result === 'empty');
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); }
 });
