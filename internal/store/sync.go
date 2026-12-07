@@ -718,38 +718,17 @@ func (s *Store) startSyncOnce(
 }
 
 func (s *Store) recoverAbandonedSyncSource(ctx context.Context, sourceID int64) error {
-	base := s.withoutSyncScope()
-	conn, err := base.db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire connection: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	if _, err := conn.ExecContext(ctx, base.dialect.BeginWriteSQL()); err != nil {
-		return fmt.Errorf("begin write tx: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			// Roll back an uncommitted manual transaction even if ctx is canceled,
-			// so the pooled connection is never returned holding a write lock.
-			rollbackCtx, rollbackCancel := context.WithTimeout(
-				context.WithoutCancel(ctx),
-				manualTransactionCleanupTimeout,
-			)
-			defer rollbackCancel()
-			_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
+	return s.withoutSyncScope().withTxContext(ctx, func(tx *loggedTx) error {
+		// Reserve SQLite's writer lock before recoverAbandonedSyncSourceQueries
+		// reads sources; otherwise a concurrent writer turns its later UPDATEs
+		// into an immediate SQLITE_BUSY error without waiting on _busy_timeout.
+		if lockSQL := s.dialect.RowWriterLockSQL("sources", "updated_at"); lockSQL != "" {
+			if _, err := tx.ExecContext(ctx, lockSQL, sourceID); err != nil {
+				return fmt.Errorf("lock source row: %w", err)
+			}
 		}
-	}()
-
-	if err := base.recoverAbandonedSyncSourceQueries(ctx, conn, sourceID, base.dialect.Now()); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return fmt.Errorf("commit abandoned sync recovery: %w", err)
-	}
-	committed = true
-	return nil
+		return s.recoverAbandonedSyncSourceQueries(ctx, tx, sourceID, s.dialect.Now())
+	})
 }
 
 func (s *Store) recoverAbandonedSyncSourceQueries(
