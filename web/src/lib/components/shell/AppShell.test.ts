@@ -3855,13 +3855,13 @@ it('opens the survivor and refreshes the duplicate pair after merging saved peop
   } finally { view.unmount(); state.destroy(); }
 });
 
-function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = []) {
+function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = [], deleteResponse?: Promise<Response>, decisionResponse?: Promise<Response>) {
   const server = { changed: false, deleted: false, decisions: [] as unknown[] };
   const client = createAPIClient(async input => {
     const request = input instanceof Request ? input : new Request(input);
     const url = new URL(request.url), path = url.pathname;
-    if (path.endsWith('/17/review/reject')) { server.decisions.push(await request.json()); return Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }); }
-    if (path.endsWith('/saved-views/3') && request.method === 'DELETE') { server.deleted = true; return new Response(null, { status: 204 }); }
+    if (path.endsWith('/17/review/reject')) { server.decisions.push(await request.json()); return decisionResponse ?? Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }); }
+    if (path.endsWith('/saved-views/3') && request.method === 'DELETE') { if (deleteResponse) return deleteResponse; server.deleted = true; return new Response(null, { status: 204 }); }
     if (path.endsWith('/saved-views')) return Response.json({ saved_views: server.deleted ? [] : savedViews });
     if (path.endsWith('/identity/match-candidates')) return Response.json({ candidates: [{ ...pair, review_token: server.changed ? 'fresh-17' : pair.review_token }], limit: Number(url.searchParams.get('limit')), offset: 0 });
     if (/\/participants\/(1|2)$/.test(path)) return Response.json({ id: Number(path.split('/').at(-1)), display_label: 'Synthetic person', identifiers: [], activity_count: 3 });
@@ -3872,6 +3872,48 @@ function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = []) {
   });
   return { client, server };
 }
+
+it.each([true, false])('waits for a saved-view deletion before logging out (success: %s)', async success => {
+  let finish!: (response: Response) => void;
+  const deletion = new Promise<Response>(resolve => { finish = resolve; });
+  const { client } = duplicateReviewArchive([view(3, 'Project notes')], deletion);
+  const state = new ExploreState(null);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(onLogout).not.toHaveBeenCalled();
+    finish(new Response(null, { status: success ? 204 : 500 }));
+    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    else {
+      await screen.findByText("Couldn't delete Project notes.");
+      expect(onLogout).not.toHaveBeenCalled();
+    }
+  } finally { rendered.unmount(); state.destroy(); }
+});
+
+it.each([true, false])('waits for a duplicate decision before logging out (success: %s)', async success => {
+  let finish!: (response: Response) => void;
+  const decision = new Promise<Response>(resolve => { finish = resolve; });
+  const { client } = duplicateReviewArchive([], undefined, decision);
+  const state = new ExploreState(null);
+  state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Keep separate' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(onLogout).not.toHaveBeenCalled();
+    finish(success ? Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }) : Response.json({ error: 'unavailable', message: 'Decision unavailable' }, { status: 503 }));
+    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    else {
+      expect((await screen.findByRole('alert')).textContent).toContain('Decision unavailable');
+      expect(onLogout).not.toHaveBeenCalled();
+    }
+  } finally { rendered.unmount(); state.destroy(); }
+});
 
 it('keeps duplicate and saved-view Undo actions independent', async () => {
   const { client, server } = duplicateReviewArchive([view(3, 'Project notes')]);
