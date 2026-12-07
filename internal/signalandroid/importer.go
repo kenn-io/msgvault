@@ -54,6 +54,7 @@ type run struct {
 
 	participants    map[int64]int64
 	participantErrs map[int64]error
+	authorTokens    map[int64][]string
 	pendingReplies  map[string]bool
 	written         int64
 }
@@ -93,6 +94,7 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		imp: imp, db: db, schema: sch, opts: opts,
 		summary:         &ImportSummary{},
 		participants:    make(map[int64]int64),
+		authorTokens:    make(map[int64][]string),
 		participantErrs: make(map[int64]error),
 		pendingReplies:  make(map[string]bool),
 	}
@@ -402,15 +404,36 @@ func (r *run) phoneParticipant(ctx context.Context, recipient sigRecipient) (int
 
 // tokens returns a recipient's identity tokens, preferred first, followed by
 // the PNI and phone tokens a message may have been archived under before the
-// recipient's ACI was known.
-func (r *run) tokens(recipientID int64, direct bool) []string {
+// recipient's ACI was known. For a group author with an ACI, it adds the
+// PNIs and numbers the archive has bound to that ACI, because a limited or
+// interrupted rerun can leave messages under a number the author has since
+// replaced. A message ID also names the chat and the millisecond it was sent,
+// so a number later recycled to someone else does not match their messages.
+func (r *run) tokens(ctx context.Context, recipientID int64, direct bool) ([]string, error) {
 	if recipientID == r.selfRecipientID {
-		return []string{"self"}
+		return []string{"self"}, nil
 	}
 	if direct {
-		return []string{"peer"}
+		return []string{"peer"}, nil
 	}
-	return recipientIDs(r.recipients[recipientID], "", "pni:", "tel:")
+	if tokens, ok := r.authorTokens[recipientID]; ok {
+		return tokens, nil
+	}
+	recipient := r.recipients[recipientID]
+	tokens := recipientIDs(recipient, "", "pni:", "tel:")
+	if recipient.ACI != "" {
+		aliases, err := r.authorTokenAliases(ctx, recipient.ACI)
+		if err != nil {
+			return nil, err
+		}
+		for _, alias := range aliases {
+			if !slices.Contains(tokens, alias) {
+				tokens = append(tokens, alias)
+			}
+		}
+	}
+	r.authorTokens[recipientID] = tokens
+	return tokens, nil
 }
 
 func (r *run) directChatTitle(recipientID int64) string {
@@ -631,7 +654,10 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		if isOutgoing(m.Type) {
 			author = r.selfRecipientID
 		}
-		tokens := r.tokens(author, conversation.ConversationType == "direct_chat")
+		tokens, err := r.tokens(ctx, author, conversation.ConversationType == "direct_chat")
+		if err != nil {
+			return 0, err
+		}
 		if len(tokens) == 0 || m.DateSent <= 0 {
 			r.summary.MessagesSkipped++
 			continue
@@ -959,13 +985,13 @@ func (r *run) quotedMessageID(ctx context.Context, chatID string, direct bool, m
 	if m.QuoteID <= 0 || m.QuoteAuthor <= 0 {
 		return "", nil
 	}
-	tokens := r.tokens(m.QuoteAuthor, direct)
-	if len(tokens) == 0 {
-		return "", nil
+	tokens, err := r.tokens(ctx, m.QuoteAuthor, direct)
+	if err != nil || len(tokens) == 0 {
+		return "", err
 	}
 	timestamp := m.QuoteID
 	var original int64
-	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(o.date_sent, m.date_sent)
+	err = r.db.QueryRowContext(ctx, `SELECT COALESCE(o.date_sent, m.date_sent)
       FROM message m LEFT JOIN message o ON o._id = m.original_message_id
       WHERE m.thread_id = ? AND m.from_recipient_id = ? AND m.date_sent = ? LIMIT 1`, m.ThreadID, m.QuoteAuthor, m.QuoteID).Scan(&original)
 	if err == nil {

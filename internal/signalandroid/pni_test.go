@@ -1,6 +1,7 @@
 package signalandroid
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -175,6 +176,44 @@ func TestReimportGroupReplyAfterAuthorGainsACI(t *testing.T) {
 			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE id = ? AND source_message_id = ?`, archivedID, preferredID))
 		})
 	}
+}
+
+func TestReimportGroupAuthorChangesNumberAfterLimitedRerun(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	dir := t.TempDir()
+	path := signalfixture.Write(t, dir, signalfixture.Current, 0)
+	insertBob := func(id, sent int64, body string) string {
+		return fmt.Sprintf(`INSERT INTO message (_id, date_sent, date_received, thread_id, from_recipient_id, to_recipient_id, type, body)
+			VALUES (%d, %d, %d, 11, 3, 5, %d, '%s')`, id, sent, sent+1, signalfixture.TypeIncoming, body)
+	}
+	changeFixture(t, dir,
+		`UPDATE recipient SET aci = NULL, pni = NULL, e164 = '+15555550102' WHERE _id = 3`,
+		`DELETE FROM thread WHERE _id <> 11`, `DELETE FROM message WHERE thread_id = 11 AND _id <> 200`,
+		insertBob(210, signalfixture.TGroup+3000, "Later"))
+	st, attachments := testutil.NewTestStore(t), t.TempDir()
+	assert.Equal(int64(2), runImport(t, st, dir, attachments).MessagesAdded)
+
+	// Bob gains an ACI, but the rerun stops at its limit after one new
+	// message, so his later message keeps its phone-number ID.
+	changeFixture(t, dir,
+		`UPDATE recipient SET aci = '`+signalfixture.BobACI+`' WHERE _id = 3`,
+		insertBob(205, signalfixture.TGroup+1000, "Between"))
+	opts := DefaultOptions()
+	opts.Phone, opts.Limit = signalfixture.OwnPhone, 1
+	opts.AttachmentFilesDir, opts.AttachmentsDir = dir, attachments
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.NoError(err)
+	assert.Equal(int64(1), summary.MessagesAdded)
+	group := "signal:group:ABEiM0RVZneImaq7zN3u_wARIjNEVWZ3iJmqu8zd7v8:"
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE source_message_id = ?`,
+		fmt.Sprintf("%stel:+15555550102:%d", group, signalfixture.TGroup+3000)))
+
+	// Bob then changes number; his archived message is updated, not duplicated.
+	changeFixture(t, dir, `UPDATE recipient SET e164 = '+15555550103' WHERE _id = 3`)
+	summary = runImport(t, st, dir, attachments)
+	assert.Zero(summary.MessagesAdded)
+	assert.Equal(int64(3), summary.MessagesUpdated)
+	assert.Equal(3, countRows(t, st, `SELECT COUNT(*) FROM messages`))
 }
 
 func TestReimportPNIChatGainsACI(t *testing.T) {
