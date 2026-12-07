@@ -71,10 +71,10 @@ func runImportMessages(cmd *cobra.Command, path string) error {
 				source.Identifier, r.Created, r.Updated, r.Unchanged)
 		},
 	})
-	_, _ = fmt.Fprintf(out, "Messages: %d created, %d updated, %d unchanged, %d lines skipped\n",
-		total.Created, total.Updated, total.Unchanged, total.Invalid)
+	_, _ = fmt.Fprintf(out, "Messages: %d created, %d updated, %d unchanged, %d %s skipped\n",
+		total.Created, total.Updated, total.Unchanged, total.Invalid, plural(int64(total.Invalid), "line", "lines"))
 	if importErr == nil && total.Invalid > 0 {
-		importErr = fmt.Errorf("%d lines were not imported", total.Invalid)
+		importErr = fmt.Errorf("%d %s not imported", total.Invalid, plural(int64(total.Invalid), "line was", "lines were"))
 	}
 	// Refresh even when no message changed: confirming an account address
 	// changes which messages count as sent. The refresh skips a current cache,

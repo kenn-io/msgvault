@@ -30,27 +30,27 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	require.NoError(os.WriteFile(path, []byte(
 		line("m-1", "")+line("m-2", "")), 0o600))
 
-	run := func(args ...string) (string, error) {
+	run := func() (string, error) {
 		cmd := newImportMessagesCmd()
 		var out bytes.Buffer
 		cmd.SetContext(ctx)
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
-		cmd.SetArgs(args[1:])
+		cmd.SetArgs([]string{path})
 		err := cmd.Execute()
 		return out.String(), err
 	}
 
-	out, err := run("import-messages", path)
+	out, err := run()
 	require.NoError(err)
 	assert.Equal("chat-log: 2 created, 0 updated, 0 unchanged\n"+
 		"Messages: 2 created, 0 updated, 0 unchanged, 0 lines skipped\n", out)
 
 	require.NoError(os.WriteFile(path, []byte(line("m-1", "")+"not json\n"+line("m-3", "")), 0o600))
-	out, err = run("import-messages", path)
-	require.ErrorContains(err, "1 lines were not imported")
+	out, err = run()
+	require.ErrorContains(err, "1 line was not imported")
 	assert.Contains(out, "line 2: ")
-	assert.Contains(out, "Messages: 1 created, 0 updated, 1 unchanged, 1 lines skipped\n")
+	assert.Contains(out, "Messages: 1 created, 0 updated, 1 unchanged, 1 line skipped\n")
 
 	st, err := store.Open(cfg.DatabaseDSN())
 	require.NoError(err)

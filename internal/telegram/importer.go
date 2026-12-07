@@ -218,7 +218,7 @@ func importChat(ctx context.Context, st *store.Store, resolve func(string, strin
 		if len(pending) == 0 {
 			return nil
 		}
-		ids, err := st.PersistTelegramMessagesContext(ctx, pending)
+		ids, err := st.PersistMessagesContext(ctx, pending)
 		if err != nil {
 			return fmt.Errorf("telegram: %w", err)
 		}

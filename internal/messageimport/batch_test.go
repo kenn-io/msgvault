@@ -107,7 +107,7 @@ func TestImportFileSkipsBadLinesAndImportsTheRest(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
 	result, skipped, err := importLines(t, st,
-		batchLine("chat-a", "a-1", "good", ""),
+		"\xef\xbb\xbf"+batchLine("chat-a", "a-1", "good, after a byte order mark", ""),
 		`{"source": `,
 		batchLine("chat-a", "a-2", "unknown member", `, "extra": 1`),
 		batchLine("", "a-3", "no source identifier", ""),
@@ -124,6 +124,8 @@ func TestImportFileSkipsBadLinesAndImportsTheRest(t *testing.T) {
 	require.ErrorIs(skipped[3].err, ErrValidation)
 	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
 	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM sync_runs WHERE status = ?`, store.SyncStatusCompleted))
+	assert.Equal(1, countRows(t, st, `SELECT errors_count FROM sync_runs`),
+		"the invalid line naming chat-a is an error of its sync run")
 }
 
 func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
@@ -131,8 +133,8 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	// More than one transaction's worth. The last ID is repeated while its
-	// first copy is still buffered, and an email-typed message keeps the
-	// single-message path.
+	// first copy is still buffered, and an email-typed message is written
+	// with the chat lines.
 	lines := make([]string, 0, batchSize+4)
 	for i := range batchSize + 2 {
 		lines = append(lines, batchLine("chat-a", fmt.Sprintf("m-%d", i), fmt.Sprintf("line %d", i), ""))
@@ -195,33 +197,21 @@ func TestImportFileSkipsALineTooLongToRead(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	huge := batchLine("chat-a", "a-2", strings.Repeat("x", int(MaxRequestBytes)), "")
-
-	result, skipped, err := importLines(t, st,
+	const limit = 1024
+	lines := []string{
 		batchLine("chat-a", "a-1", "before the long line", ""),
-		huge,
+		batchLine("chat-a", "a-2", strings.Repeat("x", limit), ""),
 		batchLine("chat-a", "a-3", "after the long line", ""),
-	)
+	}
+	var skipped []skippedLine
+	result, err := NewImporter(st, Hooks{}).ImportFile(t.Context(), strings.NewReader(strings.Join(lines, "\n")), FileOptions{
+		Skipped:      func(line int, err error) { skipped = append(skipped, skippedLine{line, err}) },
+		maxLineBytes: limit,
+	})
 	require.NoError(err)
 	assert.Equal(BatchResult{Created: 2, Invalid: 1}, result)
 	require.Len(skipped, 1)
 	assert.Equal(2, skipped[0].line)
 	require.ErrorIs(skipped[0].err, ErrValidation)
 	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
-}
-
-func TestImportFileRejectsMembersTheAPIDoesNotAccept(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-
-	result, skipped, err := importLines(t, st,
-		batchLine("chat-a", "a-1", "has an unknown member", `, "attachments": [{"path": "/etc/hostname"}]`),
-		batchLine("chat-a", "a-2", "still imported", ""),
-	)
-	require.NoError(err)
-	assert.Equal(BatchResult{Created: 1, Invalid: 1}, result)
-	require.Len(skipped, 1)
-	assert.Equal(1, skipped[0].line)
-	assert.Zero(countRows(t, st, `SELECT COUNT(*) FROM attachments`))
 }
