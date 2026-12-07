@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"iter"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
+	"go.kenn.io/msgvault/internal/whatsapp"
 )
 
 const (
@@ -54,6 +57,32 @@ func TestListReplyOwedAndAwaiting(t *testing.T) {
 	assert.Equal(owed, result.Loops[1].Anchor.ID)
 	assert.Equal(loops.ReplyOwed, result.Loops[1].Kind)
 	assert.Equal(store.ChannelEmail, result.Loops[1].Channel)
+}
+
+// A WhatsApp TXT export cannot say which side is you unless your label is
+// linked, so its messages keep an unknown direction. Loops must not read them
+// as received: here Sam (you, unlinked) asks and Mira answers, and neither
+// side owes a reply. Known incoming mail still does.
+func TestListLeavesUnknownDirectionTextChatOutOfReplyLoops(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := storetest.New(t)
+	owed := f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: alex, To: []string{me}, Subject: "Contract draft", Body: "Can you send the contract?", SentAt: ago(3 * day)})
+	asked := ago(3 * day).Format("2/1/06, 15:04")
+	answered := ago(3*day - time.Hour).Format("2/1/06, 15:04")
+	path := filepath.Join(t.TempDir(), "chat.txt")
+	require.NoError(os.WriteFile(path, []byte(asked+" - Sam: Can you send the garden budget?\n"+answered+" - Mira: Sure, here it is.\n"), 0o600))
+	input, err := whatsapp.LoadText(t.Context(), path, whatsapp.TextOptions{Phone: "+12025550123", ChatID: "garden", ChatType: "direct", DateOrder: "dmy", Timezone: "UTC"})
+	require.NoError(err)
+	summary, err := whatsapp.NewImporter(f.Store, nil).ImportText(t.Context(), input)
+	require.NoError(err)
+	require.Equal(2, summary.Added)
+
+	result := list(t, f, loops.Options{})
+	require.Len(result.Loops, 1, "the TXT chat must not open a reply loop")
+	assert.Equal(owed, result.Loops[0].Anchor.ID)
+	assert.Equal(loops.ReplyOwed, result.Loops[0].Kind)
+	assert.Equal(store.ChannelEmail, result.Loops[0].Channel)
 }
 
 // endingContext ends with a chosen error when end is called, so a test can
