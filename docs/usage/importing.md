@@ -79,7 +79,8 @@ the summary lists each one under "Not imported" with the reason, and Sources
 shows them until a complete, error-free run of the same PST that skips no
 folders and doesn't resume. Missing attachments also need that run to save
 attachments, so not with `--no-attachments`. While any remain, that run
-imports the PST's archived messages again too, except ones archived complete.
+imports the PST's archived messages again too, but keeps an archived message
+as is when the run can't read all of it.
 
 The importer keeps existing transport threading headers and fills in missing
 `Message-ID`, `In-Reply-To`, and `References` fields from the PST's stored
