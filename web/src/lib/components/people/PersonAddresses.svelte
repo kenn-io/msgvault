@@ -166,7 +166,7 @@
           {@const relation = isOtherMember ? (edges.some((edge) => edge.link_origin) ? '' : 'linked') : 'this profile'}
           {@const label = identifier.service_label || (identifier.type === 'email' ? 'Email' : identifier.type === 'phone' ? 'Phone' : 'Address')}
           <DetailRow label={label === text.title ? undefined : label}>
-            <div role="group" aria-label={`Identity ${chipName}`}>{#if !opaque && text.title === identifier.value}<CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} /><Disclosure variant="plain">{#snippet summary()}Details{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure>{:else}<Disclosure variant="plain">{#snippet summary()}{text.title}{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure>{/if}</div>
+            <div class="identity" role="group" aria-label={`Identity ${chipName}`}>{#if !opaque && text.title === identifier.value}<CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} /><Disclosure variant="plain">{#snippet summary()}Details{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure>{:else}<Disclosure variant="plain">{#snippet summary()}{text.title}{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure>{/if}</div>
             {#snippet actions()}
               {#if opaque || text.title !== identifier.value}<Button label="Copy" ariaLabel={`Copy ${opaque ? chipName : identifier.value}`} size="sm" onclick={() => void copyIdentifier(identifier.value)} />{/if}
               {#if isOtherMember && confirmingParticipantID !== identifier.participant_id}<Button label="Unlink" ariaLabel={`Unlink ${chipName}`} size="sm" onclick={() => startUnlink(identifier.participant_id)} />{/if}
@@ -224,7 +224,11 @@
 <style>
   .addresses { display: grid; gap: var(--field-gap); }
   p { margin: 0; }
+  .identities, .identifiers, .identity { min-width: 0; }
   .identifiers { display: grid; }
+  .identity :global(.kit-copy-value) { height: auto; white-space: normal; }
+  .identity :global(.kit-copy-value__value) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+  .identity :global(:is(.kit-copy-value__icon, .kit-copy-value__feedback)) { flex: none; white-space: nowrap; }
   .chip-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
   .unlink-error { color: var(--text-danger); }
   .addresses :global(.kit-disclosure p), small { color: var(--text-muted); font-size: var(--font-size-sm); overflow-wrap: anywhere; }

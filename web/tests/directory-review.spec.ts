@@ -162,3 +162,36 @@ for (const width of [1440, 390]) {
     expect(Math.abs(labelBounds!.x - titleBounds!.x)).toBeLessThanOrEqual(1);
   });
 }
+
+test('linked addresses keep long values and unlink controls visible on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installDirectoryReviewArchive(page);
+  const address = 'long.linked.contact.address.for.display@example.com';
+  await page.route(/\/api\/v1\/participants\/(?:701|702)$/, route => route.fulfill({ json: {
+    id: 701, display_label: 'Synthetic One', partial_label: false,
+    profile: person(7, 4, [701, 702], 'Synthetic One'),
+    identifiers: [
+      { type: 'email', value: address, participant_id: 702, is_primary: true, provenance: 'participant_identifiers' },
+      { type: 'email', value: 'hidden.address@example.com', display_value: 'Alternate account', participant_id: 701, is_primary: false, provenance: 'participant_identifiers' },
+    ],
+    cluster: { canonical_id: 701, member_ids: [701, 702], edges: [{ participant_a: 701, participant_b: 702 }] },
+    activity_count: 3, file_count: 0, source_counts: [], first_at: '2026-01-01T00:00:00Z', last_at: '2026-01-01T00:00:00Z', cache_revision: 'synthetic',
+  } }));
+  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships', directoryPersonID: 7 })));
+  await page.getByRole('radio', { name: 'Details', exact: true }).click();
+  const group = page.getByRole('group', { name: 'Known addresses' });
+  await group.scrollIntoViewIfNeeded();
+  const copy = group.getByRole('button', { name: `Copy ${address}` });
+  const unlink = group.getByRole('button', { name: `Unlink ${address}` });
+  await expect(copy).toBeInViewport();
+  await expect(unlink).toBeInViewport();
+  const geometry = await copy.evaluate(element => {
+    const value = element.querySelector('.kit-copy-value__value')!;
+    const text = value.getBoundingClientRect(), button = element.getBoundingClientRect();
+    return { textRight: text.right, buttonRight: button.right, textHeight: text.height, lineHeight: parseFloat(getComputedStyle(value).lineHeight), viewport: window.innerWidth };
+  });
+  expect(geometry.buttonRight).toBeLessThanOrEqual(geometry.viewport);
+  expect(geometry.textRight).toBeLessThanOrEqual(geometry.buttonRight);
+  expect(geometry.textHeight).toBeGreaterThan(geometry.lineHeight);
+  await expect(group.getByText('hidden.address@example.com', { exact: true })).toHaveCount(0);
+});
