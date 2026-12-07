@@ -9,6 +9,35 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
+  it('logs out a browser session and returns to login', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const request = input as Request;
+      if (new URL(request.url).pathname === '/api/session') {
+        if (request.method === 'DELETE') return new Response(null, { status: 204 });
+        return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    render(App, { session: createSessionController(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
+    expect(fetchFn.mock.calls.some(([input]) => {
+      const request = input as Request;
+      return new URL(request.url).pathname === '/api/session' && request.method === 'DELETE';
+    })).toBe(true);
+  });
+
+  it.each(['loopback', 'api_key'])('hides log out in %s mode', async auth_mode => {
+    const session = createSessionController(async input =>
+      new URL((input as Request).url).pathname === '/api/session'
+        ? Response.json({ auth_mode, https: false })
+        : Response.json({}, { status: 404 }),
+    );
+    render(App, { session });
+    await screen.findByRole('main', { name: 'Messages' });
+    expect(screen.queryByRole('button', { name: 'Log out' })).toBeNull();
+  });
+
   it('updates Overview when the shell refreshes a finished job', async () => {
     let running = true;
     const session = createSessionController(async input => {

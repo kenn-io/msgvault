@@ -74,8 +74,9 @@ api_port = 8080
 The default loopback deployment is trusted. When an API key is active and a
 request is not loopback-trusted, `/` still loads the public shell and the UI
 prompts you for the key. A successful login creates an expiring, in-memory
-browser session that ends on daemon restart, logout, expiry, or API-key
-activation. Existing bearer-key API clients work the same way as before.
+browser session. The session ends when you select **Log out** in the sidebar,
+when it expires, when the daemon restarts, or when an API key is activated.
+Existing bearer-key API clients work the same way as before.
 
 ## Remote access and HTTPS
 

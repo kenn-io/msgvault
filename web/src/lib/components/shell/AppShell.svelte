@@ -123,6 +123,7 @@
     ]>;
     appearanceDefaults?: AppearanceDefaults;
     searchModeDefault?: ExploreSearchMode;
+    onLogout?: () => void;
   }
   let {
     client,
@@ -131,6 +132,7 @@
     settings = undefined,
     appearanceDefaults = { theme: 'system', density: 'compact' },
     searchModeDefault = undefined,
+    onLogout = undefined,
   }: Props = $props();
   const ownsState = untrack(() => providedState === undefined);
   const exploreState = untrack(() => providedState ?? new ExploreState());
@@ -1327,6 +1329,7 @@
       onNavigate={openWorkspaceTab}
       onToggleCollapsed={toggleSidebar}
       onOpenHelp={openKeyboardHelp}
+      {onLogout}
     />
   {/if}
   <div class="app-column" inert={drawerOpen}>
@@ -1648,6 +1651,7 @@
         active={exploreState.current.workspace}
         collapsed={false}
         onCloseNavigation={() => void closeDrawer()}
+        {onLogout}
         showCollapseToggle={false}
         jobs={shellData.jobs}
         duplicateCount={shellData.duplicateCount}

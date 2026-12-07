@@ -147,7 +147,7 @@
 {:else if session.authMode === 'required'}
   <Login {session} />
 {:else if shellMounted}
-  <AppShell client={session.client} {appearanceDefaults} {searchModeDefault}>
+  <AppShell client={session.client} {appearanceDefaults} {searchModeDefault} onLogout={session.authMode === 'session' ? () => void session.logout() : undefined}>
     {#snippet settings(cardDAVRequest, onCardDAVRequestConsumed, navigationTarget, category, onCategoryChange, onSources, onOpenStatus, onStatusChange, operationsController, onDirectoryChange, onOpenPerson)}
       <SettingsWorkspace
         client={session.client}
