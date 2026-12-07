@@ -556,6 +556,17 @@ func resolveCacheSQLitePath(dsn string) (string, error) {
 	return path, nil
 }
 
+// openCacheSourceReadOnly opens the archive at the plain filesystem path for
+// cache export reads. go-sqlite3 applies SQLite URI options such as mode=ro
+// only to file: DSNs; a plain path with ?mode=ro opens read-write.
+func openCacheSourceReadOnly(dbPath string) (*sql.DB, error) {
+	dsn, err := sqliteutil.DatabaseDSN(dbPath, "mode=ro&_query_only=1")
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite3", dsn)
+}
+
 func buildCacheDerivedOnly(
 	ctx context.Context,
 	dbPath, analyticsDir string,
@@ -1056,7 +1067,7 @@ func buildCacheLockedAttempt(
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (result *buildResult, buildErr error) {
 	// Callers pass the configured DSN, which may be a file: URI; everything
-	// below (sqlite ?mode=ro opens, the DuckDB attach, filepath.Dir for the
+	// below (read-only sqlite opens, the DuckDB attach, filepath.Dir for the
 	// staging dir) needs a plain filesystem path.
 	var err error
 	dbPath, err = resolveCacheSQLitePath(dbPath)
@@ -1663,7 +1674,7 @@ func buildCacheLockedAttempt(
 	}
 	partialSnapshot := false
 	if hasSyncRunsTable > 0 {
-		checkDB, openErr := sql.Open("sqlite3", dbPath+"?mode=ro")
+		checkDB, openErr := openCacheSourceReadOnly(dbPath)
 		if openErr != nil {
 			return nil, fmt.Errorf("reopen sqlite for cache consistency check: %w", openErr)
 		}
@@ -2007,7 +2018,7 @@ func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string)
 		return nil, err
 	}
 
-	sqliteDB, err := sql.Open("sqlite3", dbPath+"?mode=ro")
+	sqliteDB, err := openCacheSourceReadOnly(dbPath)
 	if err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return nil, fmt.Errorf("open sqlite for CSV export: %w", err)
