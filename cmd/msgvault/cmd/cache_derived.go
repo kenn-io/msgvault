@@ -218,19 +218,21 @@ func refreshDerivedDatasetsOnly(
 	}
 	relatedExports := make(map[string]int64)
 	relatedReplacements := make(map[string]bool)
-	// Attachment filenames feed credential detection, so their changes
-	// re-read every record; body edits re-read only the changed messages.
-	recordsChanged := relatedKinds.records || relatedKinds.attachments
+	// This refresh republishes conversations, whose titles feed credential
+	// detection, so records of messages in changed conversations and of
+	// journaled body edits are read again. Attachment filenames feed the same
+	// check, so their changes re-read every record. Stage from primary-key
+	// body reads before CSV preparation closes the source snapshot.
+	recordsRefresh := mailRecordsRefresh{KeepThrough: state.LastMessageID, Since: state.LastSyncAt,
+		JournalAfter: state.LastRelatedChangeSeq}
+	if relatedKinds.attachments {
+		recordsRefresh = mailRecordsRefresh{}
+	}
+	recordsChanged, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, state.LastMessageID)
+	if err != nil {
+		return nil, err
+	}
 	if recordsChanged {
-		refresh := mailRecordsRefresh{}
-		if !relatedKinds.attachments {
-			refresh = mailRecordsRefresh{KeepThrough: state.LastMessageID, Since: state.LastSyncAt}
-		}
-		// Stage from primary-key body reads before CSV preparation closes the
-		// source snapshot.
-		if err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, refresh, state.LastMessageID); err != nil {
-			return nil, err
-		}
 		relatedReplacements[tableMessageRecords] = true
 	}
 	for dataset, changed := range relatedKinds.datasets() {
@@ -281,7 +283,7 @@ func refreshDerivedDatasetsOnly(
 		return nil, err
 	}
 
-	if !repairRelated && !meetingGroupsChanged && identityRevision == state.IdentityRevision &&
+	if !repairRelated && !recordsChanged && !meetingGroupsChanged && identityRevision == state.IdentityRevision &&
 		participantIdentifierRevision == state.ParticipantIdentifierRevision &&
 		participantDisplayNameRevision == state.ParticipantDisplayNameRevision &&
 		personDisplayNameRevision == state.PersonDisplayNameRevision &&
@@ -444,6 +446,10 @@ func refreshDerivedDatasetsOnly(
 			plan.Replace[dataset] = true
 		}
 	}
+	if recordsChanged {
+		plan.Replace[tableMessageRecords] = true
+	}
+
 	if err := publishDerivedCache(ctx, staging, analyticsDir, plan, state); err != nil {
 		return nil, err
 	}

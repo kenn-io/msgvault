@@ -5,8 +5,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -293,11 +295,17 @@ func InspectCacheReadiness(analyticsDir string) (CacheReadiness, error) {
 
 // CacheDatasetFingerprint records the committed dataset file set. It covers
 // names, sizes, and modification times for every Parquet file without reading
-// archive content into memory.
+// archive content into memory. An optional dataset may be absent, but files
+// that vanish after publication still change the fingerprint.
 func CacheDatasetFingerprint(analyticsDir string) (string, error) {
 	var records []string
-	for _, dataset := range RequiredParquetDirs {
+	for _, dataset := range slices.Concat(RequiredParquetDirs, OptionalParquetDirs) {
 		root := filepath.Join(analyticsDir, dataset)
+		if slices.Contains(OptionalParquetDirs, dataset) {
+			if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+		}
 		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr

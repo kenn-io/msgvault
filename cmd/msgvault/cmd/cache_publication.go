@@ -155,11 +155,10 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 	return plan
 }
 
-// cachePublishedDatasets adds the optional message_records projection to the
-// datasets every complete cache has. Readers treat a missing records
-// directory as empty, so older fixtures and caches stay readable.
+// cachePublishedDatasets adds the optional datasets, such as the
+// message_records projection, to the datasets every complete cache has.
 func cachePublishedDatasets() []string {
-	return append(slices.Clone(query.RequiredParquetDirs), tableMessageRecords)
+	return slices.Concat(query.RequiredParquetDirs, query.OptionalParquetDirs)
 }
 
 func (p cachePublishPlan) datasets() []string {

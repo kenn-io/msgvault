@@ -676,7 +676,10 @@ func (e *DuckDBEngine) cacheFingerprint() string {
 }
 
 func (e *DuckDBEngine) cacheFingerprintGlobs() []string {
-	globs := make([]string, 0, len(RequiredParquetDirs)+2)
+	globs := make([]string, 0, len(RequiredParquetDirs)+len(OptionalParquetDirs)+2)
+	for _, dir := range OptionalParquetDirs {
+		globs = append(globs, filepath.Join(e.analyticsDir, dir, "*.parquet"))
+	}
 	for _, dir := range RequiredParquetDirs {
 		if dir == datasetMessages {
 			globs = append(globs, filepath.Join(e.analyticsDir, dir, "*", "*.parquet"))
@@ -2811,6 +2814,10 @@ var RequiredParquetDirs = []string{
 	identityindex.DatasetTemperatureContributions,
 	identityindex.DatasetMeetingGroups,
 }
+
+// OptionalParquetDirs are published by current builders but may be absent
+// from older caches and fixtures; their views fall back to an empty schema.
+var OptionalParquetDirs = []string{datasetMessageRecords}
 
 // duckDBSenderCTEs reconstructs sender fields, optionally for a set of message IDs.
 func duckDBSenderCTEs(scope string) string {

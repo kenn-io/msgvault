@@ -26,43 +26,58 @@ var messageRecordColumns = strings.Fields(`merchant order_number amount currency
 // A zero value re-extracts every message.
 type mailRecordsRefresh struct {
 	// Committed records for messages at or below this ID are kept unless the
-	// message or its conversation changed at or after Since.
-	KeepThrough int64
-	Since       time.Time
+	// message or its conversation changed at or after Since, or a body edit
+	// was journaled after JournalAfter. The journal also covers edits that
+	// committed after the previous build's snapshot with an older timestamp.
+	KeepThrough  int64
+	Since        time.Time
+	JournalAfter int64
 }
 
 // stageMailRecords stages the complete message_records dataset from the
 // pinned snapshot: kept committed rows plus fresh extractions for new and
 // changed email. Bodies are read one message at a time by primary key, and
 // only when the HTML carries the JSON-LD marker within the extractor's limit.
+// It reports whether the staged rows can differ from the committed dataset.
 func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyticsDir string,
 	refresh mailRecordsRefresh, through int64,
-) error {
+) (changedAny bool, err error) {
 	db := snapshot.DuckDB()
 	if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE tmp_message_records AS "+query.MessageRecordsSchemaSQL); err != nil {
-		return fmt.Errorf("create message records: %w", err)
+		return false, fmt.Errorf("create message records: %w", err)
 	}
 	var bodies int
 	if err := snapshot.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master
 		WHERE type = 'table' AND name = 'message_bodies'`).Scan(&bodies); err != nil {
-		return fmt.Errorf("inspect message bodies: %w", err)
+		return false, fmt.Errorf("inspect message bodies: %w", err)
 	}
 	if bodies == 0 {
-		return nil
+		return false, nil
 	}
 	after := int64(0)
+	changedAny = true
 	var changed, reread []int64
 	if refresh.KeepThrough > 0 {
 		pattern := filepath.Join(analyticsDir, tableMessageRecords, "*.parquet")
 		// Without committed records every message is extracted again.
 		if files, err := filepath.Glob(pattern); err == nil && len(files) > 0 {
 			since := refresh.Since.UTC().Format(time.DateTime)
+			journaled := ""
+			var journal int
+			if err := snapshot.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master
+				WHERE type = 'table' AND name = 'cache_related_change_journal'`).Scan(&journal); err != nil {
+				return false, fmt.Errorf("inspect related-change journal: %w", err)
+			}
+			if journal > 0 {
+				journaled = fmt.Sprintf(` OR m.id IN (SELECT message_id FROM cache_related_change_journal
+					WHERE dataset = 'message_records' AND seq > %d)`, refresh.JournalAfter)
+			}
 			changedWhere := `m.id <= ? AND m.message_type = 'email' AND (datetime(m.last_modified) >= datetime(?)
 				OR EXISTS (SELECT 1 FROM conversations c WHERE c.id = m.conversation_id
-					AND datetime(c.updated_at) >= datetime(?)))`
+					AND datetime(c.updated_at) >= datetime(?))` + journaled + `)`
 			if err := queryIDs(ctx, snapshot, &changed, `SELECT m.id FROM messages m WHERE `+changedWhere,
 				refresh.KeepThrough, since, since); err != nil {
-				return fmt.Errorf("read changed message records: %w", err)
+				return false, fmt.Errorf("read changed message records: %w", err)
 			}
 			// Only changed messages whose body still carries JSON-LD can
 			// produce records again; the rest just drop their old rows.
@@ -70,7 +85,7 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 				AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
 					AND instr(lower(b.body_html), 'application/ld+json') > 0)`,
 				refresh.KeepThrough, since, since); err != nil {
-				return fmt.Errorf("read changed message records: %w", err)
+				return false, fmt.Errorf("read changed message records: %w", err)
 			}
 			keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s') WHERE message_id <= %d",
 				quoteCacheSQL(filepath.ToSlash(pattern)), refresh.KeepThrough)
@@ -82,19 +97,20 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 				keep += " AND message_id NOT IN (" + strings.Join(list, ",") + ")"
 			}
 			if _, err := db.ExecContext(ctx, keep); err != nil {
-				return fmt.Errorf("keep committed message records: %w", err)
+				return false, fmt.Errorf("keep committed message records: %w", err)
 			}
 			after = refresh.KeepThrough
+			changedAny = len(changed) > 0
 		}
 	}
 	for _, id := range reread {
 		if err := stageMessageRecords(ctx, snapshot, id); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		var ids []int64
 		if err := queryIDs(ctx, snapshot, &ids, `SELECT m.id FROM messages m
@@ -103,14 +119,15 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 				AND length(CAST(b.body_html AS BLOB)) <= ?
 				AND instr(lower(b.body_html), 'application/ld+json') > 0)
 			ORDER BY m.id LIMIT 128`, after, through, mailrecords.MaxHTMLBytes); err != nil {
-			return fmt.Errorf("read message records candidates: %w", err)
+			return false, fmt.Errorf("read message records candidates: %w", err)
 		}
 		if len(ids) == 0 {
-			return nil
+			return changedAny, nil
 		}
+		changedAny = true
 		for _, id := range ids {
 			if err := stageMessageRecords(ctx, snapshot, id); err != nil {
-				return err
+				return false, err
 			}
 		}
 		after = ids[len(ids)-1]
@@ -167,7 +184,7 @@ func stageMessageRecords(ctx context.Context, snapshot *cacheSourceSnapshot, id 
 		}
 		args := []any{id, mailrecords.Kind(record.Type), "jsonld"}
 		for _, name := range messageRecordColumns {
-			args = append(args, messageRecordValue(record.Fields[name].Value))
+			args = append(args, messageRecordValue(name, record.Fields[name].Value))
 		}
 		args = append(args, record.Dropped, mailrecords.ExtractorVersion, string(extra))
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
@@ -178,13 +195,17 @@ func stageMessageRecords(ctx context.Context, snapshot *cacheSourceSnapshot, id 
 	return nil
 }
 
-// messageRecordValue passes typed decimals as text for DuckDB to cast, and
-// dates as instants, so a date-only value is UTC midnight on every computer.
-func messageRecordValue(value any) any {
+// messageRecordValue passes typed decimals as text for DuckDB to cast. The
+// timestamp columns become instants, so a date-only value is UTC midnight on
+// every computer; other text, such as a date-shaped order number, is kept.
+func messageRecordValue(column string, value any) any {
 	switch v := value.(type) {
 	case jsontext.Value:
 		return string(v)
 	case string:
+		if column != "starts_at" && column != "ends_at" {
+			return v
+		}
 		if at, err := time.Parse(time.RFC3339, v); err == nil {
 			return at.UTC()
 		}

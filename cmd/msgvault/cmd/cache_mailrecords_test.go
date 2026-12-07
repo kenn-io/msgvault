@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,4 +101,30 @@ func testMailRecordsCache(t *testing.T) {
 	_, err = buildCache(ctx, dbPath, analytics, true)
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{{second}, {third}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
+
+	// Only start and end dates become instants; a date-shaped order number
+	// stays text.
+	dated := insert("dated", "email", "Order", "Order 2026-09-30", strings.ReplaceAll(order, `"orderNumber":"B-42"`, `"orderNumber":"2026-09-30"`))
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{"2026-09-30"}}, read(fmt.Sprintf("SELECT order_number FROM message_records WHERE message_id = %d", dated)))
+
+	// A refresh that republishes conversations re-reads records of messages
+	// whose conversation title now marks them as sign-in code mail.
+	codes, err := st.EnsureConversation(ctx, source.ID, "codes", "Shipping")
+	require.NoError(t, err)
+	coded, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: codes, SourceMessageID: "coded",
+		MessageType: "email", Subject: sql.NullString{String: "Order", Valid: true},
+		SentAt: sql.NullTime{Time: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertMessageBody(coded, sql.NullString{String: "Order 654321 shipped", Valid: true}, sql.NullString{String: order, Valid: true}))
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{int64(1)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", coded)))
+	_, err = st.DB().ExecContext(ctx, `UPDATE conversations SET title = 'Your sign-in code', updated_at = datetime('now', '+1 minute') WHERE id = ?`, codes)
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertMessageBody(third, sql.NullString{String: "Order B-42", Valid: true}, sql.NullString{String: order + " ", Valid: true}))
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{int64(0)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", coded)))
 }

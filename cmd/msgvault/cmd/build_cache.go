@@ -1424,9 +1424,10 @@ func buildCacheLockedAttempt(
 	// messages; attachment changes can change the verification check.
 	var recordsRefresh mailRecordsRefresh
 	if !replaceAll && !relatedKinds.attachments {
-		recordsRefresh = mailRecordsRefresh{KeepThrough: lastMessageID, Since: previousState.LastSyncAt}
+		recordsRefresh = mailRecordsRefresh{KeepThrough: lastMessageID, Since: previousState.LastSyncAt,
+			JournalAfter: previousState.LastRelatedChangeSeq}
 	}
-	if err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, maxID); err != nil {
+	if _, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, maxID); err != nil {
 		return nil, err
 	}
 	publicationPlan.Replace[tableMessageRecords] = true
