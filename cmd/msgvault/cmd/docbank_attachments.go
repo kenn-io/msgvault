@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -35,12 +34,7 @@ func newDocbankCmd() *cobra.Command {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Delivered: %d\nSending: %d\nFiles left to examine: %d\nFailed: %d\n", result.Counts.Delivered, result.Counts.Sending, result.Counts.Remaining, result.Counts.Failed); err != nil {
 				return fmt.Errorf("write status: %w", err)
 			}
-			reasons := make([]string, 0, len(result.Counts.Reasons))
-			for reason := range result.Counts.Reasons {
-				reasons = append(reasons, reason)
-			}
-			sort.Strings(reasons)
-			for _, reason := range reasons {
+			for _, reason := range slices.Sorted(maps.Keys(result.Counts.Reasons)) {
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %d\n", textutil.SanitizeTerminal(reason), result.Counts.Reasons[reason]); err != nil {
 					return fmt.Errorf("write status: %w", err)
 				}

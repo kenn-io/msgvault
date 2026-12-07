@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.uber.org/fx"
 )
 
 func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
@@ -47,13 +48,19 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 		t, st, source.ID, conversationID, "message", start, "Complete body <safe>&",
 	)
 
-	// The archive the command opens for itself refuses writes.
-	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
-	require.NoError(withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, reader readOnlyStore) error {
-		_, err := reader.DB().ExecContext(ctx, `INSERT INTO sources (source_type, identifier) VALUES ('text', 'unexpected-write')`)
-		require.ErrorContains(err, "readonly")
-		return nil
-	}))
+	// The archive the command opens for itself refuses writes. The write is
+	// tried on the value the command is given, so it fails the test when the
+	// command asks for an archive it can change.
+	var writeErr error
+	commandOpened := false
+	ctx := replacingCLIGraph(
+		withInvocation(t.Context(), testInvocationWithConfig(cfg)),
+		fx.Decorate(func(reader readOnlyStore) readOnlyStore {
+			commandOpened = true
+			_, writeErr = reader.DB().ExecContext(t.Context(), `INSERT INTO sources (source_type, identifier) VALUES ('text', 'unexpected-write')`)
+			return reader
+		}),
+	)
 
 	cmd := newExportMessagesLocalCmd()
 	var output bytes.Buffer
@@ -64,6 +71,8 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 		"--end", "2026-07-21T00:00:00Z",
 	})
 	require.NoError(cmd.ExecuteContext(ctx))
+	require.True(commandOpened, "the command did not open a read-only archive")
+	require.ErrorContains(writeErr, "readonly")
 	assert.NotContains(output.String(), `\u003c`)
 	assert.NotContains(output.String(), `\u0026`)
 

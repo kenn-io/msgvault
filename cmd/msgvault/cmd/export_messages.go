@@ -56,7 +56,7 @@ nothing), or --person-id from 'msgvault person list'.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runExportMessages(cmd, opts)
+			return runExportMessages(cmd)
 		},
 	}
 	cmd.Flags().StringVar(&opts.Start, "start", "", "inclusive RFC3339 lower bound (required)")
@@ -74,7 +74,7 @@ nothing), or --person-id from 'msgvault person list'.`,
 	return cmd
 }
 
-func runExportMessages(cmd *cobra.Command, _ exportMessagesOptions) error {
+func runExportMessages(cmd *cobra.Command) error {
 	request, err := exportMessagesRequestFromFlags(cmd)
 	if err != nil {
 		return err
