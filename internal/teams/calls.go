@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"strings"
 	"time"
 
@@ -15,10 +16,16 @@ import (
 // The note carries the call's start, duration and participants, so the
 // meeting suggestions can match it to its calendar occurrence, and the call
 // counts as attendance.
-func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts ImportOptions, ch Chat, gm *ChatMessage, chatMessageID int64) error {
+func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts ImportOptions, ch Chat, gm *ChatMessage, chatMessageID int64, sum *ImportSummary, chatComplete *bool) error {
 	sourceMessageID := "call:" + escapeSourceIDPart(ch.ID) + ":" + escapeSourceIDPart(gm.ID)
 	if gm.DeletedDateTime != nil {
-		return imp.store.MarkMessageDeletedContext(ctx, sourceID, sourceMessageID)
+		if err := imp.store.MarkMessageDeletedContext(ctx, sourceID, sourceMessageID); err != nil {
+			*chatComplete = false
+			if reportErr := imp.recordDeletionFailure(ctx, sum, sourceMessageID, err); reportErr != nil {
+				return fmt.Errorf("save deletion of Teams post %s: %w; record failure: %w", sourceMessageID, err, reportErr)
+			}
+		}
+		return nil
 	}
 	if chatMessageID == 0 {
 		return nil
