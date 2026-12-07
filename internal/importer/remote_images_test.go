@@ -3,6 +3,7 @@ package importer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -174,6 +175,29 @@ func TestImportEMLRemoteImageFailureStaysUnresolved(t *testing.T) {
 
 	failing.Store(false)
 	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), opts)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
+}
+
+func TestImportDeletedFileSettlesImageFailureWithImagesOff(t *testing.T) {
+	st, tmp := openTestStore(t)
+	mailbox := filepath.Join(tmp, "export", "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	message := filepath.Join(mailbox, "1.eml")
+	writeTestEML(t, message, "Chart")
+	opts := EMLImportOptions{Identifier: "me@example.test", NoResume: true,
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+			return &remoteImageCompletionError{errors.New("image host unavailable")}
+		}}
+	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), opts)
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.True(t, unresolved.PendingImages)
+	require.NoError(t, os.Remove(message))
+	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), EMLImportOptions{Identifier: opts.Identifier, NoResume: true})
 	require.NoError(t, err)
 	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(t, err)

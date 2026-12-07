@@ -399,10 +399,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			pending[filename] = "directory_failed"
 		}
 	}
-	for filename, kind := range pending {
-		if kind == "directory_remote_image" && opts.RemoteImages == nil {
-			continue
-		}
+	for filename := range pending {
 		if _, err := os.Lstat(filename); errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {
 			delete(saved.FailedFiles, filename)
 			if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
