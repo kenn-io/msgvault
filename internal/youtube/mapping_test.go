@@ -292,6 +292,37 @@ func TestColdVideoKeepsSavedAuthorWhenNameIsOmitted(t *testing.T) {
 	assert.Equal(t, "Alice", saved)
 }
 
+func TestCommentGainingChannelKeepsSeparatePeopleProfiles(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource(SourceType, SourceIdentifier("UCfixture"))
+	require.NoError(err)
+	v := yt.Video{Id: "videoone", Snippet: &yt.VideoSnippet{ChannelId: "UCfixture"}}
+	_, _, err = persistVideo(t.Context(), st, src.ID, v)
+	require.NoError(err)
+	_, _, err = persistComment(t.Context(), st, src.ID, v, yt.Comment{Id: "comment-a", Snippet: &yt.CommentSnippet{AuthorDisplayName: "Alice", TextDisplay: "hello"}})
+	require.NoError(err)
+	anonymous, _, err := st.ParticipantByIdentifierContext(t.Context(), "youtube_comment_author", SourceIdentifier("UCfixture")+"/comment/comment-a")
+	require.NoError(err)
+	channel, err := st.EnsureParticipantByIdentifierContext(t.Context(), SourceType, SourceIdentifier("UCnew"), "Alice")
+	require.NoError(err)
+	// Each author record already belongs to its own people profile, so the
+	// two cannot merge; the sync must still archive the comment.
+	_, _, err = st.CreatePersonFromParticipantContext(t.Context(), anonymous)
+	require.NoError(err)
+	_, _, err = st.CreatePersonFromParticipantContext(t.Context(), channel)
+	require.NoError(err)
+	c := yt.Comment{Id: "comment-a", Snippet: &yt.CommentSnippet{AuthorChannelId: &yt.CommentSnippetAuthorChannelId{Value: "UCnew"}, AuthorDisplayName: "Alice", TextDisplay: "edited"}}
+	_, _, err = persistComment(t.Context(), st, src.ID, v, c)
+	require.NoError(err)
+	stored, err := st.StoredMessagesContext(t.Context(), src.ID, "youtube_json", []string{"comment-a"})
+	require.NoError(err)
+	assert.Equal(t, channel, stored["comment-a"].SenderID.Int64, "the comment moves to its channel author")
+	kept, _, err := st.ParticipantByIdentifierContext(t.Context(), "youtube_comment_author", SourceIdentifier("UCfixture")+"/comment/comment-a")
+	require.NoError(err)
+	assert.Equal(t, anonymous, kept, "the comment author record keeps its own profile")
+}
+
 func TestCommentOwnerRemainsKnownWhenAuthorIsOmitted(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)

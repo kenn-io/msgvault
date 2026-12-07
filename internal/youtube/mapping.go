@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	yt "google.golang.org/api/youtube/v3"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -300,7 +301,16 @@ func persistCommentSDK(ctx context.Context, st *store.Store, sourceID int64, cha
 					return 0, messageUnchanged, err
 				}
 				if len(identity.Identifiers) == 1 {
-					if err := st.MergeParticipantsContext(ctx, anonymous, pid); err != nil {
+					// Merging is best effort: when the two records belong to
+					// different people profiles, or another record holds the
+					// address, both stay as they are and the comment moves to
+					// the channel author so the sync keeps going.
+					err := st.MergeParticipantsContext(ctx, anonymous, pid)
+					switch {
+					case errors.Is(err, store.ErrPersonBindingConflict), errors.Is(err, store.ErrIdentifierAddressConflict):
+						slog.WarnContext(ctx, "YouTube comment author kept separate from channel author",
+							"source_id", sourceID, "comment_participant_id", anonymous, "channel_participant_id", pid, "error", err)
+					case err != nil:
 						return 0, messageUnchanged, err
 					}
 				}
