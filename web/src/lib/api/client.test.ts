@@ -3,11 +3,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { createSessionAwareAPIClient } from './client';
 import { getSession } from './generated/session/session';
 
-function client(fetchFn: typeof fetch, onUnauthorized: () => void) {
-  return createSessionAwareAPIClient(fetchFn, () => undefined, onUnauthorized);
+function client(fetchFn: typeof fetch, onUnauthorized: () => void, csrfToken: () => string | undefined = () => undefined) {
+  return createSessionAwareAPIClient(fetchFn, csrfToken, onUnauthorized);
 }
 
 describe('session-aware API client 401 handling', () => {
+  it('keeps the current session when an old request returns unauthorized', async () => {
+    let resolveResponse!: (response: Response) => void;
+    const fetchFn = vi.fn<typeof fetch>(() => new Promise<Response>((resolve) => { resolveResponse = resolve; }));
+    const onUnauthorized = vi.fn();
+    let token = 'old';
+    const request = getSession(client(fetchFn, onUnauthorized, () => token));
+    token = 'new';
+
+    resolveResponse(Response.json({ error: 'unauthorized' }, { status: 401 }));
+    expect((await request).response.status).toBe(401);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it('logs out on the daemon session-expiry 401 (error: "unauthorized")', async () => {
     const onUnauthorized = vi.fn();
     const fetchFn = vi.fn<typeof fetch>(async () =>

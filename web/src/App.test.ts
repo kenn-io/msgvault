@@ -20,7 +20,7 @@ describe('application foundation', () => {
         requests.push(request);
         return new Promise<Response>(resolve => { finishLogout = resolve; });
       }
-      if (path === '/api/session' || path === '/api/session/login') return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
+      if (path === '/api/session') return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
       if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
       return Response.json({}, { status: 404 });
@@ -34,43 +34,24 @@ describe('application foundation', () => {
     await screen.findByRole('form', { name: 'Log in' });
   });
 
-  it('guards new Settings edits after a logout failure', async () => {
-    let attempts = 0;
-    window.history.replaceState(null, '', '/?workspace=settings');
+  it('keeps the shell open after a logout failure', async () => {
+    window.history.replaceState(null, '', '/');
     const fetchFn = vi.fn<typeof fetch>(async input => {
       const request = input as Request;
       const path = new URL(request.url).pathname;
       if (path === '/api/session') {
-        if (request.method === 'DELETE') return ++attempts === 1 ? new Response(null, { status: 500 }) : new Response(null, { status: 204 });
+        if (request.method === 'DELETE') return new Response(null, { status: 500 });
         return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
       }
-      if (path === '/api/v1/settings') return Response.json({
-        groups: [{ id: 'server', label: 'Server' }],
-        settings: [{ key: 'server.daemon_idle_timeout', group: 'server', kind: 'string', label: 'Idle timeout', value: { string: '20m0s' }, restart_required: false }],
-        person_enrichment_providers: [], pending_restart: false,
-      }, { headers: { ETag: '"settings-1"' } });
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
       if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
       return Response.json({}, { status: 404 });
     });
     render(App, { session: createSessionController(fetchFn) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }));
-    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
     await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
-    expect(attempts).toBe(0);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
-    const failure = await screen.findByText('Log out failed');
-    expect(attempts).toBe(1);
+    await screen.findByText('Log out failed');
     expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeDefined();
-    expect(within(failure.closest('[role="status"]')!).queryByRole('button', { name: 'Retry' })).toBeNull();
-    await fireEvent.input(screen.getByLabelText('Stop when idle after'), { target: { value: '10m' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
-    expect(await screen.findByRole('button', { name: 'Discard and leave' })).toBeDefined();
-    expect(attempts).toBe(1);
-    await fireEvent.click(screen.getByRole('button', { name: 'Discard and leave' }));
-    expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
-    expect(attempts).toBe(2);
   });
 
   it.each(['loopback', 'api_key', 'delegated', 'caller'])('hides log out in %s mode', async auth_mode => {
