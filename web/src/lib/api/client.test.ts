@@ -8,29 +8,18 @@ function client(fetchFn: typeof fetch, onUnauthorized: () => void, csrfToken: ()
 }
 
 describe('session-aware API client 401 handling', () => {
-  it('keeps the current session when an old request returns unauthorized', async () => {
-    let resolveResponse!: (response: Response) => void;
-    const fetchFn = vi.fn<typeof fetch>(() => new Promise<Response>((resolve) => { resolveResponse = resolve; }));
+  it.each([false, true])('handles a daemon session-expiry 401 (token changed: %s)', async changed => {
     const onUnauthorized = vi.fn();
     let token = 'old';
-    const request = getSession(client(fetchFn, onUnauthorized, () => token));
-    token = 'new';
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      if (changed) token = 'new';
+      return Response.json({ error: 'unauthorized', message: 'Invalid or missing API key' }, { status: 401 });
+    });
 
-    resolveResponse(Response.json({ error: 'unauthorized' }, { status: 401 }));
-    expect((await request).response.status).toBe(401);
-    expect(onUnauthorized).not.toHaveBeenCalled();
-  });
-
-  it('logs out on the daemon session-expiry 401 (error: "unauthorized")', async () => {
-    const onUnauthorized = vi.fn();
-    const fetchFn = vi.fn<typeof fetch>(async () =>
-      Response.json({ error: 'unauthorized', message: 'Invalid or missing API key' }, { status: 401 }),
-    );
-
-    const response = await getSession(client(fetchFn, onUnauthorized));
+    const response = await getSession(client(fetchFn, onUnauthorized, () => token));
 
     expect(response.response.status).toBe(401);
-    expect(onUnauthorized).toHaveBeenCalledOnce();
+    expect(onUnauthorized).toHaveBeenCalledTimes(changed ? 0 : 1);
   });
 
   it('does not log out on a downstream task 401 (error: "authentication_required")', async () => {

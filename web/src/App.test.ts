@@ -9,7 +9,7 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
-  it('sends one logout when clicked again while pending', async () => {
+  it('ignores repeated logout clicks and allows retry after failure', async () => {
     window.history.replaceState(null, '', '/');
     let finishLogout!: (response: Response) => void;
     const requests: Request[] = [];
@@ -30,28 +30,13 @@ describe('application foundation', () => {
     await fireEvent.click(button);
     await fireEvent.click(button);
     expect(requests).toHaveLength(1);
-    finishLogout(new Response(null, { status: 204 }));
-    await screen.findByRole('form', { name: 'Log in' });
-  });
-
-  it('keeps the shell open after a logout failure', async () => {
-    window.history.replaceState(null, '', '/');
-    const fetchFn = vi.fn<typeof fetch>(async input => {
-      const request = input as Request;
-      const path = new URL(request.url).pathname;
-      if (path === '/api/session') {
-        if (request.method === 'DELETE') return new Response(null, { status: 500 });
-        return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
-      }
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
-      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
-      return Response.json({}, { status: 404 });
-    });
-    render(App, { session: createSessionController(fetchFn) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    finishLogout(new Response(null, { status: 500 }));
     await screen.findByText('Log out failed');
     expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Log out' })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    finishLogout(new Response(null, { status: 204 }));
+    await screen.findByRole('form', { name: 'Log in' });
   });
 
   it.each(['loopback', 'api_key', 'delegated', 'caller'])('hides log out in %s mode', async auth_mode => {
