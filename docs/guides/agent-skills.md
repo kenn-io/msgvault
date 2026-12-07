@@ -16,10 +16,12 @@ without relearning the CLI in every session.
 | `msgvault-search` | Query syntax, search modes (fts/vector/hybrid), reading messages, exporting raw email |
 | `msgvault-attachments` | Finding attachments, filtering by type/size, exporting by content hash or message |
 | `msgvault-analytics` | Built-in aggregates, raw SQL over the analytics views, time-series queries |
+| `msgvault-appreciations` | Review supported appreciation suggestions and owner-chosen dismissals |
 | `msgvault-feedback` | Record heard, accepted or declined feedback, link accepted actions, and keep change evidence and report-back reminders in Kata |
 
 Search, attachments, and analytics cover read-only workflows. Feedback also
-guides task writes within your explicit request. Every skill requires your
+guides task writes within your explicit request. Appreciations dismisses only
+when you choose and generates only on an explicit refresh request. Every skill requires your
 direction before archive mutations such as sync, import, dedup, or deletion.
 
 ## Install the skills
@@ -65,6 +67,14 @@ followed by every skill bundled with the running binary, so new skills appear
 without extra configuration. Skills installed on disk do not change what
 `msgvault_skills` returns. The tool is read-only, reads no archive data, and
 works in delegated sessions.
+
+## Review appreciation suggestions
+
+The appreciation skill is newer than the latest release. After upgrading
+msgvault, run `msgvault skills install` again. It reads saved suggestions,
+dismisses only at your direction, and refreshes only on explicit request using
+provider budget. See [person briefs](../usage/people-briefs.md#review-reasons-to-say-thanks)
+for the review workflow.
 
 ## Follow through on feedback
 

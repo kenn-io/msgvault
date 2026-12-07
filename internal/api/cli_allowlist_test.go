@@ -65,6 +65,9 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 		// the generated client and must not be proxied through the CLI runner.
 		{"person", "brief"},
 		{"person", "brief", "show", "7"},
+		{"person", "brief", "enrollments"},
+		{"person", "appreciations", "list", "7"},
+		{"person", "appreciations", "dismiss", "7", "key"},
 		{"person", "brief", "history", "7"},
 		{"person", "brief", "generate", "7"},
 		{"person", "brief", "reject", "7", "--reason", "wrong thread"},
