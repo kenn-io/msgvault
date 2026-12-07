@@ -68,6 +68,30 @@ describe('appearance preferences', () => {
     expect(media.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
   });
 
+  it('keeps the replacement subscription alive when a superseded instance disposes', () => {
+    const unsubscribed = vi.fn();
+    let currentListener: ((value: unknown) => void) | undefined;
+    vi.stubGlobal('__KIT_UI_HOST_THEME_CHOICE__', {
+      subscribe(run: (value: unknown) => void) {
+        currentListener = run;
+        run('quiet');
+        return unsubscribed;
+      }
+    });
+
+    const boot = createAppearancePreferences({ theme: 'system', density: 'compact' });
+    const shell = createAppearancePreferences({ theme: 'system', density: 'compact' });
+    expect(unsubscribed).toHaveBeenCalledTimes(1);
+
+    // Boot cleanup runs after AppShell mounts and must not release AppShell's host subscription.
+    boot.destroy();
+    expect(unsubscribed).toHaveBeenCalledTimes(1);
+    expect(currentListener).toBeTypeOf('function');
+
+    shell.destroy();
+    expect(unsubscribed).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     [{ theme: 'sepia', density: 'compact' }, { density: 'compact' }],
     [{ theme: 'dark', density: 'spacious' }, { theme: 'dark' }],

@@ -85,6 +85,8 @@ export class RowGeometry {
   }
 }
 
+let activeAppearance: AppearancePreferences | undefined;
+
 export class AppearancePreferences {
   #defaults = $state<AppearanceDefaults>({ theme: 'system', density: 'compact' });
   #override = $state<Partial<AppearanceDefaults>>({});
@@ -92,6 +94,7 @@ export class AppearancePreferences {
   constructor(defaults: AppearanceDefaults) {
     this.#defaults = validDefaults(defaults);
     this.#override = readOverride();
+    activeAppearance = this;
     initTheme({ storageKey: KIT_THEME_STORAGE_KEY });
     this.#apply();
   }
@@ -139,7 +142,13 @@ export class AppearancePreferences {
   }
 
   destroy(): void {
-    cleanupTheme();
+    // Only the instance that owns the active kit-ui theme subscription may
+    // tear it down; a handoff from the boot screen to AppShell constructs the
+    // replacement before the prior effect cleanup runs.
+    if (activeAppearance === this) {
+      activeAppearance = undefined;
+      cleanupTheme();
+    }
   }
 
   #apply(): void {
