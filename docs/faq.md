@@ -83,7 +83,7 @@ Yes. You can sync any standard IMAP server, Microsoft 365 mail and Teams,
 Discord guilds, Slack workspaces, Beeper Desktop chats, Google Calendar, and
 supported meeting note services. You can also import email from PST, MBOX,
 MailMate-style EML directories, or Apple Mail, and import chats or texts from
-WhatsApp, iMessage, Google Voice, Facebook Messenger, and SMS Backup & Restore.
+WhatsApp, Signal, iMessage, Google Voice, Facebook Messenger, and SMS Backup & Restore.
 Everything shares the same Web UI, search, TUI, MCP, REST API, and export tools.
 See [Setup Guide](/docs/setup/#add-an-imap-account),
 [Importing Local Email](/docs/usage/importing/),

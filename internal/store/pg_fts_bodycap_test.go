@@ -441,3 +441,34 @@ func TestPG_DirectFTSOverflowReturnsError(t *testing.T) {
 		})
 	}
 }
+
+func TestPG_PersistMessage_IndexStoredFTS_MarksOverflowUnsearchable(t *testing.T) {
+	skipUnlessPostgres(t)
+	assert, require := assert.New(t), require.New(t)
+	f := storetest.New(t)
+	body := denseShortTokenBody()
+	data := &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.Source.ID, ConversationID: f.ConvID,
+			SourceMessageID: "signal-overflow-body", MessageType: "signal",
+		},
+		BodyText:       sql.NullString{String: body, Valid: true},
+		IndexStoredFTS: true,
+	}
+	id, err := f.Store.PersistMessageContext(t.Context(), data)
+	require.NoError(err)
+
+	var terminal bool
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
+		`SELECT search_fts = ''::tsvector AND indexing_version = $1 FROM messages WHERE id = $2`,
+		store.CurrentFTSIndexingVersion, id).Scan(&terminal))
+	assert.True(terminal, "overflowing stored FTS must be marked terminal inside PersistMessageContext")
+	needs, err := f.Store.NeedsFTSBackfillContext(t.Context())
+	require.NoError(err)
+	assert.False(needs)
+
+	// Re-persisting the same overflowing message must stay error-free.
+	rerunID, err := f.Store.PersistMessageContext(t.Context(), data)
+	require.NoError(err)
+	assert.Equal(id, rerunID)
+}
