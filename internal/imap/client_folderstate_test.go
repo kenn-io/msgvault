@@ -622,6 +622,7 @@ func TestClientReportsLabelSnapshotCompleteness(t *testing.T) {
 			})
 			require.True(ok, "IMAP client must report label snapshot completeness")
 			assert.Equal(tt.wantComplete, completeness.LabelsSnapshotComplete())
+			assert.True(client.MailboxScanComplete(), "an intentional filter is not a failed mailbox scan")
 		})
 	}
 }
@@ -1047,6 +1048,8 @@ func TestClientRebuildsCompleteSnapshotWithoutAllMailboxOrModSeq(t *testing.T) {
 
 	assert.True(t, second.LabelsSnapshotComplete(),
 		"skipping unchanged mailboxes still yields an authoritative snapshot")
+	assert.True(t, second.MailboxScanComplete(),
+		"skipping unchanged mailboxes is not a failed mailbox scan")
 }
 
 func TestClientReportsIncompleteMailboxMembershipCollection(t *testing.T) {
@@ -1067,6 +1070,32 @@ func TestClientReportsIncompleteMailboxMembershipCollection(t *testing.T) {
 
 	assert.False(t, client.LabelsSnapshotComplete(),
 		"a failed mailbox membership scan must not be authoritative")
+	assert.False(t, client.MailboxScanComplete(),
+		"a mailbox that cannot be selected is not scanned")
+}
+
+func TestClientReportsIncompleteGmailLabelScan(t *testing.T) {
+	// Gmail lists only All Mail, Trash, and Spam for messages; INBOX and
+	// labels are read only for membership, so their failures count too.
+	addr, _ := testutil.StartIMAPMemServerWithSelectError(
+		t,
+		map[string]int{
+			"[Gmail]/All Mail": 1,
+			"INBOX":            1,
+		},
+		map[string][]imapv2.MailboxAttr{
+			"[Gmail]/All Mail": {imapv2.MailboxAttrAll},
+		},
+		"INBOX",
+	)
+	client := newTestClient(t, addr)
+
+	require.Equal(t, []string{"[Gmail]/All Mail|1"}, listAllMessages(t, client))
+
+	assert.False(t, client.LabelsSnapshotComplete(),
+		"a failed label scan must not be authoritative")
+	assert.False(t, client.MailboxScanComplete(),
+		"an unreadable INBOX next to a readable All Mail is not a complete scan")
 }
 
 func TestWithFolderFilter_GmailCanonicalMailboxesHonorFilters(t *testing.T) {

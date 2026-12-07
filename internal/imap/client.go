@@ -30,6 +30,17 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
 }
 
+// ErrMailboxScanIncomplete reports that a listing could not scan a mailbox
+// the folder filter includes. It names no mailbox, so it is safe to record.
+var ErrMailboxScanIncomplete = errors.New("some mailboxes could not be scanned")
+
+// WithRequireCompleteScan makes a listing fail with ErrMailboxScanIncomplete
+// instead of returning the mailboxes it could read. Polling tolerates a
+// skipped mailbox and retries it next run; a push pass must fail instead.
+func WithRequireCompleteScan() Option {
+	return func(c *Client) { c.requireCompleteScan = true }
+}
+
 // WithTrustedSentMailboxes names this source's Sent-folder mailboxes the
 // user explicitly configured, for servers whose (possibly localized) Sent
 // folder advertises no RFC 6154 \Sent role. This is an opt-in trust
@@ -146,6 +157,8 @@ type Client struct {
 	sourceMessageAliases        map[string]string    // mailbox UID source ID → durable canonical source ID
 	activeSourceAliases         map[string]string    // aliases validated by this session's QRESYNC SELECTs
 	labelMapComplete            bool                 // latest listing collected every mailbox membership
+	mailboxScanComplete         bool                 // latest listing enumerated every mailbox it planned to scan
+	requireCompleteScan         bool                 // fail a listing that skipped a mailbox
 	since                       time.Time            // IMAP SINCE date filter (zero = no filter)
 	before                      time.Time            // IMAP BEFORE date filter (zero = no filter)
 
@@ -199,6 +212,9 @@ type Client struct {
 	commandNow                  func() time.Time
 	commandSleep                func(context.Context, time.Duration) error
 	tlsConfig                   *tls.Config
+	watchHint                   func()
+	idleDoneTimeout             time.Duration
+	idleRenewInterval           time.Duration
 }
 
 // NewClient creates a new IMAP client.
@@ -231,6 +247,16 @@ func (c *Client) LabelsSnapshotComplete() bool {
 	return c.labelMapComplete &&
 		c.config != nil &&
 		!c.labelsSnapshotFilteredLocked()
+}
+
+// MailboxScanComplete reports whether the latest listing enumerated every
+// mailbox the folder filter included. Unlike LabelsSnapshotComplete, an
+// intentionally filtered listing is complete; a mailbox that could not be
+// selected or searched is not.
+func (c *Client) MailboxScanComplete() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mailboxScanComplete
 }
 
 func (c *Client) labelsSnapshotFilteredLocked() bool {
@@ -318,6 +344,9 @@ func isRetryableTransportError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	if _, ok := errors.AsType[*retryableConnectError](err); ok {
+		return true
+	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
@@ -329,6 +358,14 @@ func isRetryableTransportError(err error) bool {
 		return errors.Is(err, errno)
 	})
 }
+
+// A greeting failure can hide the socket EOF in the IMAP library's error.
+// Preserve the transport probe's classification across retry exhaustion without
+// changing the error text or discarding its underlying cause.
+type retryableConnectError struct{ err error }
+
+func (e *retryableConnectError) Error() string { return e.err.Error() }
+func (e *retryableConnectError) Unwrap() error { return e.err }
 
 // connect establishes and authenticates the IMAP connection. Caller must hold mu.
 func (c *Client) connect(ctx context.Context) error {
@@ -422,6 +459,9 @@ func (c *Client) connectTransport(ctx context.Context) (*imapclient.Client, erro
 		if err != nil && (!retry || ctx.Err() != nil) {
 			return conn, backoff.Permanent(err)
 		}
+		if err != nil && retry {
+			err = &retryableConnectError{err: err}
+		}
 		return conn, err
 	}, backoff.WithBackOff(policy), backoff.WithMaxTries(4), backoff.WithMaxElapsedTime(0),
 		backoff.WithNotify(func(err error, delay time.Duration) {
@@ -450,11 +490,30 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 	addr := c.config.Addr()
 	c.logger.Debug("connecting to IMAP server", "addr", addr, "tls", c.config.TLS, "starttls", c.config.STARTTLS)
 
-	imapOpts := &imapclient.Options{
-		UnilateralDataHandler: &imapclient.UnilateralDataHandler{
-			Vanished: c.captureQresyncVanished,
-		},
+	handler := &imapclient.UnilateralDataHandler{Vanished: c.captureQresyncVanished}
+	if c.watchHint != nil {
+		// Capture the callback, not the mutable client field: decoder handlers
+		// run until the dedicated transport has been closed and joined.
+		hint := c.watchHint
+		handler.Mailbox = func(*imapclient.UnilateralDataMailbox) { hint() }
+		handler.Expunge = func(uint32) { hint() }
+		handler.Fetch = func(msg *imapclient.FetchMessageData) {
+			hint()
+			// The IMAP decoder hands FETCH to this callback. Consume without
+			// retaining literals so it can keep decoding IDLE updates/DONE.
+			for {
+				// Next drains any unread literal before advancing to the next item.
+				if item := msg.Next(); item == nil {
+					break
+				}
+			}
+		}
+		handler.Vanished = func(uids imap.UIDSet, earlier bool) {
+			c.captureQresyncVanished(uids, earlier)
+			hint()
+		}
 	}
+	imapOpts := &imapclient.Options{UnilateralDataHandler: handler}
 	rawConn, err := (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, isRetryableTransportError(err), fmt.Errorf("dial IMAP %s: %w", addr, err)
@@ -1203,24 +1262,24 @@ func uidsNotIn(want []imap.UID, seen map[imap.UID]bool) []imap.UID {
 // only their new UIDs. Skipping this way is a success, not a degradation: the
 // returned completeness flag stays true, because it reports whether the
 // published topology is authoritative, not how much of it was re-read.
+// The scanned flag is narrower: it turns false only when a mailbox could not
+// be opened, searched, or fetched.
 // Caller must hold mu.
 func (c *Client) buildLabelMap(
 	ctx context.Context, allMailboxes []string, scans map[string]mailboxScan,
-) (bool, []gmailapi.MessageID, error) {
+) (complete, scanned bool, unidentified []gmailapi.MessageID, err error) {
 	c.msgIDToLabels = make(map[string][]string)
-	complete := true
-	var unidentified []gmailapi.MessageID
+	complete, scanned = true, true
 
 	for _, mailbox := range allMailboxes {
 		if ctx.Err() != nil {
-			return false, unidentified, ctx.Err()
+			return false, false, unidentified, ctx.Err()
 		}
 		if mailbox == c.allMailFolder {
 			continue
 		}
 
 		var uids []imap.UID
-		var err error
 		if scans == nil {
 			uids, err = c.enumerateMailbox(ctx, mailbox, 0)
 		} else {
@@ -1231,7 +1290,7 @@ func (c *Client) buildLabelMap(
 			uids, err = scan.uids, scan.err
 		}
 		if err != nil {
-			complete = false
+			complete, scanned = false, false
 			c.logger.Warn("skipping mailbox for label map",
 				"mailbox", mailbox, "error", err)
 			continue
@@ -1240,11 +1299,11 @@ func (c *Client) buildLabelMap(
 			continue
 		}
 
-		msgIDs, unidentifiedUIDs, missingUIDs, err := c.fetchMailboxMessageIDs(ctx, mailbox, uids)
-		if err != nil {
-			complete = false
+		msgIDs, unidentifiedUIDs, missingUIDs, fetchErr := c.fetchMailboxMessageIDs(ctx, mailbox, uids)
+		if fetchErr != nil {
+			complete, scanned = false, false
 			c.logger.Warn("failed to fetch envelopes for label map",
-				"mailbox", mailbox, "error", err)
+				"mailbox", mailbox, "error", fetchErr)
 			continue
 		}
 		if len(missingUIDs) > 0 {
@@ -1268,7 +1327,7 @@ func (c *Client) buildLabelMap(
 		c.logger.Debug("built label map for mailbox",
 			"mailbox", mailbox, "messages", len(msgIDs))
 	}
-	return complete, unidentified, nil
+	return complete, scanned, unidentified, nil
 }
 
 // buildMessageListCache enumerates mailboxes and populates
@@ -1284,6 +1343,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	// enumeration finish. Any recoverable mailbox failure makes labels from
 	// this listing additive rather than authoritative.
 	c.labelMapComplete = false
+	c.mailboxScanComplete = false
 	c.seenRFC822IDs = nil
 	c.seenTrustedRFC822IDs = nil
 	c.relocationTargets = nil
@@ -1398,6 +1458,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 			c.logger.Info("QRESYNC unavailable, enumerating fully")
 			qresyncFallback = true
 		case handled:
+			c.mailboxScanComplete = true
 			return c.finalizeMessageListLocked(ctx, allMailboxes, qresyncMessages)
 		}
 	}
@@ -1434,6 +1495,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		scans = c.planMailboxScans(ctx, allMailboxes, folderStatuses)
 	}
 	labelMapComplete := false
+	membershipScanned := true
 	var unidentifiedMembershipMessages []gmailapi.MessageID
 	if c.allMailFolder != "" {
 		// On non-Gmail servers with \All, enumerate all selectable
@@ -1447,7 +1509,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	}
 	if buildMembershipMap {
 		var mapErr error
-		labelMapComplete, unidentifiedMembershipMessages, mapErr = c.buildLabelMap(ctx, allMailboxes, scans)
+		labelMapComplete, membershipScanned, unidentifiedMembershipMessages, mapErr = c.buildLabelMap(ctx, allMailboxes, scans)
 		if mapErr != nil {
 			return mapErr
 		}
@@ -1657,6 +1719,10 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 
 	c.activeSourceAliases = activeSourceAliases
 	c.labelMapComplete = labelMapComplete && enumerationComplete
+	c.mailboxScanComplete = enumerationComplete && membershipScanned
+	if c.requireCompleteScan && !c.mailboxScanComplete {
+		return ErrMailboxScanIncomplete
+	}
 	return c.finalizeMessageListLocked(ctx, allMailboxes, messages)
 }
 
