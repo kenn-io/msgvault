@@ -78,3 +78,16 @@ func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	assert.Equal(t, int64(3), summary.Groups[0].Count)
 	assert.Equal(t, []string{"INBOX", "Excluded"}, summary.Groups[0].Examples)
 }
+
+func TestSummarizeUnresolvedKeepsImageGuidanceAfterAnotherFailure(t *testing.T) {
+	f := storetest.New(t)
+	for _, kind := range []string{"directory_remote_image", "directory_too_large"} {
+		run := f.StartSync()
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "/mail/a.eml", Phase: "ingest", Status: "error", ErrorKind: kind}))
+		require.NoError(t, f.Store.FailSync(run, "completed with 1 errors"))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.True(t, summary.PendingImages)
+	assert.Equal(t, store.UnresolvedCauseTooLarge, summary.Groups[0].Cause)
+}

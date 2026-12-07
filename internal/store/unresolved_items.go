@@ -74,6 +74,11 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 			recoveryIDs = append(recoveryIDs, item.SourceMessageID)
 		}
 	}
+	// An image failure a later failure replaced still needs the images setting.
+	owedImages, _, err := s.ContentDebts(ctx, sourceID, messageIDs)
+	if err != nil {
+		return summary, err
+	}
 	archived, err := s.MessageExistsBatchContext(ctx, sourceID, messageIDs)
 	if err != nil {
 		return summary, fmt.Errorf("find archived messages: %w", err)
@@ -136,7 +141,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		}
 		group.Count++
 		messages[item.SourceMessageID] = true
-		if remoteImageErrorKinds[item.ErrorKind] {
+		if owedImages[item.SourceMessageID] {
 			summary.PendingImages = true
 		}
 		example := ""
@@ -198,4 +203,41 @@ func (s *Store) describeMessages(ctx context.Context, sourceID int64, sourceMess
 		return nil, fmt.Errorf("describe messages: %w", err)
 	}
 	return descriptions, nil
+}
+
+// attachmentErrorKinds name failures to store a message's attachments.
+var attachmentErrorKinds = map[string]bool{"attachment_error": true, "attachment_remote_image_error": true, "msmail_attachment": true, "directory_attachment": true, "mbox_attachment": true}
+
+// ContentDebts reports which of the given items still miss remote images or
+// attachments: a failure to archive them that no later outcome settled, even
+// when a later failure of another kind replaced it.
+func (s *Store) ContentDebts(ctx context.Context, sourceID int64, ids []string) (images, attachments map[string]bool, err error) {
+	images, attachments = make(map[string]bool), make(map[string]bool)
+	settled := make(map[string]bool)
+	err = queryInChunksContext(ctx, s.db, ids, []any{sourceID}, `
+		SELECT i.source_message_id, i.status, COALESCE(i.error_kind, '')
+		FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+		WHERE r.source_id = ? AND i.phase IN ('fetch', 'ingest') AND i.source_message_id IN (%s)
+		ORDER BY i.id DESC`,
+		func(rows *loggedRows) error {
+			var id, status, kind string
+			if err := rows.Scan(&id, &status, &kind); err != nil {
+				return err
+			}
+			switch {
+			case settled[id]:
+			case status == SyncRunItemStatusResolved:
+				settled[id] = true
+			case status == SyncRunItemStatusError:
+				images[id] = images[id] || remoteImageErrorKinds[kind]
+				attachments[id] = attachments[id] || attachmentErrorKinds[kind]
+			}
+			return nil
+		})
+	if err != nil {
+		return nil, nil, fmt.Errorf("find missing message content: %w", err)
+	}
+	maps.DeleteFunc(images, func(_ string, owed bool) bool { return !owed })
+	maps.DeleteFunc(attachments, func(_ string, owed bool) bool { return !owed })
+	return images, attachments, nil
 }

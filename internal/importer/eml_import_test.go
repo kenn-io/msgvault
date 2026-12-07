@@ -724,6 +724,7 @@ func TestImportRenamedMaildirFileKeepsAttachmentFailure(t *testing.T) {
 	// A mail client marks the message read, renaming its file.
 	require.NoError(t, os.Rename(original, filepath.Join(root, "cur", "one:2,S")))
 	require.EqualValues(t, 1, run(blocked))
+	require.EqualValues(t, 1, run(""), "an import without attachment storage keeps the failure")
 	require.Zero(t, run(filepath.Join(dir, "attachments")))
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM attachments").Scan(&count))

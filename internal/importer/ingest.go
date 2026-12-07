@@ -57,28 +57,23 @@ type attachmentCompletionError struct{ error }
 
 type remoteImageCompletionError struct{ error }
 
-// owedImages returns the item IDs still missing images when images is nil,
-// so an import that fetches no images settles none of them. An image failure
-// counts until an outcome settles it, even after a later failure of another
-// kind.
-func owedImages(ctx context.Context, st *store.Store, sourceID int64, images *remoteimage.Fetcher) (map[string]bool, error) {
+// owedContent returns the given items still missing images or attachments
+// that this import can't retry, because image archiving or attachment
+// storage is off. Such items stay unresolved.
+func owedContent(ctx context.Context, st *store.Store, sourceID int64, ids []string, images *remoteimage.Fetcher, attachmentsDir string) (map[string]bool, error) {
 	owed := make(map[string]bool)
-	if images != nil {
+	if images != nil && attachmentsDir != "" {
 		return owed, nil
 	}
-	outcomes, err := st.ListAcquisitionOutcomesContext(ctx, sourceID)
+	missingImages, missingAttachments, err := st.ContentDebts(ctx, sourceID, ids)
 	if err != nil {
-		return nil, fmt.Errorf("list import outcomes: %w", err)
+		return nil, err
 	}
-	settled := make(map[string]bool)
-	for _, outcome := range outcomes { // newest first
-		switch id := outcome.SourceMessageID; {
-		case settled[id] || owed[id]:
-		case outcome.Status == store.SyncRunItemStatusResolved:
-			settled[id] = true
-		case strings.HasSuffix(outcome.ErrorKind, "_remote_image"):
-			owed[id] = true
-		}
+	for id := range missingImages {
+		owed[id] = images == nil
+	}
+	for id := range missingAttachments {
+		owed[id] = owed[id] || attachmentsDir == ""
 	}
 	return owed, nil
 }
@@ -348,7 +343,8 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	}
 
 	if err := st.RecordEmailHeadersContext(ctx, sourceID, messageID, "", parsed.InReplyTo); err != nil {
-		return fmt.Errorf("record email reply header: %w", err)
+		// Keep the content failures, so a cancelled import still records them.
+		return errors.Join(fmt.Errorf("record email reply header: %w", err), completionErr)
 	}
 
 	if strict {

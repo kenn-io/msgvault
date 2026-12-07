@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -216,7 +217,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	// While this root has failures, every archived message under it is
 	// imported again, so a mail client renaming a file can't hide a gap.
 	retryArchived := len(pending) > 0
-	imagesOwed, err := owedImages(ownershipCtx, st, source.ID, opts.RemoteImages)
+	contentOwed, err := owedContent(ownershipCtx, st, source.ID, slices.Collect(maps.Keys(pending)), opts.RemoteImages, opts.AttachmentsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +372,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			}
 
 			delete(saved.FailedFiles, filename)
-			if pending[filename] != "" && !imagesOwed[filename] {
+			if pending[filename] != "" && !contentOwed[filename] {
 				if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
 					return nil, err
 				}
@@ -403,7 +404,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		}
 	}
 	for filename := range pending {
-		if imagesOwed[filename] {
+		if contentOwed[filename] {
 			continue
 		}
 		if _, err := os.Lstat(filename); errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {

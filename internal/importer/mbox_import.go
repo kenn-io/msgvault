@@ -255,7 +255,7 @@ func ImportMbox(
 		}
 	}
 	retryArchived := len(unresolvedHere) > 0
-	imagesOwed, err := owedImages(ownershipCtx, st, src.ID, opts.RemoteImages)
+	contentOwed, err := owedContent(ownershipCtx, st, src.ID, slices.Collect(maps.Keys(unresolvedHere)), opts.RemoteImages, opts.AttachmentsDir)
 	if err != nil {
 		return summary, err
 	}
@@ -637,7 +637,7 @@ func ImportMbox(
 	// in it, except missing images while image archiving is off.
 	if summary.Errors == 0 {
 		for id := range unresolvedHere {
-			if imagesOwed[id] {
+			if contentOwed[id] {
 				continue
 			}
 			if err := recordItem(id, store.SyncRunItemStatusResolved, "", 0); err != nil {
