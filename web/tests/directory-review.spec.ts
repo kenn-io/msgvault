@@ -214,6 +214,35 @@ test('linked addresses keep long values and unlink controls visible on a phone',
   expect(geometry.below, 'under the address').toBe(true);
 });
 
+for (const width of [390, 1440]) test(`copy feedback and hover keep short contact rows in place at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 });
+  await installDirectoryReviewArchive(page);
+  const emails = ['person3@example.com', 'person4@example.com'];
+  const profile = emptyProfile({ ...person(7, 4, [701, 702], 'Synthetic One'), created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' });
+  profile.contact_points = emails.map((email, index) => ({ person_id: 7, identity_key: `synthetic-${index}`, address_kind: 'email' as const, original_value: email, normalized_value: email, normalization: 'email' as const, normalization_version: 1, envelope: { id: 11 + index, ordinal: index, source: 'user', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', vcard: {} } }));
+  await page.route('**/api/v1/people/7/profile', route => route.fulfill({ headers: { ETag: '"person-7-r4"' }, json: profile }));
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } }); });
+  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships', directoryPersonID: 7 })));
+  await page.getByRole('radio', { name: 'Details', exact: true }).click();
+  const copy = page.getByRole('button', { name: `Copy ${emails[0]}` });
+  const row = page.locator('.detail-row').filter({ has: copy });
+  const next = page.getByRole('button', { name: `Copy ${emails[1]}` });
+  await expect(copy).toBeVisible();
+  const layout = async () => ({
+    lines: await copy.locator('.kit-copy-value__value').evaluate(element => Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight))),
+    chip: (await copy.boundingBox())!.width,
+    edit: (await row.getByText('Edit', { exact: true }).boundingBox())!,
+    next: (await next.boundingBox())!.y,
+  });
+  await page.mouse.move(0, 0);
+  const resting = await layout();
+  await copy.hover();
+  expect(await layout(), 'hover leaves the row in place').toEqual(resting);
+  await copy.click();
+  await expect(copy).toContainText('Copied');
+  expect(await layout(), '"Copied" leaves the row in place').toEqual(resting);
+});
+
 test('copy feedback keeps a long contact row stable on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installDirectoryReviewArchive(page);
