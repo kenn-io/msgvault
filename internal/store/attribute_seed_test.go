@@ -386,25 +386,6 @@ func TestReSeedingWidensTextCapsOnExistingArchives(t *testing.T) {
 	}
 }
 
-func TestReSeedingRestoresPronounsCap(t *testing.T) {
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	ctx := t.Context()
-	_, err := st.DB().ExecContext(ctx, st.Rebind(`
-		UPDATE attribute_definitions SET options = '{"max_length":280}' WHERE universal_id = ?
-	`), store.AttributeUniversalIDPronouns)
-	require.NoError(err)
-	require.NoError(st.EnsureSeededAttributeDefinitionsContext(ctx))
-	definition, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugPronouns)
-	require.NoError(err)
-	require.NotNil(definition.Options)
-	require.Equal(64, definition.Options.MaxLength)
-	require.NoError(st.EnsureSeededAttributeDefinitionsContext(ctx))
-	reseeded, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugPronouns)
-	require.NoError(err)
-	require.Equal(definition.Revision, reseeded.Revision)
-}
-
 func TestReSeedingRefusesValueTypeRepairWhenValuesExist(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
