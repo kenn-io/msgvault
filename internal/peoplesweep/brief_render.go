@@ -140,8 +140,7 @@ func briefHighlightSentence(highlight BriefHighlight) string {
 	if event := highlight.LifeEvent; event != nil {
 		switch event.State {
 		case BriefEventFollowUp:
-			summary := strings.TrimSuffix(strings.TrimSpace(highlight.Text), ".")
-			return briefSentence("You may want to ask about " + summary + ": " + event.Question)
+			return briefSentence("You may want to ask about " + highlight.Text + ": " + event.Question)
 		case BriefEventUpcoming:
 			return briefSentence("Upcoming: " + highlight.Text)
 		case BriefEventResolved:

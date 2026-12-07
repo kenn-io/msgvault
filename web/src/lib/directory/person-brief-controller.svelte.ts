@@ -780,15 +780,7 @@ function structuredItem(
     const state = event?.state;
     const eventState = (state === 'upcoming' || state === 'follow_up' || state === 'resolved') &&
       text(event?.anchor_id) && text(event?.quote) && text(event?.question);
-    const summary = text(item?.text);
-    let detail = summary;
-    if (eventState && summary && text(sentenceText)) {
-      if (state === 'follow_up') {
-        detail = `You may want to ask about ${summary.trim().replace(/\.$/, '')}: ${String(event?.question)}`;
-      } else {
-        detail = text(sentenceText) || summary;
-      }
-    }
+    const detail = (eventState && text(sentenceText)) || text(item?.text);
     if (!item || !detail) return undefined;
     const meta: string[] = [];
     const speaker = speakerLabels[String(item.speaker)];

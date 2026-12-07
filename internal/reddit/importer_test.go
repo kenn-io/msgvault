@@ -465,12 +465,17 @@ func TestPersonSweepAttributesRedditPublicHistoryToPerson(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.SetPersonTrackingContext(t.Context(), person.ID, true)
 	requirements.NoError(err)
-	candidates, err := st.ListPersonSweepHistoricalCandidates(t.Context(), peoplesweep.HistoricalCandidateRequest{
+	ordinary, err := st.ListPersonSweepHistoricalCandidates(t.Context(), peoplesweep.HistoricalCandidateRequest{
 		PersonID: person.ID, AuthoredByPerson: true, Limit: 10,
 	})
 	requirements.NoError(err)
+	checks.Empty(ordinary, "fact extraction excludes the owner's own posts")
+	candidates, err := st.ListPersonSweepHistoricalCandidates(t.Context(), peoplesweep.HistoricalCandidateRequest{
+		PersonID: person.ID, AuthoredByPerson: true, IncludeNativeOwner: true, Limit: 10,
+	})
+	requirements.NoError(err)
 	checks.Equal([]int64{comment, post}, candidates)
-	items, err := st.HydratePersonSweepMessages(t.Context(), person.ID, candidates, 0)
+	items, err := st.HydratePersonSweepMessagesForBrief(t.Context(), person.ID, candidates, 0)
 	requirements.NoError(err)
 	requirements.Len(items, 2)
 	for _, item := range items {
