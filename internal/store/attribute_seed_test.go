@@ -398,6 +398,75 @@ func TestReSeedingRefusesValueTypeRepairWhenValuesExist(t *testing.T) {
 	assert.Equal(t, store.AttributeValueRecordReference, drifted.ValueType)
 }
 
+func TestInitSchemaPreservesCustomPronounsOnUpgrade(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	_, err := st.DB().ExecContext(ctx, st.Rebind(`
+		DELETE FROM attribute_definitions WHERE universal_id = ?
+	`), store.AttributeUniversalIDPronouns)
+	require.NoError(err)
+	custom := definitionBySlug(t, store.SeededAttributeDefinitions(), store.AttributeSlugPronouns)
+	custom.UniversalID = "994e8d78-4711-42ec-9801-e3348e6fd133"
+	custom.Ownership = store.AttributeOwnershipUser
+	custom.IsDeletable = true
+	created, err := st.CreateAttributeDefinitionContext(ctx, custom)
+	require.NoError(err)
+	participantID, err := st.EnsureParticipantByIdentifier("email", "person@example.test", "Person")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipant(participantID)
+	require.NoError(err)
+	value := "they/them"
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: custom.Slug,
+		Value: store.AttributeValue{Type: store.AttributeValueText, Text: &value}, Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	require.NoError(st.InitSchema())
+	definitions, err := st.ListAttributeDefinitionsContext(ctx,
+		store.AttributeDefinitionFilter{ObjectType: store.AttributeObjectPerson})
+	require.NoError(err)
+	var system *store.AttributeDefinition
+	for i := range definitions {
+		if definitions[i].UniversalID == store.AttributeUniversalIDPronouns {
+			system = &definitions[i]
+		}
+	}
+	require.NotNil(system)
+	assert.Equal("Pronouns (system)", system.Label)
+	assert.NotEqual(custom.Slug, system.Slug)
+	preserved, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, custom.Slug)
+	require.NoError(err)
+	assert.Equal(created.ID, preserved.ID)
+	assert.Equal("Pronouns", preserved.Label)
+	values, err := st.ListPersonAttributeValuesContext(ctx, person.ID,
+		store.PersonAttributeQuery{DefinitionSlug: custom.Slug})
+	require.NoError(err)
+	require.Len(values, 1)
+	require.NotNil(values[0].Value.Text)
+	assert.Equal(value, *values[0].Value.Text)
+	newValue := "she/her"
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: system.Slug,
+		Value: store.AttributeValue{Type: store.AttributeValueText, Text: &newValue}, Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	systemValues, err := st.ListPersonAttributeValuesContext(ctx, person.ID,
+		store.PersonAttributeQuery{DefinitionSlug: system.Slug})
+	require.NoError(err)
+	require.Len(systemValues, 1)
+	require.NotNil(systemValues[0].Value.Text)
+	assert.Equal(newValue, *systemValues[0].Value.Text)
+	require.NoError(st.InitSchema())
+	reseeded, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, system.Slug)
+	require.NoError(err)
+	assert.Equal(system.ID, reseeded.ID)
+	assert.Equal(system.Label, reseeded.Label)
+}
+
 func TestInitSchemaPreservesLegacySeedSlugCollision(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

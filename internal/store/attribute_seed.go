@@ -353,6 +353,9 @@ func (s *Store) installSeededDefinitionAtFallbackSlug(
 			return err
 		}
 		seed.Slug = fallback
+		if seed.UniversalID == AttributeUniversalIDPronouns {
+			seed.Label = "Pronouns (system)"
+		}
 		validated, err := validateAttributeDefinitionInput(seed)
 		if err != nil {
 			return fmt.Errorf("validate seeded attribute definition %s: %w", seed.Slug, err)
