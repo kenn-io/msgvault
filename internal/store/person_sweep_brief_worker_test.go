@@ -392,8 +392,10 @@ func TestPersonAppreciationsRefuseUnknownBriefVersions(t *testing.T) {
 	}
 }
 
-func TestPersonSweepAppreciationProofProjectionAndDismissal(t *testing.T) {
-	f := newBriefWorkerEndToEndFixture(t, "appreciation-proof")
+// runOwnerThanksBrief stores a brief whose thanks suggestion cites a peer's
+// help and the owner's own thank-you message, and returns that owner message.
+func runOwnerThanksBrief(t *testing.T, f briefWorkerEndToEndFixture) int64 {
+	t.Helper()
 	st, journal := f.journal.store, f.journal
 	require.NoError(t, st.EnsureConversationParticipantContext(t.Context(), journal.conversationID, journal.aliceID, "member"))
 	require.NoError(t, st.EnsureConversationParticipantContext(t.Context(), journal.conversationID, journal.bobID, "member"))
@@ -434,6 +436,62 @@ func TestPersonSweepAppreciationProofProjectionAndDismissal(t *testing.T) {
 		PersonID: journal.alicePersonID, Limit: 1, Brief: peoplesweep.BriefModeForce})
 	require.NoError(t, err)
 	require.Equal(t, 1, run.PeopleSucceeded)
+	return ownerID
+}
+
+func TestPersonSweepBriefOwnerCitationRegainsSupportAfterRestore(t *testing.T) {
+	f := newBriefWorkerEndToEndFixture(t, "owner-citation-restore")
+	st, journal := f.journal.store, f.journal
+	// Alice is the archive owner tracking herself, so her messages are native
+	// owner messages that only the brief may cite.
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(
+		`UPDATE messages SET source_is_from_me = TRUE, is_sent = TRUE WHERE sender_id = ?`), journal.aliceID)
+	require.NoError(t, err)
+	f.runner.candidate = func(packet map[string]any) json.RawMessage {
+		ids := briefPacketSeedIDs(t, packet)
+		require.NotEmpty(t, ids)
+		return json.RawMessage(fmt.Sprintf(`{"last_meaningful_interaction":{"evidence_id":%q,"summary":"they finished the move"},
+ "highlights":[],"follow_ups":[],"appreciations":[],"thanks_suggestions":[],"uncertainties":[],"possible_attributes":[]}`, ids[0]))
+	}
+	nextID := 0
+	f.worker.NewID = func() string { nextID++; return fmt.Sprintf("owner-restore-%d", nextID) }
+	review := func(mode peoplesweep.BriefMode) {
+		t.Helper()
+		run, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
+			PersonID: journal.alicePersonID, Limit: 1, Brief: mode})
+		require.NoError(t, err)
+		require.Equal(t, 1, run.PeopleSucceeded)
+	}
+	review(peoplesweep.BriefModeForce)
+	brief, err := st.GetPersonBriefContext(t.Context(), journal.alicePersonID, 0)
+	require.NoError(t, err)
+	citation := func() store.PersonBriefEvidencePointer {
+		t.Helper()
+		pointers, err := st.ListPersonBriefEvidenceContext(t.Context(), brief.ID)
+		require.NoError(t, err)
+		require.Len(t, pointers, 1)
+		return pointers[0]
+	}
+	require.True(t, citation().Supported)
+	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(citation().SourceRef)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+		`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), ref.MessageID)
+	require.NoError(t, err)
+	review(peoplesweep.BriefModeSkip)
+	require.False(t, citation().Supported)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+		`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`), ref.MessageID)
+	require.NoError(t, err)
+	review(peoplesweep.BriefModeSkip)
+	assert.True(t, citation().Supported, "restoring the unchanged owner message restores the citation")
+}
+
+func TestPersonSweepAppreciationProofProjectionAndDismissal(t *testing.T) {
+	f := newBriefWorkerEndToEndFixture(t, "appreciation-proof")
+	st, journal := f.journal.store, f.journal
+	ownerID := runOwnerThanksBrief(t, f)
+	var run peoplesweep.RunResult
 	require.NotEmpty(t, f.runner.extractionInputs)
 	assert.Contains(t, f.runner.extractionInputs[0], "I carried your boxes upstairs.")
 	profile, err := f.config.Profile()

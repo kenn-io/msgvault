@@ -130,7 +130,9 @@ func (s *Store) appreciationPeerCurrentTx(ctx context.Context, tx *loggedTx, per
 	// Route the existing scope/provenance loader through the transaction that
 	// holds the evidence locks, never through a second database connection.
 	readCtx := context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: s.db.DB, tx: tx})
-	items, _, err := s.hydratePersonSweepMessageSet(readCtx, personID, peoplesweep.SourceConversationText, []int64{memory.PeerRef.MessageID}, 0, true)
+	// An owner-authored peer message is never help to thank; see
+	// PersonSweepAppreciationPeers.
+	items, _, err := s.hydratePersonSweepMessageSet(readCtx, personID, peoplesweep.SourceConversationText, []int64{memory.PeerRef.MessageID}, 0, false)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("rehydrate appreciation peer: %w", err)
 	}

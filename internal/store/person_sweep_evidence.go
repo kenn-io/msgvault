@@ -373,7 +373,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	// In ordinary extraction, a native owner direction is positive evidence
 	// that this text cannot support facts about the tracked person, even if the
-	// owner is tracked. Appreciation retrieval opts in explicitly.
+	// owner is tracked. Brief retrieval opts in explicitly.
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.source_id, s.source_type, COALESCE(m.source_message_id, ''),
 		       COALESCE(m.subject, ''), COALESCE(mb.body_text, ''), COALESCE(m.snippet, ''),
@@ -843,6 +843,7 @@ func (s *Store) BuildPersonSweepEvidenceStatusChanges(ctx context.Context, perso
 		key, version string
 	}
 	terminal := map[evidenceVersion]personfacts.EvidenceStatusChange{}
+	var briefCited map[int64]bool
 	for _, stored := range evidence {
 		if stored.Input.SourceClass != personfacts.EvidenceArchive {
 			continue
@@ -859,7 +860,15 @@ func (s *Store) BuildPersonSweepEvidenceStatusChanges(ctx context.Context, perso
 			if ok {
 				key := evidenceVersion{stored.Key, stored.Input.SourceVersion}
 				if supported {
-					alignment, alignErr := (PersonSweepEvidenceAligner{Store: s}).Align(ctx, stored.Input)
+					if briefCited == nil {
+						if briefCited, err = s.personBriefCitedEvidenceIDs(ctx, personID); err != nil {
+							return nil, err
+						}
+					}
+					// Brief citations may name owner-authored messages, so they
+					// regain support against the same evidence the brief used.
+					aligner := PersonSweepEvidenceAligner{Store: s, IncludeNativeOwner: briefCited[stored.ID]}
+					alignment, alignErr := aligner.Align(ctx, stored.Input)
 					if errors.Is(alignErr, peoplesweep.ErrSourceTextUnavailable) {
 						continue
 					}
@@ -894,6 +903,31 @@ func (s *Store) BuildPersonSweepEvidenceStatusChanges(ctx context.Context, perso
 		return out[i].Reason < out[j].Reason
 	})
 	return out, nil
+}
+
+// personBriefCitedEvidenceIDs returns the person's evidence rows that any brief
+// version cites.
+func (s *Store) personBriefCitedEvidenceIDs(ctx context.Context, personID int64) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+		SELECT evidence.id FROM person_fact_evidence evidence
+		WHERE evidence.person_id = ? AND EXISTS (
+			SELECT 1 FROM person_brief_evidence pointer WHERE pointer.evidence_id = evidence.id)`), personID)
+	if err != nil {
+		return nil, fmt.Errorf("list person brief cited evidence: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	cited := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan person brief cited evidence: %w", err)
+		}
+		cited[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list person brief cited evidence: %w", err)
+	}
+	return cited, nil
 }
 
 func (s *Store) personSweepStoredEvidence(ctx context.Context, personID int64) ([]personfacts.Evidence, error) {

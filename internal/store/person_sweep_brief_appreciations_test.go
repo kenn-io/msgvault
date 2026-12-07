@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 func TestAppreciationPeerKeepsNativeTextAndRejectsChangedEvidence(t *testing.T) {
@@ -39,6 +40,21 @@ func TestAppreciationPeerKeepsNativeTextAndRejectsChangedEvidence(t *testing.T) 
 	peers, err = f.store.PersonSweepAppreciationPeers(t.Context(), f.alicePersonID, items, 0)
 	require.NoError(t, err)
 	assert.Empty(t, peers)
+}
+
+func TestAppreciationPeerExcludesOwnerAuthoredMessages(t *testing.T) {
+	f := newPersonSweepJournalFixture(t, true, false)
+	id := f.insertMessage(t, "self-help", "chat", f.aliceID, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	addSweepBody(t, f, id, "I carried the boxes upstairs.")
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET source_is_from_me = TRUE, is_sent = TRUE WHERE id = ?`), id)
+	require.NoError(t, err)
+	items, err := f.store.HydratePersonSweepMessagesForBrief(t.Context(), f.alicePersonID, []int64{id}, 0)
+	require.NoError(t, err)
+	require.Len(t, items, 1, "a tracked owner's message stays in the brief window")
+	require.Equal(t, personfacts.DirectSelf, items[0].Directness)
+	peers, err := f.store.PersonSweepAppreciationPeers(t.Context(), f.alicePersonID, items, 0)
+	require.NoError(t, err)
+	assert.Empty(t, peers, "the owner is never prompted to thank themselves")
 }
 
 func TestAppreciationOwnerRequiresNativeDirectionAndCompleteDirectRoster(t *testing.T) {

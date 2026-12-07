@@ -65,7 +65,9 @@ func (s *Store) PersonSweepAppreciationPeers(
 	for _, item := range items {
 		ids = append(ids, item.Ref.MessageID)
 	}
-	current, _, err := s.hydratePersonSweepMessageSet(ctx, personID, peoplesweep.SourceConversationText, ids, throughSequence, true)
+	// The owner's own messages never become help to thank, even when the owner
+	// tracks themselves; the brief window keeps them for ordinary summaries.
+	current, _, err := s.hydratePersonSweepMessageSet(ctx, personID, peoplesweep.SourceConversationText, ids, throughSequence, false)
 	if err != nil {
 		return nil, fmt.Errorf("rehydrate appreciation peers: %w", err)
 	}
