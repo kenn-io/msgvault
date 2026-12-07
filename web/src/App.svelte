@@ -126,7 +126,7 @@
   }
   async function logout(): Promise<void> {
     if (session.loading) return;
-    if (!await session.logout()) {
+    if (!await session.logout() && session.authMode !== 'required') {
       showFlash('Log out failed', { tone: 'danger', durationMs: 8000 });
     }
   }

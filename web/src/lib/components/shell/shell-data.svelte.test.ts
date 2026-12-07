@@ -42,28 +42,6 @@ function setup(answers: Answers = {}) {
 describe('ShellData', () => {
 
   describe('saved views', () => {
-    it('waits for an in-flight deletion before settling pending deletions', async () => {
-      let finish!: (response: Response) => void;
-      const deletion = new Promise<Response>(resolve => { finish = resolve; });
-      const saved = view(1, 'Budget');
-      const data = new ShellData(createAPIClient(async input => {
-        const request = input instanceof Request ? input : new Request(input);
-        if (request.method === 'DELETE') return deletion;
-        if (new URL(request.url).pathname === '/api/v1/saved-views') return Response.json({ saved_views: [saved] });
-        return Response.json({}, { status: 404 });
-      }));
-      await data.deleteView(saved);
-      const deleting = data.expireDelete();
-      const settled = vi.fn();
-      const settling = data.settleDeletes().then(settled);
-      await Promise.resolve();
-      expect(settled).not.toHaveBeenCalled();
-      finish(new Response(null, { status: 204 }));
-      await deleting;
-      await settling;
-      expect(settled).toHaveBeenCalledWith(undefined);
-      data.stop();
-    });
     it.each([
       { field: 'name', input: '  Q3 budget ', update: { name: 'Q3 budget' }, order: ['Invoices', 'Q3 budget'] },
       { field: 'description', input: '  Quarterly review  ', update: { description: 'Quarterly review' }, order: ['Budget', 'Invoices'] },

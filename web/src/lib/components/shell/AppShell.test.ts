@@ -3873,7 +3873,11 @@ function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = [], dele
   return { client, server };
 }
 
-it.each([true, false])('waits for a saved-view deletion before logging out (success: %s)', async success => {
+it.each([
+  { inFlight: false, success: true },
+  { inFlight: false, success: false },
+  { inFlight: true, success: true },
+])('waits for a saved-view deletion before logging out (in flight: $inFlight, success: $success)', async ({ inFlight, success }) => {
   let finish!: (response: Response) => void;
   const deletion = new Promise<Response>(resolve => { finish = resolve; });
   const { client } = duplicateReviewArchive([view(3, 'Project notes')], deletion);
@@ -3883,6 +3887,7 @@ it.each([true, false])('waits for a saved-view deletion before logging out (succ
   try {
     await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    if (inFlight) await fireEvent(window, new Event('pagehide'));
     await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
     expect(onLogout).not.toHaveBeenCalled();
     finish(new Response(null, { status: success ? 204 : 500 }));
