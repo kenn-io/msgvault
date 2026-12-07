@@ -1024,3 +1024,28 @@ func TestImportPst_ResumedImportKeepsOmissions(t *testing.T) {
 	require.NoError(err)
 	require.Empty(unresolved.Groups)
 }
+
+func TestImportPst_FailedRetryThreadsThroughCancel(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, IngestFunc: threadPstChain("")}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
+
+	// The retry saves the chain again, fails on another message, and is cancelled while it threads.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	threadPstMessages = func(ctx context.Context, st *store.Store, sourceID int64) error {
+		cancel()
+		return finishPstThreads(ctx, st, sourceID)
+	}
+	t.Cleanup(func() { threadPstMessages = finishPstThreads })
+	opts.IngestFunc = threadPstChain(supportImportantID)
+	_, err = ImportPst(ctx, st, pstPath, opts)
+	require.NoError(err)
+	var conversations int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&conversations))
+	require.Equal(1, conversations)
+}

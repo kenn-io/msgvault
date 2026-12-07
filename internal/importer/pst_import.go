@@ -759,7 +759,7 @@ func importPstWithBatchSize(
 	if hardErrors {
 		// Thread what this run saved, since saving a message again can move
 		// it out of a conversation an earlier import joined.
-		if err := finishPstThreads(ctx, st, src.ID); err != nil {
+		if err := threadPstMessages(context.WithoutCancel(ctx), st, src.ID); err != nil {
 			log.Warn("failed to thread pst messages", "error", err)
 		}
 		// Keep the run's error count with the last safe cursor, so Sources
@@ -819,6 +819,9 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 
 // walkPstFolders lets tests fail reading the folder tree, which a sound PST fixture can't.
 var walkPstFolders = (*pstreader.File).WalkFoldersReportingSkips
+
+// threadPstMessages lets tests cancel an import while a failed run threads its messages.
+var threadPstMessages = finishPstThreads
 
 // readPstAttachments lets tests fail attachment reads, which a sound PST fixture can't.
 var readPstAttachments = pstreader.ReadAttachments
