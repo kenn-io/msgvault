@@ -239,6 +239,11 @@ func ImportMbox(
 		itemFile = ident + "!" + filepath.Base(cpFile)
 	}
 	itemPrefix := "mbox:" + itemFile + "#"
+	unresolvedBefore, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, src.ID)
+	if err != nil {
+		return summary, fmt.Errorf("list unresolved mbox items: %w", err)
+	}
+	pendingHashes := unresolvedMboxHashes(unresolvedBefore)
 	failed := make(map[string]bool)
 	failedPositions := make(map[int64]bool)
 	archivedHashes := make(map[string]bool)
@@ -409,6 +414,13 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to store Google Groups labels", "error", labelErr)
+				pendingHashes[p.RawHash] = true
+				delete(archivedHashes, p.RawHash)
+				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10)+"#sha256="+p.RawHash, store.SyncRunItemStatusError, "mbox_ingest", p.Seq); err != nil {
+					runErr = fmt.Errorf("record mbox item: %w", err)
+					failSync(runErr.Error())
+					return true
+				}
 				checkpointBlocked, hardErrors = true, true
 				continue
 			}
@@ -432,7 +444,7 @@ func ImportMbox(
 				}
 			}
 
-			if exists {
+			if exists && !pendingHashes[p.RawHash] {
 				archivedHashes[p.RawHash] = true
 				archivedPositions[p.Seq] = true
 				summary.MessagesSkipped++
@@ -495,7 +507,9 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
-				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10)+"#sha256="+p.RawHash, store.SyncRunItemStatusError, "mbox_ingest", p.Seq); err != nil {
+				pendingHashes[p.RawHash] = true
+				delete(archivedHashes, p.RawHash)
+				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10)+"#sha256="+p.RawHash, store.SyncRunItemStatusError, importErrorKind("mbox", err), p.Seq); err != nil {
 					runErr = fmt.Errorf("record mbox item: %w", err)
 					failSync(runErr.Error())
 					return true
@@ -512,6 +526,7 @@ func ImportMbox(
 				summary.MessagesAdded++
 			}
 			archivedHashes[p.RawHash] = true
+			delete(pendingHashes, p.RawHash)
 			archivedPositions[p.Seq] = true
 
 			if !checkpointBlocked {
@@ -619,7 +634,7 @@ func ImportMbox(
 		log.Warn("failed to list unresolved mbox items", "error", err)
 	}
 	for _, item := range unresolved {
-		if !strings.HasPrefix(item.SourceMessageID, "mbox:") || failed[item.SourceMessageID] {
+		if !strings.HasPrefix(item.SourceMessageID, "mbox:") {
 			continue
 		}
 		identity, hash := item.SourceMessageID, ""
@@ -630,6 +645,9 @@ func ImportMbox(
 		}
 		settled := hasHash && archivedHashes[hash]
 		if !hasHash {
+			if failed[item.SourceMessageID] {
+				continue
+			}
 			settled = settled || strings.HasPrefix(item.SourceMessageID, itemPrefix)
 			if !settled {
 				cursor, cursorErr := st.SyncRunCursor(ctx, item.SyncRunID)
@@ -694,6 +712,19 @@ func ImportMbox(
 	}
 
 	return summary, nil
+}
+
+func unresolvedMboxHashes(items []store.SyncRunItem) map[string]bool {
+	hashes := make(map[string]bool)
+	for _, item := range items {
+		if !strings.HasPrefix(item.SourceMessageID, "mbox:") {
+			continue
+		}
+		if i := strings.LastIndex(item.SourceMessageID, "#sha256="); i >= 0 {
+			hashes[item.SourceMessageID[i+len("#sha256="):]] = true
+		}
+	}
+	return hashes
 }
 
 // member differs from ident only when it was extracted from a ZIP.
@@ -763,10 +794,10 @@ func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rule
 		if t, ok := parseFromLineDate(msg.FromLine); ok {
 			fallbackDate = t
 		}
-		return ingestRawMessage(
+		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
-			msg.Raw, fallbackDate, log, images, threadID, rules,
+			msg.Raw, fallbackDate, log, images, threadID, true, rules,
 		)
 	}
 }

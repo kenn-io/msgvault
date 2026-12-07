@@ -47,6 +47,25 @@ func rawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 	}
 }
 
+func strictRawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
+	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, rules)
+	}
+}
+
+type attachmentCompletionError struct{ error }
+
+func importErrorKind(prefix string, err error) string {
+	var incomplete *attachmentCompletionError
+	if errors.As(err, &incomplete) {
+		return prefix + "_attachment"
+	}
+	if prefix == "directory" {
+		return "directory_ingest_error"
+	}
+	return "mbox_ingest"
+}
+
 func ingestRawMessage(
 	ctx context.Context, st *store.Store,
 	sourceID int64, identifier, attachmentsDir string,
@@ -239,7 +258,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 			postCommit,
 			st, attachmentsDir, messageID, att, strict,
 		); err != nil {
-			incomplete(fmt.Errorf("store attachment: %w", err))
+			incomplete(&attachmentCompletionError{fmt.Errorf("store attachment: %w", err)})
 			log.Warn("failed to store attachment",
 				"message", messageID,
 				"filename", att.Filename,

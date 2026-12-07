@@ -125,7 +125,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	ingestFn := opts.IngestFunc
 	if ingestFn == nil {
-		ingestFn = rawMessageIngester(opts.RemoteImages, opts.RelayedSenders)
+		ingestFn = strictRawMessageIngester(opts.RemoteImages, opts.RelayedSenders)
 	}
 	log := opts.Logger
 	if log == nil {
@@ -311,7 +311,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 				failSync(err.Error())
 				return nil, fmt.Errorf("check existing directory message: %w", err)
 			}
-			if messageID, ok := existing[sourceMessageID]; ok {
+			if messageID, ok := existing[sourceMessageID]; ok && !pending[filename] {
 				if err := st.AddMessageLabels(ctx, messageID, labelIDs); err != nil {
 					failSync(err.Error())
 					return nil, fmt.Errorf("add directory label to existing message: %w", err)
@@ -329,7 +329,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					labelIDs, sourceMessageID, rawHash, raw, time.Time{}, log,
 				); err != nil {
 					saved.FailedFiles[filename] = true
-					if err := recordFile(filename, store.SyncRunItemStatusError, "directory_ingest_error"); err != nil {
+					if err := recordFile(filename, store.SyncRunItemStatusError, importErrorKind("directory", err)); err != nil {
 						return nil, err
 					}
 					checkpointBlocked = true

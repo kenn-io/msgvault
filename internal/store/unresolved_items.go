@@ -31,6 +31,7 @@ var unresolvedCauses = map[string]string{
 	"fetch_error": UnresolvedCauseDownload, "batch_fetch_error": UnresolvedCauseDownload, "msmail_download": UnresolvedCauseDownload,
 	"ingest_error": UnresolvedCauseSave, "mbox_ingest": UnresolvedCauseSave, "directory_ingest_error": UnresolvedCauseSave,
 	"attachment_error": UnresolvedCauseAttachments, "msmail_attachment": UnresolvedCauseAttachments,
+	"directory_attachment": UnresolvedCauseAttachments, "mbox_attachment": UnresolvedCauseAttachments,
 	"remote_image_error": UnresolvedCauseAttachments, "attachment_remote_image_error": UnresolvedCauseAttachments,
 }
 
