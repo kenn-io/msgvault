@@ -29,8 +29,10 @@ const (
 	identityMatchEvidenceTableName         = "identity_match_evidence"
 	identityMatchEvidenceSourcesTableName  = "identity_match_evidence_sources"
 	personMergeActionDeduplicated          = "deduplicated"
+	personMergeActionDeletedSnapshot       = "deleted_snapshot"
 	personAttributeValuesTableName         = "person_attribute_values"
 	personContactPointsTableName           = "person_contact_points"
+	personInstructionsTableName            = "person_instructions"
 	personMergeReviewCandidatesTableName   = "person_merge_review_candidates"
 	personRelationshipsTableName           = "person_relationships"
 	personRelationshipReviewsTableName     = "person_relationship_reviews"
@@ -308,6 +310,14 @@ var personMergeTableRegistry = map[string]personMergeTableSpec{
 	"person_briefs": {
 		TableName: "person_briefs", KeyColumn: "id", Snapshot: false,
 		PersonReferences: []personMergeReference{directPersonReference(personMergePersonIDColumn)},
+	},
+	personInstructionsTableName: {
+		TableName: personInstructionsTableName, KeyColumn: "id", Snapshot: true,
+		PersonReferences: []personMergeReference{directPersonReference("person_id")},
+	},
+	"person_instruction_events": {
+		TableName: "person_instruction_events", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []personMergeReference{directPersonReference("person_id")},
 	},
 	personNamesTableName: {
 		TableName: personNamesTableName, KeyColumn: "id", Snapshot: true,
