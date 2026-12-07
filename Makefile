@@ -135,6 +135,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/dedup \
 	./internal/deletion \
 	./internal/discord \
+	./internal/emailpush \
 	./internal/export \
 	./internal/fakevault \
 	./internal/fbmessenger \
