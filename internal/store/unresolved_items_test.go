@@ -137,3 +137,15 @@ func TestSummarizeUnresolvedSeparatesPstOmissions(t *testing.T) {
 	assert.True(t, summary.FromImports)
 	assert.False(t, summary.FromSyncs)
 }
+
+func TestSummarizeUnresolvedKeepsOtherImportersSuffixedNames(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-maildir")
+	require.NoError(t, err)
+	for _, id := range []string{"maildir:/mail/new/message", "maildir:/mail/new/message#attachments"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "directory_ingest_error"}))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.Messages)
+}

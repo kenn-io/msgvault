@@ -790,3 +790,28 @@ func TestImportPst_OversizedShortReadKeepsAttachmentNeed(t *testing.T) {
 	require.NoError(err)
 	require.EqualValues(1, unresolved.Messages)
 }
+
+func TestImportPst_UnreadableFolderTreeIsOmission(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	walkPstFolders = func(*pstreader.File, pstreader.WalkFolderFunc, pstreader.SkippedFunc) error {
+		return errors.New("root folder damaged")
+	}
+	t.Cleanup(func() { walkPstFolders = (*pstreader.File).WalkFoldersReportingSkips })
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.Error(err)
+	require.Equal([]string{"support.pst: couldn't read its folders"}, summary.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Equal([]store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseFolders, Count: 1, Examples: []string{"support.pst"}}}, unresolved.Groups)
+
+	// A complete import of the same archive settles it.
+	walkPstFolders = (*pstreader.File).WalkFoldersReportingSkips
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.Empty(unresolved.Groups)
+}

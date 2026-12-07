@@ -345,7 +345,7 @@ func importPstWithBatchSize(
 	}
 	var folders []folderRecord
 
-	if err := pstFile.WalkFoldersReportingSkips(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+	if err := walkPstFolders(pstFile, func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
 		if skipFolders[strings.ToLower(entry.Name)] {
 			log.Debug("skipping folder", "path", entry.Path)
 			return nil
@@ -365,8 +365,14 @@ func importPstWithBatchSize(
 		}
 		log.Warn("read subfolders failed", "path", entry.Path, "row", row, "error", err)
 	}); err != nil {
+		// The archive's folders can't be read at all, which Sources lists too.
+		omit(folderPrefix+"#folders", "pst_folders_unreadable", pstBase)
+		if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
+			log.Warn("failed to save final counts", "error", err)
+		}
 		failSync(err.Error())
-		return nil, fmt.Errorf("walk folders: %w", err)
+		summary.HardErrors = true
+		return summary, fmt.Errorf("walk folders: %w", err)
 	}
 
 	summary.FoldersTotal = len(folders)
@@ -791,6 +797,9 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 	return nil
 }
 
+// walkPstFolders lets tests fail reading the folder tree, which a sound PST fixture can't.
+var walkPstFolders = (*pstreader.File).WalkFoldersReportingSkips
+
 // readPstAttachments lets tests fail attachment reads, which a sound PST fixture can't.
 var readPstAttachments = pstreader.ReadAttachments
 
@@ -805,6 +814,7 @@ var pstOmissionReasons = map[string]string{
 	"pst_attachments_too_large":   "some attachments are over the size limit",
 	"pst_attachments_unreadable":  "couldn't read the attachments",
 	"pst_folder_unreadable":       "couldn't read the folder's messages",
+	"pst_folders_unreadable":      "couldn't read its folders",
 	"pst_subfolders_unreadable":   "couldn't read its subfolders",
 	"pst_subfolder_unreadable":    "couldn't read the folder",
 }

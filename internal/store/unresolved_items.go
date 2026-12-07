@@ -34,7 +34,7 @@ var unresolvedCauses = map[string]string{
 	"mbox_too_large": UnresolvedCauseTooLarge, "directory_too_large": UnresolvedCauseTooLarge,
 	"pst_too_large": UnresolvedCauseTooLarge, "pst_build_failed": UnresolvedCauseUnreadable, "pst_ingest": UnresolvedCauseSave,
 	"pst_attachments_too_large": UnresolvedCauseAttachmentsTooLarge, "pst_attachments_unreadable": UnresolvedCauseAttachments,
-	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders, "pst_subfolder_unreadable": UnresolvedCauseFolders,
+	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_folders_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders, "pst_subfolder_unreadable": UnresolvedCauseFolders,
 	"fetch_error": UnresolvedCauseDownload, "batch_fetch_error": UnresolvedCauseDownload, "msmail_download": UnresolvedCauseDownload,
 	"ingest_error": UnresolvedCauseSave, "mbox_ingest": UnresolvedCauseSave, "directory_ingest_error": UnresolvedCauseSave,
 	"attachment_error": UnresolvedCauseAttachments, "msmail_attachment": UnresolvedCauseAttachments,
@@ -164,9 +164,13 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 			groups[cause] = group
 		}
 		group.Count++
-		// A folder isn't a message, and a message missing attachments counts once.
+		// A folder isn't a message, and a PST message missing attachments counts once.
 		if cause != UnresolvedCauseFolders {
-			messages[strings.TrimSuffix(item.SourceMessageID, "#attachments")] = true
+			id := item.SourceMessageID
+			if strings.HasPrefix(item.ErrorKind, "pst_attachments_") {
+				id = strings.TrimSuffix(id, "#attachments")
+			}
+			messages[id] = true
 		}
 		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") || strings.HasPrefix(base, "pst_") {
 			summary.FromImports = true
