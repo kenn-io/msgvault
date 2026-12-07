@@ -1,10 +1,15 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 type failingSyncExecutionLock struct {
@@ -106,4 +111,92 @@ func TestReleaseOwnedNoOpSyncExecutionLockPreservesOtherSource(t *testing.T) {
 	requirements.True(secondSourceExists)
 	requirements.False(firstRunExists)
 	requirements.True(secondRunExists)
+}
+
+func TestAcquireSyncExecutionReservesSQLiteWriterBeforeReadingSource(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	path := filepath.Join(t.TempDir(), "sync-recovery-writer.db")
+	st, err := OpenForTest(t.Context(), path)
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	requirements.NoError(st.InitSchema())
+
+	source, err := st.GetOrCreateSource("meeting_import", "recovery-writer@example.test")
+	requirements.NoError(err)
+	_, err = st.CreateSyncOperation(source.ID, "abandoned-op")
+	requirements.NoError(err)
+	seedExec, err := st.AcquireSyncExecutionContext(t.Context(), source.ID)
+	requirements.NoError(err)
+	abandonedRunID, err := seedExec.StartSyncContext(t.Context(), "meeting_import", "abandoned-op")
+	requirements.NoError(err)
+	requirements.NoError(seedExec.Release())
+
+	// Use an independent SQLite handle with zero busy timeout so a writer lock
+	// probe immediately observes whether recovery reserved the writer slot.
+	other, err := sql.Open(sqliteutil.DriverName(), path+"?_busy_timeout=0")
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = other.Close() })
+	contender, err := other.Conn(t.Context())
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = contender.Close() })
+
+	assertWriterAvailable := func() {
+		t.Helper()
+		_, beginErr := contender.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+		requirements.NoError(beginErr, "independent writer must acquire slot when recovery is not running")
+		_, endErr := contender.ExecContext(t.Context(), "ROLLBACK")
+		requirements.NoError(endErr)
+	}
+	assertWriterAvailable()
+
+	contenderBlocked := false
+	var contenderWriteErr error
+	st.syncRecoveryAfterSourceLockHook = func() {
+		_, beginErr := contender.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+		if st.dialect.IsBusyError(beginErr) {
+			contenderBlocked = true
+			return
+		}
+		if beginErr != nil {
+			contenderWriteErr = beginErr
+			return
+		}
+		// If recovery opened a deferred read transaction instead of reserving
+		// the writer lock, committing a write here advances the WAL snapshot
+		// and forces recovery's subsequent UPDATE to fail with SQLITE_BUSY.
+		if _, err := contender.ExecContext(t.Context(),
+			`INSERT OR REPLACE INTO archive_metadata (key, value) VALUES ('test.sync_recovery_race', '1')`); err != nil {
+			_, _ = contender.ExecContext(t.Context(), "ROLLBACK")
+			contenderWriteErr = err
+			return
+		}
+		_, contenderWriteErr = contender.ExecContext(t.Context(), "COMMIT")
+		if contenderWriteErr != nil {
+			_, _ = contender.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK")
+		}
+	}
+	t.Cleanup(func() { st.syncRecoveryAfterSourceLockHook = nil })
+
+	exec, err := st.AcquireSyncExecutionContext(t.Context(), source.ID)
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = exec.Release() })
+
+	requirements.NoError(contenderWriteErr)
+	assertions.True(contenderBlocked, "abandoned sync recovery must hold SQLite's writer lock before reading sources")
+	assertWriterAvailable()
+
+	op, err := st.GetSyncOperation("abandoned-op")
+	requirements.NoError(err)
+	assertions.Equal(SyncStatusFailed, op.Status)
+	requirements.Len(op.Runs, 1)
+	assertions.Equal(abandonedRunID, op.Runs[0].ID)
+	assertions.Equal(SyncStatusFailed, op.Runs[0].Status)
+
+	// Verify rollback releases the SQLite writer lock cleanly on missing source.
+	st.syncRecoveryAfterSourceLockHook = nil
+	_, err = st.AcquireSyncExecutionContext(t.Context(), source.ID+99999)
+	requirements.ErrorIs(err, ErrSourceNotFound)
+	assertWriterAvailable()
 }

@@ -718,9 +718,38 @@ func (s *Store) startSyncOnce(
 }
 
 func (s *Store) recoverAbandonedSyncSource(ctx context.Context, sourceID int64) error {
-	return s.withoutSyncScope().withTxContext(ctx, func(tx *loggedTx) error {
-		return s.recoverAbandonedSyncSourceQueries(ctx, tx, sourceID, s.dialect.Now())
-	})
+	base := s.withoutSyncScope()
+	conn, err := base.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, base.dialect.BeginWriteSQL()); err != nil {
+		return fmt.Errorf("begin write tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			// Roll back an uncommitted manual transaction even if ctx is canceled,
+			// so the pooled connection is never returned holding a write lock.
+			rollbackCtx, rollbackCancel := context.WithTimeout(
+				context.WithoutCancel(ctx),
+				manualTransactionCleanupTimeout,
+			)
+			defer rollbackCancel()
+			_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
+		}
+	}()
+
+	if err := base.recoverAbandonedSyncSourceQueries(ctx, conn, sourceID, base.dialect.Now()); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("commit abandoned sync recovery: %w", err)
+	}
+	committed = true
+	return nil
 }
 
 func (s *Store) recoverAbandonedSyncSourceQueries(
@@ -738,6 +767,9 @@ func (s *Store) recoverAbandonedSyncSourceQueries(
 			return ErrSourceNotFound
 		}
 		return fmt.Errorf("lock source row: %w", err)
+	}
+	if s.syncRecoveryAfterSourceLockHook != nil {
+		s.syncRecoveryAfterSourceLockHook()
 	}
 	if _, err := q.ExecContext(ctx, s.Rebind(fmt.Sprintf(`
 		UPDATE sync_operations

@@ -137,6 +137,7 @@ type Store struct {
 	personNetworkSourceReadHook           func(limit, count int)
 	operationHistoryAfterAdapterReadHook  func(kind string)
 	operationHistoryStatusAfterActiveHook func(kind string)
+	syncRecoveryAfterSourceLockHook       func()
 
 	// Zero means "use the production batch size"; see
 	// contentChangedBackfillBatch and rfc822IDBackfillBatch. Per-Store for
