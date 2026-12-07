@@ -1424,5 +1424,6 @@ it('shows Beeper re-anchor guidance even when a stale running sync is present', 
     const syncSection = await screen.findByRole('region', { name: 'Sync' });
     expect(within(syncSection).getByText('Re-anchor required')).toBeDefined();
     expect(within(syncSection).getByText('msgvault sync-beeper reanchor --account signal')).toBeDefined();
+    expect(within(syncSection).getByRole('button', { name: 'Copy msgvault sync-beeper reanchor --account signal' })).toBeDefined();
   } finally { view.unmount(); }
 });
