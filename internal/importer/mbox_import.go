@@ -248,13 +248,17 @@ func ImportMbox(
 	}
 	// While this file has failures, every archived message in it is
 	// imported again, so a clean read proves the file complete.
-	unresolvedHere := make(map[string]string)
+	unresolvedHere := make(map[string]bool)
 	for _, item := range unresolvedBefore {
 		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
-			unresolvedHere[item.SourceMessageID] = item.ErrorKind
+			unresolvedHere[item.SourceMessageID] = true
 		}
 	}
 	retryArchived := len(unresolvedHere) > 0
+	imagesOwed, err := owedImages(ownershipCtx, st, src.ID, opts.RemoteImages)
+	if err != nil {
+		return summary, err
+	}
 	recordItem := func(id, status, kind string, seq int64) error {
 		if err := startRun(); err != nil {
 			return err
@@ -632,8 +636,8 @@ func ImportMbox(
 	// A read of the whole file with no errors settles every earlier failure
 	// in it, except missing images while image archiving is off.
 	if summary.Errors == 0 {
-		for id, kind := range unresolvedHere {
-			if kind == "mbox_remote_image" && opts.RemoteImages == nil {
+		for id := range unresolvedHere {
+			if imagesOwed[id] {
 				continue
 			}
 			if err := recordItem(id, store.SyncRunItemStatusResolved, "", 0); err != nil {

@@ -218,6 +218,10 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			retryArchived = retryArchived || missingContentKinds[item.ErrorKind]
 		}
 	}
+	imagesOwed, err := owedImages(ownershipCtx, st, source.ID, opts.RemoteImages)
+	if err != nil {
+		return nil, err
+	}
 	// A root with no mail left can still settle its earlier failures.
 	if discoveryErr != nil && !summary.WasResumed && len(pending) == 0 {
 		return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
@@ -369,7 +373,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			}
 
 			delete(saved.FailedFiles, filename)
-			if kind := pending[filename]; kind != "" && (kind != "directory_remote_image" || opts.RemoteImages != nil) {
+			if pending[filename] != "" && !imagesOwed[filename] {
 				if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
 					return nil, err
 				}
@@ -393,13 +397,17 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 
 	// A failed file that is gone no longer counts as an error. Its renamed
-	// copy, if any, was imported again above and recorded its own outcome.
+	// copy, if any, was imported again above and recorded its own outcome,
+	// unless image archiving is off and the copy still lacks its images.
 	for filename := range saved.FailedFiles {
 		if pending[filename] == "" {
 			pending[filename] = "directory_failed"
 		}
 	}
 	for filename := range pending {
+		if imagesOwed[filename] {
+			continue
+		}
 		if _, err := os.Lstat(filename); errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {
 			delete(saved.FailedFiles, filename)
 			if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {

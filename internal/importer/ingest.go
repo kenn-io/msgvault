@@ -57,6 +57,32 @@ type attachmentCompletionError struct{ error }
 
 type remoteImageCompletionError struct{ error }
 
+// owedImages returns the item IDs still missing images when images is nil,
+// so an import that fetches no images settles none of them. An image failure
+// counts until an outcome settles it, even after a later failure of another
+// kind.
+func owedImages(ctx context.Context, st *store.Store, sourceID int64, images *remoteimage.Fetcher) (map[string]bool, error) {
+	owed := make(map[string]bool)
+	if images != nil {
+		return owed, nil
+	}
+	outcomes, err := st.ListAcquisitionOutcomesContext(ctx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list import outcomes: %w", err)
+	}
+	settled := make(map[string]bool)
+	for _, outcome := range outcomes { // newest first
+		switch id := outcome.SourceMessageID; {
+		case settled[id] || owed[id]:
+		case outcome.Status == store.SyncRunItemStatusResolved:
+			settled[id] = true
+		case strings.HasSuffix(outcome.ErrorKind, "_remote_image"):
+			owed[id] = true
+		}
+	}
+	return owed, nil
+}
+
 func importErrorKind(prefix string, err error) string {
 	if _, missing := errors.AsType[*remoteImageCompletionError](err); missing {
 		return prefix + "_remote_image"
