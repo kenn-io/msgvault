@@ -64,7 +64,7 @@ func fastEventOptions() eventWatchOptions {
 }
 func startTestWatch(t *testing.T, c *Client, wake func(), report func(error), o eventWatchOptions) context.CancelFunc {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- c.watchEvents(ctx, wake, report, o) }()
 	t.Cleanup(func() {
@@ -316,8 +316,8 @@ func TestEventsHealthySessionResetsActualReconnectWait(t *testing.T) {
 	observedHint := make(chan struct{})
 	subscriptionAcknowledged := make(chan struct{}, 1)
 	var attempts atomic.Int32
-	const healthyThreshold = 200 * time.Millisecond
-	const healthySessionHold = 500 * time.Millisecond
+	// Any acknowledged session is healthy; failed discoveries last zero time.
+	const healthyThreshold = time.Nanosecond
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/info" {
 			if attempts.Add(1) <= 4 {
@@ -336,9 +336,6 @@ func TestEventsHealthySessionResetsActualReconnectWait(t *testing.T) {
 		eventWrite(r.Context(), t, c, `{"type":"message.upserted","seq":1,"chatID":"chat-example","ids":["message-example"]}`)
 		select {
 		case <-observedHint:
-			// Keep the acknowledged session alive well past the threshold so
-			// clock granularity cannot classify it as an unhealthy flap.
-			time.Sleep(healthySessionHold)
 		case <-r.Context().Done():
 		}
 	}))

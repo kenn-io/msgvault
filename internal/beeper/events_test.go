@@ -55,7 +55,7 @@ func TestEventDiscoveryRejectsRedirect(t *testing.T) {
 	}))
 	defer server.Close()
 	c := NewClient(server.URL, func(context.Context) (string, error) { return "synthetic", nil }, 100)
-	_, err := c.discoverEvents(context.Background(), "synthetic")
+	_, err := c.discoverEvents(t.Context(), "synthetic")
 	require.Error(t, err)
 	assert.False(t, leaked.Load())
 }
@@ -69,7 +69,7 @@ func TestEventDiscoveryBoundsAndAuthorization(t *testing.T) {
 			}))
 			defer server.Close()
 			c := NewClient(server.URL, nil, 100)
-			_, err := c.discoverEvents(context.Background(), "synthetic")
+			_, err := c.discoverEvents(t.Context(), "synthetic")
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "xxxxxxxx")
 			if status == 401 || status == 403 {

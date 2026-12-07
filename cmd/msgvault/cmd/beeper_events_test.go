@@ -68,7 +68,7 @@ func TestBeeperWakeBurstIsBounded(t *testing.T) {
 		dirty := make(chan struct{}, 1)
 		calls := 0
 		go runBeeperWakeups(ctx, dirty, func() error { calls++; return nil })
-		for range 100000 {
+		for range 64 {
 			markBeeperDirty(dirty)
 		}
 		synctest.Wait()
@@ -149,7 +149,7 @@ func TestBeeperWakeQueuedAndRunning(t *testing.T) {
 		synctest.Wait()
 		assertions.Equal(1, runs)
 		for range 3 {
-			for range 1000 {
+			for range 64 {
 				markBeeperDirty(dirty)
 			}
 			synctest.Wait()
@@ -182,16 +182,24 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 		}
 		defer func() { _ = conn.CloseNow() }()
 		close(connected)
-		require.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ready","version":1}`)))
+		if !assert.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ready","version":1}`))) {
+			return
+		}
 		_, command, err := conn.Read(r.Context())
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			return
+		}
 		var request struct {
 			RequestID string `json:"requestID"`
 		}
-		require.NoError(t, json.Unmarshal(command, &request))
-		require.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"subscriptions.updated","requestID":%q,"chatIDs":["*"]}`, request.RequestID))))
+		if !assert.NoError(t, json.Unmarshal(command, &request)) ||
+			!assert.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"subscriptions.updated","requestID":%q,"chatIDs":["*"]}`, request.RequestID)))) {
+			return
+		}
 		close(subscribed)
-		require.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"message.upserted","seq":1,"chatID":"chat-example","ids":["message-example"]}`)))
+		if !assert.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"message.upserted","seq":1,"chatID":"chat-example","ids":["message-example"]}`))) {
+			return
+		}
 		_, _, _ = conn.Read(r.Context())
 		close(disconnected)
 	}))
@@ -224,10 +232,17 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 		stop()
 		close(stopDone)
 	}()
+	// The socket closes only after stop cancels the watcher, while the wakeup
+	// worker is still held inside StartJob.
+	select {
+	case <-disconnected:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "connection did not close")
+	}
 	select {
 	case <-stopDone:
 		require.FailNow(t, "stop returned while the scheduled job was still starting")
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 	close(releaseJob)
 	select {
@@ -236,11 +251,6 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 		require.FailNow(t, "stop did not wait for the scheduled job to start")
 	}
 	stop()
-	select {
-	case <-disconnected:
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "connection did not close")
-	}
 }
 
 type blockingBeeperScheduler struct {

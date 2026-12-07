@@ -181,7 +181,7 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	if !outage {
 		waitRun() // subscription startup catch-up must settle before the event's message exists
 		var count int
-		require.NoError(t, st.DB().QueryRow("SELECT COUNT(*) FROM messages").Scan(&count))
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
 		assert.Zero(t, count)
 	}
 	exposed.Store(true)
@@ -190,13 +190,13 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	}
 	waitRun()
 	var id int64
-	require.NoError(t, st.DB().QueryRow(st.Rebind("SELECT id FROM messages WHERE source_id = ?"), included.ID).Scan(&id))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM messages WHERE source_id = ?"), included.ID).Scan(&id))
 	body, raw, err := st.GetMessageBodyAndRawContext(t.Context(), id)
 	require.NoError(t, err)
 	assert.Contains(t, body, "Synthetic event import body")
 	assert.Contains(t, string(raw), `"id":"message-example"`)
 	var excludedCount int
-	require.NoError(t, st.DB().QueryRow(st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), excluded.ID).Scan(&excludedCount))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), excluded.ID).Scan(&excludedCount))
 	assert.Zero(t, excludedCount)
 	assert.Zero(t, excludedRequests.Load())
 	assert.Zero(t, manualCompletions.Load(), "event admissions must retain background-job priority")
