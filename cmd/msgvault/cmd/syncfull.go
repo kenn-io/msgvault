@@ -594,13 +594,21 @@ func applyIMAPMailboxDeltas(
 	}
 	// A failed download whose message a complete scan no longer finds is gone.
 	scanned := make(map[string][]uint32, len(deltas))
+	// A full topology lists every mailbox, so one it leaves out is gone.
+	var current map[string]bool
+	if !scannedOnly {
+		current = make(map[string]bool, len(deltas))
+	}
 	for _, delta := range deltas {
+		if current != nil {
+			current[delta.Mailbox] = true
+		}
 		epoch, saved := epochs[delta.Mailbox]
 		if delta.State.KnownUIDs != nil && (!delta.Reset || saved && epoch == delta.State.UIDValidity) {
 			scanned[delta.Mailbox] = delta.State.KnownUIDs
 		}
 	}
-	return s.SettleGoneIMAPFailuresContext(ctx, src.ID, syncRunID, scanned)
+	return s.SettleGoneIMAPFailuresContext(ctx, src.ID, syncRunID, scanned, current)
 }
 
 func imapSyncCanCommit(ctx context.Context, summary *gmail.SyncSummary, limit int) bool {

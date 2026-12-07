@@ -1006,3 +1006,25 @@ func TestApplyIMAPMailboxDeltas_SettlesFailuresForDeletedMessages(t *testing.T) 
 	}
 	assert.ElementsMatch(t, []string{"INBOX|2", "INBOX|5", "Archive|9", "Renumbered|8"}, ids)
 }
+
+// A complete topology without a mailbox confirms the mailbox and its
+// messages are gone.
+func TestApplyIMAPMailboxDeltas_SettlesFailuresInDeletedMailbox(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("imap", "imap://alice@example.com")
+	require.NoError(err)
+	failed, err := st.StartSync(src.ID, "full")
+	require.NoError(err)
+	require.NoError(st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: failed, SourceMessageID: "Archive|9", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error"}))
+	require.NoError(st.FailSync(failed, "completed with 1 errors"))
+
+	summary := completedIMAPSyncSummary(t, st, src)
+	require.NoError(applyIMAPMailboxDeltas(t.Context(), st, src, summary.SyncRunID, []imaplib.MailboxDelta{
+		{Mailbox: "INBOX", State: imaplib.FolderState{UIDValidity: 17, UIDNext: 2, KnownUIDs: []uint32{1}}},
+	}, nil, false))
+
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(err)
+	assert.Empty(t, items)
+}
