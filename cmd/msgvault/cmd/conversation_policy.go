@@ -15,23 +15,11 @@ import (
 )
 
 type conversationPolicyDeps struct {
-	openReadOnly func(context.Context) (*store.Store, func(), error)
-	open         func(context.Context) (*store.Store, func(), error)
-	config       func(context.Context) *config.Config
+	config func(context.Context) *config.Config
 }
 
 func newPolicyCmd() *cobra.Command {
 	cmd := newPolicyLocalCmd(conversationPolicyDeps{
-		openReadOnly: func(ctx context.Context) (*store.Store, func(), error) {
-			return openReadOnlyStoreForInvocation(ctx, invocationFromContext(ctx))
-		},
-		open: func(ctx context.Context) (*store.Store, func(), error) {
-			state := invocationFromContext(ctx)
-			if state == nil || state.cfg == nil {
-				return nil, nil, errors.New("configuration is unavailable")
-			}
-			return openWritableStoreAndInitForIngestInvocation(ctx, state)
-		},
 		config: func(ctx context.Context) *config.Config {
 			if state := invocationFromContext(ctx); state != nil {
 				return state.cfg
@@ -64,42 +52,40 @@ func newPolicyLocalCmd(deps conversationPolicyDeps) *cobra.Command {
 	cmd.AddCommand(&cobra.Command{
 		Use: "list", Short: "List rooms, effective tiers and overrides as JSON", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, closeStore, err := deps.openReadOnly(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer closeStore()
-			rows, err := st.ListConversationPolicies(cmd.Context())
-			if err != nil {
-				return err
-			}
-			views := make([]conversationPolicyView, 0, len(rows))
-			settings, err := st.ConversationPolicySettingsContext(cmd.Context())
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				view := conversationPolicyView{ConversationPolicy: row}
-				for _, override := range settings.Overrides {
-					if override.SourceType == row.SourceType && override.SourceIdentifier == row.SourceIdentifier && override.ConversationID == row.ProviderID {
-						view.SelectedOverride = override.Tier
-						view.OverrideOrigin = "config"
+			ctx := cmd.Context()
+			return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st readOnlyStore) error {
+				rows, err := st.ListConversationPolicies(ctx)
+				if err != nil {
+					return err
+				}
+				views := make([]conversationPolicyView, 0, len(rows))
+				settings, err := st.ConversationPolicySettingsContext(ctx)
+				if err != nil {
+					return err
+				}
+				for _, row := range rows {
+					view := conversationPolicyView{ConversationPolicy: row}
+					for _, override := range settings.Overrides {
+						if override.SourceType == row.SourceType && override.SourceIdentifier == row.SourceIdentifier && override.ConversationID == row.ProviderID {
+							view.SelectedOverride = override.Tier
+							view.OverrideOrigin = "config"
+						}
 					}
+					if row.Override != "" {
+						view.SelectedOverride = row.Override
+						view.OverrideOrigin = "cli"
+					}
+					views = append(views, view)
 				}
-				if row.Override != "" {
-					view.SelectedOverride = row.Override
-					view.OverrideOrigin = "cli"
+				data, err := json.Marshal(views)
+				if err != nil {
+					return err
 				}
-				views = append(views, view)
-			}
-			data, err := json.Marshal(views)
-			if err != nil {
-				return err
-			}
-			if _, err = fmt.Fprintln(cmd.OutOrStdout(), string(data)); err != nil {
-				return fmt.Errorf("write conversation policies: %w", err)
-			}
-			return nil
+				if _, err = fmt.Fprintln(cmd.OutOrStdout(), string(data)); err != nil {
+					return fmt.Errorf("write conversation policies: %w", err)
+				}
+				return nil
+			})
 		},
 	})
 	for _, operation := range []string{"set", "reset"} {
@@ -122,27 +108,25 @@ func newPolicyLocalCmd(deps conversationPolicyDeps) *cobra.Command {
 						return err
 					}
 				}
-				st, closeStore, err := deps.open(cmd.Context())
-				if err != nil {
-					return err
-				}
-				defer closeStore()
-				cfg := deps.config(cmd.Context())
-				if err := initializeConversationPolicy(cmd.Context(), st, cfg, time.Now()); err != nil {
-					return err
-				}
-				if err := st.SetConversationPolicyOverride(cmd.Context(), sourceID, args[1], tier); err != nil {
-					return err
-				}
-				status := "Conversation override enforced; analytics rebuild scheduled when enabled."
-				if cleanupErr := cleanupConversationPolicyRuntime(cmd.Context(), st); cleanupErr != nil {
-					status += " Derived cleanup pending; the daemon retries each minute."
-					loggerFromContext(cmd.Context()).Warn("conversation policy derived cleanup pending", "error", cleanupErr)
-				}
-				if _, err = fmt.Fprintln(cmd.OutOrStdout(), status); err != nil {
-					return fmt.Errorf("write conversation policy result: %w", err)
-				}
-				return nil
+				ctx := cmd.Context()
+				return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st ingestStore) error {
+					cfg := deps.config(ctx)
+					if err := initializeConversationPolicy(ctx, st.Store, cfg, time.Now()); err != nil {
+						return err
+					}
+					if err := st.SetConversationPolicyOverride(ctx, sourceID, args[1], tier); err != nil {
+						return err
+					}
+					status := "Conversation override enforced; analytics rebuild scheduled when enabled."
+					if cleanupErr := cleanupConversationPolicyRuntime(ctx, st.Store); cleanupErr != nil {
+						status += " Derived cleanup pending; the daemon retries each minute."
+						loggerFromContext(ctx).Warn("conversation policy derived cleanup pending", "error", cleanupErr)
+					}
+					if _, err := fmt.Fprintln(cmd.OutOrStdout(), status); err != nil {
+						return fmt.Errorf("write conversation policy result: %w", err)
+					}
+					return nil
+				})
 			},
 		})
 	}

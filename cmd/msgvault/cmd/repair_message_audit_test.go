@@ -45,13 +45,13 @@ func TestRepairMessageCommandAuditOptionalFields(t *testing.T) {
 						sql.NullString{String: parsed.GetBodyText(), Valid: true}, sql.NullString{}))
 				}
 				command := newRepairMessageCmd(repairMessageCommandDeps{
-					openWritableStore: func() (*store.Store, func(), error) {
-						return nil, func() {}, errors.New("audit must not open writable store")
-					},
 					openReadOnlyStore: func() (*store.Store, func(), error) {
 						return fixture.Store, func() {}, nil
 					},
 				})
+				command.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (writableStore, error) {
+					return writableStore{}, errors.New("audit must not open writable store")
+				})))
 				var output bytes.Buffer
 				command.SetOut(&output)
 				command.SetErr(&bytes.Buffer{})

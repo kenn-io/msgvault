@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -27,16 +26,18 @@ func TestPolicyListReportsEnforcedState(t *testing.T) {
 	cfg.ConversationPolicy.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: "policy-cli-account", ConversationID: "room", Tier: conversationpolicy.Full}}
 	var readOpens, writeOpens int
 	deps := conversationPolicyDeps{
-		openReadOnly: func(context.Context) (*store.Store, func(), error) {
-			readOpens++
-			return st, func() {}, nil
-		},
-		open: func(context.Context) (*store.Store, func(), error) {
-			writeOpens++
-			return st, func() {}, nil
-		},
 		config: func(context.Context) *config.Config { return cfg },
 	}
+	ctx := replacingCLIGraph(testInvocationContext(t.Context(), cfg, invocationOptions{}),
+		graphBuild(func() (readOnlyStore, error) {
+			readOpens++
+			return readOnlyStore{st}, nil
+		}),
+		graphBuild(func() (ingestStore, error) {
+			writeOpens++
+			return ingestStore{st}, nil
+		}),
+	)
 	run := func(args ...string) (string, error) {
 		readOpens, writeOpens = 0, 0
 		cmd := newPolicyLocalCmd(deps)
@@ -44,7 +45,7 @@ func TestPolicyListReportsEnforcedState(t *testing.T) {
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(args)
-		err := cmd.ExecuteContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		err := cmd.ExecuteContext(ctx)
 		if err == nil {
 			if args[0] == "list" {
 				assertions.Equal(1, readOpens)

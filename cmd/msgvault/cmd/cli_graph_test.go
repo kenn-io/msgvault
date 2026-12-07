@@ -79,6 +79,15 @@ func graphValue[T any](value T) fx.Option {
 	return fx.Decorate(func() T { return value })
 }
 
+// graphOpened hands a command value like graphValue, and calls closed when
+// the command body has returned and the value is released.
+func graphOpened[T any](value T, closed func()) fx.Option {
+	return fx.Decorate(func(lc fx.Lifecycle) T {
+		lc.Append(fx.StopHook(closed))
+		return value
+	})
+}
+
 // graphBuild builds T with build in place of the CLI graph's provider. An
 // error it returns is the error that kept the call from opening.
 func graphBuild[T any](build func() (T, error)) fx.Option {

@@ -26,7 +26,6 @@ type repairMessageCommandDeps struct {
 	isDaemonSubprocess func() bool
 	openHTTPStore      func(context.Context) (*daemonclient.Client, HTTPStoreInfo, error)
 	preflightReauth    func(context.Context, *daemonclient.Client, HTTPStoreInfo, int64) error
-	openWritableStore  func() (*store.Store, func(), error)
 	openReadOnlyStore  func() (*store.Store, func(), error)
 	newGmailClient     func(context.Context, *store.Source) (gmail.API, error)
 	refreshCache       func() error
@@ -48,9 +47,6 @@ func defaultRepairMessageCommandDeps(contexts ...context.Context) repairMessageC
 			ctx context.Context, client *daemonclient.Client, info HTTPStoreInfo, sourceID int64,
 		) error {
 			return preflightReauth(ctx, buildSyncPreflight(client, info, invocationFromContext(ctx)), "", sourceID)
-		},
-		openWritableStore: func() (*store.Store, func(), error) {
-			return nil, nil, errors.New("configuration is unavailable")
 		},
 		openReadOnlyStore: func() (*store.Store, func(), error) {
 			return nil, nil, errors.New("configuration is unavailable")
@@ -76,9 +72,6 @@ func defaultRepairMessageCommandDepsForContext(ctx context.Context) repairMessag
 			ctx context.Context, client *daemonclient.Client, info HTTPStoreInfo, sourceID int64,
 		) error {
 			return preflightReauth(ctx, buildSyncPreflight(client, info, state), "", sourceID)
-		},
-		openWritableStore: func() (*store.Store, func(), error) {
-			return openWritableStoreAndInitForInvocation(ctx, state)
 		},
 		openReadOnlyStore: func() (*store.Store, func(), error) {
 			if currentCfg == nil {
@@ -233,59 +226,51 @@ func runRepairMessageHTTP(
 func runRepairMessageLocal(
 	cmd *cobra.Command, deps repairMessageCommandDeps, reference string, sourceID int64,
 ) error {
-	if deps.openWritableStore == nil {
-		return errors.New("repair message writable store is unavailable")
-	}
-	st, cleanup, err := deps.openWritableStore()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if cleanup != nil {
-			cleanup()
+	ctx := cmd.Context()
+	var result *syncer.RepairResult
+	// The archive closes, and its write lock is released, before the cache
+	// refresh.
+	err := withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st writableStore) error {
+		source, err := resolveRepairMessageSource(ctx, st.Store, reference, sourceID)
+		if err != nil {
+			return err
 		}
-	}()
-
-	source, err := resolveRepairMessageSource(cmd.Context(), st, reference, sourceID)
-	if err != nil {
+		if deps.newGmailClient == nil {
+			return errors.New("repair message Gmail client is unavailable")
+		}
+		client, err := deps.newGmailClient(ctx, source)
+		if err != nil {
+			return fmt.Errorf("open Gmail client for source %d: %w", source.ID, err)
+		}
+		if closer, ok := client.(io.Closer); ok {
+			defer func() { _ = closer.Close() }()
+		}
+		attachmentsDir := deps.attachmentsDir
+		state := invocationFromCommand(cmd)
+		var logger *slog.Logger
+		if state != nil {
+			logger = state.logger
+		}
+		if attachmentsDir == "" && state != nil && state.cfg != nil {
+			attachmentsDir = state.cfg.AttachmentsDir()
+		}
+		options := &syncer.Options{AttachmentsDir: attachmentsDir}
+		if state != nil && state.cfg != nil {
+			options.RelayedSenders = state.cfg.RelayedSenders
+		}
+		service := syncer.New(client, st.Store, options)
+		if logger != nil {
+			service = service.WithLogger(logger)
+		}
+		result, err = service.RepairMessage(ctx, syncer.RepairRequest{
+			Reference: reference,
+			SourceID:  sourceID,
+		})
 		return err
-	}
-	if deps.newGmailClient == nil {
-		return errors.New("repair message Gmail client is unavailable")
-	}
-	client, err := deps.newGmailClient(cmd.Context(), source)
-	if err != nil {
-		return fmt.Errorf("open Gmail client for source %d: %w", source.ID, err)
-	}
-	if closer, ok := client.(io.Closer); ok {
-		defer func() { _ = closer.Close() }()
-	}
-	attachmentsDir := deps.attachmentsDir
-	state := invocationFromCommand(cmd)
-	var logger *slog.Logger
-	if state != nil {
-		logger = state.logger
-	}
-	if attachmentsDir == "" && state != nil && state.cfg != nil {
-		attachmentsDir = state.cfg.AttachmentsDir()
-	}
-	options := &syncer.Options{AttachmentsDir: attachmentsDir}
-	if state != nil && state.cfg != nil {
-		options.RelayedSenders = state.cfg.RelayedSenders
-	}
-	service := syncer.New(client, st, options)
-	if logger != nil {
-		service = service.WithLogger(logger)
-	}
-	result, err := service.RepairMessage(cmd.Context(), syncer.RepairRequest{
-		Reference: reference,
-		SourceID:  sourceID,
 	})
 	if err != nil {
 		return err
 	}
-	cleanup()
-	cleanup = nil
 	if deps.refreshCache != nil {
 		if err := deps.refreshCache(); err != nil {
 			return err

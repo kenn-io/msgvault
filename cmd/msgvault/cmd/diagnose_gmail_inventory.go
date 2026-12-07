@@ -67,15 +67,11 @@ type gmailInventoryLimits struct {
 }
 
 type gmailInventoryDeps struct {
-	openStore func(context.Context) (*store.Store, func(), error)
 	newClient func(context.Context, *store.Source) (gmail.API, error)
 }
 
 func defaultGmailInventoryDeps() gmailInventoryDeps {
 	return gmailInventoryDeps{
-		openStore: func(ctx context.Context) (*store.Store, func(), error) {
-			return openReadOnlyStoreForInvocation(ctx, invocationFromContext(ctx))
-		},
 		newClient: func(ctx context.Context, source *store.Source) (gmail.API, error) {
 			return buildAPIClient(ctx, source, oauthManagerCache(invocationFromContext(ctx)), nil)
 		},
@@ -114,16 +110,13 @@ remain visible. Resource limits stop collection with a non-success result.`,
 			defer stop()
 			ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 			defer cancel()
-			st, cleanup, err := deps.openStore(ctx)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			result, diagnoseErr := collectGmailInventory(ctx, st, deps.newClient, opts)
-			if err := writeGmailInventory(cmd.OutOrStdout(), result, opts.JSON); err != nil {
-				return err
-			}
-			return diagnoseErr
+			return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st readOnlyStore) error {
+				result, diagnoseErr := collectGmailInventory(ctx, st.Store, deps.newClient, opts)
+				if err := writeGmailInventory(cmd.OutOrStdout(), result, opts.JSON); err != nil {
+					return err
+				}
+				return diagnoseErr
+			})
 		},
 	}
 	command.Flags().Int64Var(&opts.SourceID, "source-id", 0, "one Gmail source ID (required)")

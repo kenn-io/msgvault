@@ -41,15 +41,15 @@ func TestRepairMessageCommandValidatesModeAndSourceScope(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			opened := false
 			command := newRepairMessageCmd(repairMessageCommandDeps{
-				openWritableStore: func() (*store.Store, func(), error) {
-					opened = true
-					return nil, func() {}, errors.New("must not open store")
-				},
 				openReadOnlyStore: func() (*store.Store, func(), error) {
 					opened = true
 					return nil, func() {}, errors.New("must not open store")
 				},
 			})
+			command.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (writableStore, error) {
+				opened = true
+				return writableStore{}, errors.New("must not open store")
+			})))
 			command.SetOut(&bytes.Buffer{})
 			command.SetErr(&bytes.Buffer{})
 			command.SetArgs(test.args)
@@ -67,14 +67,14 @@ func TestRepairMessageCommandTreatsHyphenReferenceAfterTerminatorAsRepair(t *tes
 	auditOpened := false
 	command := newRepairMessageCmd(repairMessageCommandDeps{
 		isDaemonSubprocess: func() bool { return true },
-		openWritableStore: func() (*store.Store, func(), error) {
-			return nil, func() {}, storeErr
-		},
 		openReadOnlyStore: func() (*store.Store, func(), error) {
 			auditOpened = true
 			return nil, func() {}, errors.New("must not audit")
 		},
 	})
+	command.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (writableStore, error) {
+		return writableStore{}, storeErr
+	})))
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--", "--audit"})
@@ -96,9 +96,6 @@ func TestRepairMessageCommandRunsProductionRepairAndPrintsStableResult(t *testin
 		Subject("Repaired subject").Body("Repaired body").Bytes(), []string{"INBOX"})
 	command := newRepairMessageCmd(repairMessageCommandDeps{
 		isDaemonSubprocess: func() bool { return true },
-		openWritableStore: func() (*store.Store, func(), error) {
-			return fixture.Store, func() { lifecycle = append(lifecycle, "store closed") }, nil
-		},
 		newGmailClient: func(context.Context, *store.Source) (gmail.API, error) {
 			return mock, nil
 		},
@@ -108,6 +105,9 @@ func TestRepairMessageCommandRunsProductionRepairAndPrintsStableResult(t *testin
 		},
 		attachmentsDir: filepath.Join(t.TempDir(), "attachments"),
 	})
+	command.SetContext(replacingCLIGraph(t.Context(), graphOpened(writableStore{fixture.Store}, func() {
+		lifecycle = append(lifecycle, "store closed")
+	})))
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&bytes.Buffer{})
@@ -141,9 +141,6 @@ func TestRepairMessageCommandPropagatesCacheRefreshFailure(t *testing.T) {
 	cacheErr := errors.New("synthetic cache refresh failure")
 	command := newRepairMessageCmd(repairMessageCommandDeps{
 		isDaemonSubprocess: func() bool { return true },
-		openWritableStore: func() (*store.Store, func(), error) {
-			return fixture.Store, func() { storeClosed = true }, nil
-		},
 		newGmailClient: func(context.Context, *store.Source) (gmail.API, error) {
 			return mock, nil
 		},
@@ -152,6 +149,7 @@ func TestRepairMessageCommandPropagatesCacheRefreshFailure(t *testing.T) {
 			return cacheErr
 		},
 	})
+	command.SetContext(replacingCLIGraph(t.Context(), graphOpened(writableStore{fixture.Store}, func() { storeClosed = true })))
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&bytes.Buffer{})
@@ -442,14 +440,14 @@ func TestRepairMessageCommandAuditUsesReadOnlyStoreAndExactJSON(t *testing.T) {
 		testemail.NewMessage().Subject("raw subject").Body("body").Bytes()))
 	readOnlyOpened := false
 	command := newRepairMessageCmd(repairMessageCommandDeps{
-		openWritableStore: func() (*store.Store, func(), error) {
-			return nil, func() {}, errors.New("audit must not open writable store")
-		},
 		openReadOnlyStore: func() (*store.Store, func(), error) {
 			readOnlyOpened = true
 			return fixture.Store, func() {}, nil
 		},
 	})
+	command.SetContext(replacingCLIGraph(t.Context(), graphBuild(func() (writableStore, error) {
+		return writableStore{}, errors.New("audit must not open writable store")
+	})))
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&bytes.Buffer{})
@@ -491,7 +489,6 @@ func TestRepairMessageCommandSurfacesAmbiguousAndNonGmailTargetsBeforeProviderAc
 	requirements.NoError(err)
 	clientCalls := 0
 	deps := repairMessageCommandDeps{
-		openWritableStore: func() (*store.Store, func(), error) { return fixture.Store, func() {}, nil },
 		newGmailClient: func(context.Context, *store.Source) (gmail.API, error) {
 			clientCalls++
 			return gmail.NewMockAPI(), nil
@@ -508,6 +505,7 @@ func TestRepairMessageCommandSurfacesAmbiguousAndNonGmailTargetsBeforeProviderAc
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
 			command := newRepairMessageCmd(deps)
+			command.SetContext(replacingCLIGraph(t.Context(), graphValue(writableStore{fixture.Store})))
 			command.SetOut(&bytes.Buffer{})
 			command.SetErr(&bytes.Buffer{})
 			command.SetArgs([]string{test.arg})

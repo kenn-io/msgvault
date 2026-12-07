@@ -387,20 +387,15 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 		return inventoryPage([]string{"c", "b"}, next), nil
 	})
 	dsn := inventoryFixtureDSN(t, st)
-	deps := gmailInventoryDeps{openStore: func(ctx context.Context) (*store.Store, func(), error) {
-		reader, openErr := store.OpenReadOnlyContext(ctx, dsn)
-		if openErr != nil {
-			return nil, nil, openErr
-		}
-		if schemaErr := reader.ValidateSchemaContext(ctx); schemaErr != nil {
-			_ = reader.Close()
-			return nil, nil, schemaErr
-		}
-		return reader, func() { _ = reader.Close() }, nil
-	}, newClient: factory}
+	reader, err := store.OpenReadOnlyContext(t.Context(), dsn)
+	require.NoError(err)
+	t.Cleanup(func() { _ = reader.Close() })
+	require.NoError(reader.ValidateSchemaContext(t.Context()))
+	ctx := replacingCLIGraph(t.Context(), graphValue(readOnlyStore{reader}))
+	deps := gmailInventoryDeps{newClient: factory}
 	for _, jsonOut := range []bool{false, true} {
 		command := newDiagnoseGmailInventoryCmd(deps)
-		command.SetContext(t.Context())
+		command.SetContext(ctx)
 		var output bytes.Buffer
 		command.SetOut(&output)
 		command.SetErr(io.Discard)
@@ -422,7 +417,7 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	}
 	partial = true
 	command := newDiagnoseGmailInventoryCmd(deps)
-	command.SetContext(t.Context())
+	command.SetContext(ctx)
 	var incomplete bytes.Buffer
 	command.SetOut(&incomplete)
 	command.SetErr(io.Discard)
@@ -459,10 +454,6 @@ func TestDiagnoseGmailInventoryRejectsInvalidArguments(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			var opened, clients int
 			deps := gmailInventoryDeps{
-				openStore: func(context.Context) (*store.Store, func(), error) {
-					opened++
-					return nil, nil, errors.New("unexpected archive open")
-				},
 				newClient: func(context.Context, *store.Source) (gmail.API, error) {
 					clients++
 					return nil, errors.New("unexpected Gmail client creation")
@@ -473,7 +464,10 @@ func TestDiagnoseGmailInventoryRejectsInvalidArguments(t *testing.T) {
 			command.SetOut(&output)
 			command.SetErr(io.Discard)
 			command.SetArgs(append(tc.args, "--json"))
-			err := command.ExecuteContext(t.Context())
+			err := command.ExecuteContext(replacingCLIGraph(t.Context(), graphBuild(func() (readOnlyStore, error) {
+				opened++
+				return readOnlyStore{}, errors.New("unexpected archive open")
+			})))
 			require.Error(err)
 			assert.Zero(opened, "invalid arguments must be rejected before archive access")
 			assert.Zero(clients, "invalid arguments must be rejected before Gmail access")
