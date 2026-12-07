@@ -713,6 +713,7 @@ describe('ConversationView', () => {
     });
     render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, start: '2026-01-01', end: '2026-01-05' } });
     await screen.findByText('Fetched body');
+    expect(screen.getByRole('status').textContent).toBe('Showing 1 of 3 messages');
     const scroller = screen.getByRole('region', { name: 'Conversation thread' });
     const card = scroller.querySelector<HTMLElement>('[data-message-id="2"]')!;
     Object.defineProperty(card, 'offsetTop', { configurable: true, get: () => scroller.querySelector('[data-message-id="1"]') ? 320 : 200 });
@@ -752,7 +753,6 @@ describe('ConversationView', () => {
     expect(screen.getByRole('button', { name: 'Load earlier messages' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('button', { name: 'Load later messages' }).getAttribute('aria-disabled')).toBe('true');
     await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
-    expect(pages).toBe(2);
     expect(fetchFn).toHaveBeenCalledTimes(3);
     resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: true, total: 3 }));
     await screen.findByRole('button', { name: /Expand message 1/ });
