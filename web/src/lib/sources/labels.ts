@@ -87,7 +87,7 @@ export function syncCommand(source: Pick<SourceStatus, 'id' | 'source_type' | 's
   if (needsReanchor(source) && source.source_type === 'beeper' && source.identifier) {
     return `msgvault sync-beeper reanchor --account ${source.identifier}`;
   }
-  if (source.sync_unavailable_reason !== 'sync_not_configured') return undefined;
+  if (!['sync_not_configured', 'scheduler_unavailable'].includes(source.sync_unavailable_reason ?? '')) return undefined;
   if (!['gmail', 'imap', 'msmail'].includes(source.source_type)) return undefined;
   return `msgvault ${source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id ${source.id}`;
 }

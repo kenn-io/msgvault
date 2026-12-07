@@ -47,7 +47,8 @@ it('prefers the run error over the scheduler error', () => {
 
 
 it.each([
-  ['gmail', 'user@example.com', 'scheduler_unavailable', run('completed'), undefined],
+  ['gmail', 'user@example.com', 'scheduler_unavailable', run('completed'), 'msgvault sync --source-id 4'],
+  ['gmail', 'user@example.com', 'scheduler_unavailable', null, 'msgvault sync-full --source-id 4'],
   ['gmail', 'user@example.com', 'sync_not_configured', run('completed'), 'msgvault sync --source-id 4'],
   ['beeper', 'signal', 'sync_not_configured', run('completed'), undefined],
   ['beeper', 'signal', 'reanchor_required', run('completed'), 'msgvault sync-beeper reanchor --account signal'],

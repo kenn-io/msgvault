@@ -241,28 +241,22 @@ func ImportMbox(
 	itemPrefix := "mbox:" + itemFile + "#"
 	failed := make(map[string]bool)
 	failedPositions := make(map[int64]bool)
-	persistedFailures := make(map[int64]bool)
 	archivedHashes := make(map[string]bool)
 	archivedPositions := make(map[int64]bool)
 	readErrors := false
-	recordItem := func(id, status, kind string, seq int64) {
+	recordItem := func(id, status, kind string, seq int64) error {
 		failed[id] = status == store.SyncRunItemStatusError
 		if status == store.SyncRunItemStatusError && seq > 0 {
 			failedPositions[seq] = true
 		}
 		if err := startRun(); err != nil {
-			log.Warn("failed to start sync", "error", err)
-			return
+			return err
 		}
 		item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status, ErrorKind: kind}
 		if seq > 0 {
 			item.ErrorMessage = fmt.Sprintf("%s, message %d", fileLabel, seq)
 		}
-		if err := st.RecordSyncRunItemContext(ownershipCtx, item); err != nil {
-			log.Warn("failed to record mbox item", "error", err)
-		} else if status == store.SyncRunItemStatusError && seq > 0 {
-			persistedFailures[seq] = true
-		}
+		return st.RecordSyncRunItemContext(ownershipCtx, item)
 	}
 
 	// Ensure labels (once). Deduplicate to avoid PK violations.
@@ -501,7 +495,11 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
-				recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10)+"#sha256="+p.RawHash, store.SyncRunItemStatusError, "mbox_ingest", p.Seq)
+				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10)+"#sha256="+p.RawHash, store.SyncRunItemStatusError, "mbox_ingest", p.Seq); err != nil {
+					runErr = fmt.Errorf("record mbox item: %w", err)
+					failSync(runErr.Error())
+					return true
+				}
 				checkpointBlocked = true
 				hardErrors = true
 				continue
@@ -559,7 +557,11 @@ func ImportMbox(
 			if errors.Is(err, mbox.ErrMessageTooLarge) {
 				kind = "mbox_too_large"
 			}
-			recordItem(itemPrefix+strconv.FormatInt(readSeq, 10), store.SyncRunItemStatusError, kind, readSeq)
+			if err := recordItem(itemPrefix+strconv.FormatInt(readSeq, 10), store.SyncRunItemStatusError, kind, readSeq); err != nil {
+				runErr = fmt.Errorf("record mbox item: %w", err)
+				failSync(runErr.Error())
+				return summary, runErr
+			}
 			continue
 		}
 
@@ -620,19 +622,13 @@ func ImportMbox(
 		if !strings.HasPrefix(item.SourceMessageID, "mbox:") || failed[item.SourceMessageID] {
 			continue
 		}
-		identity, hash, hasHash := strings.Cut(item.SourceMessageID, "#sha256=")
-		settled := hasHash && archivedHashes[hash]
-		transferred := false
-		if !hasHash && ident != cpFile {
-			if index := strings.LastIndexByte(identity, '#'); index >= 0 {
-				seq, seqErr := strconv.ParseInt(identity[index+1:], 10, 64)
-				if seqErr == nil && persistedFailures[seq] {
-					cursor, cursorErr := st.SyncRunCursor(ctx, item.SyncRunID)
-					var previous mboxCheckpoint
-					transferred = cursorErr == nil && json.Unmarshal([]byte(cursor), &previous) == nil && identity[:index] == "mbox:"+previous.File && sameMboxExport(previous, ident, cpFile) && filepath.Base(previous.File) == filepath.Base(cpFile)
-				}
-			}
+		identity, hash := item.SourceMessageID, ""
+		index := strings.LastIndex(identity, "#sha256=")
+		hasHash := index >= 0 && !strings.Contains(identity[index+len("#sha256="):], "#")
+		if hasHash {
+			hash, identity = identity[index+len("#sha256="):], identity[:index]
 		}
+		settled := hasHash && archivedHashes[hash]
 		if !hasHash {
 			settled = settled || strings.HasPrefix(item.SourceMessageID, itemPrefix)
 			if !settled {
@@ -645,8 +641,10 @@ func ImportMbox(
 				settled = settled && err == nil && (archivedPositions[seq] || !readErrors) && !failedPositions[seq]
 			}
 		}
-		if settled || transferred {
-			recordItem(item.SourceMessageID, store.SyncRunItemStatusResolved, item.ErrorKind, 0)
+		if settled {
+			if err := recordItem(item.SourceMessageID, store.SyncRunItemStatusResolved, item.ErrorKind, 0); err != nil {
+				log.Warn("failed to resolve mbox item", "error", err)
+			}
 		}
 	}
 

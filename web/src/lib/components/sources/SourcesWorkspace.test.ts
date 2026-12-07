@@ -280,10 +280,10 @@ describe('SourcesWorkspace', () => {
   });
 
   it.each([
-    { source_type: 'imap', last_successful_sync: run('completed', 1), unresolved: { total: 1, groups: [{ cause: 'download', count: 1, examples: [] }] }, command: 'msgvault sync --source-id 1' },
-    { source_type: 'gmail', last_successful_sync: null, unresolved: undefined, command: 'msgvault sync-full --source-id 1' }
-  ])('shows an inline command when $source_type sync is unavailable', async ({ source_type, last_successful_sync, unresolved, command }) => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type, last_successful_sync, unresolved, scheduled: false })])) });
+    { source_type: 'imap', reason: 'scheduler_unavailable', last_successful_sync: run('completed', 1), unresolved: { total: 1, groups: [{ cause: 'download', count: 1, examples: [] }] }, command: 'msgvault sync --source-id 1' },
+    { source_type: 'gmail', reason: 'sync_not_configured', last_successful_sync: null, unresolved: undefined, command: 'msgvault sync-full --source-id 1' }
+  ])('shows an inline command when $source_type sync is unavailable', async ({ source_type, reason, last_successful_sync, unresolved, command }) => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type, last_successful_sync, unresolved, scheduled: false, sync_unavailable_reason: reason })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const sync = screen.getByRole('region', { name: 'Sync' });
     expect(within(sync).getByText(command).tagName).toBe('CODE');

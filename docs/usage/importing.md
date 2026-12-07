@@ -183,6 +183,8 @@ The importer accepts:
 msgvault extracts ZIP archives to a cache directory and reuses them on later
 runs, so re-importing the same ZIP does not extract it again.
 
+When a ZIP contains MBOX files with the same name, reordering them in a replacement ZIP can clear an omission for a different file. Keep their order when replacing the ZIP, or import the files separately.
+
 ## import-maildir
 
 Import a stable snapshot of a Maildir or Maildir++ mailbox:
