@@ -218,6 +218,21 @@ func refreshDerivedDatasetsOnly(
 	}
 	relatedExports := make(map[string]int64)
 	relatedReplacements := make(map[string]bool)
+	// Attachment filenames feed credential detection, so their changes
+	// re-read every record; body edits re-read only the changed messages.
+	recordsChanged := relatedKinds.records || relatedKinds.attachments
+	if recordsChanged {
+		refresh := mailRecordsRefresh{}
+		if !relatedKinds.attachments {
+			refresh = mailRecordsRefresh{KeepThrough: state.LastMessageID, Since: state.LastSyncAt}
+		}
+		// Stage from primary-key body reads before CSV preparation closes the
+		// source snapshot.
+		if err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, refresh, state.LastMessageID); err != nil {
+			return nil, err
+		}
+		relatedReplacements[tableMessageRecords] = true
+	}
 	for dataset, changed := range relatedKinds.datasets() {
 		if changed {
 			relatedExports[dataset] = 0
@@ -232,6 +247,11 @@ func refreshDerivedDatasetsOnly(
 		return nil, err
 	}
 	exportDB := sourceSnapshot.DuckDB()
+	if recordsChanged {
+		if err := exportMailRecords(ctx, sourceSnapshot, staging.root); err != nil {
+			return nil, err
+		}
+	}
 	groupPath := strings.ReplaceAll(filepath.ToSlash(filepath.Join(analyticsDir, identityindex.DatasetMeetingGroups, "*.parquet")), "'", "''")
 	var meetingGroupsChanged bool
 	groupDiff := `SELECT EXISTS ((SELECT message_id, group_id FROM tmp_meeting_groups EXCEPT SELECT message_id, group_id FROM read_parquet('` + groupPath + `')) UNION ALL (SELECT message_id, group_id FROM read_parquet('` + groupPath + `') EXCEPT SELECT message_id, group_id FROM tmp_meeting_groups))`

@@ -2,11 +2,15 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
@@ -18,11 +22,22 @@ import (
 var messageRecordColumns = strings.Fields(`merchant order_number amount currency
 	tracking_number carrier status starts_at ends_at origin destination confirmation_code`)
 
-// stageMailRecords extracts records for exportable email in (after, through]
-// from the pinned snapshot. Bodies are read one message at a time by primary
-// key, and only when the HTML carries the JSON-LD marker within the extractor's
-// size limit.
-func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, after, through int64) error {
+// mailRecordsRefresh says which committed records an incremental build keeps.
+// A zero value re-extracts every message.
+type mailRecordsRefresh struct {
+	// Committed records for messages at or below this ID are kept unless the
+	// message or its conversation changed at or after Since.
+	KeepThrough int64
+	Since       time.Time
+}
+
+// stageMailRecords stages the complete message_records dataset from the
+// pinned snapshot: kept committed rows plus fresh extractions for new and
+// changed email. Bodies are read one message at a time by primary key, and
+// only when the HTML carries the JSON-LD marker within the extractor's limit.
+func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyticsDir string,
+	refresh mailRecordsRefresh, through int64,
+) error {
 	db := snapshot.DuckDB()
 	if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE tmp_message_records AS "+query.MessageRecordsSchemaSQL); err != nil {
 		return fmt.Errorf("create message records: %w", err)
@@ -35,25 +50,60 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, after,
 	if bodies == 0 {
 		return nil
 	}
+	after := int64(0)
+	var changed, reread []int64
+	if refresh.KeepThrough > 0 {
+		pattern := filepath.Join(analyticsDir, tableMessageRecords, "*.parquet")
+		// Without committed records every message is extracted again.
+		if files, err := filepath.Glob(pattern); err == nil && len(files) > 0 {
+			since := refresh.Since.UTC().Format(time.DateTime)
+			changedWhere := `m.id <= ? AND m.message_type = 'email' AND (datetime(m.last_modified) >= datetime(?)
+				OR EXISTS (SELECT 1 FROM conversations c WHERE c.id = m.conversation_id
+					AND datetime(c.updated_at) >= datetime(?)))`
+			if err := queryIDs(ctx, snapshot, &changed, `SELECT m.id FROM messages m WHERE `+changedWhere,
+				refresh.KeepThrough, since, since); err != nil {
+				return fmt.Errorf("read changed message records: %w", err)
+			}
+			// Only changed messages whose body still carries JSON-LD can
+			// produce records again; the rest just drop their old rows.
+			if err := queryIDs(ctx, snapshot, &reread, `SELECT m.id FROM messages m WHERE `+changedWhere+`
+				AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
+					AND instr(lower(b.body_html), 'application/ld+json') > 0)`,
+				refresh.KeepThrough, since, since); err != nil {
+				return fmt.Errorf("read changed message records: %w", err)
+			}
+			keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s') WHERE message_id <= %d",
+				quoteCacheSQL(filepath.ToSlash(pattern)), refresh.KeepThrough)
+			if len(changed) > 0 {
+				list := make([]string, len(changed))
+				for i, id := range changed {
+					list[i] = strconv.FormatInt(id, 10)
+				}
+				keep += " AND message_id NOT IN (" + strings.Join(list, ",") + ")"
+			}
+			if _, err := db.ExecContext(ctx, keep); err != nil {
+				return fmt.Errorf("keep committed message records: %w", err)
+			}
+			after = refresh.KeepThrough
+		}
+	}
+	for _, id := range reread {
+		if err := stageMessageRecords(ctx, snapshot, id); err != nil {
+			return err
+		}
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// Read a batch of IDs as one value so no SQLite reader stays open
-		// while DuckDB writes on the same snapshot connection.
-		var encoded string
-		if err := snapshot.QueryRowContext(ctx, `SELECT COALESCE(json_group_array(id), '[]') FROM (
-			SELECT m.id FROM messages m
+		var ids []int64
+		if err := queryIDs(ctx, snapshot, &ids, `SELECT m.id FROM messages m
 			WHERE m.id > ? AND m.id <= ? AND m.message_type = 'email' AND `+exportableMessageWhere("m")+`
 			AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
 				AND length(CAST(b.body_html AS BLOB)) <= ?
 				AND instr(lower(b.body_html), 'application/ld+json') > 0)
-			ORDER BY m.id LIMIT 128)`, after, through, mailrecords.MaxHTMLBytes).Scan(&encoded); err != nil {
+			ORDER BY m.id LIMIT 128`, after, through, mailrecords.MaxHTMLBytes); err != nil {
 			return fmt.Errorf("read message records candidates: %w", err)
-		}
-		var ids []int64
-		if err := json.Unmarshal([]byte(encoded), &ids); err != nil {
-			return fmt.Errorf("decode message records candidates: %w", err)
 		}
 		if len(ids) == 0 {
 			return nil
@@ -67,19 +117,41 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, after,
 	}
 }
 
+// queryIDs reads a whole ID list as one value, so no SQLite reader stays open
+// while DuckDB writes on the same snapshot connection.
+func queryIDs(ctx context.Context, snapshot *cacheSourceSnapshot, ids *[]int64, statement string, args ...any) error {
+	var encoded string
+	if err := snapshot.QueryRowContext(ctx, `SELECT COALESCE(json_group_array(id), '[]') FROM (`+statement+`)`,
+		args...).Scan(&encoded); err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(encoded), ids)
+}
+
+// stageMessageRecords extracts one message's records when it is still
+// exportable and its HTML fits the extractor's limit.
 func stageMessageRecords(ctx context.Context, snapshot *cacheSourceSnapshot, id int64) error {
 	var content verification.Content
 	var filenames string
+	var eligible bool
 	if err := snapshot.QueryRowContext(ctx, `SELECT COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
 			COALESCE((SELECT c.title FROM conversations c WHERE c.id = m.conversation_id), ''),
 			COALESCE(b.body_text, ''), COALESCE(b.body_html, ''),
-			(SELECT COALESCE(json_group_array(COALESCE(a.filename, '')), '[]') FROM attachments a WHERE a.message_id = m.id)
+			(SELECT COALESCE(json_group_array(COALESCE(a.filename, '')), '[]') FROM attachments a WHERE a.message_id = m.id),
+			`+exportableMessageWhere("m")+` AND length(CAST(b.body_html AS BLOB)) <= ?
 		FROM messages m JOIN message_bodies b ON b.message_id = m.id
-		WHERE m.id = ?`, id).Scan(&content.Subject, &content.Snippet, &content.Title,
-		&content.Text, &content.HTML, &filenames); err != nil {
+		WHERE m.id = ?`, mailrecords.MaxHTMLBytes, id).Scan(&content.Subject, &content.Snippet, &content.Title,
+		&content.Text, &content.HTML, &filenames, &eligible); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // A changed message can lose its body row.
+		}
 		return fmt.Errorf("read message records content %d: %w", id, err)
 	}
-	if err := json.Unmarshal([]byte(filenames), &content.Filenames); err != nil {
+	if !eligible {
+		return nil
+	}
+	// Damaged filename bytes still count toward the verification check.
+	if err := json.Unmarshal([]byte(filenames), &content.Filenames, jsontext.AllowInvalidUTF8(true)); err != nil {
 		return fmt.Errorf("decode message records attachments %d: %w", id, err)
 	}
 	// Never project values from a sign-in code or credential link; this is
@@ -106,10 +178,19 @@ func stageMessageRecords(ctx context.Context, snapshot *cacheSourceSnapshot, id 
 	return nil
 }
 
-// messageRecordValue passes typed decimals as text for DuckDB to cast.
+// messageRecordValue passes typed decimals as text for DuckDB to cast, and
+// dates as instants, so a date-only value is UTC midnight on every computer.
 func messageRecordValue(value any) any {
-	if number, ok := value.(jsontext.Value); ok {
-		return string(number)
+	switch v := value.(type) {
+	case jsontext.Value:
+		return string(v)
+	case string:
+		if at, err := time.Parse(time.RFC3339, v); err == nil {
+			return at.UTC()
+		}
+		if at, err := time.Parse(time.DateOnly, v); err == nil {
+			return at
+		}
 	}
 	return value
 }

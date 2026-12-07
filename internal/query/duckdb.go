@@ -2798,7 +2798,6 @@ var RequiredParquetDirs = []string{
 	"labels",
 	"message_labels",
 	"attachments",
-	datasetMessageRecords,
 	datasetConversations,
 	datasetConversationParticipants,
 	datasetOwnerParticipants,

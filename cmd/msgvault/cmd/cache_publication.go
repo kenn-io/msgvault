@@ -129,7 +129,6 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 		"message_recipients",
 		"message_labels",
 		tableAttachments,
-		tableMessageRecords,
 		identityindex.DatasetActivity,
 	} {
 		plan.Append[dataset] = true
@@ -156,9 +155,16 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 	return plan
 }
 
+// cachePublishedDatasets adds the optional message_records projection to the
+// datasets every complete cache has. Readers treat a missing records
+// directory as empty, so older fixtures and caches stay readable.
+func cachePublishedDatasets() []string {
+	return append(slices.Clone(query.RequiredParquetDirs), tableMessageRecords)
+}
+
 func (p cachePublishPlan) datasets() []string {
 	datasets := make([]string, 0, len(p.Append)+len(p.Replace))
-	for _, dataset := range query.RequiredParquetDirs {
+	for _, dataset := range cachePublishedDatasets() {
 		if p.Append[dataset] || p.Replace[dataset] {
 			datasets = append(datasets, dataset)
 		}

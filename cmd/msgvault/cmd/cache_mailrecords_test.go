@@ -64,7 +64,7 @@ func testMailRecordsCache(t *testing.T) {
 		return result.Rows
 	}
 	rows := read(`SELECT message_id, kind, basis, order_number, CAST(amount AS VARCHAR), currency,
-		CAST(starts_at AS DATE)::VARCHAR, extra->>'$.fields.order_number.trust' FROM message_records`)
+		strftime(timezone('UTC', starts_at), '%Y-%m-%d'), extra->>'$.fields.order_number.trust' FROM message_records`)
 	require.Len(t, rows, 1, "credential, chat and oversized messages have no records")
 	assert.Equal(t, []any{first, "order", "jsonld", "B-42", "19.9500", "USD", "2026-09-30", "untrusted_text"}, rows[0])
 
@@ -78,8 +78,26 @@ func testMailRecordsCache(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{{first}, {second}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
 
+	// A local body edit is journaled, so the next refresh drops the old
+	// record even when no new message arrives.
+	require.NoError(t, st.UpsertMessageBody(first, sql.NullString{String: "Order B-42", Valid: true},
+		sql.NullString{String: "<p>Order B-42</p>", Valid: true}))
+	staleness = cacheNeedsBuild(dbPath, analytics)
+	require.True(t, staleness.HasRelatedRowDrift)
+	require.False(t, staleness.FullRebuild)
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{second}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
+	third := insert("third", "email", "Order", "Order B-42, 19.95 USD", order)
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{second}, {third}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
+
+	// A damaged attachment filename still goes through the verification check.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
+		VALUES (?, CAST(X'FF2E706466' AS TEXT), 'ab/fixture')`, second)
+	require.NoError(t, err)
 	_, err = buildCache(ctx, dbPath, analytics, true)
 	require.NoError(t, err)
-	assert.Equal(t, [][]any{{first}, {second}}, read("SELECT message_id FROM message_records ORDER BY message_id"),
-		"a full rebuild replaces the appended records instead of duplicating them")
+	assert.Equal(t, [][]any{{second}, {third}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
 }

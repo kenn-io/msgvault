@@ -93,11 +93,14 @@ record. These are the records `get_message_records` returns for one message.
 `kind` is one of `order`, `shipment`, `invoice`, `flight`, `lodging` or
 `event_ticket`, and `basis` is `jsonld`. Every value is a claim made by the
 sender: typed columns such as `amount` and `starts_at` passed a syntax check,
-not a check that the purchase happened. `extra` holds the whole record as
+not a check that the purchase happened. A `starts_at` or `ends_at` given as a
+date without a time is stored as midnight UTC. `extra` holds the whole record as
 JSON, including fields without their own column and each field's trust and
 `markup_only` hint. Messages that carry a sign-in code or credential link, or
 whose HTML is over 1 MiB, have no rows. URLs are never fetched. The records
-exist only in the cache and are rebuilt with it.
+exist only in the cache. The next cache refresh re-reads a message whose body
+or attachments change. A build that exports new messages also re-reads messages
+whose conversation changed, and `build-cache --full-rebuild` re-reads all.
 
 For example, count claimed shipments by carrier:
 

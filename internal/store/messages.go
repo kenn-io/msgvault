@@ -1991,6 +1991,21 @@ func upsertMessageBody(
 	if err != nil {
 		return err
 	}
+	if dialect.DriverName() != postgresDriverName {
+		// The analytics cache projects schema.org records from bodies that
+		// carry JSON-LD. Journal a body edit that adds, changes or removes one
+		// so the next cache refresh re-reads that message.
+		if _, err := q.Exec(`INSERT INTO cache_related_change_journal (dataset, message_id)
+			SELECT 'message_records', ? WHERE EXISTS (
+				SELECT 1 FROM message_bodies WHERE message_id = ?
+				AND (body_text IS NOT ? OR body_html IS NOT ?)
+				AND instr(lower(COALESCE(body_html, '')), 'application/ld+json') > 0
+			) OR (instr(lower(?), 'application/ld+json') > 0 AND NOT EXISTS (
+				SELECT 1 FROM message_bodies WHERE message_id = ? AND body_html IS ?
+			))`, messageID, messageID, bodyText, bodyHTML, nullStringValue(bodyHTML), messageID, bodyHTML); err != nil {
+			return fmt.Errorf("journal message records change: %w", err)
+		}
+	}
 	if textChanged && ftsAvailable {
 		// Invalidate before the body write: a missing index entry is
 		// recoverable by backfill, while a stale entry could produce a false hit.
