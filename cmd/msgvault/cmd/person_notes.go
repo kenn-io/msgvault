@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -36,40 +37,38 @@ var personNotesGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		backend, closeBackend, err := openPersonNotesBackend(cmd)
-		if err != nil {
-			return err
-		}
-		defer closeBackend()
-		attributes, err := backend.ListAttributesByUniversalID(
-			cmd.Context(), personID, store.AttributeUniversalIDNotes,
-		)
-		if err != nil {
-			return err
-		}
-		group, value := personNotesAttribute(attributes)
-		if group == nil {
-			return errors.New("notes attribute definition is unavailable")
-		}
-		if personNotesJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), value, json.Deterministic(true))
-		}
-		if value == nil {
+		return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+			backend := personNotesBackend(call)
+			attributes, err := backend.ListAttributesByUniversalID(
+				ctx, personID, store.AttributeUniversalIDNotes,
+			)
+			if err != nil {
+				return err
+			}
+			group, value := personNotesAttribute(attributes)
+			if group == nil {
+				return errors.New("notes attribute definition is unavailable")
+			}
+			if personNotesJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), value, json.Deterministic(true))
+			}
+			if value == nil {
+				return nil
+			}
+			if value.Value.Text == nil {
+				return errors.New("notes attribute response was not text")
+			}
+			if _, err := io.WriteString(cmd.OutOrStdout(), *value.Value.Text); err != nil {
+				return fmt.Errorf("write person notes: %w", err)
+			}
+			if !strings.HasSuffix(*value.Value.Text, "\n") {
+				_, err = fmt.Fprintln(cmd.OutOrStdout())
+			}
+			if err != nil {
+				return fmt.Errorf("finish person notes output: %w", err)
+			}
 			return nil
-		}
-		if value.Value.Text == nil {
-			return errors.New("notes attribute response was not text")
-		}
-		if _, err := io.WriteString(cmd.OutOrStdout(), *value.Value.Text); err != nil {
-			return fmt.Errorf("write person notes: %w", err)
-		}
-		if !strings.HasSuffix(*value.Value.Text, "\n") {
-			_, err = fmt.Fprintln(cmd.OutOrStdout())
-		}
-		if err != nil {
-			return fmt.Errorf("finish person notes output: %w", err)
-		}
-		return nil
+		})
 	},
 }
 
@@ -90,30 +89,28 @@ var personNotesSetCmd = &cobra.Command{
 			}
 			expectedValueID = &personNotesExpectedID
 		}
-		backend, closeBackend, err := openPersonNotesBackend(cmd)
-		if err != nil {
-			return err
-		}
-		defer closeBackend()
-		attributes, err := backend.ListAttributesByUniversalID(
-			cmd.Context(), personID, store.AttributeUniversalIDNotes,
-		)
-		if err != nil {
-			return err
-		}
-		group, _ := personNotesAttribute(attributes)
-		if group == nil {
-			return errors.New("notes attribute definition is unavailable")
-		}
-		write, err := backend.SetAttribute(cmd.Context(), peoplebrowser.SetAttributeRequest{
-			PersonID: personID, Slug: group.Definition.Slug,
-			Value:           store.AttributeValue{Type: store.AttributeValueText, Text: &text},
-			ExpectedValueID: expectedValueID,
+		return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+			backend := personNotesBackend(call)
+			attributes, err := backend.ListAttributesByUniversalID(
+				ctx, personID, store.AttributeUniversalIDNotes,
+			)
+			if err != nil {
+				return err
+			}
+			group, _ := personNotesAttribute(attributes)
+			if group == nil {
+				return errors.New("notes attribute definition is unavailable")
+			}
+			write, err := backend.SetAttribute(ctx, peoplebrowser.SetAttributeRequest{
+				PersonID: personID, Slug: group.Definition.Slug,
+				Value:           store.AttributeValue{Type: store.AttributeValueText, Text: &text},
+				ExpectedValueID: expectedValueID,
+			})
+			if err != nil {
+				return err
+			}
+			return writePersonNotesResult(cmd, write)
 		})
-		if err != nil {
-			return err
-		}
-		return writePersonNotesResult(cmd, write)
 	},
 }
 
@@ -126,30 +123,23 @@ var personNotesAppendCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		backend, closeBackend, err := openPersonNotesBackend(cmd)
-		if err != nil {
-			return err
-		}
-		defer closeBackend()
-		write, err := backend.AppendNote(cmd.Context(), peoplebrowser.AppendNoteRequest{
-			PersonID: personID, Text: text,
+		return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+			backend := personNotesBackend(call)
+			write, err := backend.AppendNote(ctx, peoplebrowser.AppendNoteRequest{
+				PersonID: personID, Text: text,
+			})
+			if err != nil {
+				return err
+			}
+			return writePersonNotesResult(cmd, write)
 		})
-		if err != nil {
-			return err
-		}
-		return writePersonNotesResult(cmd, write)
 	},
 }
 
-func openPersonNotesBackend(
-	cmd *cobra.Command,
-) (*daemonclient.PeopleBrowser, func(), error) {
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return nil, nil, err
-	}
-	return daemonclient.NewPeopleBrowser(daemonclient.NewEngineAdapter(client)),
-		func() { _ = client.Close() }, nil
+// personNotesBackend is the people browser the notes commands read and write
+// through.
+func personNotesBackend(call daemonCall) *daemonclient.PeopleBrowser {
+	return daemonclient.NewPeopleBrowser(daemonclient.NewEngineAdapter(call.client))
 }
 
 func personNotesWriteInput(cmd *cobra.Command, args []string) (int64, string, error) {

@@ -29,30 +29,35 @@ var embeddingsStatusCmd = &cobra.Command{
 		if embeddingsStatusWatch && embeddingsStatusInterval < time.Second {
 			return usageErr(cmd, errors.New("--interval must be at least 1s"))
 		}
-		client, info, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		current := client
-		defer func() { _ = current.Close() }()
-		var reconnect func(context.Context) (embeddingStatusReader, error)
-		if inv := invocationFromContext(cmd.Context()); info.Kind == HTTPStoreLocalDaemon && inv != nil && inv.cfg != nil {
-			endpoint := daemonclient.LocalDaemonEndpoint{URL: info.URL, APIKey: inv.cfg.Server.AuthenticationKey()}
-			reconnect = func(ctx context.Context) (embeddingStatusReader, error) {
-				next, moved, err := reconnectLocalDaemon(ctx, endpoint)
-				if err != nil {
-					return nil, err
+		return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+			// The call closes the connection it opened. A connection opened
+			// after the daemon moved belongs to the watch, which closes it.
+			current := call.client
+			closeReplacement := func() {
+				if current != call.client {
+					// The close result does not affect the watch.
+					_ = current.Close()
 				}
-				if next == nil {
-					return current, nil
-				}
-				// The old connection's close result does not affect the watch.
-				_ = current.Close()
-				current, endpoint = next, moved
-				return next, nil
 			}
-		}
-		return pollEmbeddingStatus(cmd, client, reconnect)
+			defer closeReplacement()
+			var reconnect func(context.Context) (embeddingStatusReader, error)
+			if inv := invocationFromContext(ctx); call.info.Kind == HTTPStoreLocalDaemon && inv != nil && inv.cfg != nil {
+				endpoint := daemonclient.LocalDaemonEndpoint{URL: call.info.URL, APIKey: inv.cfg.Server.AuthenticationKey()}
+				reconnect = func(ctx context.Context) (embeddingStatusReader, error) {
+					next, moved, err := reconnectLocalDaemon(ctx, endpoint)
+					if err != nil {
+						return nil, err
+					}
+					if next == nil {
+						return current, nil
+					}
+					closeReplacement()
+					current, endpoint = next, moved
+					return next, nil
+				}
+			}
+			return pollEmbeddingStatus(cmd, call.client, reconnect)
+		})
 	},
 }
 

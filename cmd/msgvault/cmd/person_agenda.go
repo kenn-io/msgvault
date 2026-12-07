@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -33,39 +33,36 @@ func newPersonAgendaCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			result, err := client.ListPersonAgenda(cmd.Context(), personID)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeJSONOutput(cmd, result)
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "LIST\tREF\tSTATE\tPRIORITY\tTITLE")
-			for _, item := range result.Items {
-				priority := "-"
-				if item.Priority != nil {
-					priority = strconv.FormatInt(*item.Priority, 10)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				result, err := call.client.ListPersonAgenda(ctx, personID)
+				if err != nil {
+					return err
 				}
-				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n",
-					textutil.SanitizeTerminal(item.List), textutil.SanitizeTerminal(item.Ref),
-					textutil.SanitizeTerminal(item.State), priority, textutil.SanitizeTerminal(item.Title))
-			}
-			if err := writer.Flush(); err != nil {
-				return fmt.Errorf("write agenda: %w", err)
-			}
-			if result.Truncated {
-				_, err = fmt.Fprintln(cmd.ErrOrStderr(), "More open tasks are linked to this person. View the full list in Kata.")
-			}
-			if err != nil {
-				return fmt.Errorf("write agenda notice: %w", err)
-			}
-			return nil
+				if jsonOutput {
+					return writeJSONOutput(cmd, result)
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "LIST\tREF\tSTATE\tPRIORITY\tTITLE")
+				for _, item := range result.Items {
+					priority := "-"
+					if item.Priority != nil {
+						priority = strconv.FormatInt(*item.Priority, 10)
+					}
+					_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n",
+						textutil.SanitizeTerminal(item.List), textutil.SanitizeTerminal(item.Ref),
+						textutil.SanitizeTerminal(item.State), priority, textutil.SanitizeTerminal(item.Title))
+				}
+				if err := writer.Flush(); err != nil {
+					return fmt.Errorf("write agenda: %w", err)
+				}
+				if result.Truncated {
+					_, err = fmt.Fprintln(cmd.ErrOrStderr(), "More open tasks are linked to this person. View the full list in Kata.")
+				}
+				if err != nil {
+					return fmt.Errorf("write agenda notice: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 
@@ -97,27 +94,24 @@ func newPersonAgendaCommand() *cobra.Command {
 				}
 				request.Priority = &createPriority
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			key := strings.TrimSpace(idempotencyKey)
-			if key == "" {
-				id, err := uuid.NewRandom()
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				key := strings.TrimSpace(idempotencyKey)
+				if key == "" {
+					id, err := uuid.NewRandom()
+					if err != nil {
+						return fmt.Errorf("generate retry key: %w", err)
+					}
+					key = id.String()
+					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Idempotency key for retries: %s\n", key); err != nil {
+						return fmt.Errorf("write retry key: %w", err)
+					}
+				}
+				item, err := call.client.CreatePersonAgendaItem(ctx, personID, key, request)
 				if err != nil {
-					return fmt.Errorf("generate retry key: %w", err)
+					return err
 				}
-				key = id.String()
-				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Idempotency key for retries: %s\n", key); err != nil {
-					return fmt.Errorf("write retry key: %w", err)
-				}
-			}
-			item, err := client.CreatePersonAgendaItem(cmd.Context(), personID, key, request)
-			if err != nil {
-				return err
-			}
-			return writePersonAgendaItem(cmd, item, jsonOutput)
+				return writePersonAgendaItem(cmd, item, jsonOutput)
+			})
 		},
 	}
 	create.Flags().StringVar(&createTitle, "title", "", "Task title")
@@ -141,16 +135,13 @@ func newPersonAgendaCommand() *cobra.Command {
 			if cmd.Flags().Changed("list") {
 				request.List = &linkList
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			item, err := client.LinkPersonAgendaItem(cmd.Context(), personID, request)
-			if err != nil {
-				return err
-			}
-			return writePersonAgendaItem(cmd, item, jsonOutput)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				item, err := call.client.LinkPersonAgendaItem(ctx, personID, request)
+				if err != nil {
+					return err
+				}
+				return writePersonAgendaItem(cmd, item, jsonOutput)
+			})
 		},
 	}
 	link.Flags().StringVar(&linkList, "list", "", "Virtual list")
@@ -168,16 +159,13 @@ func newPersonAgendaCommand() *cobra.Command {
 			if !cmd.Flags().Changed("list") {
 				return usageErr(cmd, errors.New("--list is required; edit task content in Kata"))
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			item, err := client.UpdatePersonAgendaItem(cmd.Context(), personID, ref, generated.PersonAgendaUpdateRequest{List: editList})
-			if err != nil {
-				return err
-			}
-			return writePersonAgendaItem(cmd, item, jsonOutput)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				item, err := call.client.UpdatePersonAgendaItem(ctx, personID, ref, generated.PersonAgendaUpdateRequest{List: editList})
+				if err != nil {
+					return err
+				}
+				return writePersonAgendaItem(cmd, item, jsonOutput)
+			})
 		},
 	}
 	edit.Flags().StringVar(&editList, "list", "", "Replacement virtual list")
@@ -191,16 +179,13 @@ func newPersonAgendaCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			item, err := client.UnlinkPersonAgendaItem(cmd.Context(), personID, ref)
-			if err != nil {
-				return err
-			}
-			return writePersonAgendaItem(cmd, item, jsonOutput)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				item, err := call.client.UnlinkPersonAgendaItem(ctx, personID, ref)
+				if err != nil {
+					return err
+				}
+				return writePersonAgendaItem(cmd, item, jsonOutput)
+			})
 		},
 	}
 
@@ -225,14 +210,6 @@ func validPersonAgendaPriority(priority int64) error {
 		return errors.New("priority must be from 0 through 4")
 	}
 	return nil
-}
-
-func openPersonAgendaClient(cmd *cobra.Command) (*daemonclient.Client, func(), error) {
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return nil, nil, err
-	}
-	return client, func() { _ = client.Close() }, nil
 }
 
 func writeJSONOutput(cmd *cobra.Command, value any) error {

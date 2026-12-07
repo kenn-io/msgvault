@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -58,28 +59,25 @@ func newPersonBriefShowCommand() *cobra.Command {
 		Short: "Show a person's current brief version",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.GetPersonBriefResp, error) {
-					return api.GetPersonBriefWithResponse(cmd.Context(),
-						&generated.GetPersonBriefRequestOptions{
-							PathParams: &generated.GetPersonBriefPath{ID: personID},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person brief response was empty")
-			}
-			if jsonOutput {
-				return writePersonBriefRawJSON(cmd, response.Body)
-			}
-			return writePersonBrief(cmd.OutOrStdout(), personID, *response.JSON200)
+			return withPersonBriefClient(cmd, args[0], func(ctx context.Context, personID int64, client *daemonclient.Client) error {
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.GetPersonBriefResp, error) {
+						return api.GetPersonBriefWithResponse(ctx,
+							&generated.GetPersonBriefRequestOptions{
+								PathParams: &generated.GetPersonBriefPath{ID: personID},
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person brief response was empty")
+				}
+				if jsonOutput {
+					return writePersonBriefRawJSON(cmd, response.Body)
+				}
+				return writePersonBrief(cmd.OutOrStdout(), personID, *response.JSON200)
+			})
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
@@ -94,38 +92,35 @@ func newPersonBriefHistoryCommand() *cobra.Command {
 		Short: "List a person's brief version history",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			query := &generated.ListPersonBriefVersionsQuery{}
-			if cmd.Flags().Changed("limit") {
-				if limit < 1 || limit > maxPersonBriefHistoryLimit {
-					return usageErr(cmd, fmt.Errorf("--limit must be between 1 and %d",
-						maxPersonBriefHistoryLimit))
+			return withPersonBriefClient(cmd, args[0], func(ctx context.Context, personID int64, client *daemonclient.Client) error {
+				query := &generated.ListPersonBriefVersionsQuery{}
+				if cmd.Flags().Changed("limit") {
+					if limit < 1 || limit > maxPersonBriefHistoryLimit {
+						return usageErr(cmd, fmt.Errorf("--limit must be between 1 and %d",
+							maxPersonBriefHistoryLimit))
+					}
+					bounded := int64(limit)
+					query.Limit = &bounded
 				}
-				bounded := int64(limit)
-				query.Limit = &bounded
-			}
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonBriefVersionsResp, error) {
-					return api.ListPersonBriefVersionsWithResponse(cmd.Context(),
-						&generated.ListPersonBriefVersionsRequestOptions{
-							PathParams: &generated.ListPersonBriefVersionsPath{ID: personID},
-							Query:      query,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person brief history response was empty")
-			}
-			if jsonOutput {
-				return writePersonBriefRawJSON(cmd, response.Body)
-			}
-			return writePersonBriefHistory(cmd.OutOrStdout(), response.JSON200.Versions)
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonBriefVersionsResp, error) {
+						return api.ListPersonBriefVersionsWithResponse(ctx,
+							&generated.ListPersonBriefVersionsRequestOptions{
+								PathParams: &generated.ListPersonBriefVersionsPath{ID: personID},
+								Query:      query,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person brief history response was empty")
+				}
+				if jsonOutput {
+					return writePersonBriefRawJSON(cmd, response.Body)
+				}
+				return writePersonBriefHistory(cmd.OutOrStdout(), response.JSON200.Versions)
+			})
 		},
 	}
 	command.Flags().IntVar(&limit, "limit", 20, "Maximum versions to list")
@@ -141,28 +136,25 @@ func newPersonBriefGenerateCommand() *cobra.Command {
 		Long:  personBriefGenerateLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.GeneratePersonBriefResp, error) {
-					return api.GeneratePersonBriefWithResponse(cmd.Context(),
-						&generated.GeneratePersonBriefRequestOptions{
-							PathParams: &generated.GeneratePersonBriefPath{ID: personID},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person brief generation response was empty")
-			}
-			if jsonOutput {
-				return writePersonBriefRawJSON(cmd, response.Body)
-			}
-			return writePersonBriefRun(cmd.OutOrStdout(), personID, *response.JSON200)
+			return withPersonBriefClient(cmd, args[0], func(ctx context.Context, personID int64, client *daemonclient.Client) error {
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.GeneratePersonBriefResp, error) {
+						return api.GeneratePersonBriefWithResponse(ctx,
+							&generated.GeneratePersonBriefRequestOptions{
+								PathParams: &generated.GeneratePersonBriefPath{ID: personID},
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person brief generation response was empty")
+				}
+				if jsonOutput {
+					return writePersonBriefRawJSON(cmd, response.Body)
+				}
+				return writePersonBriefRun(cmd.OutOrStdout(), personID, *response.JSON200)
+			})
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
@@ -179,39 +171,36 @@ func newPersonBriefRejectCommand() *cobra.Command {
 			"history; the next generation produces the next version.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			// The route accepts an absent reason; the CLI always sends the
-			// field so the request body says exactly what the owner typed.
-			body := generated.RejectPersonBriefBody{Reason: &reason}
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.RejectPersonBriefResp, error) {
-					return api.RejectPersonBriefWithResponse(cmd.Context(),
-						&generated.RejectPersonBriefRequestOptions{
-							PathParams: &generated.RejectPersonBriefPath{ID: personID},
-							Body:       &body,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person brief rejection response was empty")
-			}
-			if jsonOutput {
-				return writePersonBriefRawJSON(cmd, response.Body)
-			}
-			brief := *response.JSON200
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Person %d brief version %d: %s\nReason: %s\n",
-				personID, brief.Version, brief.Status,
-				personBriefReasonOrDash(brief.RejectedReason))
-			if err != nil {
-				return fmt.Errorf("write person brief rejection: %w", err)
-			}
-			return nil
+			return withPersonBriefClient(cmd, args[0], func(ctx context.Context, personID int64, client *daemonclient.Client) error {
+				// The route accepts an absent reason; the CLI always sends the
+				// field so the request body says exactly what the owner typed.
+				body := generated.RejectPersonBriefBody{Reason: &reason}
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.RejectPersonBriefResp, error) {
+						return api.RejectPersonBriefWithResponse(ctx,
+							&generated.RejectPersonBriefRequestOptions{
+								PathParams: &generated.RejectPersonBriefPath{ID: personID},
+								Body:       &body,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person brief rejection response was empty")
+				}
+				if jsonOutput {
+					return writePersonBriefRawJSON(cmd, response.Body)
+				}
+				brief := *response.JSON200
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Person %d brief version %d: %s\nReason: %s\n",
+					personID, brief.Version, brief.Status,
+					personBriefReasonOrDash(brief.RejectedReason))
+				if err != nil {
+					return fmt.Errorf("write person brief rejection: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 	command.Flags().StringVar(&reason, "reason", "", "Why this version was rejected")
@@ -230,38 +219,35 @@ func newPersonBriefEnrollmentCommand(action string, enrolled bool) *cobra.Comman
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			body := generated.SetPersonBriefEnrollmentBody{Enrolled: enrolled, Track: &track}
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.SetPersonBriefEnrollmentResp, error) {
-					return api.SetPersonBriefEnrollmentWithResponse(cmd.Context(),
-						&generated.SetPersonBriefEnrollmentRequestOptions{
-							PathParams: &generated.SetPersonBriefEnrollmentPath{ID: personID},
-							Body:       &body,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person brief enrollment response was empty")
-			}
-			if jsonOutput {
-				return writePersonBriefRawJSON(cmd, response.Body)
-			}
-			state := "not enrolled"
-			if response.JSON200.Enrolled {
-				state = "enrolled"
-			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Person %d brief: %s\n",
-				personID, state); err != nil {
-				return fmt.Errorf("write person brief enrollment: %w", err)
-			}
-			return nil
+			return withPersonBriefClient(cmd, args[0], func(ctx context.Context, personID int64, client *daemonclient.Client) error {
+				body := generated.SetPersonBriefEnrollmentBody{Enrolled: enrolled, Track: &track}
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.SetPersonBriefEnrollmentResp, error) {
+						return api.SetPersonBriefEnrollmentWithResponse(ctx,
+							&generated.SetPersonBriefEnrollmentRequestOptions{
+								PathParams: &generated.SetPersonBriefEnrollmentPath{ID: personID},
+								Body:       &body,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person brief enrollment response was empty")
+				}
+				if jsonOutput {
+					return writePersonBriefRawJSON(cmd, response.Body)
+				}
+				state := "not enrolled"
+				if response.JSON200.Enrolled {
+					state = "enrolled"
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Person %d brief: %s\n",
+					personID, state); err != nil {
+					return fmt.Errorf("write person brief enrollment: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 	if enrolled {
@@ -272,20 +258,19 @@ func newPersonBriefEnrollmentCommand(action string, enrolled bool) *cobra.Comman
 	return command
 }
 
-// openPersonBriefClient validates the person ID before any network call and
-// opens the daemon client every brief command talks to.
-func openPersonBriefClient(
+// withPersonBriefClient validates the person ID before any network call and
+// runs body with the daemon client every brief command talks to.
+func withPersonBriefClient(
 	cmd *cobra.Command, rawPersonID string,
-) (int64, *daemonclient.Client, func(), error) {
+	body func(ctx context.Context, personID int64, client *daemonclient.Client) error,
+) error {
 	personID, err := positivePersonCLIArg(cmd, rawPersonID, personValue)
 	if err != nil {
-		return 0, nil, nil, err
+		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return 0, nil, nil, err
-	}
-	return personID, client, func() { _ = client.Close() }, nil
+	return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+		return body(ctx, personID, call.client)
+	})
 }
 
 // writePersonBriefRawJSON forwards the daemon's exact response body, so --json

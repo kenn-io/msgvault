@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -20,40 +21,27 @@ func runAggregateListCommand(
 		return err
 	}
 
-	engine, cleanup, err := openAggregateQueryEngine(cmd)
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer cleanup()
+	return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+		results, err := daemonclient.NewEngineAdapter(call.client).Aggregate(ctx, view, opts)
+		if err != nil {
+			return query.HintRepairEncoding(fmt.Errorf("aggregate by %s: %w", errorLabel, err))
+		}
 
-	results, err := engine.Aggregate(cmd.Context(), view, opts)
-	if err != nil {
-		return query.HintRepairEncoding(fmt.Errorf("aggregate by %s: %w", errorLabel, err))
-	}
-
-	if len(results) > 0 && results[0].TotalUnique > int64(opts.Limit) {
-		defer func() {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more %ss exist; raise -n\n", errorLabel)
-		}()
-	}
-	// JSON mode must stay machine-parseable even with zero results:
-	// emit an empty array, never prose.
-	if aggJSON {
-		return outputAggregateJSON(results)
-	}
-	if len(results) == 0 {
-		fmt.Println(emptyMessage)
+		if len(results) > 0 && results[0].TotalUnique > int64(opts.Limit) {
+			defer func() {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more %ss exist; raise -n\n", errorLabel)
+			}()
+		}
+		// JSON mode must stay machine-parseable even with zero results:
+		// emit an empty array, never prose.
+		if aggJSON {
+			return outputAggregateJSON(results)
+		}
+		if len(results) == 0 {
+			fmt.Println(emptyMessage)
+			return nil
+		}
+		outputAggregateTable(results, keyHeader)
 		return nil
-	}
-	outputAggregateTable(results, keyHeader)
-	return nil
-}
-
-func openAggregateQueryEngine(cmd *cobra.Command) (query.Engine, func(), error) {
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return nil, func() {}, err
-	}
-	engine := daemonclient.NewEngineAdapter(st)
-	return engine, func() { _ = engine.Close() }, nil
+	}, openErrorf("open store: %w"))
 }

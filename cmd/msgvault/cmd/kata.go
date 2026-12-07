@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"cmp"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -30,16 +31,13 @@ func newKataCmd() *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			result, err := client.PrepareKataEvidence(cmd.Context(), request)
-			if err != nil {
-				return err
-			}
-			return writeJSONOutput(cmd, result)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				result, err := call.client.PrepareKataEvidence(ctx, request)
+				if err != nil {
+					return err
+				}
+				return writeJSONOutput(cmd, result)
+			})
 		},
 	}
 	prepare.Flags().StringVar(&prepareInput, "input", "-", "JSON request file, or - for stdin")
@@ -60,16 +58,13 @@ func newKataCmd() *cobra.Command {
 			if key == "" {
 				return usageErr(cmd, errors.New("--idempotency-key is required; choose a key that names this issue, and reuse it to retry"))
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			result, err := client.CreateKataIssue(cmd.Context(), key, request)
-			if err != nil {
-				return err
-			}
-			return writeKataIssue(cmd, result, jsonOutput)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				result, err := call.client.CreateKataIssue(ctx, key, request)
+				if err != nil {
+					return err
+				}
+				return writeKataIssue(cmd, result, jsonOutput)
+			})
 		},
 	}
 	create.Flags().StringVar(&createInput, "input", "-", "JSON request file, or - for stdin")
@@ -85,16 +80,13 @@ func newKataCmd() *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			result, err := client.LinkKataEvidence(cmd.Context(), args[0], request)
-			if err != nil {
-				return err
-			}
-			return writeKataIssue(cmd, result, jsonOutput)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				result, err := call.client.LinkKataEvidence(ctx, args[0], request)
+				if err != nil {
+					return err
+				}
+				return writeKataIssue(cmd, result, jsonOutput)
+			})
 		},
 	}
 	link.Flags().StringVar(&linkInput, "input", "-", "JSON request file, or - for stdin")
@@ -109,30 +101,27 @@ func newKataCmd() *cobra.Command {
 			if cmd.Flags().Changed("attachment") {
 				query.AttachmentID = &attachmentID
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			result, err := client.FindKataIssues(cmd.Context(), query)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeJSONOutput(cmd, result)
-			}
-			out := cmd.OutOrStdout()
-			for _, issue := range result.Issues {
-				if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", textutil.SanitizeTerminal(issue.QualifiedRef), textutil.SanitizeTerminal(issue.Status), textutil.SanitizeTerminal(issue.Title)); err != nil {
-					return fmt.Errorf("write Kata issues: %w", err)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				result, err := call.client.FindKataIssues(ctx, query)
+				if err != nil {
+					return err
 				}
-			}
-			if result.Truncated {
-				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "This list may be incomplete; check Kata before filing again."); err != nil {
-					return fmt.Errorf("write Kata issues: %w", err)
+				if jsonOutput {
+					return writeJSONOutput(cmd, result)
 				}
-			}
-			return nil
+				out := cmd.OutOrStdout()
+				for _, issue := range result.Issues {
+					if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", textutil.SanitizeTerminal(issue.QualifiedRef), textutil.SanitizeTerminal(issue.Status), textutil.SanitizeTerminal(issue.Title)); err != nil {
+						return fmt.Errorf("write Kata issues: %w", err)
+					}
+				}
+				if result.Truncated {
+					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "This list may be incomplete; check Kata before filing again."); err != nil {
+						return fmt.Errorf("write Kata issues: %w", err)
+					}
+				}
+				return nil
+			})
 		},
 	}
 	issues.Flags().Int64Var(&messageID, "message", 0, "Message ID the issues cite (required)")
@@ -145,19 +134,16 @@ func newKataCmd() *cobra.Command {
 		Short: "Show each passage a Kata issue cites, with its state in the archive and the text around it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, closeClient, err := openPersonAgendaClient(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeClient()
-			result, err := client.GetKataIssueContext(cmd.Context(), args[0], generated.GetKataIssueContextQuery{Offset: &offset})
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeJSONOutput(cmd, result)
-			}
-			return writeKataIssueContext(cmd.OutOrStdout(), result)
+			return withDaemon(cmd.Context(), func(ctx context.Context, call daemonCall) error {
+				result, err := call.client.GetKataIssueContext(ctx, args[0], generated.GetKataIssueContextQuery{Offset: &offset})
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return writeJSONOutput(cmd, result)
+				}
+				return writeKataIssueContext(cmd.OutOrStdout(), result)
+			})
 		},
 	}
 	issueContext.Flags().Int64Var(&offset, "offset", 0, "Index of the first passage to show")
