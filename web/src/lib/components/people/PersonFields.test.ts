@@ -11,7 +11,7 @@ const when = '2026-08-01T00:00:00Z';
 const person = { id: 7, revision: 1, display_name: 'Example Person', participant_ids: [], vcard_uid: 'example-7', created_at: when, updated_at: when };
 const envelope = { id: 11, ordinal: 2, source: 'user', created_at: when, updated_at: when, vcard: {} };
 function profile() { return emptyProfile(person); }
-function harness(initial = profile(), options: { fail?: boolean; wait?: Promise<void>; onAnnounce?: (text: string) => void; bundle?: Partial<DirectoryReadBundle> } = {}) {
+function harness(initial = profile(), options: { fail?: boolean; wait?: Promise<void>; bundle?: Partial<DirectoryReadBundle> } = {}) {
   let stored = initial;
   const writes: Request[] = [];
   const client = createAPIClient(async (input) => {
@@ -31,7 +31,7 @@ function harness(initial = profile(), options: { fail?: boolean; wait?: Promise<
     return Response.json(person, { headers: { ETag: '"person-7-r2"' } });
   });
   const controller = new DirectoryProfileController(client, 7, { person, structuredProfile: initial, attributes: { person_id: 7, attributes: [] }, etags: { person: '"person-7-r1"', structuredProfile: '"person-7-r1"' }, errors: {}, ...options.bundle });
-  const view = render(PersonFields, { controller, onAnnounce: options.onAnnounce });
+  const view = render(PersonFields, { controller });
   return { controller, writes, view };
 }
 
@@ -91,8 +91,7 @@ it('copies a contact value with feedback', async () => {
   const writeText = vi.fn(async () => undefined);
   const originalClipboard = navigator.clipboard;
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-  const onAnnounce = vi.fn();
-  const { controller, view } = harness(initial, { onAnnounce });
+  const { controller, view } = harness(initial);
   try {
     await fireEvent.click(screen.getByRole('button', { name: 'Copy first@example.com' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('first@example.com'));

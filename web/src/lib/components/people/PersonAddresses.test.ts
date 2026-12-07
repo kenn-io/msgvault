@@ -72,8 +72,25 @@ describe('PersonAddresses', () => {
     await fireEvent.click(within(email).getByText('Alice'));
     expect(email.querySelector('p')?.textContent).toBe('this profile · alice@example.com · email · primary · stored identifier');
     const phone = screen.getByLabelText('Identity +15550100001');
-    await fireEvent.click(within(phone).getByText('+15550100001'));
+    await fireEvent.click(within(phone).getByText('Details'));
     expect(phone.querySelector('p')?.textContent).toBe('this profile · phone · secondary · stored identifier');
+  });
+
+  it('keeps a distinct address hidden until expanded while allowing it to be copied', async () => {
+    const writeText = vi.fn(async () => undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      render(PersonAddresses, baseProps());
+      const row = screen.getByLabelText('Identity Alice').closest('.detail-row') as HTMLElement;
+      expect(within(row).queryByRole('button', { name: 'Copy alice@example.com' })?.textContent?.trim()).toBe('Copy');
+      expect(within(row).queryByText('alice@example.com')).toBeNull();
+      await fireEvent.click(within(row).getByRole('button', { name: 'Copy alice@example.com' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('alice@example.com'));
+      await fireEvent.click(within(row).getByText('Alice'));
+      expect(within(row).getByText(/alice@example.com/)).toBeDefined();
+      expect(within(screen.getByLabelText('Identity +15550100001')).getByRole('button', { name: 'Copy +15550100001' })).toBeDefined();
+    } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); }
   });
 
   it('filters own listed addresses while keeping linked members and their unlink controls', async () => {

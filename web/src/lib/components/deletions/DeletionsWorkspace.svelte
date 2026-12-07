@@ -19,7 +19,7 @@
 
 <script lang="ts">
   import { messageCount } from '../../util/format';
-  import { Button, Checkbox, Chip, CopyValue, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
+  import { Button, Checkbox, Chip, CopyCommand, CopyValue, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
   import { onDestroy, onMount } from 'svelte';
   import { getDeletion } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
@@ -32,7 +32,6 @@
   import { EmptyState } from '@kenn-io/kit-ui';
   import SidePanel from '../common/SidePanel.svelte';
   import Dialog from '../common/Dialog.svelte';
-  import CommandLine from '../sources/CommandLine.svelte';
 
   type Batch = GeneratedDeletionManifestSummary;
   const DELETE_COMMAND = 'msgvault delete-staged';
@@ -149,7 +148,7 @@
   {/if}
 
   <footer class="end">
-    <CommandLine command={DELETE_COMMAND} />
+    <CopyCommand command={DELETE_COMMAND} width="fill" />
   </footer>
 </main>
 

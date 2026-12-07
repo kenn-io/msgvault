@@ -20,14 +20,13 @@
 
   interface Props {
     controller: DirectoryProfileController;
-    onAnnounce?: (text: string) => void;
     /** Shown beside the contact frequency when the person is overdue. */
     overdue?: boolean;
     /** Rows shown after the values, before the add line. */
     summary?: import('svelte').Snippet;
   }
 
-  let { controller, onAnnounce, overdue = false, summary = undefined }: Props = $props();
+  let { controller, overdue = false, summary = undefined }: Props = $props();
 
   type Editing =
     | { kind: 'profile'; section: FieldSection; current?: FieldRecord; contactKind?: string; nameKind?: string }
@@ -234,7 +233,7 @@
       <!-- The row is the edit control; a separate pencil would be a second path to the same editor. -->
       <DetailRow label={rows[index - 1]?.label === row.label ? '' : row.label}
         actionLabel={`Edit ${valueLabel}`} onclick={canEdit(row) && !sensitive(row) ? () => startEdit(row) : undefined}>
-        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<CopyValue value={point.original_value} label={point.original_value} />{:else}{row.value}{/if}
+        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<CopyValue value={point.original_value} label={row.label} ariaLabel={`Copy ${point.original_value}`} />{:else}{row.value}{/if}
         {#if scope}<small>{scope}</small>{/if}
         {#if overdue && row.kind === 'attribute' && row.definition.slug === 'contact_frequency'}<span class="overdue">Overdue</span>{/if}
         {#snippet actions()}
