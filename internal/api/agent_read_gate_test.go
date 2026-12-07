@@ -1171,20 +1171,9 @@ func TestAgentReadAtCapacityFailsWhenRequestEnds(t *testing.T) {
 }
 
 type changeFeedProbeTestStore interface {
-	MessageStore
-	ArchiveIdentifier
-	ChangedMessageLister
-	PersonProfileStore
-	ClusterLookupStore
-	IdentityLinkStore
+	changesFilterTestStore
 	MessageBodyLoader
-	agentReadSnapshotStore
-	ftsSearchReadinessChecker
-	agentGrantSourceResolver
 	agentGrantIdentityResolver
-	operationSourceLister
-	BeginChangedMessagesReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
-	PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error)
 }
 
 type changeFeedProbeStore struct {

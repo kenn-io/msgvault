@@ -292,7 +292,16 @@ func TestLibrarySourceScopeFiltersNativeObjectReads(t *testing.T) {
 	assertions.Zero(window.Total)
 }
 
-type sourceScopeCustomStore struct{ api.MessageStore }
+type sourceScopeCustomTestStore interface {
+	api.MessageStore
+	api.CtxMessageStore
+	BeginReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
+	DB() *sql.DB
+	IsPostgreSQL() bool
+	FTSSearchReady() bool
+}
+
+type sourceScopeCustomStore struct{ sourceScopeCustomTestStore }
 
 func TestLibrarySourceScopeRequiresNativeStore(t *testing.T) {
 	st := testutil.NewTestStore(t)
