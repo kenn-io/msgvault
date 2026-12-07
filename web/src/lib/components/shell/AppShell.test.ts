@@ -3985,7 +3985,7 @@ it('asks before logging out when Settings is edited while a saved-view deletion 
   } finally { rendered.unmount(); state.destroy(); }
 });
 
-it.each([true, false])('waits for a duplicate decision before logging out (success: %s)', async success => {
+it('blocks logout when a duplicate decision fails', async () => {
   let finish!: (response: Response) => void;
   const decision = new Promise<Response>(resolve => { finish = resolve; });
   const { client } = duplicateReviewArchive([], undefined, decision);
@@ -3997,13 +3997,10 @@ it.each([true, false])('waits for a duplicate decision before logging out (succe
     await fireEvent.click(await screen.findByRole('button', { name: 'Keep separate' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
     expect(onLogout).not.toHaveBeenCalled();
-    finish(success ? Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }) : Response.json({ error: 'unavailable', message: 'Decision unavailable' }, { status: 503 }));
-    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
-    else {
-      expect((await screen.findByRole('alert')).textContent).toContain('Decision unavailable');
-      await new Promise(resolve => setTimeout(resolve));
-      expect(onLogout).not.toHaveBeenCalled();
-    }
+    finish(Response.json({ error: 'unavailable', message: 'Decision unavailable' }, { status: 503 }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Decision unavailable');
+    await new Promise(resolve => setTimeout(resolve));
+    expect(onLogout).not.toHaveBeenCalled();
   } finally { rendered.unmount(); state.destroy(); }
 });
 

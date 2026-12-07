@@ -154,9 +154,8 @@ export class ShellData {
   }
 
   async settleDeletes(): Promise<string | undefined> {
-    const results: (string | undefined)[] = [];
-    while (this.pending || this.#deleteRequests.size) { void this.expireDelete(); results.push(...await Promise.all(this.#deleteRequests)); }
-    return results.find(error => error !== undefined);
+    void this.expireDelete();
+    return (await Promise.all(this.#deleteRequests)).find(error => error !== undefined);
   }
 
   private trackDelete(view: SavedView): Promise<string | undefined> {
