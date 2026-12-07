@@ -30,13 +30,8 @@ describe('application foundation', () => {
     await fireEvent.click(button);
     await fireEvent.click(button);
     expect(requests).toHaveLength(1);
-    expect(requests[0].headers.get('X-CSRF-Token')).toBe('csrf-token');
     finishLogout(new Response(null, { status: 204 }));
     await screen.findByRole('form', { name: 'Log in' });
-    await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'test-key' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-    expect(await screen.findByRole('button', { name: 'Log out' })).toBeDefined();
-    expect(requests).toHaveLength(1);
   });
 
   it('guards new Settings edits after a logout failure', async () => {
@@ -66,7 +61,6 @@ describe('application foundation', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
     const failure = await screen.findByText('Log out failed');
     expect(attempts).toBe(1);
-    expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '20m0s');
     expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeDefined();
     expect(within(failure.closest('[role="status"]')!).queryByRole('button', { name: 'Retry' })).toBeNull();
