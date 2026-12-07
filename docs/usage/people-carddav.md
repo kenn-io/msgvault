@@ -299,6 +299,22 @@ can cover several identity clusters; CardDAV does not create new links between
 them. Unchanged cards are checked on each sync, so participants arriving later
 are picked up too. Lookup-only books do not create bindings.
 
+A new card is attached to an existing person when one of its addresses
+belongs to one of that person's participants, under the same matching rules,
+instead of becoming a second profile. People already attached to a different
+card are not considered. If that person has no name, a card from a subscribed
+book also gives them its name, emails, and phone numbers, tracked to the card.
+Renaming the person locally takes the name back from the card. If the address
+belongs to several people, the card stays unbound and each person becomes a
+conflict in
+[identity match review](people.md#review-identity-matches) (list them with
+`msgvault identity matches list --state conflict`); accepting one names that
+person the same way. Acceptance is refused as stale if that person no longer
+holds the address or has since been attached to another card. Cards imported
+before this rule keep their separate profile; `bind-participants --dry-run`
+lists each one as a participant already bound to another person, which you
+can then [merge](people.md#merge-duplicate-profiles-and-reverse-a-merge).
+
 Preview or apply the same reconciliation using the retained cards, without
 contacting the CardDAV server:
 

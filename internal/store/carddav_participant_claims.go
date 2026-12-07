@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -175,7 +177,7 @@ func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conf
  UNION ALL SELECT id, 'phone', phone_number FROM participants WHERE phone_number IS NOT NULL
  UNION ALL SELECT participant_id, identifier_type, identifier_value FROM participant_identifiers
  WHERE scope_kind IS NULL AND scope_value IS NULL
- AND identifier_type IN ('email','phone','apple_id','whatsapp','imessage','synctech_sms','google_voice','imazing_csv','beeper','chatwoot')`)
+ AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`)
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("read participant addresses for CardDAV binding: %w", err)
 	}
@@ -188,14 +190,11 @@ func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conf
 		if err := rows.Scan(&id, &kind, &value); err != nil {
 			return nil, nil, nil, nil, nil, err
 		}
-		addressKind := ContactAddressPhone
-		if kind == "email" || (kind == "apple_id" || kind == "imessage" || kind == "synctech_sms") && strings.Contains(value, "@") {
-			addressKind = ContactAddressEmail
-		}
-		key, ok := cardDAVParticipantAddressValue(addressKind, value)
+		key, ok := cardDAVParticipantAddressFromIdentifier(kind, value)
 		if !ok {
 			continue
 		}
+		addressKind := key.kind
 		if participantKinds[id] == nil {
 			participantKinds[id] = cardDAVUncertainKinds{}
 		}
@@ -254,4 +253,94 @@ func cardDAVMatchCandidates(claims map[cardDAVParticipantAddress]cardDAVPersonSe
 		}
 	}
 	return matched, shadowed
+}
+
+// cardDAVParticipantIdentifierTypes are the unscoped identifier types whose
+// values are email addresses or phone numbers a card can name.
+const cardDAVParticipantIdentifierTypes = `'email','phone','apple_id','whatsapp','imessage','synctech_sms','google_voice','imazing_csv','beeper','chatwoot'`
+
+// cardDAVParticipantAddressFromIdentifier classifies a stored participant
+// value the same way for binding and for card-to-person resolution.
+func cardDAVParticipantAddressFromIdentifier(identifierType, value string) (cardDAVParticipantAddress, bool) {
+	kind := ContactAddressPhone
+	if identifierType == "email" || (identifierType == "apple_id" || identifierType == "imessage" || identifierType == "synctech_sms") && strings.Contains(value, "@") {
+		kind = ContactAddressEmail
+	}
+	return cardDAVParticipantAddressValue(kind, value)
+}
+
+// cardDAVParticipantHolders indexes the people bound to participants by each
+// participant address. A sync plan builds it on first use and shares it across
+// its cards: participant binding reconciles only after every card is applied,
+// so membership read here stays current for the whole plan.
+type cardDAVParticipantHolders struct {
+	people map[cardDAVParticipantAddress][]int64
+}
+
+func (h *cardDAVParticipantHolders) load(ctx context.Context, tx *loggedTx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT binding.person_id, 'email', participant.email_address
+ FROM person_participants binding JOIN participants participant ON participant.id = binding.participant_id
+ WHERE participant.email_address IS NOT NULL
+ UNION ALL SELECT binding.person_id, 'phone', participant.phone_number
+ FROM person_participants binding JOIN participants participant ON participant.id = binding.participant_id
+ WHERE participant.phone_number IS NOT NULL
+ UNION ALL SELECT binding.person_id, identifier.identifier_type, identifier.identifier_value
+ FROM person_participants binding JOIN participant_identifiers identifier ON identifier.participant_id = binding.participant_id
+ WHERE identifier.scope_kind IS NULL AND identifier.scope_value IS NULL
+ AND identifier.identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`)
+	if err != nil {
+		return fmt.Errorf("read bound participant addresses for CardDAV matching: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	people := map[cardDAVParticipantAddress]cardDAVPersonSet{}
+	for rows.Next() {
+		var personID int64
+		var identifierType, value string
+		if err := rows.Scan(&personID, &identifierType, &value); err != nil {
+			return fmt.Errorf("scan bound participant address: %w", err)
+		}
+		key, ok := cardDAVParticipantAddressFromIdentifier(identifierType, value)
+		if !ok {
+			continue
+		}
+		if people[key] == nil {
+			people[key] = cardDAVPersonSet{}
+		}
+		people[key][personID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read bound participant addresses: %w", err)
+	}
+	h.people = make(map[cardDAVParticipantAddress][]int64, len(people))
+	for key, set := range people {
+		h.people[key] = slices.Sorted(maps.Keys(set))
+	}
+	return nil
+}
+
+// peopleTx returns the people bound to a participant holding address. People
+// already mapped to a different card are skipped, including cards bound
+// earlier in the same plan: an address shared by two cards does not establish
+// that they are one person.
+func (h *cardDAVParticipantHolders) peopleTx(ctx context.Context, tx *loggedTx, address cardDAVParticipantAddress, resourceID int64, remoteUID string) ([]int64, error) {
+	if h.people == nil {
+		if err := h.load(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+	var people []int64
+	for _, personID := range h.people[address] {
+		var available bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM persons WHERE id = ?)
+			AND NOT EXISTS (SELECT 1 FROM carddav_resources existing
+			WHERE existing.person_id = ? AND existing.id <> ?
+			AND (existing.remote_uid IS NULL OR existing.remote_uid <> ? OR ? = ''))`,
+			personID, personID, resourceID, remoteUID, remoteUID).Scan(&available); err != nil {
+			return nil, fmt.Errorf("check CardDAV participant holder: %w", err)
+		}
+		if available {
+			people = append(people, personID)
+		}
+	}
+	return people, nil
 }
