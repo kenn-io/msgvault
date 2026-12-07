@@ -357,3 +357,37 @@ func TestMCPDraftToolsFollowDaemonHealth(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPDelegatedChangeFeedDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, permission string
+		want             bool
+	}{
+		{"search grant", "search.read", true},
+		{"stats-only grant", "stats.read", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertions := assert.New(t)
+			requirements := require.New(t)
+			fixture := newDraftReplyFixture(t)
+			server := mcpDraftTestDaemon(t, fixture.grantedAdapter(), nil)
+			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, fixture.source.ID, []string{tc.permission}), t)
+			names := mcpDraftToolNames(t, session)
+			if !tc.want {
+				assertions.NotContains(names, "list_changes")
+				return
+			}
+			requirements.Contains(names, "list_changes")
+			result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "list_changes", Arguments: map[string]any{}})
+			requirements.NoError(err)
+			assertions.False(result.IsError)
+			assertions.NotNil(result.StructuredContent)
+			denied, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "list_changes", Arguments: map[string]any{"source_ids": []int64{fixture.source.ID + 1000000}}})
+			requirements.NoError(err)
+			assertions.True(denied.IsError)
+			body, ok := denied.StructuredContent.(map[string]any)
+			requirements.True(ok)
+			assertions.Equal("permission_denied", body["error"])
+		})
+	}
+}

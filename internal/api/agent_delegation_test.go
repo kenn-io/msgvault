@@ -45,6 +45,7 @@ func delegatedReads(identifier string, id, note, attachmentID int64, hash string
 		"filterMessages":          {"/api/v1/messages/filter", identifier, agentgrant.PermissionSearchRead},
 		"listMessages":            {"/api/v1/messages", identifier, agentgrant.PermissionSearchRead},
 		"searchMessagesByDomains": {"/api/v1/search/domains?domains=example.test", identifier, agentgrant.PermissionSearchRead},
+		"listChangedMessages":     {"/api/v1/messages/changes", "glacier", agentgrant.PermissionSearchRead},
 		"getStats":                {"/api/v1/stats", `"total_messages":2`, agentgrant.PermissionStatsRead},
 		"getCLIStats":             {"/api/v1/cli/stats", `"total_messages":2`, agentgrant.PermissionStatsRead},
 		"getTotalStats":           {"/api/v1/stats/total", `"message_count":1`, agentgrant.PermissionStatsRead},
@@ -373,7 +374,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	for op := range allowed {
 		assertions.True(seen[op], "missing preexisting delegated operation: "+op)
 	}
-	assertions.Len(reads, 23)
+	assertions.Len(reads, 24)
 	assertions.Equal(len(reads), testedReads)
 	assertions.Greater(denied, 10)
 }

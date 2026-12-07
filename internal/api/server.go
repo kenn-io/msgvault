@@ -316,6 +316,7 @@ type Server struct {
 	startOnce                 sync.Once
 	rateLimiter               *RateLimiter
 	changesRateLimiter        *RateLimiter
+	changesScanBudget         int
 	mediaSearchRateLimiter    *RateLimiter
 	visualCoverageRateLimiter *RateLimiter
 	idleTracker               *IdleTracker
