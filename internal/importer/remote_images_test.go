@@ -350,3 +350,30 @@ func TestImportMboxRemoteImageFailureStaysUnresolved(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, unresolved.Groups)
 }
+
+func TestPstIngestCancelledDuringImageDownloadKeepsThreadingFacts(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "user@example.com")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	// The reply names an absent ancestor first and its archived parent second.
+	raw := []byte("From: user@example.com\r\nTo: other@example.com\r\nSubject: Re: Chart\r\nMessage-ID: <reply@example.com>\r\nIn-Reply-To: <parent@example.com>\r\nReferences: <root@example.com> <parent@example.com>\r\nContent-Type: text/html\r\n\r\n<img src=\"http://images.example/chart\">")
+	err = pstMessageIngester(fetcher, nil)(ctx, st, src.ID, "user@example.com", t.TempDir(), nil, "pst-a-1", "hash", raw, time.Time{}, slog.Default())
+	require.Error(t, err)
+	var metadata string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(metadata, '') FROM messages WHERE source_message_id = 'pst-a-1'`).Scan(&metadata))
+	assert.Contains(t, metadata, "root@example.com", "the saved reply keeps its PST thread key")
+}

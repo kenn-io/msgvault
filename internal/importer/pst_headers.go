@@ -23,11 +23,17 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 	) error {
 		err := ingest(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID,
 			rawHash, raw, fallbackDate, log)
-		// A retryable failure comes after the message is saved, so its headers still count.
-		if err != nil && !isEmlxRetryable(err) {
+		// A retryable failure or a cancel can come after the message is saved,
+		// so its headers are still recorded, even after a cancel, for threading.
+		if err != nil && !isEmlxRetryable(err) && ctx.Err() == nil {
 			return err
 		}
-		return errors.Join(err, recordPstMessageHeaders(ctx, st, sourceID, sourceMsgID, raw))
+		headersErr := recordPstMessageHeaders(context.WithoutCancel(ctx), st, sourceID, sourceMsgID, raw)
+		if err != nil && ctx.Err() != nil {
+			// A cancel before the save leaves nothing to record.
+			return err
+		}
+		return errors.Join(err, headersErr)
 	}
 }
 
