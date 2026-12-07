@@ -1,11 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import type { PersonContactPoint, PersonIdentifier } from '../api/generated/models';
-import { contactRoutes, mailtoHref, smsHref, telHref } from './contact-links';
+import { contactRoutes, dialTarget, mailtoHref, smsHref, telHref } from './contact-links';
 
 const point = (address_kind: string, original_value: string, normalization?: string, normalized_value?: string) => ({ address_kind, original_value, normalization, normalized_value }) as PersonContactPoint;
 const identifier = (type: string, value: string, display_value?: string) => ({ type, value, display_value }) as PersonIdentifier;
 
 describe('contact links', () => {
+  it.each([
+    ['0044 20 7946 0018', '+442079460018', '+442079460018'],
+    ['00123456789012345', '+123456789012345', '+123456789012345'],
+    ['020 7946 0018', '+02079460018', '02079460018'],
+    ['(555) 010-2030', '+15550102030', '+15550102030'],
+    ['(555) 010-2030', undefined, '5550102030'],
+    ['tel:+44 (0)20 7946 0018', undefined, '+442079460018'],
+    ['5550101 / 5550102', '+55501015550102', null],
+    ['1-800-FLOWERS', undefined, null],
+    ['*21#', undefined, null],
+    ['123+456', '+1234567', null],
+    ['12', undefined, null],
+    ['123 ext 4', undefined, null],
+    ['123?body=x', undefined, null],
+  ])('chooses a dial target for %s', (value, normalized, expected) => {
+    expect(dialTarget(value, normalized)).toBe(expected);
+  });
   it('uses the normalized form of saved phone numbers', () => {
     expect(contactRoutes([point('phone', '0044 20 7946 0018', 'phone_e164', '+442079460018')])).toEqual({
       call: [{ label: '0044 20 7946 0018', href: 'tel:+442079460018' }],
@@ -13,6 +30,7 @@ describe('contact links', () => {
     });
     expect(contactRoutes([point('phone', '(555) 010-2030', 'phone_e164', '+15550102030')]).call[0].href).toBe('tel:+15550102030');
     expect(contactRoutes([point('phone', '(555) 010-2030', 'other', '+15550102030')]).call[0].href).toBe('tel:5550102030');
+    expect(contactRoutes([point('phone', '020 7946 0018', 'phone_e164', '+02079460018')]).call[0].href).toBe('tel:02079460018');
   });
   it('validates the length of the normalized dial target', () => {
     const value = '00123456789012345';
