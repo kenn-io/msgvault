@@ -3911,6 +3911,7 @@ func TestHandleSourceStatusSummarizesUnresolvedMail(t *testing.T) {
 		{"maildir", "import-maildir", true},
 		{"yahoo", "import-mbox", true},
 		{"gmail", "full", true},
+		{"", "full", true},
 		{"discord", "full", false},
 	} {
 		t.Run(tc.sourceType, func(t *testing.T) {

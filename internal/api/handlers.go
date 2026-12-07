@@ -2367,7 +2367,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 }
 
 var mailSourceTypes = map[string]bool{
-	sourceTypeGmail: true, "imap": true, "msmail": true,
+	sourceTypeGmail: true, "": true, "imap": true, "msmail": true, // "" is a legacy Gmail source
 	"mbox": true, "hey": true, "google-groups": true, "eml": true, "maildir": true,
 }
 
