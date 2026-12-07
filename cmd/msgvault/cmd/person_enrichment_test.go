@@ -249,10 +249,10 @@ func TestPersonEnrichmentSuppressPersonPersistsCurrentIdentityDigests(t *testing
 	key := strings.Repeat("s", 32)
 	hasher, err := personenrichment.NewSuppressionHasher([]byte(key))
 	requirements.NoError(err)
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	t.Setenv("TEST_SUPPRESSION_KEY", key)
 
-	stdout, stderr, err := executePersonEnrichmentCommand(t, deps, "",
+	stdout, stderr, err := executePersonEnrichmentCommandOn(t, f.Store, deps,
 		"suppress", "--person", strconv.FormatInt(person.ID, 10), "--reason", "opt_out")
 	requirements.NoError(err)
 	checks.Empty(stderr)
@@ -278,11 +278,10 @@ func TestPersonEnrichmentSuppressDaemonPersistsOnlyDigestMetadata(t *testing.T) 
 		personenrichment.ProviderPersonIDNormalizationV1, "Opaque-ID")
 	deps := personEnrichmentCommandDeps{
 		config:             func() personenrichment.Config { return config },
-		openStore:          func() (*store.Store, func(), error) { return f.Store, func() {}, nil },
 		lookupEnv:          func(string) (string, bool) { return strings.Repeat("z", 32), true },
 		isDaemonSubprocess: func() bool { return true },
 	}
-	stdout, stderr, err := executePersonEnrichmentCommand(t, deps, "",
+	stdout, stderr, err := executePersonEnrichmentCommandOn(t, f.Store, deps,
 		"suppress", "--provider-namespace", namespace,
 		"--identifier-class", "provider_person_id",
 		"--normalization-version", personenrichment.ProviderPersonIDNormalizationV1,
@@ -320,9 +319,9 @@ func TestPersonEnrichmentSuppressDaemonRejectsMismatchedDurableKey(t *testing.T)
 	requirements.NoError(err)
 	newDigest := newHasher.Digest(namespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "new@example.test")
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("n", 32))
-	_, _, err = executePersonEnrichmentCommand(t, deps, "",
+	_, _, err = executePersonEnrichmentCommandOn(t, f.Store, deps,
 		"suppress", "--provider-namespace", namespace, "--identifier-class", "email",
 		"--normalization-version", personenrichment.EmailNormalizationV1,
 		"--key-id", newDigest.KeyID, "--digest", hex.EncodeToString(newDigest.Digest),
@@ -345,9 +344,9 @@ func TestPersonEnrichmentSuppressDaemonRejectsWrongConfiguredKeyOnEmptyLedger(t 
 	requirements.NoError(err)
 	wrong := wrongHasher.Digest(namespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "wrong@example.test")
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("c", 32))
-	_, _, err = executePersonEnrichmentCommand(t, deps, "",
+	_, _, err = executePersonEnrichmentCommandOn(t, f.Store, deps,
 		"suppress", "--provider-namespace", namespace, "--identifier-class", "email",
 		"--normalization-version", personenrichment.EmailNormalizationV1,
 		"--key-id", wrong.KeyID, "--digest", hex.EncodeToString(wrong.Digest),
@@ -375,14 +374,14 @@ func TestPersonEnrichmentSuppressDaemonConcurrentDifferingKeysPersistOnlyConfigu
 		personenrichment.EmailNormalizationV1, "configured@example.test")
 	wrong := wrongHasher.Digest(namespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "wrong@example.test")
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	t.Setenv("TEST_SUPPRESSION_KEY", configuredKey)
 	start := make(chan struct{})
 	errs := make(chan error, 2)
 	for _, digest := range []personenrichment.SuppressionDigest{configured, wrong} {
 		go func() {
 			<-start
-			_, _, commandErr := executePersonEnrichmentCommand(t, deps, "",
+			_, _, commandErr := executePersonEnrichmentCommandOn(t, f.Store, deps,
 				"suppress", "--provider-namespace", namespace, "--identifier-class", "email",
 				"--normalization-version", personenrichment.EmailNormalizationV1,
 				"--key-id", digest.KeyID, "--digest", hex.EncodeToString(digest.Digest),
@@ -427,19 +426,19 @@ func TestPersonEnrichmentConsentProfilesStatusAndRevoke(t *testing.T) {
 	f := storetest.New(t)
 	provider, profile, _ := scheduleWorkerProfile(t, f, "cli-controls", "TEST_CLI_PROVIDER_KEY")
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 
-	profiles, _, err := executePersonEnrichmentCommand(t, deps, "", "profiles", "--json")
+	profiles, _, err := executePersonEnrichmentCommandOn(t, f.Store, deps, "profiles", "--json")
 	requirements.NoError(err)
 	checks.Contains(profiles, profile.Fingerprint)
-	_, _, err = executePersonEnrichmentCommand(t, deps, "", "consent", profile.Fingerprint)
+	_, _, err = executePersonEnrichmentCommandOn(t, f.Store, deps, "consent", profile.Fingerprint)
 	requirements.NoError(err)
-	status, _, err := executePersonEnrichmentCommand(t, deps, "", "status", "--limit", "1", "--json")
+	status, _, err := executePersonEnrichmentCommandOn(t, f.Store, deps, "status", "--limit", "1", "--json")
 	requirements.NoError(err)
 	checks.Contains(status, `"active":true`)
-	_, _, err = executePersonEnrichmentCommand(t, deps, "", "revoke", profile.Fingerprint)
+	_, _, err = executePersonEnrichmentCommandOn(t, f.Store, deps, "revoke", profile.Fingerprint)
 	requirements.NoError(err)
-	status, _, err = executePersonEnrichmentCommand(t, deps, "", "status", "--limit", "1", "--json")
+	status, _, err = executePersonEnrichmentCommandOn(t, f.Store, deps, "status", "--limit", "1", "--json")
 	requirements.NoError(err)
 	checks.Contains(status, `"active":false`)
 }
@@ -458,7 +457,7 @@ func TestPersonEnrichmentManualRunPersistsAndReusesRunIDBeforeWork(t *testing.T)
 	requirements.NoError(err)
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
 	var observed []int64
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	now := time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)
 	deps.clock = func() time.Time { return now }
 	deps.newManualWorker = func(_ context.Context, st *store.Store, _ personenrichment.Config) (personEnrichmentScheduleWorker, error) {
@@ -485,10 +484,10 @@ func TestPersonEnrichmentManualRunPersistsAndReusesRunIDBeforeWork(t *testing.T)
 		}), nil
 	}
 
-	first, _, err := executePersonEnrichmentCommand(t, deps, "", "run",
+	first, _, err := executePersonEnrichmentCommandOn(t, f.Store, deps, "run",
 		"--person", strconv.FormatInt(person.ID, 10), "--provider", "manual-provider", "--idempotency-key", "manual-key", "--json")
 	requirements.NoError(err)
-	second, _, err := executePersonEnrichmentCommand(t, deps, "", "run",
+	second, _, err := executePersonEnrichmentCommandOn(t, f.Store, deps, "run",
 		"--person", strconv.FormatInt(person.ID, 10), "--provider", "manual-provider", "--idempotency-key", "manual-key", "--json")
 	requirements.NoError(err)
 	requirements.Len(observed, 2)
@@ -511,12 +510,12 @@ func TestPersonEnrichmentManualRunRejectsUntrackedPersonWithoutRunOrWork(t *test
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	requirements.NoError(err)
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	deps.newManualWorker = func(context.Context, *store.Store, personenrichment.Config) (personEnrichmentScheduleWorker, error) {
 		require.FailNow(t, "untracked manual run must not construct a worker")
 		return nil, errors.New("unreachable test worker construction")
 	}
-	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run",
+	_, _, err = executePersonEnrichmentCommandOn(t, f.Store, deps, "run",
 		"--person", strconv.FormatInt(person.ID, 10), "--provider", provider.Name,
 		"--idempotency-key", "untracked-key", "--json")
 	requirements.ErrorContains(err, "tracked")
@@ -548,12 +547,12 @@ func TestPersonEnrichmentManualRunRejectsGloballyDisabledEnrichment(t *testing.T
 	var workBefore int64
 	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 		`SELECT COUNT(*) FROM person_enrichment_work WHERE person_id = ?`), person.ID).Scan(&workBefore))
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	deps.newManualWorker = func(context.Context, *store.Store, personenrichment.Config) (personEnrichmentScheduleWorker, error) {
 		require.FailNow(t, "disabled manual enrichment must not construct a worker")
 		return nil, errors.New("unreachable test worker construction")
 	}
-	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run",
+	_, _, err = executePersonEnrichmentCommandOn(t, f.Store, deps, "run",
 		"--person", strconv.FormatInt(person.ID, 10), "--provider", provider.Name,
 		"--idempotency-key", "disabled-key", "--json")
 	requirements.ErrorContains(err, "disabled")
@@ -581,7 +580,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
 	now := time.Date(2026, 8, 23, 21, 0, 0, 0, time.UTC)
 	completionClock := now
-	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
+	deps := testPersonEnrichmentCommandDeps(t, config)
 	deps.clock = func() time.Time {
 		current := completionClock
 		completionClock = completionClock.Add(time.Minute)
@@ -620,7 +619,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 		}), nil
 	}
 
-	output, _, err := executePersonEnrichmentCommand(t, deps, "", "run",
+	output, _, err := executePersonEnrichmentCommandOn(t, f.Store, deps, "run",
 		"--person", strconv.FormatInt(person.ID, 10), "--provider", provider.Name,
 		"--idempotency-key", "finished-key", "--json")
 	requirements.NoError(err)
@@ -642,6 +641,22 @@ func executePersonEnrichmentCommand(
 	t *testing.T, deps personEnrichmentCommandDeps, stdin string, args ...string,
 ) (string, string, error) {
 	t.Helper()
+	return executePersonEnrichmentCommandContext(t.Context(), deps, stdin, args...)
+}
+
+// executePersonEnrichmentCommandOn runs the command with st as the archive it
+// opens.
+func executePersonEnrichmentCommandOn(
+	t *testing.T, st *store.Store, deps personEnrichmentCommandDeps, args ...string,
+) (string, string, error) {
+	t.Helper()
+	return executePersonEnrichmentCommandContext(
+		replacingCLIGraph(t.Context(), graphValue(writableStore{st})), deps, "", args...)
+}
+
+func executePersonEnrichmentCommandContext(
+	ctx context.Context, deps personEnrichmentCommandDeps, stdin string, args ...string,
+) (string, string, error) {
 	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
 	person := &cobra.Command{Use: "person"}
 	person.AddCommand(newPersonEnrichmentCommand(deps))
@@ -651,7 +666,7 @@ func executePersonEnrichmentCommand(
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
-	err := root.ExecuteContext(t.Context())
+	err := root.ExecuteContext(ctx)
 	return stdout.String(), stderr.String(), err
 }
 
@@ -689,11 +704,11 @@ func testPersonEnrichmentRuntimeCredentials(t *testing.T) personEnrichmentRuntim
 }
 
 // testPersonEnrichmentCommandDeps composes the production command
-// dependencies against an already open store. Credential lookups are the ones
-// the daemon builds; only the store, config source, and daemon-subprocess
-// detection are replaced.
+// dependencies. Credential lookups are the ones the daemon builds; only the
+// config source and daemon-subprocess detection are replaced. A test hands
+// the command its store with executePersonEnrichmentCommandOn.
 func testPersonEnrichmentCommandDeps(
-	t *testing.T, enrichment personenrichment.Config, st *store.Store,
+	t *testing.T, enrichment personenrichment.Config,
 ) personEnrichmentCommandDeps {
 	t.Helper()
 	cfg := testConfigValue()
@@ -702,7 +717,6 @@ func testPersonEnrichmentCommandDeps(
 	cfg = providerCredentialTestConfig(t)
 	deps := defaultPersonEnrichmentCommandDeps()
 	deps.config = func() personenrichment.Config { return enrichment }
-	deps.openStore = func() (*store.Store, func(), error) { return st, func() {}, nil }
 	deps.isDaemonSubprocess = func() bool { return true }
 	return deps
 }

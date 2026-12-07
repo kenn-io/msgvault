@@ -33,7 +33,6 @@ func (f personEnrichmentManualWorkerFunc) RunOnce(ctx context.Context, runID int
 type personEnrichmentCommandDeps struct {
 	bind               func(context.Context) personEnrichmentCommandDeps
 	config             func() personenrichment.Config
-	openStore          func() (*store.Store, func(), error)
 	lookupEnv          personenrichment.CredentialLookup
 	proxyLookupEnv     personenrichment.CredentialLookup
 	isDaemonSubprocess func() bool
@@ -76,16 +75,10 @@ func defaultPersonEnrichmentCommandDeps(contexts ...context.Context) personEnric
 					personEnrichmentProviderCredentialLookup(currentCfg),
 				)
 			}
-			deps.openStore = func() (*store.Store, func(), error) {
-				return openWritableStoreAndInitForInvocation(ctx, state)
-			}
 			return deps
 		},
 		config: func() personenrichment.Config {
 			return personenrichment.Config{}
-		},
-		openStore: func() (*store.Store, func(), error) {
-			return nil, nil, errors.New("configuration is unavailable")
 		},
 		lookupEnv: func(name string) (string, bool) {
 			return personEnrichmentEnvironmentLookup(nil)(name)
@@ -176,37 +169,35 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 			if limit < 1 || limit > 200 {
 				return errors.New("status limit must be in [1,200]")
 			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			profiles, err := st.ListPersonEnrichmentProfilesContext(command.Context())
-			if err != nil {
-				return err
-			}
-			output := personEnrichmentStatusOutput{Profiles: profiles}
-			for _, profile := range profiles {
-				status, statusErr := st.PersonEnrichmentConsentStatus(command.Context(), profile.Fingerprint)
-				if statusErr != nil {
-					return statusErr
+			ctx := command.Context()
+			return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st writableStore) error {
+				profiles, err := st.ListPersonEnrichmentProfilesContext(ctx)
+				if err != nil {
+					return err
 				}
-				output.Consents = append(output.Consents, *status)
-			}
-			output.Suppressions, err = st.ListPersonEnrichmentSuppressionsContext(command.Context(),
-				store.PersonEnrichmentSuppressionFilter{Limit: limit})
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
-			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Profiles: %d\nSuppressions shown: %d\n",
-				len(output.Profiles), len(output.Suppressions))
-			if err != nil {
-				return fmt.Errorf("write person enrichment status: %w", err)
-			}
-			return nil
+				output := personEnrichmentStatusOutput{Profiles: profiles}
+				for _, profile := range profiles {
+					status, statusErr := st.PersonEnrichmentConsentStatus(ctx, profile.Fingerprint)
+					if statusErr != nil {
+						return statusErr
+					}
+					output.Consents = append(output.Consents, *status)
+				}
+				output.Suppressions, err = st.ListPersonEnrichmentSuppressionsContext(ctx,
+					store.PersonEnrichmentSuppressionFilter{Limit: limit})
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
+				}
+				_, err = fmt.Fprintf(command.OutOrStdout(), "Profiles: %d\nSuppressions shown: %d\n",
+					len(output.Profiles), len(output.Suppressions))
+				if err != nil {
+					return fmt.Errorf("write person enrichment status: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 	command.Flags().IntVar(&limit, "limit", 20, "Maximum suppression history rows (1-200)")
@@ -225,25 +216,23 @@ func newPersonEnrichmentProfilesCommand(deps personEnrichmentCommandDeps) *cobra
 			if !deps.isDaemonSubprocess() {
 				return proxyPersonEnrichmentCommand(command, args, deps)
 			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			profiles, err := st.ListPersonEnrichmentProfilesContext(command.Context())
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), profiles, json.Deterministic(true))
-			}
-			for _, profile := range profiles {
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s\t%s\t%s\n",
-					profile.Fingerprint, profile.Name, profile.ProviderNamespace); err != nil {
-					return fmt.Errorf("write person enrichment profile: %w", err)
+			ctx := command.Context()
+			return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st writableStore) error {
+				profiles, err := st.ListPersonEnrichmentProfilesContext(ctx)
+				if err != nil {
+					return err
 				}
-			}
-			return nil
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), profiles, json.Deterministic(true))
+				}
+				for _, profile := range profiles {
+					if _, err := fmt.Fprintf(command.OutOrStdout(), "%s\t%s\t%s\n",
+						profile.Fingerprint, profile.Name, profile.ProviderNamespace); err != nil {
+						return fmt.Errorf("write person enrichment profile: %w", err)
+					}
+				}
+				return nil
+			})
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
@@ -261,27 +250,25 @@ func newPersonEnrichmentConsentCommand(deps personEnrichmentCommandDeps) *cobra.
 			if !deps.isDaemonSubprocess() {
 				return proxyPersonEnrichmentCommand(command, args, deps)
 			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			consent, created, err := st.GrantPersonEnrichmentConsent(
-				command.Context(), args[0], personEnrichmentConsentActor)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), struct {
-					Consent *store.ProviderConsent `json:"consent"`
-					Created bool                   `json:"created"`
-				}{consent, created}, json.Deterministic(true))
-			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Consent active for %s\n", consent.ProfileFingerprint)
-			if err != nil {
-				return fmt.Errorf("write person enrichment consent: %w", err)
-			}
-			return nil
+			ctx := command.Context()
+			return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st writableStore) error {
+				consent, created, err := st.GrantPersonEnrichmentConsent(
+					ctx, args[0], personEnrichmentConsentActor)
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), struct {
+						Consent *store.ProviderConsent `json:"consent"`
+						Created bool                   `json:"created"`
+					}{consent, created}, json.Deterministic(true))
+				}
+				_, err = fmt.Fprintf(command.OutOrStdout(), "Consent active for %s\n", consent.ProfileFingerprint)
+				if err != nil {
+					return fmt.Errorf("write person enrichment consent: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
@@ -303,32 +290,31 @@ func newPersonEnrichmentRevokeCommand(deps personEnrichmentCommandDeps) *cobra.C
 			if !deps.isDaemonSubprocess() {
 				return proxyPersonEnrichmentCommand(command, args, deps)
 			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			var revoked int64
-			if all {
-				revoked, err = st.RevokeAllPersonEnrichmentConsents(command.Context(), personEnrichmentConsentActor)
-			} else {
-				var changed bool
-				changed, err = st.RevokePersonEnrichmentConsent(command.Context(), args[0], personEnrichmentConsentActor)
-				if changed {
-					revoked = 1
+			ctx := command.Context()
+			return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st writableStore) error {
+				var revoked int64
+				var err error
+				if all {
+					revoked, err = st.RevokeAllPersonEnrichmentConsents(ctx, personEnrichmentConsentActor)
+				} else {
+					var changed bool
+					changed, err = st.RevokePersonEnrichmentConsent(ctx, args[0], personEnrichmentConsentActor)
+					if changed {
+						revoked = 1
+					}
 				}
-			}
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), map[string]int64{"revoked": revoked}, json.Deterministic(true))
-			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Revoked: %d\n", revoked)
-			if err != nil {
-				return fmt.Errorf("write person enrichment revocation: %w", err)
-			}
-			return nil
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), map[string]int64{"revoked": revoked}, json.Deterministic(true))
+				}
+				_, err = fmt.Fprintf(command.OutOrStdout(), "Revoked: %d\n", revoked)
+				if err != nil {
+					return fmt.Errorf("write person enrichment revocation: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 	command.Flags().BoolVar(&all, "all", false, "Revoke all active enrichment policies")
@@ -377,71 +363,69 @@ func runPersonEnrichmentManual(
 	command *cobra.Command, deps personEnrichmentCommandDeps, config personenrichment.Config,
 	personID int64, providerName, idempotencyKey string, jsonOutput bool,
 ) error {
-	st, cleanup, err := deps.openStore()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	provider, ok := personEnrichmentProviderConfig(config, providerName)
-	if !ok {
-		return fmt.Errorf("person enrichment provider %q is not enabled", providerName)
-	}
-	catalog, err := st.BuildPersonFactCatalogContext(command.Context(), true)
-	if err != nil {
-		return err
-	}
-	profile, err := provider.Profile(catalog)
-	if err != nil {
-		return err
-	}
-	if _, err := st.EnsurePersonEnrichmentProfile(command.Context(), profile); err != nil {
-		return err
-	}
-	clockNow := func() time.Time {
-		if deps.clock != nil {
-			return deps.clock().UTC()
+	ctx := command.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st writableStore) error {
+		provider, ok := personEnrichmentProviderConfig(config, providerName)
+		if !ok {
+			return fmt.Errorf("person enrichment provider %q is not enabled", providerName)
 		}
-		return time.Now().UTC()
-	}
-	now := clockNow()
-	run, _, err := st.StartManualPersonEnrichmentRunContext(
-		command.Context(), personID, profile.Fingerprint, idempotencyKey, now)
-	if err != nil {
-		return err
-	}
-	if run.State == "running" {
-		worker, err := deps.newManualWorker(command.Context(), st, config)
+		catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
 		if err != nil {
 			return err
 		}
-		for {
-			processed, err := worker.RunOnce(command.Context(), run.ID)
+		profile, err := provider.Profile(catalog)
+		if err != nil {
+			return err
+		}
+		if _, err := st.EnsurePersonEnrichmentProfile(ctx, profile); err != nil {
+			return err
+		}
+		clockNow := func() time.Time {
+			if deps.clock != nil {
+				return deps.clock().UTC()
+			}
+			return time.Now().UTC()
+		}
+		now := clockNow()
+		run, _, err := st.StartManualPersonEnrichmentRunContext(
+			ctx, personID, profile.Fingerprint, idempotencyKey, now)
+		if err != nil {
+			return err
+		}
+		if run.State == "running" {
+			worker, err := deps.newManualWorker(ctx, st.Store, config)
 			if err != nil {
 				return err
 			}
-			if !processed {
-				break
+			for {
+				processed, err := worker.RunOnce(ctx, run.ID)
+				if err != nil {
+					return err
+				}
+				if !processed {
+					break
+				}
+			}
+			err = st.CompleteRun(ctx, run.ID, personenrichment.RunCompletion{
+				State: "", CompletedAt: clockNow(),
+			})
+			if err != nil && !errors.Is(err, store.ErrRunNotTerminal) {
+				return err
 			}
 		}
-		err = st.CompleteRun(command.Context(), run.ID, personenrichment.RunCompletion{
-			State: "", CompletedAt: clockNow(),
-		})
-		if err != nil && !errors.Is(err, store.ErrRunNotTerminal) {
+		stored, err := st.GetPersonEnrichmentRunContext(ctx, run.ID)
+		if err != nil {
 			return err
 		}
-	}
-	stored, err := st.GetPersonEnrichmentRunContext(command.Context(), run.ID)
-	if err != nil {
-		return err
-	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), stored, json.Deterministic(true))
-	}
-	_, err = fmt.Fprintf(command.OutOrStdout(), "Run %d: %s\n", stored.ID, stored.State)
-	if err != nil {
-		return fmt.Errorf("write person enrichment run: %w", err)
-	}
-	return nil
+		if jsonOutput {
+			return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), stored, json.Deterministic(true))
+		}
+		_, err = fmt.Fprintf(command.OutOrStdout(), "Run %d: %s\n", stored.ID, stored.State)
+		if err != nil {
+			return fmt.Errorf("write person enrichment run: %w", err)
+		}
+		return nil
+	})
 }
 
 func newPersonEnrichmentSuppressCommand(deps personEnrichmentCommandDeps) *cobra.Command {
@@ -483,17 +467,15 @@ func newPersonEnrichmentSuppressCommand(deps personEnrichmentCommandDeps) *cobra
 				return proxyPersonEnrichmentDigest(command, deps, providerName,
 					personenrichment.SuppressionIdentifierClass(class), suppressionReason)
 			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			if personMode {
-				return suppressPersonEnrichmentPerson(command, deps, st, personID, suppressionReason)
-			}
-			return persistPersonEnrichmentDigest(command, deps, st, providerNamespace,
-				personenrichment.SuppressionIdentifierClass(class), version, keyID,
-				digestHex, suppressionReason, actor)
+			ctx := command.Context()
+			return withArchive(ctx, invocationFromContext(ctx), func(_ context.Context, st writableStore) error {
+				if personMode {
+					return suppressPersonEnrichmentPerson(command, deps, st.Store, personID, suppressionReason)
+				}
+				return persistPersonEnrichmentDigest(command, deps, st.Store, providerNamespace,
+					personenrichment.SuppressionIdentifierClass(class), version, keyID,
+					digestHex, suppressionReason, actor)
+			})
 		},
 	}
 	command.Flags().Int64Var(&personID, "person", 0, "Suppress every current identifier for this person")

@@ -53,6 +53,26 @@ func executePersonSweepCommand(
 	t *testing.T, deps personSweepCommandDeps, args ...string,
 ) (string, error) {
 	t.Helper()
+	return executePersonSweepCommandContext(t.Context(), deps, args...)
+}
+
+// executePersonSweepCommandOn runs the command with st as the archive it
+// opens.
+func executePersonSweepCommandOn(
+	t *testing.T, st personSweepCommandStore, deps personSweepCommandDeps, args ...string,
+) (string, error) {
+	t.Helper()
+	return executePersonSweepCommandContext(personSweepArchive(t.Context(), st), deps, args...)
+}
+
+// personSweepArchive hands the sweep commands st as the archive they open.
+func personSweepArchive(ctx context.Context, st personSweepCommandStore) context.Context {
+	return replacingCLIGraph(ctx, graphValue(st))
+}
+
+func executePersonSweepCommandContext(
+	ctx context.Context, deps personSweepCommandDeps, args ...string,
+) (string, error) {
 	root := &cobra.Command{Use: "msgvault", SilenceUsage: true, SilenceErrors: true}
 	person := &cobra.Command{Use: "person"}
 	person.AddCommand(newPersonSweepCommand(deps))
@@ -61,19 +81,19 @@ func executePersonSweepCommand(
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
-	err := root.ExecuteContext(t.Context())
+	err := root.ExecuteContext(ctx)
 	return output.String(), err
 }
 
 func TestPersonSweepRunRejectsUntrackedPerson(t *testing.T) {
 	st, personID, config := newPersonSweepCommandStore(t, false)
 	constructed := 0
-	deps := localPersonSweepCommandDeps(config, st)
+	deps := localPersonSweepCommandDeps(config)
 	deps.newRunner = func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error) {
 		constructed++
 		return &recordingPersonSweepRunner{}, nil
 	}
-	_, err := executePersonSweepCommand(t, deps, "run", "--person", strconv.FormatInt(personID, 10))
+	_, err := executePersonSweepCommandOn(t, st, deps, "run", "--person", strconv.FormatInt(personID, 10))
 	require.ErrorContains(t, err, "not tracked")
 	assert.Zero(t, constructed, "provider construction must happen after durable tracking validation")
 }
@@ -84,17 +104,17 @@ func TestPersonSweepRunRejectsExplicitZeroPersonBeforeGlobalWork(t *testing.T) {
 		st, _, config := newPersonSweepCommandStore(t, true)
 		runner := &recordingPersonSweepRunner{}
 		opened, constructed := 0, 0
-		deps := localPersonSweepCommandDeps(config, st)
-		deps.openStore = func() (personSweepCommandStore, func(), error) {
-			opened++
-			return st, func() {}, nil
-		}
+		deps := localPersonSweepCommandDeps(config)
 		deps.newRunner = func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error) {
 			constructed++
 			return runner, nil
 		}
 
-		_, err := executePersonSweepCommand(t, deps, "run", "--person", "0")
+		_, err := executePersonSweepCommandContext(
+			replacingCLIGraph(t.Context(), graphBuild(func() (personSweepCommandStore, error) {
+				opened++
+				return st, nil
+			})), deps, "run", "--person", "0")
 		must.ErrorContains(err, "positive")
 		checks.Zero(opened, "invalid target must fail before opening the writer store")
 		checks.Zero(constructed, "invalid target must fail before provider construction")
@@ -128,11 +148,11 @@ func TestPersonSweepRunSelectsBackstopMode(t *testing.T) {
 	checks, must := assert.New(t), require.New(t)
 	st, _, config := newPersonSweepCommandStore(t, true)
 	runner := &recordingPersonSweepRunner{}
-	deps := localPersonSweepCommandDeps(config, st)
+	deps := localPersonSweepCommandDeps(config)
 	deps.newRunner = func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error) {
 		return runner, nil
 	}
-	output, err := executePersonSweepCommand(t, deps, "run", "--backstop", "--limit", "7", "--json")
+	output, err := executePersonSweepCommandOn(t, st, deps, "run", "--backstop", "--limit", "7", "--json")
 	must.NoError(err)
 	must.Len(runner.requests, 1)
 	checks.Equal(peoplesweep.RunManual, runner.requests[0].Kind)
@@ -145,11 +165,11 @@ func TestPersonSweepRunDefaultsLimitToConfiguredBound(t *testing.T) {
 	st, _, config := newPersonSweepCommandStore(t, true)
 	config.WorkBatchSize = 5
 	runner := &recordingPersonSweepRunner{}
-	deps := localPersonSweepCommandDeps(config, st)
+	deps := localPersonSweepCommandDeps(config)
 	deps.newRunner = func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error) {
 		return runner, nil
 	}
-	_, err := executePersonSweepCommand(t, deps, "run")
+	_, err := executePersonSweepCommandOn(t, st, deps, "run")
 	require.NoError(t, err)
 	require.Len(t, runner.requests, 1)
 	assert.Equal(t, 5, runner.requests[0].Limit)
@@ -176,8 +196,8 @@ func TestPersonSweepStatusReportsRedactedOperationalState(t *testing.T) {
 	must.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM person_sweep_work`)
 	must.NoError(err)
-	output, err := executePersonSweepCommand(
-		t, localPersonSweepCommandDeps(config, st), "status", "--json",
+	output, err := executePersonSweepCommandOn(
+		t, st, localPersonSweepCommandDeps(config), "status", "--json",
 	)
 	must.NoError(err)
 	var status personSweepStatusOutput
@@ -195,7 +215,7 @@ func TestPersonSweepStatusReportsRedactedOperationalState(t *testing.T) {
 
 func TestPersonSweepStatusTableIncludesOldestDirtyTime(t *testing.T) {
 	st, _, config := newPersonSweepCommandStore(t, true)
-	output, err := executePersonSweepCommand(t, localPersonSweepCommandDeps(config, st), "status")
+	output, err := executePersonSweepCommandOn(t, st, localPersonSweepCommandDeps(config), "status")
 	require.NoError(t, err)
 	assert.Contains(t, output, "Oldest dirty:")
 }
@@ -225,9 +245,9 @@ func TestPersonSweepHistoryNeverPrintsEvidence(t *testing.T) {
 		UPDATE person_sweep_runs SET status = 'failed', attempt_count = 1,
 			failure_count = 1, completed_at = ? WHERE id = ?`), now.Add(time.Second), "history-run")
 	must.NoError(err)
-	deps := localPersonSweepCommandDeps(config, st)
+	deps := localPersonSweepCommandDeps(config)
 	for _, args := range [][]string{{"history", "--person", strconv.FormatInt(personID, 10)}, {"history", "--person", strconv.FormatInt(personID, 10), "--json"}} {
-		output, runErr := executePersonSweepCommand(t, deps, args...)
+		output, runErr := executePersonSweepCommandOn(t, st, deps, args...)
 		must.NoError(runErr)
 		checks.Contains(output, "invalid_output")
 		checks.NotContains(output, "literal-secret-evidence")
@@ -300,10 +320,9 @@ func TestPersonSweepDaemonForwardsOnlyConfiguredOpenAIKey(t *testing.T) {
 	}
 }
 
-func localPersonSweepCommandDeps(config peoplesweep.Config, st *store.Store) personSweepCommandDeps {
+func localPersonSweepCommandDeps(config peoplesweep.Config) personSweepCommandDeps {
 	return personSweepCommandDeps{
 		config:             configCopy(config),
-		openStore:          func() (personSweepCommandStore, func(), error) { return st, func() {}, nil },
 		isDaemonSubprocess: func() bool { return true },
 	}
 }

@@ -57,12 +57,27 @@ var cliProviders = fx.Provide(
 	daemonView(func(c *daemonclient.Client) messageTagBackend { return c }),
 	daemonView(func(c *daemonclient.Client) personFilesClient { return c }),
 	provideCodexEnrollBackend,
+	// The part of the open archive one command uses. A command asks for its
+	// own interface with withArchive, and a test replaces that value.
+	archiveView[initializedStore](func(s *store.Store) personTiersCommandStore { return s }),
+	archiveView[writableStore](func(s *store.Store) personSweepCommandStore { return s }),
 )
 
 // daemonView provides the daemon connection as the interface C, which names
 // the calls one command makes.
 func daemonView[C any](view func(*daemonclient.Client) C) func(daemonCall) C {
 	return func(call daemonCall) C { return view(call.client) }
+}
+
+// archiveCall is one of the ways the archive database is opened.
+type archiveCall interface {
+	~struct{ *store.Store }
+}
+
+// archiveView provides the archive database opened the way S names as the
+// interface V, which names the calls one command makes.
+func archiveView[S archiveCall, V any](view func(*store.Store) V) func(S) V {
+	return func(call S) V { return view(struct{ *store.Store }(call).Store) }
 }
 
 // cliGraphOverrides is the context key of options added after the providers.

@@ -22,7 +22,6 @@ type personTiersCommandStore interface {
 type personTiersCommandDeps struct {
 	bind               func(context.Context) personTiersCommandDeps
 	options            func() (store.PersonTierOptions, error)
-	openStore          func() (personTiersCommandStore, func(), error)
 	isDaemonSubprocess func() bool
 	proxy              func(cmd *cobra.Command, runArgs []string) error
 }
@@ -49,16 +48,10 @@ func defaultPersonTiersCommandDeps() personTiersCommandDeps {
 					ActivityMaxDirect: currentCfg.Activity.MaxDirectCounterparts,
 				}, nil
 			}
-			deps.openStore = func() (personTiersCommandStore, func(), error) {
-				return openInitializedStoreForInvocation(ctx, state)
-			}
 			return deps
 		},
 		options: func() (store.PersonTierOptions, error) {
 			return store.PersonTierOptions{}, errors.New("configuration is unavailable")
-		},
-		openStore: func() (personTiersCommandStore, func(), error) {
-			return nil, nil, errors.New("configuration is unavailable")
 		},
 		isDaemonSubprocess: isDaemonCLISubprocess,
 		proxy: func(cmd *cobra.Command, runArgs []string) error {
@@ -149,12 +142,10 @@ func runPersonTiers(command *cobra.Command, deps personTiersCommandDeps, args []
 	if err != nil {
 		return err
 	}
-	st, cleanup, err := deps.openStore()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	return run(st, options)
+	ctx := command.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(_ context.Context, st personTiersCommandStore) error {
+		return run(st, options)
+	})
 }
 
 func writePersonTiersWarning(w io.Writer, readiness store.PersonTierReadiness) {

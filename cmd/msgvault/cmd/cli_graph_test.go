@@ -19,7 +19,11 @@ func TestCLIGraphProvidesEveryCallType(t *testing.T) {
 		fx.NopLogger,
 		fx.Supply(fx.Annotate(t.Context(), fx.As(new(context.Context))), (*invocation)(nil), startupCacheBuildIntentNone),
 		cliProviders,
-		fx.Invoke(func(daemonCall, ingestStore, writableStore, readOnlyStore, initializedStore) {}),
+		fx.Invoke(func(
+			daemonCall, ingestStore, writableStore, readOnlyStore, initializedStore,
+			personTiersCommandStore, personSweepCommandStore,
+		) {
+		}),
 	))
 }
 

@@ -54,10 +54,9 @@ var tiersTestOptions = store.PersonTierOptions{
 	Config: persontiers.DefaultConfig(), ActivityTimezone: "UTC", ActivityMaxDirect: 25,
 }
 
-func daemonTiersDeps(st personTiersCommandStore) personTiersCommandDeps {
+func daemonTiersDeps() personTiersCommandDeps {
 	return personTiersCommandDeps{
 		options:            func() (store.PersonTierOptions, error) { return tiersTestOptions, nil },
-		openStore:          func() (personTiersCommandStore, func(), error) { return st, func() {}, nil },
 		isDaemonSubprocess: func() bool { return true },
 	}
 }
@@ -65,6 +64,13 @@ func daemonTiersDeps(st personTiersCommandStore) personTiersCommandDeps {
 func executePersonTiersCommand(t *testing.T, deps personTiersCommandDeps, args ...string) (string, string, error) {
 	t.Helper()
 	return executePersonTiersCommandContext(t.Context(), deps, args...)
+}
+
+// executeDaemonPersonTiersCommand runs the command in the daemon with st as
+// the archive it opens.
+func executeDaemonPersonTiersCommand(t *testing.T, st personTiersCommandStore, args ...string) (string, string, error) {
+	t.Helper()
+	return executePersonTiersCommandContext(replacingCLIGraph(t.Context(), graphValue(st)), daemonTiersDeps(), args...)
 }
 
 func executePersonTiersCommandContext(ctx context.Context, deps personTiersCommandDeps, args ...string) (string, string, error) {
@@ -88,7 +94,7 @@ func TestPersonTiersPreviewPrintsATable(t *testing.T) {
 	row.LastContactDate = &last
 	st := &tiersStore{preview: readyPreview(row)}
 	st.preview.Projection = store.PersonTierProjection{Timezone: "America/New_York", MaxDirect: 25}
-	stdout, _, err := executePersonTiersCommand(t, daemonTiersDeps(st), "preview")
+	stdout, _, err := executeDaemonPersonTiersCommand(t, st, "preview")
 	require.NoError(err)
 	assert.Contains(stdout, "counts built with timezone America/New_York, direct limit 25")
 	assert.Regexp(`1\s+3\s+Cleo\s+tier1_intensity\s+false\s+2026-10-16`, stdout)
@@ -99,7 +105,7 @@ func TestPersonTiersWarnOnceWhenReadinessIsNotReady(t *testing.T) {
 	require := require.New(t)
 	st := &tiersStore{preview: readyPreview(tierRow(3, "Cleo", 1, false))}
 	st.preview.Readiness = store.PersonTierReadiness{Reasons: []string{"watermark_behind", "settings_changed: stored timezone UTC and direct limit 25, configured UTC and 1"}}
-	stdout, stderr, err := executePersonTiersCommand(t, daemonTiersDeps(st), "preview", "--json")
+	stdout, stderr, err := executeDaemonPersonTiersCommand(t, st, "preview", "--json")
 	require.NoError(err)
 	assert.Equal(1, strings.Count(stderr, "Warning:"))
 	assert.Contains(stderr, "watermark_behind")
@@ -147,7 +153,7 @@ func TestPersonTiersExplain(t *testing.T) {
 			{Name: "tier2.min_meeting_days_long", Observed: 0, Required: 0},
 		},
 	}}
-	stdout, _, err := executePersonTiersCommand(t, daemonTiersDeps(st), "explain", "7")
+	stdout, _, err := executeDaemonPersonTiersCommand(t, st, "explain", "7")
 	require.NoError(err)
 	assert.Equal(int64(7), st.personID)
 	assert.Contains(stdout, "Tier: 2")

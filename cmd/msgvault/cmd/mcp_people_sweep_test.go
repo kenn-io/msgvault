@@ -44,7 +44,7 @@ func (f *sweepCLIFixture) RunCLICommand(ctx context.Context, req api.CLIRunReque
 	root.SetOut(&out)
 	root.SetErr(&out)
 	root.SetArgs(req.Args)
-	if err := root.ExecuteContext(ctx); err != nil {
+	if err := root.ExecuteContext(personSweepArchive(ctx, f.store)); err != nil {
 		if emitErr := emit(api.CLIRunEvent{Type: "stderr", Data: "Error: " + err.Error() + "\n"}); emitErr != nil {
 			return emitErr
 		}
@@ -83,7 +83,7 @@ func TestPeopleSweepThroughDaemonRouterAndCobra(t *testing.T) {
 	require.NoError(err)
 	_, err = st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: "run-fixture", Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, ProgramFingerprint: "program", CatalogFingerprint: "catalog", ProviderFingerprint: profile.Fingerprint, StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
 	require.NoError(err)
-	backend, fixture := newSweepMCPBackend(t, localPersonSweepCommandDeps(cfg, st), st)
+	backend, fixture := newSweepMCPBackend(t, localPersonSweepCommandDeps(cfg), st)
 	run := func(args map[string]any) map[string]any {
 		merged := map[string]any{"provider_fingerprint": profile.Fingerprint, "limit": 1}
 		maps.Copy(merged, args)
@@ -167,7 +167,7 @@ func TestPeopleSweepThroughDaemonRouterAndCobra(t *testing.T) {
 	assert.Contains(fixture.request.Args, fmt.Sprintf("--limit=%d", cfg.WorkBatchSize+1))
 
 	cfg.Enabled = false
-	fixture.deps = localPersonSweepCommandDeps(cfg, st)
+	fixture.deps = localPersonSweepCommandDeps(cfg)
 	result, err = backend.ExecuteOperation(t.Context(), "run_people_sweep", run(nil))
 	require.NoError(err)
 	require.True(result.IsError)
@@ -196,7 +196,7 @@ func TestPeopleSweepApprovedRunUsesProductionWorker(t *testing.T) {
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "synthetic-test")
 	require.NoError(err)
-	deps := localPersonSweepCommandDeps(cfg, st)
+	deps := localPersonSweepCommandDeps(cfg)
 	dataDir := t.TempDir()
 	deps.newRunner = func(sweep peoplesweep.Config, _ personSweepCommandStore) (personSweepRunner, error) {
 		full := config.NewDefaultConfig()

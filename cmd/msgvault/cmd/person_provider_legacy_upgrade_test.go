@@ -119,8 +119,8 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 	enrichmentDeps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{
 		Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY",
 		Providers: []personenrichment.ProviderConfig{enrichmentProvider},
-	}, st)
-	enrichmentJSON, _, err := executePersonEnrichmentCommand(t, enrichmentDeps, "", "status", "--json")
+	})
+	enrichmentJSON, _, err := executePersonEnrichmentCommandOn(t, st, enrichmentDeps, "status", "--json")
 	require.NoError(err)
 	var enrichment struct {
 		Consents []json.RawMessage `json:"consents"`
