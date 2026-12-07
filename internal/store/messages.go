@@ -661,6 +661,65 @@ func (s *Store) StoredMessagesContext(
 	return result, nil
 }
 
+// ArchivedMessageRaw identifies one archived message and its decoded raw payload.
+type ArchivedMessageRaw struct {
+	MessageID       int64
+	SourceMessageID string
+	Raw             []byte
+}
+
+// ListArchivedMessagesRawPageContext returns up to limit archived messages for
+// sourceID with m.id > afterMessageID that carry rawFormat data, ordered by
+// m.id ASC, excluding archive-only copies moved from merged sources.
+func (s *Store) ListArchivedMessagesRawPageContext(
+	ctx context.Context, sourceID int64, rawFormat string, afterMessageID int64, limit int,
+) ([]ArchivedMessageRaw, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, m.source_message_id, r.raw_data, r.compression
+		FROM messages m
+		JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
+		WHERE m.source_id = ?
+		  AND m.id > ?
+		  AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id)
+		ORDER BY m.id ASC
+		LIMIT ?`,
+		rawFormat, sourceID, afterMessageID, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list archived messages raw page: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	result := make([]ArchivedMessageRaw, 0, limit)
+	for rows.Next() {
+		var item ArchivedMessageRaw
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&item.MessageID, &item.SourceMessageID, &raw, &compression); err != nil {
+			return nil, fmt.Errorf("scan archived message raw: %w", err)
+		}
+		if raw != nil {
+			decoded, err := decodeMessageRaw(raw, compression)
+			switch {
+			case errors.Is(err, ErrInvalidMessageRaw):
+				// Leave Raw nil so callers skip unreadable payloads.
+			case err != nil:
+				return nil, fmt.Errorf("decode raw for message %d: %w", item.MessageID, err)
+			default:
+				item.Raw = decoded
+			}
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate archived messages raw page: %w", err)
+	}
+	return result, nil
+}
+
 // MessageContentMatchesContext reports whether one message's stored body and
 // search document are what PersistMessage would write for bodyText, a NULL
 // HTML body and doc. The search check is skipped when FTS is unavailable,
