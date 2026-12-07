@@ -4543,3 +4543,13 @@ CREATE TABLE IF NOT EXISTS mail_kind_profiles (
     model TEXT NOT NULL,
     policy_json TEXT NOT NULL
 );
+
+-- Final mail-kind outcomes per disclosure and source scope. A scan resumes
+-- after the highest recorded ID. Deleting a message deletes its outcome, so a
+-- message that later reuses the ID is classified again.
+CREATE TABLE IF NOT EXISTS mail_kind_outcomes (
+    scan_key TEXT NOT NULL,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    PRIMARY KEY (scan_key, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mail_kind_outcomes_message ON mail_kind_outcomes(message_id);

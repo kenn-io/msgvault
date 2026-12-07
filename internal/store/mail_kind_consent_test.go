@@ -3,12 +3,14 @@ package store_test
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mailkind"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -214,21 +216,33 @@ func TestMailKindBatchAdmissionSharedByScopedHandles(t *testing.T) {
 	done()
 }
 
-func TestMailKindScanRefusesFutureState(t *testing.T) {
+func TestMailKindScanOffersMailThatReusesARemovedID(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	d := mailKindDisclosure(t)
 	fp, err := d.Fingerprint()
 	require.NoError(t, err)
-	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture@example.test", "cursor", "Notice", "Body")
+	_, kept, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "kept@example.test", "kept", "Notice", "Body")
 	require.NoError(t, err)
-	_, token, err := st.MailKindInputContext(t.Context(), id)
+	removedSource, removed, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "removed@example.test", "removed", "Notice", "Body")
 	require.NoError(t, err)
-	require.NoError(t, st.CompleteMailKindCandidateContext(t.Context(), fp, id, token, nil))
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value='{"version":99,"cursor":0}' WHERE key LIKE 'mail_kind_scan:%'`)
+	for _, id := range []int64{kept, removed} {
+		_, token, err := st.MailKindInputContext(t.Context(), id)
+		require.NoError(t, err)
+		require.NoError(t, st.CompleteMailKindCandidateContext(t.Context(), fp, id, token, nil))
+	}
+	ids, err := st.NextMailKindCandidatesContext(t.Context(), fp, 1)
 	require.NoError(t, err)
-	_, err = st.NextMailKindCandidatesContext(t.Context(), fp, 1)
-	require.ErrorContains(t, err, "unsupported")
-	var state string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key LIKE 'mail_kind_scan:%'`).Scan(&state))
-	assert.Contains(t, state, `"version":99`)
+	require.Empty(t, ids)
+
+	// Removing an account deletes the highest message, and SQLite gives that
+	// ID to the next message it stores.
+	require.NoError(t, st.RemoveSource(removedSource.ID))
+	_, arrived, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "kept@example.test", "arrived", "Notice", "Body")
+	require.NoError(t, err)
+	if !store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		require.Equal(t, removed, arrived)
+	}
+	ids, err = st.NextMailKindCandidatesContext(t.Context(), fp, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{arrived}, ids)
 }

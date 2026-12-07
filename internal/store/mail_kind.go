@@ -20,8 +20,6 @@ var (
 
 const mailKindLabelPrefix = "mv:kind/"
 
-const mailKindScanStatePrefix = "mail_kind_scan:"
-
 // mailKindCandidatesSQL leaves out mail the account wrote, sent or drafted,
 // even when its sender is not recognized as the owner.
 var mailKindCandidatesSQL = `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
@@ -31,14 +29,9 @@ var mailKindCandidatesSQL = `SELECT m.id FROM messages m JOIN sources src ON src
 		AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = m.id AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')`
 
-type mailKindScanState struct {
-	Version int   `json:"version"`
-	Cursor  int64 `json:"cursor"`
-}
-
-// BeginMailKindBatchContext prevents overlapping batches from acknowledging
-// past each other's unfinished work. This is separate from archive admission:
-// provider I/O must not hold the archive's mutation gate.
+// BeginMailKindBatchContext keeps overlapping batches from sending the same
+// mail twice. This is separate from archive admission: provider I/O must not
+// hold the archive's mutation gate.
 func (s *Store) BeginMailKindBatchContext(ctx context.Context) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -61,32 +54,24 @@ func (s *Store) ListMailKindCandidatesContext(ctx context.Context, limit int, id
 }
 
 // NextMailKindCandidatesContext selects metadata without acknowledging work.
-// A scan walks IDs in ascending order; only durable final outcomes advance it.
+// A scan resumes after the highest ID with a recorded outcome for this
+// disclosure and source scope, so failed or interrupted work comes first.
 func (s *Store) NextMailKindCandidatesContext(ctx context.Context, fingerprint string, limit int) ([]int64, error) {
 	if limit < 1 || limit > 100 || !validLowerSHA256(fingerprint) {
 		return nil, errors.New("mail kind automatic batch is invalid")
 	}
-	key, err := mailKindScanStateKey(ctx, fingerprint)
+	key, err := mailKindScanKey(ctx, fingerprint)
 	if err != nil {
 		return nil, err
 	}
-	var encoded string
-	err = s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`, key).Scan(&encoded)
-	state := mailKindScanState{Version: 1}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	if err == nil {
-		if err := json.Unmarshal([]byte(encoded), &state); err != nil || state.Version != 1 || state.Cursor < 0 {
-			return nil, errors.New("unsupported or invalid mail kind scan state")
-		}
-	}
-	return s.mailKindCandidatePageContext(ctx, "m.id > ?", "ASC", state.Cursor, limit)
+	return s.mailKindCandidatePageContext(ctx, `m.id > (SELECT COALESCE(MAX(o.message_id), 0)
+		FROM mail_kind_outcomes o WHERE o.scan_key = ?)`, "ASC", key, limit)
 }
 
-// CompleteMailKindCandidateContext acknowledges one final outcome, including a
-// deterministic skip or a successful below-threshold decision. Failed and
-// interrupted work stays ahead of this cursor and is retried automatically.
+// CompleteMailKindCandidateContext records one final outcome, including a
+// deterministic skip or a successful below-threshold decision. The record is
+// deleted with its message, so the scan moves back below a message ID that a
+// later message may reuse.
 func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, token string, mutationGate func(context.Context) (func(), error)) error {
 	if !validLowerSHA256(fingerprint) || id < 1 {
 		return errors.New("invalid mail kind completion")
@@ -98,11 +83,7 @@ func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprin
 		}
 		defer release()
 	}
-	key, err := mailKindScanStateKey(ctx, fingerprint)
-	if err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(mailKindScanState{Version: 1, Cursor: id}, json.Deterministic(true))
+	key, err := mailKindScanKey(ctx, fingerprint)
 	if err != nil {
 		return err
 	}
@@ -119,7 +100,8 @@ func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprin
 				return ErrMailKindStale
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, string(encoded))
+		_, err := tx.ExecContext(ctx, `INSERT INTO mail_kind_outcomes (scan_key, message_id) VALUES (?, ?)
+			ON CONFLICT (scan_key, message_id) DO NOTHING`, key, id)
 		return err
 	})
 }
@@ -136,7 +118,9 @@ func (s *Store) mailKindCandidatePageContext(ctx context.Context, clause, order 
 	return scanInt64Rows(rows)
 }
 
-func mailKindScanStateKey(ctx context.Context, fingerprint string) (string, error) {
+// mailKindScanKey separates progress by disclosure and source scope, so one
+// scope's finished mail never moves another scope's scan.
+func mailKindScanKey(ctx context.Context, fingerprint string) (string, error) {
 	sourceIDs := sourcescope.IDs(ctx) // An owned copy, safe to sort.
 	if sourceIDs != nil {
 		slices.Sort(sourceIDs)
@@ -150,7 +134,7 @@ func mailKindScanStateKey(ctx context.Context, fingerprint string) (string, erro
 		return "", err
 	}
 	sum := sha256.Sum256(append(append([]byte(fingerprint), 0), scope...))
-	return mailKindScanStatePrefix + hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // MailKindInputContext returns local evidence plus an opaque snapshot token.
