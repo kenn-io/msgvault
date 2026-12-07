@@ -473,7 +473,8 @@ import (
 // 5.58.0 adds provider Inbox and read filters to Explore and saved views.
 // 5.59.0 adds CardDAV approval state fencing and retained-connection reads.
 // 5.60.0 adds unresolved mail by cause to source status.
-const APISchemaVersion = "5.60.0"
+// 5.61.0 adds PST import omissions to source status: folders and attachments_too_large causes.
+const APISchemaVersion = "5.61.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

@@ -208,3 +208,40 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	require.Len(emailIDs, 1, "the post-import migration must run for the interrupted import")
 	assert.Equal("legacy@example.com", emailIDs[0].Address, "migrated identity address")
 }
+
+func TestImportPstFailurePrintsWhatWasNotImported(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	t.Cleanup(saveImportPstState(t))
+	testCfg := lifecycleTestConfig(tmp)
+	testCtx := withStoreResolverConfig(t, testCfg)
+	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
+	// The disk fills: one message can't be saved, and neither its omission nor the failed run can be recorded.
+	for _, trigger := range []string{
+		`CREATE TRIGGER reject_message BEFORE INSERT ON messages WHEN NEW.subject = 'test' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_failed_run BEFORE UPDATE ON sync_runs WHEN NEW.status = 'failed' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+	} {
+		_, err := st.DB().ExecContext(t.Context(), trigger)
+		require.NoError(err)
+	}
+	require.NoError(st.Close(), "close seed store")
+	pstPath, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
+	require.NoError(err, "pst fixture path")
+	importPstSourceType = "pst"
+	importPstNoResume = true
+	importPstCheckpointInterval = 200
+	importPstNoAttachments = true
+
+	var stdout bytes.Buffer
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(testCtx)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	err = importPstCmd.RunE(cmd, []string{"archive@example.com", pstPath})
+	require.Error(err)
+	assert.Contains(stdout.String(), "Import failed.")
+	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
+}

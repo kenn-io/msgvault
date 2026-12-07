@@ -765,3 +765,23 @@ func failAttachmentReads(t *testing.T) {
 	}
 	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
 }
+
+func TestImportPst_OversizedShortReadKeepsAttachmentNeed(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	failAttachmentReads(t)
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 2000}
+	summary, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Contains(summary.NotImported, `support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: the message is over the size limit`)
+	readPstAttachments = pstreader.ReadAttachments
+
+	// A clean run without attachment storage settles the rest, but can't bring the attachments in.
+	opts.MaxMessageBytes = 0
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	require.EqualValues(1, unresolved.Messages)
+}

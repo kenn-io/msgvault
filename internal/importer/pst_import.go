@@ -661,7 +661,7 @@ func importPstWithBatchSize(
 			raw, err := pstreader.BuildRFC5322(entry, attachments)
 			if err != nil {
 				if !archivedComplete() {
-					omit(sourceMsgID, "pst_build_failed", where)
+					omit(sourceMsgID, failureKind("pst_build_failed", attachmentKind), where)
 				}
 				log.Warn("build RFC5322 failed", "entry_id", entry.EntryID, "error", err)
 				continue
@@ -669,7 +669,7 @@ func importPstWithBatchSize(
 
 			if opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
 				if !archivedComplete() {
-					omit(sourceMsgID, "pst_too_large", where)
+					omit(sourceMsgID, failureKind("pst_too_large", attachmentKind), where)
 				}
 				log.Warn("message exceeds size limit; skipping",
 					"entry_id", entry.EntryID,
