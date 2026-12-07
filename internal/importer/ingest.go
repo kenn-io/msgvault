@@ -225,8 +225,9 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	if err != nil {
 		return err
 	}
-	// The message row is committed. Finish its local attachment and search
-	// writes so a cancellation cannot leave it permanently incomplete.
+	// The message row is committed, and a later run skips a message it finds
+	// archived. Finish its local attachment, search and reply-parent writes
+	// so a cancellation cannot leave it permanently incomplete.
 	postCommit := context.WithoutCancel(ctx)
 
 	// Attachments: best-effort outside the transaction (file I/O).
@@ -294,7 +295,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		}
 	}
 
-	if err := st.RecordEmailHeadersContext(ctx, sourceID, messageID, "", parsed.InReplyTo); err != nil {
+	if err := st.RecordEmailHeadersContext(postCommit, sourceID, messageID, "", parsed.InReplyTo); err != nil {
 		return fmt.Errorf("record email reply header: %w", err)
 	}
 
