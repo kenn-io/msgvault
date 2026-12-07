@@ -3893,8 +3893,9 @@ it.each([
     finish(new Response(null, { status: success ? 204 : 500 }));
     if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
     else {
-      await screen.findByText("Couldn't delete Project notes.");
+      const error = await screen.findByText("Couldn't delete Project notes.");
       expect(onLogout).not.toHaveBeenCalled();
+      await fireEvent.click(within(error.closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Dismiss' }));
     }
   } finally { rendered.unmount(); state.destroy(); }
 });
