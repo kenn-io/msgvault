@@ -275,7 +275,6 @@
     const edge = direction === 'before' ? messages[0] : messages.at(-1);
     if (paging || !edge || !loadedWindow) return;
     const requestGeneration = generation;
-    const requestSignal = controller?.signal;
     const bounds = loadedWindow;
     const side = direction === 'before' ? 'earlier' : 'later';
     paging = direction;
@@ -290,9 +289,9 @@
           ...(bounds.start ? { start: bounds.start } : {}),
           ...(bounds.end ? { end: bounds.end } : {}),
         },
-        { ...apiClient, signal: requestSignal },
+        apiClient,
       );
-      if (requestGeneration !== generation || requestSignal?.aborted) return;
+      if (requestGeneration !== generation) return;
       if (!data) {
         pageError = { direction, message: errorMessage(responseError, `Could not load ${side} messages (${response.status})`) };
         return;
@@ -316,12 +315,7 @@
       // The clicked button is gone once its end is reached; keep focus in the thread.
       if (focusedControl && !focusedControl.isConnected) scroller.focus({ preventScroll: true });
     } catch (requestError) {
-      if (
-        requestGeneration !== generation ||
-        requestSignal?.aborted ||
-        (requestError instanceof DOMException && requestError.name === 'AbortError')
-      )
-        return;
+      if (requestGeneration !== generation) return;
       const detail = requestError instanceof Error && requestError.message ? `: ${requestError.message}` : '';
       pageError = { direction, message: `Could not load ${side} messages${detail}` };
     } finally {
@@ -508,11 +502,9 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2) var(--space-3);
-    padding: var(--pane-pad-y) var(--pane-pad-x);
-    color: var(--text-muted);
-    font-size: var(--font-size-xs);
   }
 
+  .page-edge,
   .conversation-view > [role='status'],
   .conversation-view > [role='alert'] {
     margin: 0;
