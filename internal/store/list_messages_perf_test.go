@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -57,6 +58,59 @@ func seedLiveMessages(tb testing.TB, s *Store, n int) {
 		require.NoError(tb, err)
 	}
 	require.NoError(tb, tx.Commit())
+}
+
+func TestSearchMessageIDs_HasAttachmentUsesIndex(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "attachment.db"))
+	requirements.NoError(err)
+	t.Cleanup(func() { requirements.NoError(s.Close()) })
+	requirements.NoError(s.InitSchema())
+	seedLiveMessages(t, s, 2000)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE messages SET has_attachments = 1 WHERE id IN (1, 3, 5, 6, 7)`)
+	requirements.NoError(err)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = 7`)
+	requirements.NoError(err)
+
+	q := search.Parse("has:attachment")
+	plan := s.buildMessageSearchSQL(t.Context(), q, false)
+	from := " FROM messages m " + plan.join + " WHERE " + plan.where
+	countPlan := explainPlan(t, s, "SELECT COUNT(*)"+from, plan.args...)
+	pagePlan := explainPlan(t, s, "SELECT m.id"+from+" ORDER BY "+plan.orderBy+" LIMIT 20", plan.args...)
+	assertions.Contains(countPlan, "idx_messages_live_attachment_sent_at")
+	assertions.Contains(pagePlan, "idx_messages_live_attachment_sent_at")
+	assertions.NotContains(pagePlan, "TEMP B-TREE")
+	ids, total, err := s.SearchMessageIDsQueryContext(t.Context(), q, 20)
+	requirements.NoError(err)
+	assertions.Equal(int64(3), total)
+	assertions.Equal([]int64{5, 3, 1}, ids)
+	q.DeletionScope = search.DeletionScopeAny
+	anyPlan := s.buildMessageSearchSQL(t.Context(), q, false)
+	anyFrom := " FROM messages m " + anyPlan.join + " WHERE " + anyPlan.where
+	assertions.Contains(explainPlan(t, s, "SELECT COUNT(*)"+anyFrom, anyPlan.args...), "idx_messages_live_attachment_sent_at")
+	anyPagePlan := explainPlan(t, s, "SELECT m.id"+anyFrom+" ORDER BY "+anyPlan.orderBy+" LIMIT 20", anyPlan.args...)
+	assertions.Contains(anyPagePlan, "idx_messages_live_attachment_sent_at")
+	assertions.NotContains(anyPagePlan, "TEMP B-TREE")
+	ids, total, err = s.SearchMessageIDsQueryContext(t.Context(), q, 20)
+	requirements.NoError(err)
+	assertions.Equal(int64(4), total)
+	assertions.Equal([]int64{6, 5, 3, 1}, ids)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE messages SET has_attachments = 0 WHERE id = 5`)
+	requirements.NoError(err)
+	q.DeletionScope = search.DeletionScopeActive
+	ids, total, err = s.SearchMessageIDsQueryContext(t.Context(), q, 20)
+	requirements.NoError(err)
+	assertions.Equal(int64(2), total)
+	assertions.Equal([]int64{3, 1}, ids)
+
+	_, err = s.db.ExecContext(t.Context(), `DROP INDEX idx_messages_live_attachment_sent_at`)
+	requirements.NoError(err)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE archive_metadata SET value = '62' WHERE key = 'schema_version'`)
+	requirements.NoError(err)
+	requirements.NoError(s.InitSchemaUnlessCurrentContext(t.Context()))
+	requirements.NoError(s.ValidateSchemaContext(t.Context()))
+	assertions.Contains(explainPlan(t, s, "SELECT COUNT(*)"+from, plan.args...), "idx_messages_live_attachment_sent_at")
 }
 
 func explainPlan(t *testing.T, s *Store, sql string, args ...any) string {
