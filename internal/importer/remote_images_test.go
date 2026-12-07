@@ -160,7 +160,17 @@ func TestImportEMLRemoteImageFailureStaysUnresolved(t *testing.T) {
 	require.NoError(t, err)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(t, err)
-	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"1.eml"}}}, unresolved.Groups)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{filepath.Join(mailbox, "1.eml")}}}, unresolved.Groups)
+
+	// An import with image archiving off leaves the images missing.
+	off := opts
+	off.RemoteImages = nil
+	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), off)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, unresolved.Groups, 1)
+	assert.True(t, unresolved.PendingImages)
 
 	failing.Store(false)
 	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), opts)

@@ -200,16 +200,22 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		}
 	}
 	// A file under this root that an earlier run failed stays unresolved
-	// until an import of this root stores it or finds it gone.
+	// until an import of this root stores it or finds it gone. pending maps
+	// each such file to its failure kind.
 	unresolved, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, source.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
 	}
-	pending := make(map[string]bool)
+	pending := make(map[string]string)
+	// While an archived message under this root misses attachments or
+	// images, every archived message is imported again, so a mail client
+	// renaming the file can't hide the gap.
+	retryArchived := false
 	for _, item := range unresolved {
 		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
 		if err == nil && filepath.IsAbs(item.SourceMessageID) && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
-			pending[item.SourceMessageID] = true
+			pending[item.SourceMessageID] = item.ErrorKind
+			retryArchived = retryArchived || missingContentKinds[item.ErrorKind]
 		}
 	}
 	// A root with no mail left can still settle its earlier failures.
@@ -315,7 +321,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 				failSync(err.Error())
 				return nil, fmt.Errorf("check existing directory message: %w", err)
 			}
-			if messageID, ok := existing[sourceMessageID]; ok && !pending[filename] {
+			if messageID, ok := existing[sourceMessageID]; ok && pending[filename] == "" && !retryArchived {
 				if err := st.AddMessageLabels(ctx, messageID, labelIDs); err != nil {
 					failSync(err.Error())
 					return nil, fmt.Errorf("add directory label to existing message: %w", err)
@@ -363,7 +369,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			}
 
 			delete(saved.FailedFiles, filename)
-			if pending[filename] {
+			if kind := pending[filename]; kind != "" && (kind != "directory_remote_image" || opts.RemoteImages != nil) {
 				if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
 					return nil, err
 				}
@@ -386,11 +392,17 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		summary.MailboxesImported++
 	}
 
-	// A failed file that is gone no longer counts as an error.
+	// A failed file that is gone no longer counts as an error. Its renamed
+	// copy, if any, was imported again above and recorded its own outcome.
 	for filename := range saved.FailedFiles {
-		pending[filename] = true
+		if pending[filename] == "" {
+			pending[filename] = "directory_failed"
+		}
 	}
-	for filename := range pending {
+	for filename, kind := range pending {
+		if kind == "directory_remote_image" && opts.RemoteImages == nil {
+			continue
+		}
 		if _, err := os.Lstat(filename); errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {
 			delete(saved.FailedFiles, filename)
 			if err := recordFile(filename, store.SyncRunItemStatusResolved, ""); err != nil {
@@ -425,6 +437,9 @@ func finishRawDirectory(st *store.Store, syncID int64, summary *EMLImportSummary
 }
 
 var errMessageTooLarge = errors.New("message exceeds the size limit")
+
+// missingContentKinds name failures where the message is archived without all its content.
+var missingContentKinds = map[string]bool{"directory_attachment": true, "directory_remote_image": true}
 
 func readEMLFile(path string, maxBytes int64) ([]byte, error) {
 	file, err := os.Open(path)

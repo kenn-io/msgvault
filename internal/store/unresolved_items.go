@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -34,7 +33,11 @@ var unresolvedCauses = map[string]string{
 	"attachment_error": UnresolvedCauseAttachments, "msmail_attachment": UnresolvedCauseAttachments,
 	"directory_attachment": UnresolvedCauseAttachments, "mbox_attachment": UnresolvedCauseAttachments,
 	"remote_image_error": UnresolvedCauseAttachments, "attachment_remote_image_error": UnresolvedCauseAttachments,
+	"directory_remote_image": UnresolvedCauseAttachments, "mbox_remote_image": UnresolvedCauseAttachments,
 }
+
+// remoteImageErrorKinds name failures to archive a message's linked images.
+var remoteImageErrorKinds = map[string]bool{"remote_image_error": true, "attachment_remote_image_error": true, "directory_remote_image": true, "mbox_remote_image": true}
 
 // messageErrorKinds name failures to archive a whole message, which its later arrival resolves.
 var messageErrorKinds = map[string]bool{"fetch_error": true, "batch_fetch_error": true, "ingest_error": true, "msmail_download": true}
@@ -133,13 +136,13 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		}
 		group.Count++
 		messages[item.SourceMessageID] = true
-		if item.ErrorKind == "remote_image_error" || item.ErrorKind == "attachment_remote_image_error" {
+		if remoteImageErrorKinds[item.ErrorKind] {
 			summary.PendingImages = true
 		}
 		example := ""
 		switch {
 		case strings.HasPrefix(item.ErrorKind, "directory_"):
-			example = filepath.Base(item.SourceMessageID)
+			example = item.SourceMessageID
 		case strings.HasPrefix(item.ErrorKind, "mbox_"):
 			example = item.ErrorMessage
 		case isArchived && len(group.Examples) < 3:

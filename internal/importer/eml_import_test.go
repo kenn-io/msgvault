@@ -591,8 +591,8 @@ func TestImportEMLDirUnresolvedFilesSettle(t *testing.T) {
 	require.NoError(err)
 	groups := unresolvedSummary.Groups
 	require.Equal([]store.UnresolvedItemGroup{
-		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"1.eml"}},
-		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"2.eml"}},
+		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{unreadable}},
+		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{failed}},
 	}, groups)
 
 	// A successful retry settles both failures.
@@ -698,4 +698,30 @@ func TestImportEmptiedRootSettlesMissingFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImportRenamedMaildirFileKeepsAttachmentFailure(t *testing.T) {
+	st, dir := openTestStore(t)
+	raw := email.NewMessage().From("a@example.com").To("b@example.com").Subject("attachment").Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment")).Bytes()
+	root := filepath.Join(dir, "Maildir")
+	email.Maildir(t, root)
+	original := filepath.Join(root, "cur", "one:2,")
+	require.NoError(t, os.WriteFile(original, raw, 0o600))
+	blocked := filepath.Join(dir, "blocked")
+	require.NoError(t, os.WriteFile(blocked, []byte("x"), 0o600))
+	run := func(attachments string) int64 {
+		s, err := ImportMaildir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.com", AttachmentsDir: attachments, NoResume: true})
+		require.NoError(t, err)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), s.SourceID)
+		require.NoError(t, err)
+		return unresolved.Messages
+	}
+	require.EqualValues(t, 1, run(blocked))
+	// A mail client marks the message read, renaming its file.
+	require.NoError(t, os.Rename(original, filepath.Join(root, "cur", "one:2,S")))
+	require.EqualValues(t, 1, run(blocked))
+	require.Zero(t, run(filepath.Join(dir, "attachments")))
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM attachments").Scan(&count))
+	assert.Equal(t, 1, count)
 }

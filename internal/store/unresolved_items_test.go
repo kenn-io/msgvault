@@ -34,7 +34,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), summary.Messages)
 	assert.Equal(t, []store.UnresolvedItemGroup{
-		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"a.eml", "c.eml"}},
+		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"/mail/a.eml", "/mail/c.eml"}},
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"/exports/mail.mbox, message 7"}},
 		{Cause: store.UnresolvedCauseDownload, Count: 1, Examples: []string{}},
 		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"Quarterly plan · 2026-03-04"}},

@@ -55,7 +55,12 @@ func strictRawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedS
 
 type attachmentCompletionError struct{ error }
 
+type remoteImageCompletionError struct{ error }
+
 func importErrorKind(prefix string, err error) string {
+	if _, missing := errors.AsType[*remoteImageCompletionError](err); missing {
+		return prefix + "_remote_image"
+	}
 	if _, incomplete := errors.AsType[*attachmentCompletionError](err); incomplete {
 		return prefix + "_attachment"
 	}
@@ -295,7 +300,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 			log.Warn("failed to archive remote image", "message", messageID, "error", imageErr)
 		}
 		if requireImages && len(result.Errors) > 0 {
-			incomplete(&attachmentCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
+			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
 		}
 	}
 
