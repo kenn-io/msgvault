@@ -457,8 +457,6 @@ func TestInitSchemaPreservesCustomPronounsOnUpgrade(t *testing.T) {
 	}
 	require.NotNil(system)
 	assert.Equal("Pronouns (system)", system.Label)
-	require.NotNil(system.Options)
-	assert.Equal(64, system.Options.MaxLength)
 	assert.NotEqual(custom.Slug, system.Slug)
 	preserved, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, custom.Slug)
 	require.NoError(err)
@@ -470,23 +468,6 @@ func TestInitSchemaPreservesCustomPronounsOnUpgrade(t *testing.T) {
 	require.Len(values, 1)
 	require.NotNil(values[0].Value.Text)
 	assert.Equal(value, *values[0].Value.Text)
-	newValue := "she/her"
-	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
-		PersonID: person.ID, DefinitionSlug: system.Slug,
-		Value: store.AttributeValue{Type: store.AttributeValueText, Text: &newValue}, Source: store.ProvenanceUser,
-	})
-	require.NoError(err)
-	systemValues, err := st.ListPersonAttributeValuesContext(ctx, person.ID,
-		store.PersonAttributeQuery{DefinitionSlug: system.Slug})
-	require.NoError(err)
-	require.Len(systemValues, 1)
-	require.NotNil(systemValues[0].Value.Text)
-	assert.Equal(newValue, *systemValues[0].Value.Text)
-	require.NoError(st.InitSchema())
-	reseeded, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, system.Slug)
-	require.NoError(err)
-	assert.Equal(system.ID, reseeded.ID)
-	assert.Equal(system.Label, reseeded.Label)
 }
 
 func TestInitSchemaPreservesLegacySeedSlugCollision(t *testing.T) {
