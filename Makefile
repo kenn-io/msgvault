@@ -144,6 +144,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/gmail \
 	./internal/granola \
 	./internal/gvoice \
+	./internal/hex \
 	./internal/identityops \
 	./internal/imap \
 	./internal/imazingcsv \
