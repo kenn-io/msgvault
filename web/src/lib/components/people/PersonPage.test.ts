@@ -309,6 +309,11 @@ it.each(['saved', 'empty', 'failed', 'no touch'] as const)('waits for saved cont
     expect(screen.queryByRole('group', { name: 'Quick actions' })).toBeNull();
     const response = result === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 500 }) : Response.json({ ...emptyProfile(person), contact_points: result === 'saved' || result === 'no touch' ? [{ address_kind: 'email', original_value: 'saved@example.com' }] : [] }, { headers: { ETag: '"person-7-r1"' } });
     await act(async () => { release(response); await loading; });
-    expect(Boolean(screen.queryByRole('group', { name: 'Quick actions' }))).toBe(result === 'saved' || result === 'empty');
+    if (result === 'saved') {
+      expect(screen.getByRole('button', { name: 'Email Saved Person' })).toBeDefined();
+      expect(screen.queryByRole('button', { name: 'Call Saved Person' })).toBeNull();
+    } else {
+      expect(Boolean(screen.queryByRole('group', { name: 'Quick actions' }))).toBe(result === 'empty');
+    }
   } finally { view.unmount(); controller.destroy(); directory.destroy(); }
 });
