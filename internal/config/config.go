@@ -614,7 +614,7 @@ func (c SenderAuthConfig) Pins() map[int64][]string {
 }
 
 type Config struct {
-	Wakeups            []WakeupConfig            `toml:"wakeups"`
+	Webhooks           []WebhookConfig           `toml:"webhooks"`
 	RelayedSenders     []mime.RelayedSenderRule  `toml:"relayed_senders"`
 	SenderAuth         SenderAuthConfig          `toml:"sender_auth"`
 	ConversationPolicy ConversationPolicyConfig  `toml:"conversation_policy"`
@@ -1231,8 +1231,8 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		if len(key) > 0 && key[0] == "meta_webhooks" {
 			return nil, fmt.Errorf("unknown Meta webhooks config key %q", key.String())
 		}
-		if len(key) > 0 && key[0] == "wakeups" {
-			cfg.deferDaemonError(fmt.Errorf("unknown wakeups config key %q", key.String()))
+		if len(key) > 0 && key[0] == "webhooks" {
+			cfg.deferDaemonError(fmt.Errorf("unknown webhooks config key %q", key.String()))
 		}
 		if len(key) > 0 && key[0] == "instagram_comments" {
 			return nil, fmt.Errorf("unknown Instagram comments config key %q", key.String())
@@ -1370,7 +1370,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	}
 	cfg.deferDaemonError(cfg.Server.validateDaemonSettings())
 	cfg.deferDaemonError(cfg.Sync.Validate())
-	cfg.deferDaemonError(prepareWakeups(cfg.Wakeups))
+	cfg.deferDaemonError(prepareWebhooks(cfg.Webhooks))
 	cfg.Analytics.ApplyDefaults()
 	if err := cfg.Analytics.Validate(); err != nil {
 		return nil, err

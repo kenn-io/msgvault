@@ -4128,25 +4128,26 @@ by later slices for search confirmation and draft quotes. Grant
 `verification.read` only when the delegated reader should receive verification
 content.
 
-## Wake-up webhooks
+## Webhooks
 
-Configured wake-ups POST a Standard Webhooks signed JSON notification when a
+Configured webhooks POST a Standard Webhooks signed JSON notification when a
 matching recent message changes. Configure them in [the configuration
-reference](configuration.md#wake-up-webhooks). A new entry starts at the
-archive's current completion bound when it first loads successfully, so existing
-history does not trigger a notification. An entry whose secret cannot be resolved
-is not started until a later restart. Editing a filter applies it from the
-entry's current position. Removing an entry discards its position.
+reference](configuration.md#webhooks). A new entry starts at the archive's
+current completion bound when it first loads successfully, so existing history
+does not trigger a notification. An entry whose secret cannot be resolved is
+not started until a later restart. Editing a filter applies it from the entry's
+current position. Removing an entry discards its position.
 
-A notification contains `schema_version`, `type` (`msgvault.wakeup`),
+A notification contains `schema_version`, `type` (`msgvault.messages.changed`),
 `delivery_id`, `name`, `filter`, `cursor_from`, `cursor_to`, `matched` and
 `server_time`. `matched.count` counts matches in the scanned range;
 `matched.message_ids` contains at most the newest 50 IDs in feed order and
-`matched.truncated` indicates additional matches. It contains no message
-content or addresses. The message date is the first available of `sent_at`,
-`received_at` and `internal_date`; undated, old and deleted messages do not
-trigger a ping, but the cursor advances past them. After a failed delivery,
-the retry is sent even if its messages no longer qualify (`matched.count` 0).
+`matched.truncated` indicates additional matches. It is a thin change-feed
+notification carrying no message content or addresses. The message date is the
+first available of `sent_at`, `received_at` and `internal_date`; undated, old
+and deleted messages do not trigger a notification, but the cursor advances
+past them. After a failed delivery, the retry is sent even if its messages no
+longer qualify (`matched.count` 0).
 
 Read the feed with the same selectors from `cursor_from` to replay the range.
 A delegated client uses its own authorized feed cursor: its cursor is bound to
@@ -4154,7 +4155,7 @@ its grant as well as the selectors. A 2xx response acknowledges delivery;
 failures keep the cursor and retry after 30 seconds, doubling to at most one
 hour with no attempt limit. Redirects are not followed and log `http_3xx`.
 Delivery is at least once. A retry of the same range has the same delivery ID;
-a retry whose range end moved has a new ID. Logs report the wake-up name,
+a retry whose range end moved has a new ID. Logs report the webhook name,
 error category and failure count. DNS lookup failures use `dns_error`.
 
 To verify a signature, base64-decode the value after `whsec_` in the configured

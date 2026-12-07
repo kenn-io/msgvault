@@ -1,4 +1,4 @@
-package wakeups
+package webhooks
 
 import (
 	"bytes"
@@ -49,11 +49,11 @@ func (s *observedStore) ListChangedMessages(ctx context.Context, cursor store.Ch
 	}
 	return page, err
 }
-func (s *observedStore) AdvanceWakeupState(ctx context.Context, name string, before []byte, after store.WakeupState) (bool, error) {
+func (s *observedStore) AdvanceWebhookState(ctx context.Context, name string, before []byte, after store.WebhookState) (bool, error) {
 	if s.rejectAdvance {
 		return false, nil
 	}
-	return s.Store.AdvanceWakeupState(ctx, name, before, after)
+	return s.Store.AdvanceWebhookState(ctx, name, before, after)
 }
 func (s *observedStore) GetPersonContext(ctx context.Context, id int64) (*store.Person, error) {
 	if s.personErr != nil {
@@ -64,7 +64,7 @@ func (s *observedStore) GetPersonContext(ctx context.Context, id int64) (*store.
 	}
 	return s.Store.GetPersonContext(ctx, id)
 }
-func seedWakeup(t *testing.T, st *store.Store, source string, sender int64, n int, now time.Time) int64 {
+func seedWebhook(t *testing.T, st *store.Store, source string, sender int64, n int, now time.Time) int64 {
 	t.Helper()
 	src, err := st.GetOrCreateSource("gmail", source)
 	Require.NoError(t, err)
@@ -80,9 +80,9 @@ func seedWakeup(t *testing.T, st *store.Store, source string, sender int64, n in
 	Require.NoError(t, err)
 	return id
 }
-func initializedWakeup(t *testing.T, st *store.Store, name string, start time.Time) {
+func initializedWebhook(t *testing.T, st *store.Store, name string, start time.Time) {
 	t.Helper()
-	ok, err := st.AdvanceWakeupState(t.Context(), name, nil, store.WakeupState{At: start})
+	ok, err := st.AdvanceWebhookState(t.Context(), name, nil, store.WebhookState{At: start})
 	Require.NoError(t, err)
 	Require.True(t, ok)
 }
@@ -102,26 +102,26 @@ func TestZeroBoundDefersAndSharedPositionReadsOnce(t *testing.T) {
 	require.NoError(engine.RunPass(t.Context()))
 	assert.Equal([]int{1}, st.reads)
 	for _, name := range []string{"a", "b"} {
-		_, raw, err := base.LoadWakeupState(t.Context(), name)
+		_, raw, err := base.LoadWebhookState(t.Context(), name)
 		require.NoError(err)
 		assert.Nil(raw)
 	}
 	st.zeroBound = false
 	st.reads = nil
 	start := now.Add(-time.Hour)
-	initializedWakeup(t, base, "a", start)
-	initializedWakeup(t, base, "b", start)
-	_, before, err := base.LoadWakeupState(t.Context(), "a")
+	initializedWebhook(t, base, "a", start)
+	initializedWebhook(t, base, "b", start)
+	_, before, err := base.LoadWebhookState(t.Context(), "a")
 	require.NoError(err)
 	require.NoError(engine.RunPass(t.Context()))
 	assert.Equal([]int{changefeed.ScanBudget + 1}, st.reads)
-	_, after, err := base.LoadWakeupState(t.Context(), "a")
+	_, after, err := base.LoadWebhookState(t.Context(), "a")
 	require.NoError(err)
 	assert.Equal(before, after)
 	t.Run("walk after head", func(t *testing.T) {
 		base := testutil.NewTestStore(t)
 		st := &observedStore{Store: base}
-		initializedWakeup(t, base, "walk", time.Now().UTC().Add(-time.Hour))
+		initializedWebhook(t, base, "walk", time.Now().UTC().Add(-time.Hour))
 		engine := Engine{Store: st, Subscriptions: []Subscription{{Name: "new"}, {Name: "walk"}}}
 		Require.NoError(t, engine.RunPass(t.Context()))
 		Assert.Equal(t, []int{1, changefeed.ScanBudget + 1}, st.reads)
@@ -148,18 +148,18 @@ func TestPersonResolutionBackoff(t *testing.T) {
 			st := &observedStore{Store: base, personErr: tc.failure, person: tc.person}
 			now := time.Now().UTC()
 			start := now.Add(-time.Hour)
-			initial := store.WakeupState{At: start, Failures: tc.failures}
+			initial := store.WebhookState{At: start, Failures: tc.failures}
 			if tc.failures > 0 {
 				initial.NextAttemptAt = now.Add(-time.Minute)
 			}
-			ok, err := base.AdvanceWakeupState(t.Context(), "person", nil, initial)
+			ok, err := base.AdvanceWebhookState(t.Context(), "person", nil, initial)
 			require.NoError(err)
 			require.True(ok)
 			var logs bytes.Buffer
 			engine := Engine{Store: st, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Now: func() time.Time { return now }, Subscriptions: []Subscription{{Name: "person", Filter: changefeed.Filter{PersonID: 1}}}}
 			require.NoError(engine.RunPass(t.Context()))
 			assert.Contains(logs.String(), tc.category)
-			state, _, err := base.LoadWakeupState(t.Context(), "person")
+			state, _, err := base.LoadWebhookState(t.Context(), "person")
 			require.NoError(err)
 			assert.Equal(start, state.At)
 			assert.Equal(tc.failures, state.Failures)
@@ -179,20 +179,20 @@ func TestLostCASRedelivers(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	now := time.Now().UTC()
 	start := now.Add(-time.Hour)
-	seedWakeup(t, st, "cas@example.com", 0, 1, now)
-	initializedWakeup(t, st, "cas", start)
+	seedWebhook(t, st, "cas@example.com", 0, 1, now)
+	initializedWebhook(t, st, "cas", start)
 	var count int
 	var mutateErr error
 	var changed bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count++
 		if count == 1 {
-			var state store.WakeupState
+			var state store.WebhookState
 			var raw []byte
-			state, raw, mutateErr = st.LoadWakeupState(r.Context(), "cas")
+			state, raw, mutateErr = st.LoadWebhookState(r.Context(), "cas")
 			if mutateErr == nil {
 				state.Failures++
-				changed, mutateErr = st.AdvanceWakeupState(r.Context(), "cas", raw, state)
+				changed, mutateErr = st.AdvanceWebhookState(r.Context(), "cas", raw, state)
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -204,13 +204,13 @@ func TestLostCASRedelivers(t *testing.T) {
 	require.NoError(mutateErr)
 	require.True(changed)
 	assert.Contains(logs.String(), "state_conflict")
-	state, _, err := st.LoadWakeupState(t.Context(), "cas")
+	state, _, err := st.LoadWebhookState(t.Context(), "cas")
 	require.NoError(err)
 	assert.Equal(start, state.At)
 	now = now.Add(31 * time.Second)
 	require.NoError(engine.RunPass(t.Context()))
 	assert.Equal(2, count)
-	state, _, err = st.LoadWakeupState(t.Context(), "cas")
+	state, _, err = st.LoadWebhookState(t.Context(), "cas")
 	require.NoError(err)
 	assert.True(state.At.After(start))
 }
@@ -221,8 +221,8 @@ func TestCancelledAttemptSurvivesRestartAndEmptyRescan(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	now := time.Now().UTC()
 	start := now.Add(-time.Hour)
-	seedWakeup(t, st, "cancel@example.com", 0, 1, now)
-	initializedWakeup(t, st, "cancel", start)
+	seedWebhook(t, st, "cancel@example.com", 0, 1, now)
+	initializedWebhook(t, st, "cancel", start)
 	var bodies []payload
 	status := http.StatusInternalServerError
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +239,7 @@ func TestCancelledAttemptSurvivesRestartAndEmptyRescan(t *testing.T) {
 	sub.Client.dial = func(context.Context, string, string) (net.Conn, error) { cancel(); return nil, context.Canceled }
 	engine := Engine{Store: st, Subscriptions: []Subscription{sub}, Now: func() time.Time { return now }}
 	require.ErrorIs(engine.RunPass(ctx), context.Canceled)
-	state, _, err := st.LoadWakeupState(t.Context(), "cancel")
+	state, _, err := st.LoadWebhookState(t.Context(), "cancel")
 	require.NoError(err)
 	assert.Equal(start, state.At)
 	assert.Equal(1, state.Failures)
@@ -254,7 +254,7 @@ func TestCancelledAttemptSurvivesRestartAndEmptyRescan(t *testing.T) {
 	require.Len(bodies, 1)
 	assert.Equal(from, bodies[0].CursorFrom)
 	assert.Zero(bodies[0].Matched.Count)
-	state, _, err = st.LoadWakeupState(t.Context(), "cancel")
+	state, _, err = st.LoadWebhookState(t.Context(), "cancel")
 	require.NoError(err)
 	assert.Equal(start, state.At)
 	assert.Equal(2, state.Failures)
@@ -267,8 +267,8 @@ func TestPreSendConflictDoesNotDeliver(t *testing.T) {
 	base := testutil.NewTestStore(t)
 	now := time.Now().UTC()
 	start := now.Add(-time.Hour)
-	seedWakeup(t, base, "conflict@example.com", 0, 1, now)
-	initializedWakeup(t, base, "conflict", start)
+	seedWebhook(t, base, "conflict@example.com", 0, 1, now)
+	initializedWebhook(t, base, "conflict", start)
 	st := &observedStore{Store: base, rejectAdvance: true}
 	hits := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++; w.WriteHeader(http.StatusNoContent) }))
@@ -324,9 +324,9 @@ func TestEndpointFailuresAreIndependent(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			now := time.Now().UTC()
 			start := now.Add(-time.Hour)
-			seedWakeup(t, st, "endpoints@example.com", 0, 1, now)
-			initializedWakeup(t, st, "a", start)
-			initializedWakeup(t, st, "z", start)
+			seedWebhook(t, st, "endpoints@example.com", 0, 1, now)
+			initializedWebhook(t, st, "a", start)
+			initializedWebhook(t, st, "z", start)
 			var firstHits, secondHits int
 			first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				firstHits++
@@ -343,9 +343,9 @@ func TestEndpointFailuresAreIndependent(t *testing.T) {
 			require.NoError(engine.RunPass(t.Context()))
 			assert.Equal(1, firstHits)
 			assert.Equal(1, secondHits)
-			firstState, _, err := st.LoadWakeupState(t.Context(), "a")
+			firstState, _, err := st.LoadWebhookState(t.Context(), "a")
 			require.NoError(err)
-			secondState, _, err := st.LoadWakeupState(t.Context(), "z")
+			secondState, _, err := st.LoadWebhookState(t.Context(), "z")
 			require.NoError(err)
 			if tc.advanceClock {
 				assert.Equal(1, secondState.Failures)
@@ -366,7 +366,7 @@ func TestEmptyPageCorrectsFutureCursorAfterClockRollback(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	bound := now.Add(-10 * time.Minute)
 	future := now.Add(time.Hour)
-	initializedWakeup(t, base, "rollback", future)
+	initializedWebhook(t, base, "rollback", future)
 	var deliveries []payload
 	var decodeErr error
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -380,12 +380,12 @@ func TestEmptyPageCorrectsFutureCursorAfterClockRollback(t *testing.T) {
 	engine := Engine{Store: observed, Subscriptions: []Subscription{testSubscription(t, "rollback", server, changefeed.Filter{IncomingOnly: true})}, Now: func() time.Time { return now }}
 
 	require.NoError(engine.RunPass(t.Context()))
-	state, _, err := base.LoadWakeupState(t.Context(), "rollback")
+	state, _, err := base.LoadWebhookState(t.Context(), "rollback")
 	require.NoError(err)
 	assert.Equal(bound, state.At)
 	assert.Empty(deliveries)
 
-	id := seedWakeup(t, base, "rollback@example.com", 0, 1, now)
+	id := seedWebhook(t, base, "rollback@example.com", 0, 1, now)
 	observed.fixedBound = now.Add(time.Minute)
 	require.NoError(engine.RunPass(t.Context()))
 	require.NoError(decodeErr)
@@ -398,9 +398,9 @@ func TestSetupInitializesBeforeFirstPass(t *testing.T) {
 	require := Require.New(t)
 	base := testutil.NewTestStore(t)
 	now := time.Now().UTC()
-	seedWakeup(t, base, "old@example.com", 0, 1, now)
-	existing := store.WakeupState{At: now.Add(-time.Hour), Failures: 2, NextAttemptAt: now.Add(time.Hour)}
-	ok, err := base.AdvanceWakeupState(t.Context(), "existing", nil, existing)
+	seedWebhook(t, base, "old@example.com", 0, 1, now)
+	existing := store.WebhookState{At: now.Add(-time.Hour), Failures: 2, NextAttemptAt: now.Add(time.Hour)}
+	ok, err := base.AdvanceWebhookState(t.Context(), "existing", nil, existing)
 	require.NoError(err)
 	require.True(ok)
 	var deliveries []payload
@@ -416,10 +416,10 @@ func TestSetupInitializesBeforeFirstPass(t *testing.T) {
 	filter := changefeed.Filter{IncomingOnly: true}
 	engine := Engine{Store: st, Subscriptions: []Subscription{testSubscription(t, "new", server, filter), testSubscription(t, "existing", server, filter)}, Now: func() time.Time { return now }}
 	require.NoError(engine.GatedSetup(t.Context(), func() error { return engine.InitializeMissing(t.Context()) }))
-	state, _, err := base.LoadWakeupState(t.Context(), "existing")
+	state, _, err := base.LoadWebhookState(t.Context(), "existing")
 	require.NoError(err)
 	assert.Equal(existing, state)
-	id := seedWakeup(t, base, "new@example.com", 0, 2, now.Add(45*time.Second))
+	id := seedWebhook(t, base, "new@example.com", 0, 2, now.Add(45*time.Second))
 	st.fixedBound = now
 	require.NoError(engine.RunPass(t.Context()))
 	require.Len(deliveries, 1)
@@ -447,13 +447,13 @@ func TestSetupInitializationFallback(t *testing.T) {
 			} else {
 				require.NoError(err)
 			}
-			_, raw, err := base.LoadWakeupState(t.Context(), "new")
+			_, raw, err := base.LoadWebhookState(t.Context(), "new")
 			require.NoError(err)
 			assert.Nil(raw)
 			st.zeroBound, st.listErr = false, nil
 			st.fixedBound = time.Now().UTC()
 			require.NoError(engine.RunPass(t.Context()))
-			_, raw, err = base.LoadWakeupState(t.Context(), "new")
+			_, raw, err = base.LoadWebhookState(t.Context(), "new")
 			require.NoError(err)
 			assert.NotNil(raw)
 		})
@@ -464,30 +464,30 @@ func TestSetupInitializesOtherEntriesAfterStateLoadError(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
 	base := testutil.NewTestStore(t)
-	const invalid = "not valid wakeup state"
-	_, err := base.DB().ExecContext(t.Context(), base.Rebind(`INSERT INTO archive_metadata (key, value) VALUES (?, ?)`), "wakeup:v1:a", invalid)
+	const invalid = "not valid webhook state"
+	_, err := base.DB().ExecContext(t.Context(), base.Rebind(`INSERT INTO archive_metadata (key, value) VALUES (?, ?)`), "webhook:v1:a", invalid)
 	require.NoError(err)
 	bound := time.Now().UTC().Add(-30 * time.Second)
 	engine := Engine{Store: &observedStore{Store: base, fixedBound: bound}, Subscriptions: []Subscription{{Name: "a"}, {Name: "b"}}}
 	require.Error(engine.InitializeMissing(t.Context()))
-	state, raw, err := base.LoadWakeupState(t.Context(), "b")
+	state, raw, err := base.LoadWebhookState(t.Context(), "b")
 	require.NoError(err)
 	require.NotNil(raw)
 	assert.Equal(bound, state.At)
 	var after string
-	err = base.DB().QueryRowContext(t.Context(), base.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`), "wakeup:v1:a").Scan(&after)
+	err = base.DB().QueryRowContext(t.Context(), base.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`), "webhook:v1:a").Scan(&after)
 	require.NoError(err)
 	assert.Equal(invalid, after)
 }
 
-// linkBeforeWakeupPage commits the link and arrival at the real page boundary.
-type linkBeforeWakeupPage struct {
+// linkBeforeWebhookPage commits the link and arrival at the real page boundary.
+type linkBeforeWebhookPage struct {
 	*store.Store
 
 	before func()
 }
 
-func (s *linkBeforeWakeupPage) ListChangedMessages(ctx context.Context, cursor store.ChangedMessagesCursor, limit int) (store.ChangedMessagePage, error) {
+func (s *linkBeforeWebhookPage) ListChangedMessages(ctx context.Context, cursor store.ChangedMessagesCursor, limit int) (store.ChangedMessagePage, error) {
 	if limit == changefeed.ScanBudget+1 && s.before != nil {
 		before := s.before
 		s.before = nil
@@ -496,7 +496,7 @@ func (s *linkBeforeWakeupPage) ListChangedMessages(ctx context.Context, cursor s
 	return s.Store.ListChangedMessages(ctx, cursor, limit)
 }
 
-func TestWakeupPersonIncludesIdentityLinkedBeforePage(t *testing.T) {
+func TestWebhookPersonIncludesIdentityLinkedBeforePage(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
 	st := testutil.NewTestStore(t)
@@ -507,12 +507,12 @@ func TestWakeupPersonIncludesIdentityLinkedBeforePage(t *testing.T) {
 	require.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(first)
 	require.NoError(err)
-	initializedWakeup(t, st, "person", now.Add(-time.Hour))
+	initializedWebhook(t, st, "person", now.Add(-time.Hour))
 	var id int64
-	wrapped := &linkBeforeWakeupPage{Store: st, before: func() {
+	wrapped := &linkBeforeWebhookPage{Store: st, before: func() {
 		_, err := st.LinkParticipants(first, second)
 		require.NoError(err)
-		id = seedWakeup(t, st, "linked@example.test", second, 1, now)
+		id = seedWebhook(t, st, "linked@example.test", second, 1, now)
 	}}
 	var deliveries []payload
 	var decodeErr error

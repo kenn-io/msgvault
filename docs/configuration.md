@@ -3280,20 +3280,23 @@ well as mbox, eml, emlx, and PST imports. GitHub bot handles are supported, and
 the recorded `From` address stays visible on messages. Attribution for already
 archived messages is separate future work.
 
-### Wake-up webhooks
+### Webhooks
 
-Wake-up configuration changes take effect after restarting the daemon.
+Webhook configuration changes take effect after restarting the daemon.
 
-Add a `[[wakeups]]` entry to notify an agent when matching incoming messages
-are archived. The daemon checks every 15 seconds while it is running. Each
-entry needs a unique lowercase name, an HTTPS URL and one secret source:
+Add a `[[webhooks]]` entry to send a signed HTTPS change-feed notification when
+matching incoming messages are archived. Notifications carry cursors and
+matching message IDs rather than message content, so consumers read the change
+feed with their own credentials. The daemon checks every 15 seconds while it is
+running. Each entry needs a unique lowercase name, an HTTPS URL and one secret
+source:
 
 ```toml
-[[wakeups]]
+[[webhooks]]
 name = "inbox"
 url = "https://hooks.example.com/msgvault"
-secret_env = "MSGVAULT_WAKEUP_SECRET"
-# secret_file = "/run/secrets/msgvault-wakeup" # use instead of secret_env
+secret_env = "MSGVAULT_WEBHOOK_SECRET"
+# secret_file = "/run/secrets/msgvault-webhook" # use instead of secret_env
 # person_id = 12
 # source_ids = [1, 2]
 # conversation_ids = [3]
@@ -3312,5 +3315,4 @@ all incoming messages qualify. Set `incoming_only = false` to include outgoing
 messages. The timeout defaults to 10 seconds and cannot exceed 60 seconds.
 The message age defaults to 72 hours.
 
-See [Wake-up webhooks](api-server.md#wake-up-webhooks) for delivery and retry
-behavior.
+See [Webhooks](api-server.md#webhooks) for delivery and retry behavior.

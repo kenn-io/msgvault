@@ -1,4 +1,4 @@
-package wakeups
+package webhooks
 
 import (
 	"context"
@@ -32,8 +32,8 @@ func TestWebhookSigns(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		defer server.Close()
-		assert.Empty(testWebhookClient(t, server).send(t.Context(), "https://example.com/hook", "wk_test", secret, body))
-		assert.Equal("wk_test", id)
+		assert.Empty(testWebhookClient(t, server).send(t.Context(), "https://example.com/hook", "wh_test", secret, body))
+		assert.Equal("wh_test", id)
 		assert.NotEmpty(stamp)
 		mac := hmac.New(sha256.New, secret)
 		_, err := fmt.Fprintf(mac, "%s.%s.%s", id, stamp, body)
@@ -88,7 +88,7 @@ func TestWebhookUsesOnlyTrustedPin(t *testing.T) {
 	// The standard httptest certificate includes example.com.
 	client.roots = client.roots.Clone()
 	client.roots.ServerName = "example.com"
-	assert.Empty(client.send(t.Context(), "https://example.com/hook", "wk_1", []byte(strings.Repeat("a", 32)), []byte("{}")))
+	assert.Empty(client.send(t.Context(), "https://example.com/hook", "wh_1", []byte(strings.Repeat("a", 32)), []byte("{}")))
 	assert.Equal([]string{"10.0.0.5:443"}, dialed)
 }
 
@@ -125,13 +125,13 @@ func TestWebhookFailureCategories(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := tc.client(t)
-			Assert.Equal(t, tc.want, client.send(t.Context(), "https://example.com/hook", "wk_1", []byte(strings.Repeat("a", 32)), []byte("{}")))
+			Assert.Equal(t, tc.want, client.send(t.Context(), "https://example.com/hook", "wh_1", []byte(strings.Repeat("a", 32)), []byte("{}")))
 		})
 	}
 	t.Run("timeout", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			client := webhookClient{timeout: 50 * time.Millisecond, resolver: staticResolver{netip.MustParseAddr("203.0.113.1")}, dial: func(ctx context.Context, _, _ string) (net.Conn, error) { <-ctx.Done(); return nil, ctx.Err() }}
-			Assert.Equal(t, "timeout", client.send(t.Context(), "https://example.com/hook", "wk_1", []byte(strings.Repeat("a", 32)), []byte("{}")))
+			Assert.Equal(t, "timeout", client.send(t.Context(), "https://example.com/hook", "wh_1", []byte(strings.Repeat("a", 32)), []byte("{}")))
 		})
 	})
 }

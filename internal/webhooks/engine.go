@@ -1,4 +1,4 @@
-package wakeups
+package webhooks
 
 import (
 	"context"
@@ -28,8 +28,8 @@ type Subscription struct {
 
 // Store supplies the bounded feed and durable positions for a pass.
 type Store interface {
-	LoadWakeupState(ctx context.Context, name string) (store.WakeupState, []byte, error)
-	AdvanceWakeupState(ctx context.Context, name string, before []byte, after store.WakeupState) (bool, error)
+	LoadWebhookState(ctx context.Context, name string) (store.WebhookState, []byte, error)
+	AdvanceWebhookState(ctx context.Context, name string, before []byte, after store.WebhookState) (bool, error)
 	ListChangedMessages(ctx context.Context, cursor store.ChangedMessagesCursor, limit int) (store.ChangedMessagePage, error)
 	ArchiveUIDContext(ctx context.Context) (string, error)
 }
@@ -92,13 +92,13 @@ func (e *Engine) initializeMissing(ctx context.Context, name string, head *initi
 	if head.page.CompleteThrough.IsZero() {
 		return nil
 	}
-	swapped, err := e.Store.AdvanceWakeupState(ctx, name, nil, store.WakeupState{At: head.page.CompleteThrough})
+	swapped, err := e.Store.AdvanceWebhookState(ctx, name, nil, store.WebhookState{At: head.page.CompleteThrough})
 	if err == nil && !swapped {
 		logger := e.Logger
 		if logger == nil {
 			logger = slog.Default()
 		}
-		logger.Warn("wakeup state conflict", "name", name, "category", "state_conflict")
+		logger.Warn("webhook state conflict", "name", name, "category", "state_conflict")
 	}
 	return err
 }
@@ -108,7 +108,7 @@ func (e *Engine) InitializeMissing(ctx context.Context) error {
 	var head initialHead
 	var loadErr error
 	for _, sub := range e.Subscriptions {
-		_, raw, err := e.Store.LoadWakeupState(ctx, sub.Name)
+		_, raw, err := e.Store.LoadWebhookState(ctx, sub.Name)
 		if err != nil {
 			if loadErr == nil {
 				loadErr = err
@@ -142,7 +142,7 @@ func qualifies(m store.ChangedMessage, now time.Time, maxAge time.Duration) bool
 }
 func deliveryID(name, from, to string) string {
 	sum := sha256.Sum256([]byte(name + "\x00" + from + "\x00" + to))
-	return "wk_" + hex.EncodeToString(sum[:8])
+	return "wh_" + hex.EncodeToString(sum[:8])
 }
 
 type filterJSON struct {
@@ -187,10 +187,10 @@ func (e *Engine) RunPass(ctx context.Context) error {
 		}
 		logStoreError := func(err error) {
 			if category := StoreErrorCategory(err); category != "" {
-				logger.Warn("wakeup store step failed", "name", sub.Name, "category", category)
+				logger.Warn("webhook store step failed", "name", sub.Name, "category", category)
 			}
 		}
-		var state store.WakeupState
+		var state store.WebhookState
 		var raw []byte
 		var next, since store.ChangedMessagesCursor
 		var page store.ChangedMessagePage
@@ -198,16 +198,16 @@ func (e *Engine) RunPass(ctx context.Context) error {
 		var uid string
 		var ready bool
 		advance := func(before []byte) (bool, error) {
-			swapped, err := e.Store.AdvanceWakeupState(ctx, sub.Name, before, state)
+			swapped, err := e.Store.AdvanceWebhookState(ctx, sub.Name, before, state)
 			if err == nil && !swapped {
-				logger.Warn("wakeup state conflict", "name", sub.Name, "category", "state_conflict")
+				logger.Warn("webhook state conflict", "name", sub.Name, "category", "state_conflict")
 			}
 			return swapped, err
 		}
 		err := e.GatedSetup(ctx, func() error {
 			now := e.now()
 			var err error
-			state, raw, err = e.Store.LoadWakeupState(ctx, sub.Name)
+			state, raw, err = e.Store.LoadWebhookState(ctx, sub.Name)
 			if err != nil {
 				return err
 			}
@@ -242,7 +242,7 @@ func (e *Engine) RunPass(ctx context.Context) error {
 				state.NextAttemptAt = now.Add(retryDelay(1))
 				_, err = advance(raw)
 				if err == nil {
-					logger.Warn("wakeup failed", "name", sub.Name, "category", "person_unavailable", "failures", state.Failures)
+					logger.Warn("webhook failed", "name", sub.Name, "category", "person_unavailable", "failures", state.Failures)
 				}
 				return err
 			}
@@ -265,7 +265,7 @@ func (e *Engine) RunPass(ctx context.Context) error {
 			}
 			state.Failures++
 			state.NextAttemptAt = now.Add(retryDelay(state.Failures))
-			nextRaw, err := store.EncodeWakeupState(state)
+			nextRaw, err := store.EncodeWebhookState(state)
 			if err != nil {
 				return err
 			}
@@ -298,9 +298,9 @@ func (e *Engine) RunPass(ctx context.Context) error {
 		for _, m := range matches[start:] {
 			ids = append(ids, m.ID)
 		}
-		body, err := json.Marshal(payload{1, "msgvault.wakeup", id, sub.Name, filterJSON{sub.Filter.PersonID, sub.Filter.SourceIDs, sub.Filter.ConversationIDs, sub.Filter.IncomingOnly}, from, to, matchedJSON{len(matches), ids, len(matches) > 50}, page.ServerTime})
+		body, err := json.Marshal(payload{1, "msgvault.messages.changed", id, sub.Name, filterJSON{sub.Filter.PersonID, sub.Filter.SourceIDs, sub.Filter.ConversationIDs, sub.Filter.IncomingOnly}, from, to, matchedJSON{len(matches), ids, len(matches) > 50}, page.ServerTime})
 		if err != nil {
-			logger.Warn("wakeup failed", "name", sub.Name, "category", "invalid_callback")
+			logger.Warn("webhook failed", "name", sub.Name, "category", "invalid_callback")
 			continue
 		}
 		category := sub.Client.send(ctx, sub.URL, id, sub.Secret, body)
@@ -308,7 +308,7 @@ func (e *Engine) RunPass(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if category != "" {
-			logger.Warn("wakeup failed", "name", sub.Name, "category", category, "failures", state.Failures)
+			logger.Warn("webhook failed", "name", sub.Name, "category", category, "failures", state.Failures)
 			continue
 		}
 		state.At = next.At()
@@ -329,7 +329,7 @@ func NewSubscription(name, endpoint string, secret []byte, filter changefeed.Fil
 }
 
 // FilterFromConfig uses selectors normalized by config validation.
-func FilterFromConfig(entry config.WakeupConfig) changefeed.Filter {
+func FilterFromConfig(entry config.WebhookConfig) changefeed.Filter {
 	var personID int64
 	if entry.PersonID != nil {
 		personID = *entry.PersonID

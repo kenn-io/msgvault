@@ -217,7 +217,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vector/pgvector \
 	./internal/vector/sqlitevec \
 	./internal/vector/visual \
-	./internal/wakeups \
+	./internal/webhooks \
 	./internal/whatsapp \
 	./internal/xarchive \
 	./pkg/archive \

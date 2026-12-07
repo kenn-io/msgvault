@@ -251,8 +251,8 @@ func (c *Config) applyRuntimeOverrides(o RuntimeOverrides) error {
 	return nil
 }
 
-// ResolveWakeupSecret resolves a configured secret without changing its saved path.
-func (c *Config) ResolveWakeupSecret(entry WakeupConfig) (string, error) {
+// ResolveWebhookSecret resolves a configured secret without changing its saved path.
+func (c *Config) ResolveWebhookSecret(entry WebhookConfig) (string, error) {
 	return providercredentials.ResolveSecret("", c.credentialPath(entry.SecretFile), entry.SecretEnv)
 }
 

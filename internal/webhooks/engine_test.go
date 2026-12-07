@@ -1,4 +1,4 @@
-package wakeups
+package webhooks
 
 import (
 	"encoding/json"
@@ -48,8 +48,8 @@ func TestEngineRetriesFailedDeliveryAndAdvancesAfterSuccess(t *testing.T) {
 		ctx := t.Context()
 		now := time.Now().UTC()
 		start := now.Add(-time.Hour)
-		id := seedWakeup(t, st, "wakeup@example.com", 0, 1, now)
-		initializedWakeup(t, st, "inbox", start)
+		id := seedWebhook(t, st, "webhook@example.com", 0, 1, now)
+		initializedWebhook(t, st, "inbox", start)
 		attemptAt := now
 		var bodies []payload
 		status := http.StatusInternalServerError
@@ -70,7 +70,7 @@ func TestEngineRetriesFailedDeliveryAndAdvancesAfterSuccess(t *testing.T) {
 		require.Len(bodies, 1)
 		require.NoError(decodeErr)
 		assert.Equal([]int64{id}, bodies[0].Matched.MessageIDs)
-		state, _, err := st.LoadWakeupState(ctx, "inbox")
+		state, _, err := st.LoadWebhookState(ctx, "inbox")
 		require.NoError(err)
 		assert.Equal(start, state.At)
 		assert.Equal(1, state.Failures)
@@ -84,7 +84,7 @@ func TestEngineRetriesFailedDeliveryAndAdvancesAfterSuccess(t *testing.T) {
 		assert.Equal(bodies[0].CursorFrom, bodies[1].CursorFrom)
 		assert.Equal(bodies[0].CursorTo, bodies[1].CursorTo)
 		assert.Equal(bodies[0].DeliveryID, bodies[1].DeliveryID)
-		state, _, err = st.LoadWakeupState(ctx, "inbox")
+		state, _, err = st.LoadWebhookState(ctx, "inbox")
 		require.NoError(err)
 		assert.True(state.At.After(start))
 		assert.Zero(state.Failures)
@@ -102,9 +102,9 @@ func TestEngineRetriesFailedDeliveryAndAdvancesAfterSuccess(t *testing.T) {
 		person, _, err := st.CreatePersonFromParticipant(first)
 		require.NoError(err)
 		incoming := true
-		filter := FilterFromConfig(config.WakeupConfig{PersonID: &person.ID, IncomingOnly: &incoming})
-		initializedWakeup(t, st, "person", now.Add(-time.Hour))
-		firstID := seedWakeup(t, st, "first-source@example.com", first, 1, now)
+		filter := FilterFromConfig(config.WebhookConfig{PersonID: &person.ID, IncomingOnly: &incoming})
+		initializedWebhook(t, st, "person", now.Add(-time.Hour))
+		firstID := seedWebhook(t, st, "first-source@example.com", first, 1, now)
 		var deliveries []payload
 		status := http.StatusInternalServerError
 		var decodeErr error
@@ -123,7 +123,7 @@ func TestEngineRetriesFailedDeliveryAndAdvancesAfterSuccess(t *testing.T) {
 		assert.Equal([]int64{firstID}, deliveries[0].Matched.MessageIDs)
 		_, err = st.LinkParticipants(first, second)
 		require.NoError(err)
-		secondID := seedWakeup(t, st, "second-source@example.com", second, 2, now)
+		secondID := seedWebhook(t, st, "second-source@example.com", second, 2, now)
 		status = http.StatusNoContent
 		observed.fixedBound = now.Add(-time.Second)
 		now = now.Add(31 * time.Second)
@@ -146,9 +146,9 @@ func TestEngineTruncatesIDsWithoutLosingCount(t *testing.T) {
 	start := now.Add(-time.Hour)
 	var ids []int64
 	for i := range 60 {
-		ids = append(ids, seedWakeup(t, st, "bulk@example.com", 0, i, now))
+		ids = append(ids, seedWebhook(t, st, "bulk@example.com", 0, i, now))
 	}
-	initializedWakeup(t, st, "bulk", start)
+	initializedWebhook(t, st, "bulk", start)
 	var got payload
 	var decodeErr error
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
