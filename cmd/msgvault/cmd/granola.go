@@ -85,26 +85,24 @@ Examples:
 			return fmt.Errorf("validate Granola API key: %w", err)
 		}
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			s := archive.Store
 
-		if _, err := registerMeetingSource(
-			cmd.OutOrStdout(), s, sourceTypeGranola, src.Identifier, accountEmail,
-		); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
+			if _, err := registerMeetingSource(
+				cmd.OutOrStdout(), s, sourceTypeGranola, src.Identifier, accountEmail,
+			); err != nil {
+				return err
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
 
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nGranola account registered successfully!\n")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-granola %s\n", src.Identifier)
-		return nil
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nGranola account registered successfully!\n")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-granola %s\n", src.Identifier)
+			return nil
+		})
 	},
 }
 
@@ -166,58 +164,56 @@ Examples:
 			})
 		}
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			s := archive.Store
+			dbPath := cfg.DatabaseDSN()
 
-		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current note...")
-		defer stop()
+			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current note...")
+			defer stop()
 
-		var pendingWrites int64
-		finish := func(identifier string, err error) error {
-			run := meetingSyncRun{
-				provider: "granola", identifier: identifier, writes: pendingWrites, err: err,
+			var pendingWrites int64
+			finish := func(identifier string, err error) error {
+				run := meetingSyncRun{
+					provider: "granola", identifier: identifier, writes: pendingWrites, err: err,
+				}
+				return run.finish(func() error { return rebuildGranolaCacheAfterWrite(dbPath, state) })
 			}
-			return run.finish(func() error { return rebuildGranolaCacheAfterWrite(dbPath, state) })
-		}
-		for _, validated := range validatedSources {
-			src := validated.source
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Granola for %s\n\n", src.Identifier)
+			for _, validated := range validatedSources {
+				src := validated.source
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Granola for %s\n\n", src.Identifier)
 
-			imp := granola.NewImporter(s, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
-			sum, err := imp.Import(ctx, granola.ImportOptions{
-				Identifier:   src.Identifier,
-				AccountEmail: validated.accountEmail,
-				Full:         syncGranolaFull || !after.IsZero(),
-				Limit:        syncGranolaLimit,
-				CreatedAfter: after,
-				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
-			})
-			if sum != nil {
-				pendingWrites += sum.NotesAdded + sum.NotesUpdated
-			}
-			if ctx.Err() != nil {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-granola to resume.")
-				return finish(src.Identifier, ctx.Err())
-			}
-			if finishErr := finish(src.Identifier, err); finishErr != nil {
-				return finishErr
+				imp := granola.NewImporter(s, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
+				sum, err := imp.Import(ctx, granola.ImportOptions{
+					Identifier:   src.Identifier,
+					AccountEmail: validated.accountEmail,
+					Full:         syncGranolaFull || !after.IsZero(),
+					Limit:        syncGranolaLimit,
+					CreatedAfter: after,
+					Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
+				})
+				if sum != nil {
+					pendingWrites += sum.NotesAdded + sum.NotesUpdated
+				}
+				if ctx.Err() != nil {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-granola to resume.")
+					return finish(src.Identifier, ctx.Err())
+				}
+				if finishErr := finish(src.Identifier, err); finishErr != nil {
+					return finishErr
+				}
+
+				_, _ = fmt.Fprintln(cmd.OutOrStdout())
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Granola sync complete!")
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:        %s\n", sum.Duration.Round(time.Second))
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes processed: %d\n", sum.NotesProcessed)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes added:     %d\n", sum.NotesAdded)
+				if sum.Errors > 0 {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:          %d\n", sum.Errors)
+				}
 			}
 
-			_, _ = fmt.Fprintln(cmd.OutOrStdout())
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Granola sync complete!")
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:        %s\n", sum.Duration.Round(time.Second))
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes processed: %d\n", sum.NotesProcessed)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Notes added:     %d\n", sum.NotesAdded)
-			if sum.Errors > 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:          %d\n", sum.Errors)
-			}
-		}
-
-		return rebuildGranolaCacheAfterWrite(dbPath, state)
+			return rebuildGranolaCacheAfterWrite(dbPath, state)
+		})
 	},
 }
 

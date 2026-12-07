@@ -59,41 +59,39 @@ func runActivityBuildLocal(cmd *cobra.Command, backstop bool) error {
 	}
 	cfg := state.cfg
 	logger := state.logger
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	projector, err := activitypkg.NewProjector(st, activitypkg.Options{
-		Timezone:              cfg.Activity.Timezone,
-		MaxDirectCounterparts: cfg.Activity.MaxDirectCounterparts,
-		BatchSize:             cfg.Activity.BatchSize,
-		Log:                   logger,
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) error {
+		st := archive.Store
+		projector, err := activitypkg.NewProjector(st, activitypkg.Options{
+			Timezone:              cfg.Activity.Timezone,
+			MaxDirectCounterparts: cfg.Activity.MaxDirectCounterparts,
+			BatchSize:             cfg.Activity.BatchSize,
+			Log:                   logger,
+		})
+		if err != nil {
+			return err
+		}
+		var result activitypkg.RunResult
+		if backstop {
+			result, err = projector.RunBackstop(cmd.Context())
+		} else {
+			result, err = projector.RunOnce(cmd.Context())
+		}
+		if err != nil {
+			return fmt.Errorf("build activity spine: %w", err)
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(),
+			"Projected %d event(s) in %d batch(es); touched %d and recomputed %d person(s); watermark %d.\n",
+			result.EventsProjected,
+			result.Batches,
+			result.PersonsTouched,
+			result.PersonsRecomputed,
+			result.Watermark,
+		)
+		if err != nil {
+			return fmt.Errorf("write activity summary: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	var result activitypkg.RunResult
-	if backstop {
-		result, err = projector.RunBackstop(cmd.Context())
-	} else {
-		result, err = projector.RunOnce(cmd.Context())
-	}
-	if err != nil {
-		return fmt.Errorf("build activity spine: %w", err)
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(),
-		"Projected %d event(s) in %d batch(es); touched %d and recomputed %d person(s); watermark %d.\n",
-		result.EventsProjected,
-		result.Batches,
-		result.PersonsTouched,
-		result.PersonsRecomputed,
-		result.Watermark,
-	)
-	if err != nil {
-		return fmt.Errorf("write activity summary: %w", err)
-	}
-	return nil
 }
 
 func registerActivityProjectionJob(

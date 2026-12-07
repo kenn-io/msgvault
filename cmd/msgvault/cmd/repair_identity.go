@@ -55,23 +55,21 @@ Examples:
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
 
-			only := ""
-			if len(args) == 1 {
-				only = strings.TrimSpace(args[0])
-			}
-			repaired, rerr := repairIdentities(cmd.Context(), s, repairIdentityType, only, cmd.OutOrStdout())
-			cacheErr := rebuildCacheAfterWrite(cmd.Context(), cfg.DatabaseDSN(), state)
-			if rerr != nil {
-				return errors.Join(rerr, cacheErr)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Repaired %d source(s).\n", repaired)
-			return cacheErr
+				only := ""
+				if len(args) == 1 {
+					only = strings.TrimSpace(args[0])
+				}
+				repaired, rerr := repairIdentities(cmd.Context(), s, repairIdentityType, only, cmd.OutOrStdout())
+				cacheErr := rebuildCacheAfterWrite(cmd.Context(), cfg.DatabaseDSN(), state)
+				if rerr != nil {
+					return errors.Join(rerr, cacheErr)
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Repaired %d source(s).\n", repaired)
+				return cacheErr
+			})
 		},
 	}
 	cmd.Flags().StringVar(&repairIdentityType, "type", "gmail", "source type to repair")

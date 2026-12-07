@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -77,31 +78,29 @@ func resolveMessageIDArg(raw string) (string, error) {
 }
 
 func showHTTPMessage(cmd *cobra.Command, idStr string) (result error) {
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	defer reportSuccessfulCLIAction(cmd, s, "message_opened", "", "", &result)
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) (result error) {
+		s := call.client
+		defer reportSuccessfulCLIAction(cmd, s, "message_opened", "", "", &result)
 
-	msg, err := s.GetCLIMessage(cmd.Context(), idStr)
-	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", idStr)
-	}
-	if err != nil {
-		return fmt.Errorf("get message: %w", err)
-	}
-	if msg == nil {
-		return fmt.Errorf("message not found: %s", idStr)
-	}
+		msg, err := s.GetCLIMessage(cmd.Context(), idStr)
+		if errors.Is(err, store.ErrMessageNotFound) {
+			return fmt.Errorf("message not found: %s", idStr)
+		}
+		if err != nil {
+			return fmt.Errorf("get message: %w", err)
+		}
+		if msg == nil {
+			return fmt.Errorf("message not found: %s", idStr)
+		}
 
-	if showMessageJSON {
-		return outputMessageJSON(cmd.OutOrStdout(), msg)
-	}
-	if msg.HiddenTextPresent {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Warning: this message's HTML may hide text.")
-	}
-	return outputMessageText(cmd.OutOrStdout(), msg)
+		if showMessageJSON {
+			return outputMessageJSON(cmd.OutOrStdout(), msg)
+		}
+		if msg.HiddenTextPresent {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Warning: this message's HTML may hide text.")
+		}
+		return outputMessageText(cmd.OutOrStdout(), msg)
+	}, openErrorf("open store: %w"))
 }
 
 func outputMessageText(w io.Writer, msg *query.MessageDetail) error {

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -75,61 +76,59 @@ func runImportTelegram(cmd *cobra.Command, exportDir string, opts telegramCLIOpt
 	}
 
 	dbPath := cfg.DatabaseDSN()
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
 
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
-	defer stop()
+		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
+		defer stop()
 
-	owner := opts.Me
-	if owner == "" {
-		owner = "from export"
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Telegram export from %s\n", exportDir)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n\n", owner)
+		owner := opts.Me
+		if owner == "" {
+			owner = "from export"
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Telegram export from %s\n", exportDir)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n\n", owner)
 
-	summary, err := telegram.Import(ctx, s, telegram.ImportOptions{
-		Me:             opts.Me,
-		RootDir:        exportDir,
-		AttachmentsDir: cfg.AttachmentsDir(),
-		Limit:          opts.Limit,
-		NoResume:       opts.NoResume,
-		Logger:         state.logger,
+		summary, err := telegram.Import(ctx, s, telegram.ImportOptions{
+			Me:             opts.Me,
+			RootDir:        exportDir,
+			AttachmentsDir: cfg.AttachmentsDir(),
+			Limit:          opts.Limit,
+			NoResume:       opts.NoResume,
+			Logger:         state.logger,
+		})
+		err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, opts.NoDefaultIdentity, state))
+		if err != nil {
+			var cacheErr error
+			if summary.SourceID != 0 {
+				cacheErr = rebuildCacheAfterWrite(ctx, dbPath, state)
+			}
+			if ctx.Err() != nil {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run to continue.")
+			}
+			return errors.Join(fmt.Errorf("import failed: %w", err), cacheErr)
+		}
+
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
+		if summary.WasResumed {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Resumed from checkpoint.")
+		}
+		if summary.LimitReached {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import paused at --limit. More messages remain; re-run to continue.")
+		} else {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import complete!")
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:         %s\n", summary.Duration.Round(time.Millisecond))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Chats:            %d processed, %d skipped\n", summary.ChatsProcessed, summary.ChatsSkipped)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:         %d added, %d skipped\n", summary.MessagesAdded, summary.MessagesSkipped)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Service skipped:  %d\n", summary.ServiceMessagesSkipped)
+		if summary.UnsupportedEntriesSkipped > 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unsupported skipped: %d\n", summary.UnsupportedEntriesSkipped)
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Participants:     %d\n", summary.ParticipantsResolved)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:      %d stored, %d missing\n", summary.AttachmentsStored, summary.AttachmentsMissing)
+		return rebuildCacheAfterWrite(ctx, dbPath, state)
 	})
-	err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, opts.NoDefaultIdentity, state))
-	if err != nil {
-		var cacheErr error
-		if summary.SourceID != 0 {
-			cacheErr = rebuildCacheAfterWrite(ctx, dbPath, state)
-		}
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run to continue.")
-		}
-		return errors.Join(fmt.Errorf("import failed: %w", err), cacheErr)
-	}
-
-	_, _ = fmt.Fprintln(cmd.OutOrStdout())
-	if summary.WasResumed {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Resumed from checkpoint.")
-	}
-	if summary.LimitReached {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import paused at --limit. More messages remain; re-run to continue.")
-	} else {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import complete!")
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:         %s\n", summary.Duration.Round(time.Millisecond))
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Chats:            %d processed, %d skipped\n", summary.ChatsProcessed, summary.ChatsSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:         %d added, %d skipped\n", summary.MessagesAdded, summary.MessagesSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Service skipped:  %d\n", summary.ServiceMessagesSkipped)
-	if summary.UnsupportedEntriesSkipped > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unsupported skipped: %d\n", summary.UnsupportedEntriesSkipped)
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Participants:     %d\n", summary.ParticipantsResolved)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:      %d stored, %d missing\n", summary.AttachmentsStored, summary.AttachmentsMissing)
-	return rebuildCacheAfterWrite(ctx, dbPath, state)
 }
 
 func init() {

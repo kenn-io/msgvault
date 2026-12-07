@@ -256,28 +256,26 @@ func newAddChatwootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			var errs []error
-			for _, src := range profiles {
-				if cmd.Context().Err() != nil {
-					errs = append(errs, cmd.Context().Err())
-					break
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				var errs []error
+				for _, src := range profiles {
+					if cmd.Context().Err() != nil {
+						errs = append(errs, cmd.Context().Err())
+						break
+					}
+					sources, err := registerChatwootProfile(cmd.Context(), st, src)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("chatwoot profile %s: %w", src.Identifier, err))
+						continue
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered %d Chatwoot inbox(es) for %s\n", len(sources), src.Identifier)
 				}
-				sources, err := registerChatwootProfile(cmd.Context(), st, src)
-				if err != nil {
-					errs = append(errs, fmt.Errorf("chatwoot profile %s: %w", src.Identifier, err))
-					continue
+				if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+					errs = append(errs, fmt.Errorf("post-source-create migrations: %w", err))
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered %d Chatwoot inbox(es) for %s\n", len(sources), src.Identifier)
-			}
-			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-				errs = append(errs, fmt.Errorf("post-source-create migrations: %w", err))
-			}
-			return errors.Join(errs...)
+				return errors.Join(errs...)
+			})
 		}}
 }
 
@@ -323,32 +321,30 @@ func newSyncChatwootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Chatwoot checkpoints...")
-			defer stop()
-			var errs []error
-			for _, src := range profiles {
-				if err := ctx.Err(); err != nil {
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Chatwoot checkpoints...")
+				defer stop()
+				var errs []error
+				for _, src := range profiles {
+					if err := ctx.Err(); err != nil {
+						errs = append(errs, err)
+						break
+					}
+					sum, err := importChatwootProfile(ctx, st, src, run, cfg)
+					if sum != nil {
+						printChatwootSummary(cmd.OutOrStdout(), src.Identifier, sum)
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("chatwoot profile %s: %w", src.Identifier, err))
+					}
+				}
+				// Refresh successful partial writes even after cancellation or another profile fails.
+				if err := rebuildChatwootCacheAfterWrite(cfg.DatabaseDSN(), state); err != nil {
 					errs = append(errs, err)
-					break
 				}
-				sum, err := importChatwootProfile(ctx, st, src, run, cfg)
-				if sum != nil {
-					printChatwootSummary(cmd.OutOrStdout(), src.Identifier, sum)
-				}
-				if err != nil {
-					errs = append(errs, fmt.Errorf("chatwoot profile %s: %w", src.Identifier, err))
-				}
-			}
-			// Refresh successful partial writes even after cancellation or another profile fails.
-			if err := rebuildChatwootCacheAfterWrite(cfg.DatabaseDSN(), state); err != nil {
-				errs = append(errs, err)
-			}
-			return errors.Join(errs...)
+				return errors.Join(errs...)
+			})
 		}}
 	cmd.Flags().StringSliceVar(&inboxes, "inbox", nil, "inbox ID to sync (repeatable; requires identifier with several profiles; default: included registered inboxes)")
 	cmd.Flags().IntVar(&run.Limit, "limit", 0, "max history messages per conversation this run; artifact refreshes are additional (0 = no limit)")

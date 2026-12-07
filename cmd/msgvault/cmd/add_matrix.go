@@ -190,74 +190,72 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 			return err
 		}
 	}
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	source, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
-	if err != nil {
-		return fmt.Errorf("create Matrix source: %w", err)
-	}
-	if cmd.Flags().Changed("skip-key-backup") || recoverySecret != "" {
-		var preferences matrixSyncPreferences
-		if source.SyncConfig.Valid {
-			if err := json.Unmarshal([]byte(source.SyncConfig.String), &preferences); err != nil {
-				return fmt.Errorf("read Matrix key backup preference: %w", err)
-			}
-		}
-		preferences.SkipKeyBackup = addMatrixSkipKeyBackup
-		encoded, err := json.Marshal(preferences)
+	return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
+		source, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
 		if err != nil {
-			return fmt.Errorf("encode Matrix key backup preference: %w", err)
+			return fmt.Errorf("create Matrix source: %w", err)
 		}
-		if err := s.UpdateSourceSyncConfig(ctx, source.ID, string(encoded)); err != nil {
-			return fmt.Errorf("save Matrix key backup preference: %w", err)
-		}
-	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, "Matrix "+creds.UserID, state.logger); err != nil {
-		return fmt.Errorf("set Matrix source name: %w", err)
-	}
-	if !noDefaultIdentityAddMatrix {
-		confirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, creds.UserID, creds.UserID, "account-identifier", state.logger)
-	}
-	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-	if resumed || (exists && previous.DeviceID != creds.DeviceID) {
-		// Rewrite even a resumed login so it is durable before the old one goes.
-		if err := savePendingMatrixCredentials(tokensDir, creds); err != nil {
-			// A published pending file can still be resumed, so keep its device.
-			keepDevice = keepDevice || errors.Is(err, atomicfile.ErrPublished)
-			return fmt.Errorf("save the new Matrix login (login unchanged, retry add-matrix): %w", err)
-		}
-		keepDevice, staged = true, true
-	}
-	if exists {
-		if previous.DeviceID != creds.DeviceID {
-			logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), matrixRequestTimeout)
-			err := matrixsource.Logout(logoutCtx, previous)
-			cancel()
-			if err != nil && !matrixsource.IsUnknownToken(err) {
-				return fmt.Errorf("log out previous Matrix device %s (login unchanged, retry add-matrix to finish): %w", previous.DeviceID, err)
+		if cmd.Flags().Changed("skip-key-backup") || recoverySecret != "" {
+			var preferences matrixSyncPreferences
+			if source.SyncConfig.Valid {
+				if err := json.Unmarshal([]byte(source.SyncConfig.String), &preferences); err != nil {
+					return fmt.Errorf("read Matrix key backup preference: %w", err)
+				}
+			}
+			preferences.SkipKeyBackup = addMatrixSkipKeyBackup
+			encoded, err := json.Marshal(preferences)
+			if err != nil {
+				return fmt.Errorf("encode Matrix key backup preference: %w", err)
+			}
+			if err := s.UpdateSourceSyncConfig(ctx, source.ID, string(encoded)); err != nil {
+				return fmt.Errorf("save Matrix key backup preference: %w", err)
 			}
 		}
-	}
-	if err := saveMatrixCredentials(tokensDir, creds); err != nil {
-		// A published file already replaced the old login, so keep its device.
-		keepDevice = keepDevice || errors.Is(err, atomicfile.ErrPublished)
-		if staged {
-			return fmt.Errorf("%w (the new login is saved; retry add-matrix to finish)", err)
+		if err := updateSourceDisplayNameForRegistration(s, source.ID, "Matrix "+creds.UserID, state.logger); err != nil {
+			return fmt.Errorf("set Matrix source name: %w", err)
 		}
-		return err
-	}
-	keepDevice = true
-	if err := matrixsource.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Matrix login file: %v\n", err)
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added Matrix account %s with device %s\n", creds.UserID, creds.DeviceID)
-	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run: msgvault sync-matrix")
-	return nil
+		if !noDefaultIdentityAddMatrix {
+			confirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, creds.UserID, creds.UserID, "account-identifier", state.logger)
+		}
+		if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
+		}
+		if resumed || (exists && previous.DeviceID != creds.DeviceID) {
+			// Rewrite even a resumed login so it is durable before the old one goes.
+			if err := savePendingMatrixCredentials(tokensDir, creds); err != nil {
+				// A published pending file can still be resumed, so keep its device.
+				keepDevice = keepDevice || errors.Is(err, atomicfile.ErrPublished)
+				return fmt.Errorf("save the new Matrix login (login unchanged, retry add-matrix): %w", err)
+			}
+			keepDevice, staged = true, true
+		}
+		if exists {
+			if previous.DeviceID != creds.DeviceID {
+				logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), matrixRequestTimeout)
+				err := matrixsource.Logout(logoutCtx, previous)
+				cancel()
+				if err != nil && !matrixsource.IsUnknownToken(err) {
+					return fmt.Errorf("log out previous Matrix device %s (login unchanged, retry add-matrix to finish): %w", previous.DeviceID, err)
+				}
+			}
+		}
+		if err := saveMatrixCredentials(tokensDir, creds); err != nil {
+			// A published file already replaced the old login, so keep its device.
+			keepDevice = keepDevice || errors.Is(err, atomicfile.ErrPublished)
+			if staged {
+				return fmt.Errorf("%w (the new login is saved; retry add-matrix to finish)", err)
+			}
+			return err
+		}
+		keepDevice = true
+		if err := matrixsource.DeletePendingCredentials(tokensDir, creds.UserID); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not remove the pending Matrix login file: %v\n", err)
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Added Matrix account %s with device %s\n", creds.UserID, creds.DeviceID)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run: msgvault sync-matrix")
+		return nil
+	})
 }
 
 func readMatrixLoginSecret() (string, error) {

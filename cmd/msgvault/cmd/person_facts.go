@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -40,38 +41,36 @@ func newPersonFactsCommand() *cobra.Command {
 		Short: "List eligible automatic person fact targets",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			query := &generated.ListPersonFactTargetsQuery{}
-			if options.includeSensitive {
-				includeSensitive := true
-				query.IncludeSensitive = &includeSensitive
-			}
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonFactTargetsResp, error) {
-					return api.ListPersonFactTargetsWithResponse(cmd.Context(),
-						&generated.ListPersonFactTargetsRequestOptions{Query: query})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person fact catalog response was empty")
-			}
-			if options.jsonOutput {
-				return writePersonFactCLIRawJSON(cmd, response.Body)
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "KIND\tSLUG\tKEY\tREVISION\tTYPE\tCARDINALITY\tSENSITIVE")
-			for _, target := range response.JSON200.Targets {
-				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%t\n",
-					target.Kind, target.Slug, target.Key, target.Revision,
-					target.ValueType, target.Cardinality, target.Sensitive)
-			}
-			return writer.Flush()
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				query := &generated.ListPersonFactTargetsQuery{}
+				if options.includeSensitive {
+					includeSensitive := true
+					query.IncludeSensitive = &includeSensitive
+				}
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonFactTargetsResp, error) {
+						return api.ListPersonFactTargetsWithResponse(cmd.Context(),
+							&generated.ListPersonFactTargetsRequestOptions{Query: query})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person fact catalog response was empty")
+				}
+				if options.jsonOutput {
+					return writePersonFactCLIRawJSON(cmd, response.Body)
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "KIND\tSLUG\tKEY\tREVISION\tTYPE\tCARDINALITY\tSENSITIVE")
+				for _, target := range response.JSON200.Targets {
+					_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%t\n",
+						target.Kind, target.Slug, target.Key, target.Revision,
+						target.ValueType, target.Cardinality, target.Sensitive)
+				}
+				return writer.Flush()
+			})
 		},
 	}
 	catalog.Flags().BoolVar(&options.includeSensitive, "include-sensitive", false,
@@ -86,38 +85,36 @@ func newPersonFactsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonFactEvidenceResp, error) {
-					return api.ListPersonFactEvidenceWithResponse(cmd.Context(),
-						&generated.ListPersonFactEvidenceRequestOptions{
-							PathParams: &generated.ListPersonFactEvidencePath{ID: personID},
-							Query: &generated.ListPersonFactEvidenceQuery{
-								Target: query.target, Limit: query.limit, Offset: query.offset,
-							},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person fact evidence response was empty")
-			}
-			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Evidence, json.Deterministic(true))
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "ID\tEVIDENCE KEY\tSOURCE\tSOURCE VERSION\tSUPPORTED\tRECORDED")
-			for _, item := range response.JSON200.Evidence {
-				_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%t\t%s\n",
-					item.ID, item.EvidenceKey, item.SourceClass, pointerString(item.SourceVersion),
-					item.Supported, item.RecordedTime.Format(time.RFC3339))
-			}
-			return writer.Flush()
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonFactEvidenceResp, error) {
+						return api.ListPersonFactEvidenceWithResponse(cmd.Context(),
+							&generated.ListPersonFactEvidenceRequestOptions{
+								PathParams: &generated.ListPersonFactEvidencePath{ID: personID},
+								Query: &generated.ListPersonFactEvidenceQuery{
+									Target: query.target, Limit: query.limit, Offset: query.offset,
+								},
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person fact evidence response was empty")
+				}
+				if options.jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Evidence, json.Deterministic(true))
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "ID\tEVIDENCE KEY\tSOURCE\tSOURCE VERSION\tSUPPORTED\tRECORDED")
+				for _, item := range response.JSON200.Evidence {
+					_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%t\t%s\n",
+						item.ID, item.EvidenceKey, item.SourceClass, pointerString(item.SourceVersion),
+						item.Supported, item.RecordedTime.Format(time.RFC3339))
+				}
+				return writer.Flush()
+			})
 		},
 	}
 
@@ -144,36 +141,34 @@ func newPersonFactsCommand() *cobra.Command {
 				supported := options.supported
 				query.Supported = &supported
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonFactEvidenceStatusEventsResp, error) {
-					return api.ListPersonFactEvidenceStatusEventsWithResponse(cmd.Context(),
-						&generated.ListPersonFactEvidenceStatusEventsRequestOptions{
-							PathParams: &generated.ListPersonFactEvidenceStatusEventsPath{ID: personID},
-							Query:      query,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person fact evidence status response was empty")
-			}
-			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Events, json.Deterministic(true))
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tEVIDENCE KEY\tSOURCE VERSION\tSUPPORTED\tREASON\tTIMESTAMP")
-			for _, item := range response.JSON200.Events {
-				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%t\t%s\t%s\n",
-					item.ID, item.GenerationID, item.EvidenceKey, pointerString(item.SourceVersion),
-					item.Supported, item.Reason, item.CreatedAt.Format(time.RFC3339))
-			}
-			return writer.Flush()
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonFactEvidenceStatusEventsResp, error) {
+						return api.ListPersonFactEvidenceStatusEventsWithResponse(cmd.Context(),
+							&generated.ListPersonFactEvidenceStatusEventsRequestOptions{
+								PathParams: &generated.ListPersonFactEvidenceStatusEventsPath{ID: personID},
+								Query:      query,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person fact evidence status response was empty")
+				}
+				if options.jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Events, json.Deterministic(true))
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tEVIDENCE KEY\tSOURCE VERSION\tSUPPORTED\tREASON\tTIMESTAMP")
+				for _, item := range response.JSON200.Events {
+					_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%t\t%s\t%s\n",
+						item.ID, item.GenerationID, item.EvidenceKey, pointerString(item.SourceVersion),
+						item.Supported, item.Reason, item.CreatedAt.Format(time.RFC3339))
+				}
+				return writer.Flush()
+			})
 		},
 	}
 	status.Flags().StringVar(&options.evidenceKey, "evidence-key", "", "Restrict to one evidence key")
@@ -189,38 +184,36 @@ func newPersonFactsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonFactClaimsResp, error) {
-					return api.ListPersonFactClaimsWithResponse(cmd.Context(),
-						&generated.ListPersonFactClaimsRequestOptions{
-							PathParams: &generated.ListPersonFactClaimsPath{ID: personID},
-							Query: &generated.ListPersonFactClaimsQuery{
-								Target: query.target, Limit: query.limit, Offset: query.offset,
-							},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person fact claims response was empty")
-			}
-			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Claims, json.Deterministic(true))
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tTARGET\tRELATION\tORIGIN\tCLAIM KEY\tCREATED")
-			for _, item := range response.JSON200.Claims {
-				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n",
-					item.ID, item.GenerationID, personFactCLIStoredTarget(item.Target), item.Relation,
-					item.Origin, item.ClaimKey, item.CreatedAt.Format(time.RFC3339))
-			}
-			return writer.Flush()
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonFactClaimsResp, error) {
+						return api.ListPersonFactClaimsWithResponse(cmd.Context(),
+							&generated.ListPersonFactClaimsRequestOptions{
+								PathParams: &generated.ListPersonFactClaimsPath{ID: personID},
+								Query: &generated.ListPersonFactClaimsQuery{
+									Target: query.target, Limit: query.limit, Offset: query.offset,
+								},
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person fact claims response was empty")
+				}
+				if options.jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Claims, json.Deterministic(true))
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tTARGET\tRELATION\tORIGIN\tCLAIM KEY\tCREATED")
+				for _, item := range response.JSON200.Claims {
+					_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n",
+						item.ID, item.GenerationID, personFactCLIStoredTarget(item.Target), item.Relation,
+						item.Origin, item.ClaimKey, item.CreatedAt.Format(time.RFC3339))
+				}
+				return writer.Flush()
+			})
 		},
 	}
 
@@ -233,38 +226,36 @@ func newPersonFactsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonFactDecisionsResp, error) {
-					return api.ListPersonFactDecisionsWithResponse(cmd.Context(),
-						&generated.ListPersonFactDecisionsRequestOptions{
-							PathParams: &generated.ListPersonFactDecisionsPath{ID: personID},
-							Query: &generated.ListPersonFactDecisionsQuery{
-								Target: query.target, Limit: query.limit, Offset: query.offset,
-							},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person fact decisions response was empty")
-			}
-			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Decisions, json.Deterministic(true))
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "ID\tRESOLUTION\tCLAIM KEY\tACTION\tREASON\tPROJECTION\tCREATED")
-			for _, item := range response.JSON200.Decisions {
-				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n",
-					item.ID, item.ResolutionID, item.ClaimKey, item.Action, item.Reason,
-					personFactCLIProjection(item.Projection), item.CreatedAt.Format(time.RFC3339))
-			}
-			return writer.Flush()
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonFactDecisionsResp, error) {
+						return api.ListPersonFactDecisionsWithResponse(cmd.Context(),
+							&generated.ListPersonFactDecisionsRequestOptions{
+								PathParams: &generated.ListPersonFactDecisionsPath{ID: personID},
+								Query: &generated.ListPersonFactDecisionsQuery{
+									Target: query.target, Limit: query.limit, Offset: query.offset,
+								},
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person fact decisions response was empty")
+				}
+				if options.jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Decisions, json.Deterministic(true))
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "ID\tRESOLUTION\tCLAIM KEY\tACTION\tREASON\tPROJECTION\tCREATED")
+				for _, item := range response.JSON200.Decisions {
+					_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n",
+						item.ID, item.ResolutionID, item.ClaimKey, item.Action, item.Reason,
+						personFactCLIProjection(item.Projection), item.CreatedAt.Format(time.RFC3339))
+				}
+				return writer.Flush()
+			})
 		},
 	}
 
@@ -277,39 +268,37 @@ func newPersonFactsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonFactPinsResp, error) {
-					return api.ListPersonFactPinsWithResponse(cmd.Context(),
-						&generated.ListPersonFactPinsRequestOptions{
-							PathParams: &generated.ListPersonFactPinsPath{ID: personID},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person fact pins response was empty")
-			}
-			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Pins, json.Deterministic(true))
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "TARGET\tPINNED\tACTOR\tEVENT")
-			for _, item := range response.JSON200.Pins {
-				target, err := personFactCLITarget(item.Target)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonFactPinsResp, error) {
+						return api.ListPersonFactPinsWithResponse(cmd.Context(),
+							&generated.ListPersonFactPinsRequestOptions{
+								PathParams: &generated.ListPersonFactPinsPath{ID: personID},
+							})
+					})
 				if err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintf(writer, "%s\t%t\t%s\t%s\n",
-					target, item.Pinned,
-					personFactCLIOptionalString(item.Actor), personFactCLIOptionalInt64(item.EventID))
-			}
-			return writer.Flush()
+				if response.JSON200 == nil {
+					return errors.New("person fact pins response was empty")
+				}
+				if options.jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Pins, json.Deterministic(true))
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "TARGET\tPINNED\tACTOR\tEVENT")
+				for _, item := range response.JSON200.Pins {
+					target, err := personFactCLITarget(item.Target)
+					if err != nil {
+						return err
+					}
+					_, _ = fmt.Fprintf(writer, "%s\t%t\t%s\t%s\n",
+						target, item.Pinned,
+						personFactCLIOptionalString(item.Actor), personFactCLIOptionalInt64(item.EventID))
+				}
+				return writer.Flush()
+			})
 		},
 	}
 
@@ -352,46 +341,44 @@ func newPersonFactPinCommand(options *personFactsCLIOptions, pinned bool) *cobra
 			if key == "" {
 				return usageErr(cmd, errors.New("person fact target key must not be empty"))
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			body := generated.SetPersonFactPinBody{Pinned: pinned}
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.SetPersonFactPinResp, error) {
-					return api.SetPersonFactPinWithResponse(cmd.Context(),
-						&generated.SetPersonFactPinRequestOptions{
-							PathParams: &generated.SetPersonFactPinPath{
-								ID: personID, Kind: generated.SetPersonFactPinPathKind(kind), Key: key,
-							},
-							Body: &body,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if response.JSON200 == nil {
-				return errors.New("person fact pin response was empty")
-			}
-			if options.jsonOutput {
-				return writePersonFactCLIRawJSON(cmd, response.Body)
-			}
-			state := "unpinned"
-			if response.JSON200.State.Pinned {
-				state = "pinned"
-			}
-			target, err := personFactCLITarget(response.JSON200.State.Target)
-			if err != nil {
-				return err
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n",
-				target, state)
-			for _, projection := range response.JSON200.Projections {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Projection: %s:%d\n",
-					projection.Kind, projection.RowID)
-			}
-			return nil
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				body := generated.SetPersonFactPinBody{Pinned: pinned}
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.SetPersonFactPinResp, error) {
+						return api.SetPersonFactPinWithResponse(cmd.Context(),
+							&generated.SetPersonFactPinRequestOptions{
+								PathParams: &generated.SetPersonFactPinPath{
+									ID: personID, Kind: generated.SetPersonFactPinPathKind(kind), Key: key,
+								},
+								Body: &body,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if response.JSON200 == nil {
+					return errors.New("person fact pin response was empty")
+				}
+				if options.jsonOutput {
+					return writePersonFactCLIRawJSON(cmd, response.Body)
+				}
+				state := "unpinned"
+				if response.JSON200.State.Pinned {
+					state = "pinned"
+				}
+				target, err := personFactCLITarget(response.JSON200.State.Target)
+				if err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n",
+					target, state)
+				for _, projection := range response.JSON200.Projections {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Projection: %s:%d\n",
+						projection.Kind, projection.RowID)
+				}
+				return nil
+			})
 		},
 	}
 }

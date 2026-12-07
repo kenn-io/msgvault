@@ -103,66 +103,64 @@ Examples:
 			}
 		}()
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
+		return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
 
-		attachmentsDir := cfg.AttachmentsDir()
-		if importPstNoAttachments {
-			attachmentsDir = ""
-		}
+			attachmentsDir := cfg.AttachmentsDir()
+			if importPstNoAttachments {
+				attachmentsDir = ""
+			}
 
-		summary, err := importer.ImportPst(ctx, st, pstPath, importer.PstImportOptions{
-			SourceType:         importPstSourceType,
-			Identifier:         identifier,
-			SkipFolders:        importPstSkipFolders,
-			NoResume:           importPstNoResume,
-			CheckpointInterval: importPstCheckpointInterval,
-			AttachmentsDir:     attachmentsDir,
-			RemoteImages:       configuredRemoteImageFetcher(cfg),
-			RelayedSenders:     cfg.RelayedSenders,
-			Logger:             logger,
+			summary, err := importer.ImportPst(ctx, st, pstPath, importer.PstImportOptions{
+				SourceType:         importPstSourceType,
+				Identifier:         identifier,
+				SkipFolders:        importPstSkipFolders,
+				NoResume:           importPstNoResume,
+				CheckpointInterval: importPstCheckpointInterval,
+				AttachmentsDir:     attachmentsDir,
+				RemoteImages:       configuredRemoteImageFetcher(cfg),
+				RelayedSenders:     cfg.RelayedSenders,
+				Logger:             logger,
+			})
+			if err != nil {
+				return err
+			}
+			// These steps run for interrupted imports too (see the function), so
+			// a cancel must not stop them before the summary prints.
+			if err := runPstPostImportMigrations(context.WithoutCancel(ctx), cmd.OutOrStdout(), st, summary, importPstSourceType, identifier, state); err != nil {
+				return err
+			}
+
+			out := cmd.OutOrStdout()
+			switch {
+			case ctx.Err() != nil:
+				_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+			case summary.HardErrors:
+				_, _ = fmt.Fprintln(out, "Import complete (with errors).")
+			default:
+				_, _ = fmt.Fprintln(out, "Import complete.")
+			}
+
+			if summary.WasResumed {
+				_, _ = fmt.Fprintln(out, "  Resumed from checkpoint.")
+			}
+			_, _ = fmt.Fprintf(out, "  File:           %s\n", pstPath)
+			_, _ = fmt.Fprintf(out, "  Folders:        %d / %d\n", summary.FoldersImported, summary.FoldersTotal)
+			_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", summary.MessagesProcessed)
+			_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", summary.MessagesAdded)
+			_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", summary.MessagesUpdated)
+			_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", summary.MessagesSkipped)
+			_, _ = fmt.Fprintf(out, "  Errors:         %d\n", summary.Errors)
+			_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))
+
+			if ctx.Err() != nil {
+				return context.Canceled
+			}
+			if summary.HardErrors {
+				return fmt.Errorf("import completed with %d errors", summary.Errors)
+			}
+			return nil
 		})
-		if err != nil {
-			return err
-		}
-		// These steps run for interrupted imports too (see the function), so
-		// a cancel must not stop them before the summary prints.
-		if err := runPstPostImportMigrations(context.WithoutCancel(ctx), cmd.OutOrStdout(), st, summary, importPstSourceType, identifier, state); err != nil {
-			return err
-		}
-
-		out := cmd.OutOrStdout()
-		switch {
-		case ctx.Err() != nil:
-			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
-		case summary.HardErrors:
-			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
-		default:
-			_, _ = fmt.Fprintln(out, "Import complete.")
-		}
-
-		if summary.WasResumed {
-			_, _ = fmt.Fprintln(out, "  Resumed from checkpoint.")
-		}
-		_, _ = fmt.Fprintf(out, "  File:           %s\n", pstPath)
-		_, _ = fmt.Fprintf(out, "  Folders:        %d / %d\n", summary.FoldersImported, summary.FoldersTotal)
-		_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", summary.MessagesProcessed)
-		_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", summary.MessagesAdded)
-		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", summary.MessagesUpdated)
-		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", summary.MessagesSkipped)
-		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", summary.Errors)
-		_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))
-
-		if ctx.Err() != nil {
-			return context.Canceled
-		}
-		if summary.HardErrors {
-			return fmt.Errorf("import completed with %d errors", summary.Errors)
-		}
-		return nil
 	},
 }
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -59,27 +60,25 @@ the participants query in 'msgvault person --help'. Prints the person;
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		body := generated.CreatePersonBody{ParticipantID: participantID}
-		resp, err := daemonclient.APIResponseWithStatuses(client,
-			[]int{http.StatusOK, http.StatusCreated},
-			func(api *apiclient.Client) (*generated.CreatePersonResp, error) {
-				return api.CreatePersonWithResponse(cmd.Context(),
-					&generated.CreatePersonRequestOptions{Body: &body})
-			})
-		if err != nil {
-			return err
-		}
-		// 201 carries a newly created person; 200 an idempotent re-promotion.
-		person := resp.JSON201
-		if person == nil {
-			person = resp.JSON200
-		}
-		return writeCLIPerson(cmd, person)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			body := generated.CreatePersonBody{ParticipantID: participantID}
+			resp, err := daemonclient.APIResponseWithStatuses(client,
+				[]int{http.StatusOK, http.StatusCreated},
+				func(api *apiclient.Client) (*generated.CreatePersonResp, error) {
+					return api.CreatePersonWithResponse(cmd.Context(),
+						&generated.CreatePersonRequestOptions{Body: &body})
+				})
+			if err != nil {
+				return err
+			}
+			// 201 carries a newly created person; 200 an idempotent re-promotion.
+			person := resp.JSON201
+			if person == nil {
+				person = resp.JSON200
+			}
+			return writeCLIPerson(cmd, person)
+		})
 	},
 }
 
@@ -106,23 +105,21 @@ JSON includes contact_state when history is available.`,
 				return err
 			}
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		if uid != "" {
-			resp, err := getCLIPersonByUID(cmd, client, uid)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			if uid != "" {
+				resp, err := getCLIPersonByUID(cmd, client, uid)
+				if err != nil {
+					return err
+				}
+				return writeCLIGetPerson(cmd, client, resp.JSON200)
+			}
+			resp, err := getCLIPerson(cmd, client, id)
 			if err != nil {
 				return err
 			}
 			return writeCLIGetPerson(cmd, client, resp.JSON200)
-		}
-		resp, err := getCLIPerson(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		return writeCLIGetPerson(cmd, client, resp.JSON200)
+		})
 	},
 }
 
@@ -163,29 +160,27 @@ or a CardDAV contact is imported.`,
 	Example: `  msgvault person list --json`,
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.ListPeopleResp, error) {
-				return api.ListPeopleWithResponse(cmd.Context())
-			})
-		if err != nil {
-			return err
-		}
-		if personJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.People, json.Deterministic(true))
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tDISPLAY NAME\tVCARD UID\tPARTICIPANTS\tREVISION")
-		for _, person := range resp.JSON200.People {
-			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%d\n", person.ID,
-				personDisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
-				len(person.ParticipantIds), person.Revision)
-		}
-		return w.Flush()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.ListPeopleResp, error) {
+					return api.ListPeopleWithResponse(cmd.Context())
+				})
+			if err != nil {
+				return err
+			}
+			if personJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.People, json.Deterministic(true))
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tDISPLAY NAME\tVCARD UID\tPARTICIPANTS\tREVISION")
+			for _, person := range resp.JSON200.People {
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%d\n", person.ID,
+					personDisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
+					len(person.ParticipantIds), person.Revision)
+			}
+			return w.Flush()
+		})
 	},
 }
 
@@ -214,32 +209,30 @@ var personSetDisplayNameCmd = &cobra.Command{
 			}
 			displayName = &value
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIPerson(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("person response was empty")
-		}
-		etag := fmt.Sprintf(`"person-%d-r%d"`, id, current.JSON200.Revision)
-		body := generated.PatchPersonBody{DisplayName: displayName}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.PatchPersonResp, error) {
-				return api.PatchPersonWithResponse(cmd.Context(), &generated.PatchPersonRequestOptions{
-					PathParams: &generated.PatchPersonPath{ID: id},
-					Header:     &generated.PatchPersonHeaders{IfMatch: etag},
-					Body:       &body,
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIPerson(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("person response was empty")
+			}
+			etag := fmt.Sprintf(`"person-%d-r%d"`, id, current.JSON200.Revision)
+			body := generated.PatchPersonBody{DisplayName: displayName}
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.PatchPersonResp, error) {
+					return api.PatchPersonWithResponse(cmd.Context(), &generated.PatchPersonRequestOptions{
+						PathParams: &generated.PatchPersonPath{ID: id},
+						Header:     &generated.PatchPersonHeaders{IfMatch: etag},
+						Body:       &body,
+					})
 				})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIPerson(cmd, resp.JSON200)
+			if err != nil {
+				return err
+			}
+			return writeCLIPerson(cmd, resp.JSON200)
+		})
 	},
 }
 
@@ -255,31 +248,29 @@ var personDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIPerson(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("person response was empty")
-		}
-		etag := fmt.Sprintf(`"person-%d-r%d"`, id, current.JSON200.Revision)
-		if _, err := daemonclient.APIResponseWithStatuses(client,
-			[]int{http.StatusNoContent},
-			func(api *apiclient.Client) (*generated.DeletePersonResp, error) {
-				return api.DeletePersonWithResponse(cmd.Context(), &generated.DeletePersonRequestOptions{
-					PathParams: &generated.DeletePersonPath{ID: id},
-					Header:     &generated.DeletePersonHeaders{IfMatch: etag},
-				})
-			}); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted person %d\n", id)
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIPerson(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("person response was empty")
+			}
+			etag := fmt.Sprintf(`"person-%d-r%d"`, id, current.JSON200.Revision)
+			if _, err := daemonclient.APIResponseWithStatuses(client,
+				[]int{http.StatusNoContent},
+				func(api *apiclient.Client) (*generated.DeletePersonResp, error) {
+					return api.DeletePersonWithResponse(cmd.Context(), &generated.DeletePersonRequestOptions{
+						PathParams: &generated.DeletePersonPath{ID: id},
+						Header:     &generated.DeletePersonHeaders{IfMatch: etag},
+					})
+				}); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted person %d\n", id)
+			return nil
+		})
 	},
 }
 
@@ -321,33 +312,31 @@ func newPersonMergeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			body := generated.MergePersonsBody{AbsorbedPersonID: absorbedID}
-			resp, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.MergePersonsResp, error) {
-					return api.MergePersonsWithResponse(cmd.Context(),
-						&generated.MergePersonsRequestOptions{
-							PathParams: &generated.MergePersonsPath{ID: survivorID},
-							Header: &generated.MergePersonsHeaders{
-								IfMatch: personMergeCLIIfMatch(
-									survivorID, survivorRevision, absorbedID, absorbedRevision),
-								IdempotencyKey: idempotencyKey,
-							},
-							Body: &body,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
-			}
-			writePersonMergeResult(cmd, resp.JSON200)
-			return nil
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				body := generated.MergePersonsBody{AbsorbedPersonID: absorbedID}
+				resp, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.MergePersonsResp, error) {
+						return api.MergePersonsWithResponse(cmd.Context(),
+							&generated.MergePersonsRequestOptions{
+								PathParams: &generated.MergePersonsPath{ID: survivorID},
+								Header: &generated.MergePersonsHeaders{
+									IfMatch: personMergeCLIIfMatch(
+										survivorID, survivorRevision, absorbedID, absorbedRevision),
+									IdempotencyKey: idempotencyKey,
+								},
+								Body: &body,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
+				}
+				writePersonMergeResult(cmd, resp.JSON200)
+				return nil
+			})
 		},
 	}
 	command.Flags().Int64Var(&survivorRevision, "survivor-revision", 0,
@@ -387,33 +376,31 @@ func newPersonSplitCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			body := generated.SplitPersonMergeBody{
-				MergeID: mergeID, ParticipantIds: participantIDs,
-			}
-			resp, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.SplitPersonMergeResp, error) {
-					return api.SplitPersonMergeWithResponse(cmd.Context(),
-						&generated.SplitPersonMergeRequestOptions{
-							PathParams: &generated.SplitPersonMergePath{ID: sourceID},
-							Header: &generated.SplitPersonMergeHeaders{
-								IfMatch: personCLIETag(sourceID, revision), IdempotencyKey: idempotencyKey,
-							},
-							Body: &body,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
-			}
-			writePersonSplitResult(cmd, resp.JSON200)
-			return nil
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				body := generated.SplitPersonMergeBody{
+					MergeID: mergeID, ParticipantIds: participantIDs,
+				}
+				resp, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.SplitPersonMergeResp, error) {
+						return api.SplitPersonMergeWithResponse(cmd.Context(),
+							&generated.SplitPersonMergeRequestOptions{
+								PathParams: &generated.SplitPersonMergePath{ID: sourceID},
+								Header: &generated.SplitPersonMergeHeaders{
+									IfMatch: personCLIETag(sourceID, revision), IdempotencyKey: idempotencyKey,
+								},
+								Body: &body,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
+				}
+				writePersonSplitResult(cmd, resp.JSON200)
+				return nil
+			})
 		},
 	}
 	command.Flags().Int64Var(&mergeID, "merge-id", 0, "Merge record to split")
@@ -437,25 +424,23 @@ func newPersonMergeHistoryCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			resp, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonMergesResp, error) {
-					return api.ListPersonMergesWithResponse(cmd.Context(),
-						&generated.ListPersonMergesRequestOptions{
-							PathParams: &generated.ListPersonMergesPath{ID: personID},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Merges, json.Deterministic(true))
-			}
-			return writePersonMergeHistory(cmd, resp.JSON200.Merges)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				resp, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonMergesResp, error) {
+						return api.ListPersonMergesWithResponse(cmd.Context(),
+							&generated.ListPersonMergesRequestOptions{
+								PathParams: &generated.ListPersonMergesPath{ID: personID},
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Merges, json.Deterministic(true))
+				}
+				return writePersonMergeHistory(cmd, resp.JSON200.Merges)
+			})
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
@@ -473,17 +458,32 @@ func newPersonMergeShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			if snapshot {
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				if snapshot {
+					resp, loadErr := daemonclient.APIResponse(client,
+						func(api *apiclient.Client) (*generated.GetPersonMergeSnapshotResp, error) {
+							return api.GetPersonMergeSnapshotWithResponse(cmd.Context(),
+								&generated.GetPersonMergeSnapshotRequestOptions{
+									PathParams: &generated.GetPersonMergeSnapshotPath{MergeID: mergeID},
+								})
+						})
+					if loadErr != nil {
+						return loadErr
+					}
+					if jsonOutput {
+						return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+						"Merge snapshot: %d\nVersion: %d\nSHA-256: %s\nSnapshot: %s\n",
+						mergeID, resp.JSON200.Version, resp.JSON200.Sha256, resp.JSON200.Snapshot)
+					return nil
+				}
 				resp, loadErr := daemonclient.APIResponse(client,
-					func(api *apiclient.Client) (*generated.GetPersonMergeSnapshotResp, error) {
-						return api.GetPersonMergeSnapshotWithResponse(cmd.Context(),
-							&generated.GetPersonMergeSnapshotRequestOptions{
-								PathParams: &generated.GetPersonMergeSnapshotPath{MergeID: mergeID},
+					func(api *apiclient.Client) (*generated.GetPersonMergeResp, error) {
+						return api.GetPersonMergeWithResponse(cmd.Context(),
+							&generated.GetPersonMergeRequestOptions{
+								PathParams: &generated.GetPersonMergePath{MergeID: mergeID},
 							})
 					})
 				if loadErr != nil {
@@ -492,26 +492,9 @@ func newPersonMergeShowCommand() *cobra.Command {
 				if jsonOutput {
 					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-					"Merge snapshot: %d\nVersion: %d\nSHA-256: %s\nSnapshot: %s\n",
-					mergeID, resp.JSON200.Version, resp.JSON200.Sha256, resp.JSON200.Snapshot)
+				writePersonMergeDetail(cmd, resp.JSON200)
 				return nil
-			}
-			resp, loadErr := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.GetPersonMergeResp, error) {
-					return api.GetPersonMergeWithResponse(cmd.Context(),
-						&generated.GetPersonMergeRequestOptions{
-							PathParams: &generated.GetPersonMergePath{MergeID: mergeID},
-						})
-				})
-			if loadErr != nil {
-				return loadErr
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
-			}
-			writePersonMergeDetail(cmd, resp.JSON200)
-			return nil
+			})
 		},
 	}
 	command.Flags().BoolVar(&snapshot, "snapshot", false, "Show the verified merge snapshot")
@@ -542,40 +525,38 @@ func newPersonMergeCandidateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			body := generated.DecidePersonMergeCandidateBody{
-				PersonID: personID, Decision: mappedDecision,
-			}
-			resp, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.DecidePersonMergeCandidateResp, error) {
-					return api.DecidePersonMergeCandidateWithResponse(cmd.Context(),
-						&generated.DecidePersonMergeCandidateRequestOptions{
-							PathParams: &generated.DecidePersonMergeCandidatePath{CandidateID: candidateID},
-							Header: &generated.DecidePersonMergeCandidateHeaders{
-								IfMatch: personCLIETag(personID, revision),
-							},
-							Body: &body,
-						})
-				})
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
-			}
-			personETag := ""
-			if resp.Headers200 != nil {
-				personETag = resp.Headers200.ETag
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"Candidate: %d\nMerge: %d\nPerson: %d\nState: %s\nPerson ETag: %s\n",
-				resp.JSON200.ID, resp.JSON200.MergeID, resp.JSON200.PersonID,
-				resp.JSON200.State, personETag)
-			return nil
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				body := generated.DecidePersonMergeCandidateBody{
+					PersonID: personID, Decision: mappedDecision,
+				}
+				resp, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.DecidePersonMergeCandidateResp, error) {
+						return api.DecidePersonMergeCandidateWithResponse(cmd.Context(),
+							&generated.DecidePersonMergeCandidateRequestOptions{
+								PathParams: &generated.DecidePersonMergeCandidatePath{CandidateID: candidateID},
+								Header: &generated.DecidePersonMergeCandidateHeaders{
+									IfMatch: personCLIETag(personID, revision),
+								},
+								Body: &body,
+							})
+					})
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
+				}
+				personETag := ""
+				if resp.Headers200 != nil {
+					personETag = resp.Headers200.ETag
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Candidate: %d\nMerge: %d\nPerson: %d\nState: %s\nPerson ETag: %s\n",
+					resp.JSON200.ID, resp.JSON200.MergeID, resp.JSON200.PersonID,
+					resp.JSON200.State, personETag)
+				return nil
+			})
 		},
 	}
 	command.Flags().Int64Var(&personID, "person-id", 0,

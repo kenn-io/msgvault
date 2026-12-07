@@ -111,21 +111,19 @@ func newAddInstagramCommentsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			var errs []error
-			for _, profile := range profiles {
-				source, err := registerInstagramCommentsProfile(cmd.Context(), st, profile)
-				if err != nil {
-					errs = append(errs, fmt.Errorf("instagram profile %s: %w", profile.Identifier, err))
-					continue
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				var errs []error
+				for _, profile := range profiles {
+					source, err := registerInstagramCommentsProfile(cmd.Context(), st, profile)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("instagram profile %s: %w", profile.Identifier, err))
+						continue
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered Instagram professional account %s for %s (source %d)\n", profile.InstagramAccountID, profile.Identifier, source.ID)
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered Instagram professional account %s for %s (source %d)\n", profile.InstagramAccountID, profile.Identifier, source.ID)
-			}
-			return errors.Join(errors.Join(errs...), runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state))
+				return errors.Join(errors.Join(errs...), runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state))
+			})
 		},
 	}
 }
@@ -150,36 +148,34 @@ func newSyncInstagramCommentsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Instagram comment checkpoints...")
-			defer stop()
-			var errs []error
-			for _, profile := range profiles {
-				if ctx.Err() != nil {
-					errs = append(errs, ctx.Err())
-					break
-				}
-				sum, err := importInstagramCommentsProfile(ctx, st, profile, options)
-				if sum != nil {
-					skipped := ""
-					if sum.AdMediaSkipped > 0 {
-						skipped = fmt.Sprintf(", %d ad media skipped", sum.AdMediaSkipped)
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Instagram comment checkpoints...")
+				defer stop()
+				var errs []error
+				for _, profile := range profiles {
+					if ctx.Err() != nil {
+						errs = append(errs, ctx.Err())
+						break
 					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Instagram %s: %d messages processed (%d added, %d updated), %d requests%s\n", profile.Identifier, sum.MessagesProcessed, sum.MessagesAdded, sum.MessagesUpdated, sum.Requests, skipped)
-					if sum.Partial {
-						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Some comments weren't synced. The next sync will continue.")
+					sum, err := importInstagramCommentsProfile(ctx, st, profile, options)
+					if sum != nil {
+						skipped := ""
+						if sum.AdMediaSkipped > 0 {
+							skipped = fmt.Sprintf(", %d ad media skipped", sum.AdMediaSkipped)
+						}
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Instagram %s: %d messages processed (%d added, %d updated), %d requests%s\n", profile.Identifier, sum.MessagesProcessed, sum.MessagesAdded, sum.MessagesUpdated, sum.Requests, skipped)
+						if sum.Partial {
+							_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Some comments weren't synced. The next sync will continue.")
+						}
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("instagram profile %s: %w", profile.Identifier, err))
 					}
 				}
-				if err != nil {
-					errs = append(errs, fmt.Errorf("instagram profile %s: %w", profile.Identifier, err))
-				}
-			}
-			// Refresh accepted partial writes even after cancellation/provider errors.
-			return errors.Join(errors.Join(errs...), rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
+				// Refresh accepted partial writes even after cancellation/provider errors.
+				return errors.Join(errors.Join(errs...), rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
+			})
 		},
 	}
 	cmd.Flags().IntVar(&options.MaxRequests, "max-requests", meta.DefaultMaxRequests, "maximum API reads per account, including Page and linkage checks")

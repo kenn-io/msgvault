@@ -106,157 +106,155 @@ Examples:
 			}
 		}()
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
+		return withArchive(ctx, state, func(_ context.Context, opened ingestStore) error {
+			st := opened.Store
+			dbPath := cfg.DatabaseDSN()
 
-		attachmentsDir := cfg.AttachmentsDir()
-		if importMboxNoAttachments {
-			attachmentsDir = ""
-		}
+			attachmentsDir := cfg.AttachmentsDir()
+			if importMboxNoAttachments {
+				attachmentsDir = ""
+			}
 
-		mboxFiles, err := mboxzip.ResolveMboxExport(exportPath, cfg.Data.DataDir, logger)
-		if err != nil {
-			return err
-		}
-
-		var (
-			totalProcessed     int64
-			totalAdded         int64
-			totalUpdated       int64
-			totalSkipped       int64
-			totalLabelsUpdated int64
-			totalErrors        int64
-			totalBytes         int64
-			hadHardErrors      bool
-			sourceID           int64
-		)
-		type processedFile struct {
-			Path    string
-			Partial bool
-		}
-		processedFiles := make([]processedFile, 0, len(mboxFiles))
-
-		for i, mboxPath := range mboxFiles {
-			summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
-				Export:             exportPath,
-				SourceType:         importMboxSourceType,
-				Identifier:         identifier,
-				Labels:             importMboxLabels,
-				NoResume:           importMboxNoResume,
-				MoreFiles:          i+1 < len(mboxFiles),
-				CheckpointInterval: importMboxCheckpointInterval,
-				AttachmentsDir:     attachmentsDir,
-				RemoteImages:       configuredRemoteImageFetcher(cfg),
-				RelayedSenders:     cfg.RelayedSenders,
-				Logger:             logger,
-			})
+			mboxFiles, err := mboxzip.ResolveMboxExport(exportPath, cfg.Data.DataDir, logger)
 			if err != nil {
 				return err
 			}
 
-			totalProcessed += summary.MessagesProcessed
-			totalAdded += summary.MessagesAdded
-			totalUpdated += summary.MessagesUpdated
-			totalSkipped += summary.MessagesSkipped
-			totalLabelsUpdated += summary.LabelsUpdated
-			totalErrors += summary.Errors
-			totalBytes += summary.BytesProcessed
-			if sourceID == 0 && summary.SourceID != 0 {
-				sourceID = summary.SourceID
+			var (
+				totalProcessed     int64
+				totalAdded         int64
+				totalUpdated       int64
+				totalSkipped       int64
+				totalLabelsUpdated int64
+				totalErrors        int64
+				totalBytes         int64
+				hadHardErrors      bool
+				sourceID           int64
+			)
+			type processedFile struct {
+				Path    string
+				Partial bool
 			}
-			if summary.HardErrors {
-				hadHardErrors = true
+			processedFiles := make([]processedFile, 0, len(mboxFiles))
+
+			for i, mboxPath := range mboxFiles {
+				summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
+					Export:             exportPath,
+					SourceType:         importMboxSourceType,
+					Identifier:         identifier,
+					Labels:             importMboxLabels,
+					NoResume:           importMboxNoResume,
+					MoreFiles:          i+1 < len(mboxFiles),
+					CheckpointInterval: importMboxCheckpointInterval,
+					AttachmentsDir:     attachmentsDir,
+					RemoteImages:       configuredRemoteImageFetcher(cfg),
+					RelayedSenders:     cfg.RelayedSenders,
+					Logger:             logger,
+				})
+				if err != nil {
+					return err
+				}
+
+				totalProcessed += summary.MessagesProcessed
+				totalAdded += summary.MessagesAdded
+				totalUpdated += summary.MessagesUpdated
+				totalSkipped += summary.MessagesSkipped
+				totalLabelsUpdated += summary.LabelsUpdated
+				totalErrors += summary.Errors
+				totalBytes += summary.BytesProcessed
+				if sourceID == 0 && summary.SourceID != 0 {
+					sourceID = summary.SourceID
+				}
+				if summary.HardErrors {
+					hadHardErrors = true
+				}
+
+				var partial bool
+				if fi, err := os.Stat(mboxPath); err == nil && summary.FinalOffset < fi.Size() {
+					partial = true
+				}
+				processedFiles = append(processedFiles, processedFile{Path: mboxPath, Partial: partial})
+
+				if ctx.Err() != nil {
+					break
+				}
+
+				// A later completed run would hide this file's failed checkpoint.
+				if summary.HardErrors {
+					break
+				}
 			}
 
-			var partial bool
-			if fi, err := os.Stat(mboxPath); err == nil && summary.FinalOffset < fi.Size() {
-				partial = true
+			// An interrupted import has already created the source and committed
+			// messages, so both post-import steps run on an uncancelled context.
+			postImportCtx := context.WithoutCancel(ctx)
+
+			// Auto-default-identity must run BEFORE the legacy migration
+			// retry — see comment in account_identity.go. Earlier shape
+			// ran the migration first and confirmDefaultIdentity later,
+			// which suppressed the source's own account identifier
+			// whenever the legacy [identity] block had populated rows.
+			// That applies to interrupted imports too: the migration below
+			// runs for them, so the identity has to be confirmed first.
+			// A Google Groups identifier names a shared archive, not its owner.
+			if !hadHardErrors && !noDefaultIdentityImportMbox && importMboxSourceType != "google-groups" {
+				if sourceID != 0 {
+					confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
+				}
 			}
-			processedFiles = append(processedFiles, processedFile{Path: mboxPath, Partial: partial})
 
-			if ctx.Err() != nil {
-				break
-			}
-
-			// A later completed run would hide this file's failed checkpoint.
-			if summary.HardErrors {
-				break
-			}
-		}
-
-		// An interrupted import has already created the source and committed
-		// messages, so both post-import steps run on an uncancelled context.
-		postImportCtx := context.WithoutCancel(ctx)
-
-		// Auto-default-identity must run BEFORE the legacy migration
-		// retry — see comment in account_identity.go. Earlier shape
-		// ran the migration first and confirmDefaultIdentity later,
-		// which suppressed the source's own account identifier
-		// whenever the legacy [identity] block had populated rows.
-		// That applies to interrupted imports too: the migration below
-		// runs for them, so the identity has to be confirmed first.
-		// A Google Groups identifier names a shared archive, not its owner.
-		if !hadHardErrors && !noDefaultIdentityImportMbox && importMboxSourceType != "google-groups" {
+			// Re-run startup migrations after the importer has had a chance
+			// to create the first source. Required when the deferred legacy
+			// identity migration parked at startup because no source existed.
+			// Cheap no-op once the migration sentinel is set.
+			//
+			// Migration error returns before the summary print on purpose:
+			// minimal in-scope shape for #304's deferred legacy [identity]
+			// migration retry. The alternative (capture, print summary,
+			// return after) would restructure pre-existing summary code
+			// this PR otherwise leaves alone. Migration is idempotent —
+			// next invocation retries and prints summary then. UX polish
+			// tracked in
+			// private/drafts/2026-05-02-issue-import-migration-error-ux.md.
 			if sourceID != 0 {
-				confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
+				if err := runPostSourceCreateMigrationsForInvocation(postImportCtx, st, state); err != nil {
+					return fmt.Errorf("post-source-create migrations: %w", err)
+				}
 			}
-		}
 
-		// Re-run startup migrations after the importer has had a chance
-		// to create the first source. Required when the deferred legacy
-		// identity migration parked at startup because no source existed.
-		// Cheap no-op once the migration sentinel is set.
-		//
-		// Migration error returns before the summary print on purpose:
-		// minimal in-scope shape for #304's deferred legacy [identity]
-		// migration retry. The alternative (capture, print summary,
-		// return after) would restructure pre-existing summary code
-		// this PR otherwise leaves alone. Migration is idempotent —
-		// next invocation retries and prints summary then. UX polish
-		// tracked in
-		// private/drafts/2026-05-02-issue-import-migration-error-ux.md.
-		if sourceID != 0 {
-			if err := runPostSourceCreateMigrationsForInvocation(postImportCtx, st, state); err != nil {
-				return fmt.Errorf("post-source-create migrations: %w", err)
-			}
-		}
-
-		out := cmd.OutOrStdout()
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
-		} else if totalErrors > 0 {
-			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
-		} else {
-			_, _ = fmt.Fprintln(out, "Import complete.")
-		}
-		for _, p := range processedFiles {
-			if p.Partial {
-				_, _ = fmt.Fprintf(out, "  Imported (partial): %s\n", p.Path)
+			out := cmd.OutOrStdout()
+			if ctx.Err() != nil {
+				_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+			} else if totalErrors > 0 {
+				_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 			} else {
-				_, _ = fmt.Fprintf(out, "  Imported:           %s\n", p.Path)
+				_, _ = fmt.Fprintln(out, "Import complete.")
 			}
-		}
-		_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", totalProcessed)
-		_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", totalAdded)
-		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", totalUpdated)
-		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", totalSkipped)
-		_, _ = fmt.Fprintf(out, "  Labels updated: %d messages\n", totalLabelsUpdated)
-		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)
-		_, _ = fmt.Fprintf(out, "  Bytes:          %.2f MB\n", float64(totalBytes)/(1024*1024))
+			for _, p := range processedFiles {
+				if p.Partial {
+					_, _ = fmt.Fprintf(out, "  Imported (partial): %s\n", p.Path)
+				} else {
+					_, _ = fmt.Fprintf(out, "  Imported:           %s\n", p.Path)
+				}
+			}
+			_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", totalProcessed)
+			_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", totalAdded)
+			_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", totalUpdated)
+			_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", totalSkipped)
+			_, _ = fmt.Fprintf(out, "  Labels updated: %d messages\n", totalLabelsUpdated)
+			_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)
+			_, _ = fmt.Fprintf(out, "  Bytes:          %.2f MB\n", float64(totalBytes)/(1024*1024))
 
-		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
+			cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
 
-		if ctx.Err() == nil && hadHardErrors {
-			return errors.Join(fmt.Errorf("import completed with %d errors", totalErrors), cacheErr)
-		}
-		if ctx.Err() != nil {
-			return errors.Join(context.Canceled, cacheErr)
-		}
-		return cacheErr
+			if ctx.Err() == nil && hadHardErrors {
+				return errors.Join(fmt.Errorf("import completed with %d errors", totalErrors), cacheErr)
+			}
+			if ctx.Err() != nil {
+				return errors.Join(context.Canceled, cacheErr)
+			}
+			return cacheErr
+		})
 	},
 }
 

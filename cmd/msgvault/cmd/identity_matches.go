@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -39,19 +40,17 @@ func newIdentityMatchesListCommand() *cobra.Command {
 			if limit < 1 || limit > 500 || offset < 0 {
 				return usageErr(cmd, errors.New("--limit must be 1–500 and --offset must be nonnegative"))
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := client.ListIdentityMatches(cmd.Context(), state, limit, offset)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeIdentityMatchesJSON(cmd.OutOrStdout(), response)
-			}
-			return writeIdentityMatchesTable(cmd.OutOrStdout(), response.Candidates)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := client.ListIdentityMatches(cmd.Context(), state, limit, offset)
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return writeIdentityMatchesJSON(cmd.OutOrStdout(), response)
+				}
+				return writeIdentityMatchesTable(cmd.OutOrStdout(), response.Candidates)
+			})
 		},
 	}
 	command.Flags().StringVar(&state, "state", "candidate", "Candidate state or all")
@@ -70,19 +69,17 @@ func newIdentityMatchesShowCommand() *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := client.GetIdentityMatch(cmd.Context(), id)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeIdentityMatchesJSON(cmd.OutOrStdout(), response)
-			}
-			return writeIdentityMatchDetail(cmd.OutOrStdout(), response)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := client.GetIdentityMatch(cmd.Context(), id)
+				if err != nil {
+					return err
+				}
+				if jsonOutput {
+					return writeIdentityMatchesJSON(cmd.OutOrStdout(), response)
+				}
+				return writeIdentityMatchDetail(cmd.OutOrStdout(), response)
+			})
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, "json", false, "Print the complete API response")
@@ -110,13 +107,20 @@ func newIdentityMatchesDecisionCommand(action string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			if action == "accept" {
-				response, err := client.AcceptIdentityMatch(cmd.Context(), id, token, notes)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				if action == "accept" {
+					response, err := client.AcceptIdentityMatch(cmd.Context(), id, token, notes)
+					if err != nil {
+						return err
+					}
+					if jsonOutput {
+						return writeIdentityMatchesJSON(cmd.OutOrStdout(), response)
+					}
+					return writeIdentityMatchDecision(cmd.OutOrStdout(), &response.Candidate,
+						response.IdentityRevision, string(response.CacheState))
+				}
+				response, err := client.RejectIdentityMatch(cmd.Context(), id, token, notes)
 				if err != nil {
 					return err
 				}
@@ -125,16 +129,7 @@ func newIdentityMatchesDecisionCommand(action string) *cobra.Command {
 				}
 				return writeIdentityMatchDecision(cmd.OutOrStdout(), &response.Candidate,
 					response.IdentityRevision, string(response.CacheState))
-			}
-			response, err := client.RejectIdentityMatch(cmd.Context(), id, token, notes)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return writeIdentityMatchesJSON(cmd.OutOrStdout(), response)
-			}
-			return writeIdentityMatchDecision(cmd.OutOrStdout(), &response.Candidate,
-				response.IdentityRevision, string(response.CacheState))
+			})
 		},
 	}
 	command.Flags().StringVar(&token, "review-token", "", "Token from the reviewed match")

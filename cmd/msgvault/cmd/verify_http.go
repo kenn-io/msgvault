@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -14,23 +15,21 @@ func runVerifyHTTP(cmd *cobra.Command, email string) error {
 		SkipDBCheck: verifySkipDBCheck,
 		JSON:        verifyJSON,
 	}
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	return st.RunCLIVerify(cmd.Context(), req, func(stream, data string) error {
-		switch stream {
-		case cliStreamStdout:
-			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
-				return fmt.Errorf("write verify stdout: %w", err)
+		return st.RunCLIVerify(cmd.Context(), req, func(stream, data string) error {
+			switch stream {
+			case cliStreamStdout:
+				if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
+					return fmt.Errorf("write verify stdout: %w", err)
+				}
+			case cliStreamStderr:
+				if _, err := fmt.Fprint(cmd.ErrOrStderr(), data); err != nil {
+					return fmt.Errorf("write verify stderr: %w", err)
+				}
 			}
-		case cliStreamStderr:
-			if _, err := fmt.Fprint(cmd.ErrOrStderr(), data); err != nil {
-				return fmt.Errorf("write verify stderr: %w", err)
-			}
-		}
-		return nil
+			return nil
+		})
 	})
 }

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -52,39 +53,37 @@ source-deleted message counts.`,
 }
 
 func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	result, accepted, err := st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, queryFresh)
-	if err != nil {
-		return fmt.Errorf("query: %w", err)
-	}
-	for accepted != nil {
-		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache build %s: %s; waiting for completion\n",
-			accepted.Status, accepted.JobID)
-		if err != nil {
-			return fmt.Errorf("write cache build status: %w", err)
-		}
-		if err := st.WaitForCacheBuild(cmd.Context(), accepted.JobID); err != nil {
-			return fmt.Errorf("query: %w", err)
-		}
-		result, accepted, err = st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, false)
+		result, accepted, err := st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, queryFresh)
 		if err != nil {
 			return fmt.Errorf("query: %w", err)
 		}
-	}
-	if strings.ToLower(strings.TrimSpace(queryFormat)) != outputFormatJSON && result.Cache != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache published %s; generation %s",
-			result.Cache.PublishedAt.Format(time.RFC3339), result.Cache.Generation)
-		if result.Cache.StaleReason != "" {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "; stale: %s", result.Cache.StaleReason)
+		for accepted != nil {
+			_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache build %s: %s; waiting for completion\n",
+				accepted.Status, accepted.JobID)
+			if err != nil {
+				return fmt.Errorf("write cache build status: %w", err)
+			}
+			if err := st.WaitForCacheBuild(cmd.Context(), accepted.JobID); err != nil {
+				return fmt.Errorf("query: %w", err)
+			}
+			result, accepted, err = st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, false)
+			if err != nil {
+				return fmt.Errorf("query: %w", err)
+			}
 		}
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr())
-	}
-	return writeQueryResult(cmd.OutOrStdout(), result, queryFormat)
+		if strings.ToLower(strings.TrimSpace(queryFormat)) != outputFormatJSON && result.Cache != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache published %s; generation %s",
+				result.Cache.PublishedAt.Format(time.RFC3339), result.Cache.Generation)
+			if result.Cache.StaleReason != "" {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "; stale: %s", result.Cache.StaleReason)
+			}
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr())
+		}
+		return writeQueryResult(cmd.OutOrStdout(), result, queryFormat)
+	})
 }
 
 func writeQueryResult(w io.Writer, result *query.QueryResult, format string) error {

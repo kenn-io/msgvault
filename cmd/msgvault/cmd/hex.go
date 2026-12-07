@@ -95,21 +95,19 @@ Examples:
 		if err := probeHexMeetings(cmd.Context(), source.EffectiveMeetingsDir()); err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeHex,
-			source.Identifier, accountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nHex source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-hex %s\n%s", source.Identifier, hexCaptureNextStep(*source, false))
-		return nil
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeHex,
+				source.Identifier, accountEmail); err != nil {
+				return err
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nHex source %s registered.\n", source.Identifier)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-hex %s\n%s", source.Identifier, hexCaptureNextStep(*source, false))
+			return nil
+		})
 	},
 }
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -47,49 +48,47 @@ Examples:
 
 		email := args[0]
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			s := archive.Store
+			dbPath := cfg.DatabaseDSN()
 
-		if err := requireMicrosoftOAuthConfig(cfg); err != nil {
-			return err
-		}
-		client, err := newTeamsClient(cmd.Context(), cfg, logger, email)
-		if err != nil {
-			return fmt.Errorf("load Teams token: %w (run 'add-teams' first)", err)
-		}
+			if err := requireMicrosoftOAuthConfig(cfg); err != nil {
+				return err
+			}
+			client, err := newTeamsClient(cmd.Context(), cfg, logger, email)
+			if err != nil {
+				return fmt.Errorf("load Teams token: %w (run 'add-teams' first)", err)
+			}
 
-		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
-		defer stop()
+			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
+			defer stop()
 
-		imp := teams.NewImporter(s, client)
+			imp := teams.NewImporter(s, client)
 
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Microsoft Teams for %s\n\n", email)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Microsoft Teams for %s\n\n", email)
 
-		opts := teams.ImportOptions{
-			Email:           email,
-			AttachmentsDir:  cfg.AttachmentsDir(),
-			MediaPolicy:     cfg.Teams.MediaPolicy(email),
-			IncludeChannels: !syncTeamsNoChannels,
-			Limit:           syncTeamsLimit,
-			Full:            syncTeamsFull,
-			Progress:        func(s string) { fmt.Println(s) },
-		}
-		sum, err := imp.Import(ctx, opts)
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-teams to resume.")
+			opts := teams.ImportOptions{
+				Email:           email,
+				AttachmentsDir:  cfg.AttachmentsDir(),
+				MediaPolicy:     cfg.Teams.MediaPolicy(email),
+				IncludeChannels: !syncTeamsNoChannels,
+				Limit:           syncTeamsLimit,
+				Full:            syncTeamsFull,
+				Progress:        func(s string) { fmt.Println(s) },
+			}
+			sum, err := imp.Import(ctx, opts)
+			if ctx.Err() != nil {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-teams to resume.")
+				return rebuildCacheAfterManualSync(dbPath, state)
+			}
+			if err != nil {
+				return fmt.Errorf("teams sync failed: %w", err)
+			}
+
+			writeTeamsSyncSummary(cmd.OutOrStdout(), sum)
+
 			return rebuildCacheAfterManualSync(dbPath, state)
-		}
-		if err != nil {
-			return fmt.Errorf("teams sync failed: %w", err)
-		}
-
-		writeTeamsSyncSummary(cmd.OutOrStdout(), sum)
-
-		return rebuildCacheAfterManualSync(dbPath, state)
+		})
 	},
 }
 

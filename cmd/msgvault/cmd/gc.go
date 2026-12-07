@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -82,102 +83,100 @@ func runGCLocal(cmd *cobra.Command, options gcOptions) error {
 	}
 	cfg := state.cfg
 	ctx := cmd.Context()
-	st, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if st.IsPostgreSQL() {
-		return store.ErrGCUnsupported
-	}
+	return withArchive(ctx, state, func(_ context.Context, archive writableStore) error {
+		st := archive.Store
+		if st.IsPostgreSQL() {
+			return store.ErrGCUnsupported
+		}
 
-	plan, err := st.PlanGCContext(ctx, store.GCFilter{Labels: options.labels})
-	if err != nil {
-		return err
-	}
-	out := cmd.OutOrStdout()
-	if len(plan.Labels) > 0 {
-		if _, err := fmt.Fprintf(
+		plan, err := st.PlanGCContext(ctx, store.GCFilter{Labels: options.labels})
+		if err != nil {
+			return err
+		}
+		out := cmd.OutOrStdout()
+		if len(plan.Labels) > 0 {
+			if _, err := fmt.Fprintf(
+				out,
+				"Label filter: %s\nSource-deleted messages to purge: %d\nOther source-deleted messages retained: %d\nDedup-hidden messages retained: %d\n",
+				strings.Join(plan.Labels, ", "),
+				plan.SourceDeleted,
+				plan.SourceDeletedRetained,
+				plan.DedupHiddenRetained,
+			); err != nil {
+				return fmt.Errorf("write GC plan: %w", err)
+			}
+		} else if _, err := fmt.Fprintf(
 			out,
-			"Label filter: %s\nSource-deleted messages to purge: %d\nOther source-deleted messages retained: %d\nDedup-hidden messages retained: %d\n",
-			strings.Join(plan.Labels, ", "),
+			"Source-deleted messages to purge: %d\nDedup-hidden messages retained: %d\n",
 			plan.SourceDeleted,
-			plan.SourceDeletedRetained,
 			plan.DedupHiddenRetained,
 		); err != nil {
 			return fmt.Errorf("write GC plan: %w", err)
 		}
-	} else if _, err := fmt.Fprintf(
-		out,
-		"Source-deleted messages to purge: %d\nDedup-hidden messages retained: %d\n",
-		plan.SourceDeleted,
-		plan.DedupHiddenRetained,
-	); err != nil {
-		return fmt.Errorf("write GC plan: %w", err)
-	}
 
-	if !options.yes {
-		confirmed, err := confirmDestructive(
-			cmd.InOrStdin(), out, ConfirmModeYesNo,
-		)
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			if _, err := fmt.Fprintln(out, "Aborted."); err != nil {
-				return fmt.Errorf("write GC aborted summary: %w", err)
-			}
-			return nil
-		}
-	}
-
-	if plan.SourceDeleted > 0 {
-		if err := purgeGCMessages(cmd, st, plan, options.noBackup); err != nil {
-			return err
-		}
-	} else {
-		emptyMsg := "No source-deleted messages to purge."
-		if len(plan.Labels) > 0 {
-			emptyMsg = "No matching source-deleted messages to purge."
-		}
-		if _, err := fmt.Fprintln(out, emptyMsg); err != nil {
-			return fmt.Errorf("write GC empty plan: %w", err)
-		}
-	}
-
-	// The message delete cascades away attachment rows; reclaim the loose
-	// blob files those rows were the last reference to. The sweep runs even
-	// when nothing was purged so a rerun retries orphans an earlier sweep
-	// failed to remove. The daemon holds the attachment mutation lease around
-	// this whole subprocess (gc is an attachment-removal command) and runs an
-	// automatic repack afterwards for packed dead bytes.
-	removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
-		ctx, st, cfg.AttachmentsDir(), os.Remove,
-	)
-	if _, err := fmt.Fprintf(
-		out, "Removed %d unreferenced loose attachment blob(s).\n", removedBlobs,
-	); err != nil {
-		return fmt.Errorf("write GC blob sweep summary: %w", err)
-	}
-	if plan.SourceDeleted > 0 {
-		if _, err := fmt.Fprintln(out,
-			"Derived caches may contain deleted rows; rebuild each enabled cache:",
-			"\n  msgvault build-cache --full-rebuild",
-			"\n  msgvault embeddings build --full-rebuild",
-		); err != nil {
-			return fmt.Errorf("write GC cache guidance: %w", err)
-		}
-	}
-	if sweepErr != nil {
-		if plan.SourceDeleted > 0 {
-			return fmt.Errorf(
-				"GC deleted and compacted, but loose attachment cleanup failed: %w",
-				sweepErr,
+		if !options.yes {
+			confirmed, err := confirmDestructive(
+				cmd.InOrStdin(), out, ConfirmModeYesNo,
 			)
+			if err != nil {
+				return err
+			}
+			if !confirmed {
+				if _, err := fmt.Fprintln(out, "Aborted."); err != nil {
+					return fmt.Errorf("write GC aborted summary: %w", err)
+				}
+				return nil
+			}
 		}
-		return fmt.Errorf("loose attachment cleanup failed: %w", sweepErr)
-	}
-	return nil
+
+		if plan.SourceDeleted > 0 {
+			if err := purgeGCMessages(cmd, st, plan, options.noBackup); err != nil {
+				return err
+			}
+		} else {
+			emptyMsg := "No source-deleted messages to purge."
+			if len(plan.Labels) > 0 {
+				emptyMsg = "No matching source-deleted messages to purge."
+			}
+			if _, err := fmt.Fprintln(out, emptyMsg); err != nil {
+				return fmt.Errorf("write GC empty plan: %w", err)
+			}
+		}
+
+		// The message delete cascades away attachment rows; reclaim the loose
+		// blob files those rows were the last reference to. The sweep runs even
+		// when nothing was purged so a rerun retries orphans an earlier sweep
+		// failed to remove. The daemon holds the attachment mutation lease around
+		// this whole subprocess (gc is an attachment-removal command) and runs an
+		// automatic repack afterwards for packed dead bytes.
+		removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
+			ctx, st, cfg.AttachmentsDir(), os.Remove,
+		)
+		if _, err := fmt.Fprintf(
+			out, "Removed %d unreferenced loose attachment blob(s).\n", removedBlobs,
+		); err != nil {
+			return fmt.Errorf("write GC blob sweep summary: %w", err)
+		}
+		if plan.SourceDeleted > 0 {
+			if _, err := fmt.Fprintln(out,
+				"Derived caches may contain deleted rows; rebuild each enabled cache:",
+				"\n  msgvault build-cache --full-rebuild",
+				"\n  msgvault embeddings build --full-rebuild",
+			); err != nil {
+				return fmt.Errorf("write GC cache guidance: %w", err)
+			}
+		}
+		if sweepErr != nil {
+			if plan.SourceDeleted > 0 {
+				return fmt.Errorf(
+					"GC deleted and compacted, but loose attachment cleanup failed: %w",
+					sweepErr,
+				)
+			}
+			return fmt.Errorf("loose attachment cleanup failed: %w", sweepErr)
+		}
+		return nil
+	})
 }
 
 // purgeGCMessages backs up the database unless disabled, deletes the planned

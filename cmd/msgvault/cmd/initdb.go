@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -27,25 +28,24 @@ created if they don't already exist.`,
 		dbPath := cfg.DatabaseDSN()
 		logger.Info("initializing database", "path", dbPath)
 
-		s, info, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return fmt.Errorf("open store: %w", err)
-		}
-		defer func() { _ = s.Close() }()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			s := call.client
+			info := call.info
 
-		logger.Info("database initialized successfully")
+			logger.Info("database initialized successfully")
 
-		result, err := s.InitCLIArchive(cmd.Context())
-		if err != nil {
-			return fmt.Errorf("init archive: %w", err)
-		}
-		if result.Notice != "" {
-			_, _ = fmt.Fprint(cmd.ErrOrStderr(), result.Notice)
-		}
+			result, err := s.InitCLIArchive(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("init archive: %w", err)
+			}
+			if result.Notice != "" {
+				_, _ = fmt.Fprint(cmd.ErrOrStderr(), result.Notice)
+			}
 
-		printInitDBStats(cmd.OutOrStdout(), info, dbPath, result.Stats)
+			printInitDBStats(cmd.OutOrStdout(), info, dbPath, result.Stats)
 
-		return nil
+			return nil
+		}, openErrorf("open store: %w"))
 	},
 }
 

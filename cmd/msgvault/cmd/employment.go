@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -32,18 +33,16 @@ var employmentAddCmd = &cobra.Command{Use: "add", Short: "Add an employment reco
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	resp, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusCreated}, func(api *apiclient.Client) (*generated.CreateEmploymentResp, error) {
-		return api.CreateEmploymentWithResponse(cmd.Context(), &generated.CreateEmploymentRequestOptions{Body: &body})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		resp, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusCreated}, func(api *apiclient.Client) (*generated.CreateEmploymentResp, error) {
+			return api.CreateEmploymentWithResponse(cmd.Context(), &generated.CreateEmploymentRequestOptions{Body: &body})
+		})
+		if err != nil {
+			return err
+		}
+		return writeCLIEmployment(cmd, resp.JSON201)
 	})
-	if err != nil {
-		return err
-	}
-	return writeCLIEmployment(cmd, resp.JSON201)
 }}
 
 var employmentShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an employment record", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -51,16 +50,14 @@ var employmentShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an employm
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	resp, err := getCLIEmployment(cmd, client, id)
-	if err != nil {
-		return err
-	}
-	return writeCLIEmployment(cmd, resp.JSON200)
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		resp, err := getCLIEmployment(cmd, client, id)
+		if err != nil {
+			return err
+		}
+		return writeCLIEmployment(cmd, resp.JSON200)
+	})
 }}
 
 var employmentSetCmd = &cobra.Command{Use: "set <id>", Short: "Update an employment record's mutable fields", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -71,29 +68,27 @@ var employmentSetCmd = &cobra.Command{Use: "set <id>", Short: "Update an employm
 	if employmentPrimary && employmentNoPrimary {
 		return usageErr(cmd, errors.New("--primary and --no-primary are mutually exclusive"))
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	current, err := getCLIEmployment(cmd, client, id)
-	if err != nil {
-		return err
-	}
-	if current.JSON200 == nil {
-		return errors.New("employment response was empty")
-	}
-	body, err := employmentSetBody(cmd, current.JSON200)
-	if err != nil {
-		return err
-	}
-	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.PatchEmploymentResp, error) {
-		return api.PatchEmploymentWithResponse(cmd.Context(), &generated.PatchEmploymentRequestOptions{PathParams: &generated.PatchEmploymentPath{ID: id}, Header: &generated.PatchEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}, Body: &body})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		current, err := getCLIEmployment(cmd, client, id)
+		if err != nil {
+			return err
+		}
+		if current.JSON200 == nil {
+			return errors.New("employment response was empty")
+		}
+		body, err := employmentSetBody(cmd, current.JSON200)
+		if err != nil {
+			return err
+		}
+		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.PatchEmploymentResp, error) {
+			return api.PatchEmploymentWithResponse(cmd.Context(), &generated.PatchEmploymentRequestOptions{PathParams: &generated.PatchEmploymentPath{ID: id}, Header: &generated.PatchEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}, Body: &body})
+		})
+		if err != nil {
+			return err
+		}
+		return writeCLIEmployment(cmd, resp.JSON200)
 	})
-	if err != nil {
-		return err
-	}
-	return writeCLIEmployment(cmd, resp.JSON200)
 }}
 
 var employmentEndCmd = &cobra.Command{Use: "end <id>", Short: "End an employment without deleting its history", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -104,26 +99,24 @@ var employmentEndCmd = &cobra.Command{Use: "end <id>", Short: "End an employment
 	if strings.TrimSpace(employmentEndDate) == "" {
 		return usageErr(cmd, errors.New("--end is required"))
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	current, err := getCLIEmployment(cmd, client, id)
-	if err != nil {
-		return err
-	}
-	if current.JSON200 == nil {
-		return errors.New("employment response was empty")
-	}
-	body := generated.EndEmploymentBody{EndDate: employmentEndDate}
-	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.EndEmploymentResp, error) {
-		return api.EndEmploymentWithResponse(cmd.Context(), &generated.EndEmploymentRequestOptions{PathParams: &generated.EndEmploymentPath{ID: id}, Header: &generated.EndEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}, Body: &body})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		current, err := getCLIEmployment(cmd, client, id)
+		if err != nil {
+			return err
+		}
+		if current.JSON200 == nil {
+			return errors.New("employment response was empty")
+		}
+		body := generated.EndEmploymentBody{EndDate: employmentEndDate}
+		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.EndEmploymentResp, error) {
+			return api.EndEmploymentWithResponse(cmd.Context(), &generated.EndEmploymentRequestOptions{PathParams: &generated.EndEmploymentPath{ID: id}, Header: &generated.EndEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}, Body: &body})
+		})
+		if err != nil {
+			return err
+		}
+		return writeCLIEmployment(cmd, resp.JSON200)
 	})
-	if err != nil {
-		return err
-	}
-	return writeCLIEmployment(cmd, resp.JSON200)
 }}
 
 var employmentSetPrimaryCmd = &cobra.Command{Use: "set-primary <id>", Short: "Set the primary current employment", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -131,25 +124,23 @@ var employmentSetPrimaryCmd = &cobra.Command{Use: "set-primary <id>", Short: "Se
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	current, err := getCLIEmployment(cmd, client, id)
-	if err != nil {
-		return err
-	}
-	if current.JSON200 == nil {
-		return errors.New("employment response was empty")
-	}
-	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.SetPrimaryEmploymentResp, error) {
-		return api.SetPrimaryEmploymentWithResponse(cmd.Context(), &generated.SetPrimaryEmploymentRequestOptions{PathParams: &generated.SetPrimaryEmploymentPath{ID: id}, Header: &generated.SetPrimaryEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		current, err := getCLIEmployment(cmd, client, id)
+		if err != nil {
+			return err
+		}
+		if current.JSON200 == nil {
+			return errors.New("employment response was empty")
+		}
+		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.SetPrimaryEmploymentResp, error) {
+			return api.SetPrimaryEmploymentWithResponse(cmd.Context(), &generated.SetPrimaryEmploymentRequestOptions{PathParams: &generated.SetPrimaryEmploymentPath{ID: id}, Header: &generated.SetPrimaryEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}})
+		})
+		if err != nil {
+			return err
+		}
+		return writeCLIEmployment(cmd, resp.JSON200)
 	})
-	if err != nil {
-		return err
-	}
-	return writeCLIEmployment(cmd, resp.JSON200)
 }}
 
 var employmentDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanently delete an employment record", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -157,26 +148,24 @@ var employmentDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanently
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	current, err := getCLIEmployment(cmd, client, id)
-	if err != nil {
-		return err
-	}
-	if current.JSON200 == nil {
-		return errors.New("employment response was empty")
-	}
-	_, err = daemonclient.APIResponseWithStatuses(client, []int{http.StatusNoContent}, func(api *apiclient.Client) (*generated.DeleteEmploymentResp, error) {
-		return api.DeleteEmploymentWithResponse(cmd.Context(), &generated.DeleteEmploymentRequestOptions{PathParams: &generated.DeleteEmploymentPath{ID: id}, Header: &generated.DeleteEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		current, err := getCLIEmployment(cmd, client, id)
+		if err != nil {
+			return err
+		}
+		if current.JSON200 == nil {
+			return errors.New("employment response was empty")
+		}
+		_, err = daemonclient.APIResponseWithStatuses(client, []int{http.StatusNoContent}, func(api *apiclient.Client) (*generated.DeleteEmploymentResp, error) {
+			return api.DeleteEmploymentWithResponse(cmd.Context(), &generated.DeleteEmploymentRequestOptions{PathParams: &generated.DeleteEmploymentPath{ID: id}, Header: &generated.DeleteEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}})
+		})
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted employment %d\n", id)
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted employment %d\n", id)
-	return nil
 }}
 
 var employmentListCmd = &cobra.Command{Use: cmdUseList, Short: "List employment records", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -200,22 +189,30 @@ var employmentListCmd = &cobra.Command{Use: cmdUseList, Short: "List employment 
 		}
 		return usageErr(cmd, fmt.Errorf("%s ID must be a positive integer", kind))
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	currentOnly := employmentCurrentOnly
-	var limit, offset *int64
-	if cmd.Flags().Changed("limit") {
-		limit = &employmentLimit
-	}
-	if cmd.Flags().Changed("offset") {
-		offset = &employmentOffset
-	}
-	if personSet {
-		resp, getErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListPersonEmploymentsResp, error) {
-			return api.ListPersonEmploymentsWithResponse(cmd.Context(), &generated.ListPersonEmploymentsRequestOptions{PathParams: &generated.ListPersonEmploymentsPath{ID: id}, Query: &generated.ListPersonEmploymentsQuery{CurrentOnly: &currentOnly, Limit: limit, Offset: offset}})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		currentOnly := employmentCurrentOnly
+		var limit, offset *int64
+		if cmd.Flags().Changed("limit") {
+			limit = &employmentLimit
+		}
+		if cmd.Flags().Changed("offset") {
+			offset = &employmentOffset
+		}
+		if personSet {
+			resp, getErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListPersonEmploymentsResp, error) {
+				return api.ListPersonEmploymentsWithResponse(cmd.Context(), &generated.ListPersonEmploymentsRequestOptions{PathParams: &generated.ListPersonEmploymentsPath{ID: id}, Query: &generated.ListPersonEmploymentsQuery{CurrentOnly: &currentOnly, Limit: limit, Offset: offset}})
+			})
+			if getErr != nil {
+				return getErr
+			}
+			if resp.JSON200 == nil {
+				return errors.New("employment list response was empty")
+			}
+			return writeCLIEmploymentList(cmd, resp.JSON200, true, employmentJSON)
+		}
+		resp, getErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListOrganizationEmploymentsResp, error) {
+			return api.ListOrganizationEmploymentsWithResponse(cmd.Context(), &generated.ListOrganizationEmploymentsRequestOptions{PathParams: &generated.ListOrganizationEmploymentsPath{ID: id}, Query: &generated.ListOrganizationEmploymentsQuery{CurrentOnly: &currentOnly, Limit: limit, Offset: offset}})
 		})
 		if getErr != nil {
 			return getErr
@@ -223,18 +220,8 @@ var employmentListCmd = &cobra.Command{Use: cmdUseList, Short: "List employment 
 		if resp.JSON200 == nil {
 			return errors.New("employment list response was empty")
 		}
-		return writeCLIEmploymentList(cmd, resp.JSON200, true, employmentJSON)
-	}
-	resp, getErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListOrganizationEmploymentsResp, error) {
-		return api.ListOrganizationEmploymentsWithResponse(cmd.Context(), &generated.ListOrganizationEmploymentsRequestOptions{PathParams: &generated.ListOrganizationEmploymentsPath{ID: id}, Query: &generated.ListOrganizationEmploymentsQuery{CurrentOnly: &currentOnly, Limit: limit, Offset: offset}})
+		return writeCLIEmploymentList(cmd, resp.JSON200, false, employmentJSON)
 	})
-	if getErr != nil {
-		return getErr
-	}
-	if resp.JSON200 == nil {
-		return errors.New("employment list response was empty")
-	}
-	return writeCLIEmploymentList(cmd, resp.JSON200, false, employmentJSON)
 }}
 
 func getCLIEmployment(cmd *cobra.Command, client *daemonclient.Client, id int64) (*generated.GetEmploymentResp, error) {

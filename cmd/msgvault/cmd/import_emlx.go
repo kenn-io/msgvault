@@ -163,32 +163,30 @@ Examples:
 			}
 		}()
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
+		return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			dbPath := cfg.DatabaseDSN()
 
-		attachmentsDir := cfg.AttachmentsDir()
-		if importEmlxNoAttachments {
-			attachmentsDir = ""
-		}
+			attachmentsDir := cfg.AttachmentsDir()
+			if importEmlxNoAttachments {
+				attachmentsDir = ""
+			}
 
-		var importErr error
-		if identifier != "" {
-			// Manual fallback: single import with explicit identifier.
-			importErr = importSingleAccount(ctx, cmd, st, mailDir, identifier, attachmentsDir)
-		} else {
-			// Auto mode: discover accounts from V10 layout + Accounts4.sqlite.
-			importErr = importAutoAccounts(ctx, cmd, st, mailDir, attachmentsDir)
-		}
+			var importErr error
+			if identifier != "" {
+				// Manual fallback: single import with explicit identifier.
+				importErr = importSingleAccount(ctx, cmd, st, mailDir, identifier, attachmentsDir)
+			} else {
+				// Auto mode: discover accounts from V10 layout + Accounts4.sqlite.
+				importErr = importAutoAccounts(ctx, cmd, st, mailDir, attachmentsDir)
+			}
 
-		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
-		if importErr == nil && cacheErr != nil {
-			return fmt.Errorf("import completed successfully; %w", cacheErr)
-		}
-		return errors.Join(importErr, cacheErr)
+			cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
+			if importErr == nil && cacheErr != nil {
+				return fmt.Errorf("import completed successfully; %w", cacheErr)
+			}
+			return errors.Join(importErr, cacheErr)
+		})
 	},
 }
 

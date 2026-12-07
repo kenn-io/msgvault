@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -73,27 +74,25 @@ func runExportEML(cmd *cobra.Command, messageRef, outputPath string) error {
 }
 
 func runExportEMLHTTP(cmd *cobra.Command, messageRef, outputPath string) error {
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
 
-	rawData, sourceMessageID, err := s.GetCLIMessageRaw(cmd.Context(), messageRef)
-	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", messageRef)
-	}
-	if errors.Is(err, daemonclient.ErrMessageRawNotFound) {
-		return fmt.Errorf("get raw message data: %w (message may not have raw data stored)", err)
-	}
-	if err != nil {
-		return fmt.Errorf("get raw message data: %w", err)
-	}
-	if sourceMessageID == "" {
-		sourceMessageID = messageRef
-	}
+		rawData, sourceMessageID, err := s.GetCLIMessageRaw(cmd.Context(), messageRef)
+		if errors.Is(err, store.ErrMessageNotFound) {
+			return fmt.Errorf("message not found: %s", messageRef)
+		}
+		if errors.Is(err, daemonclient.ErrMessageRawNotFound) {
+			return fmt.Errorf("get raw message data: %w (message may not have raw data stored)", err)
+		}
+		if err != nil {
+			return fmt.Errorf("get raw message data: %w", err)
+		}
+		if sourceMessageID == "" {
+			sourceMessageID = messageRef
+		}
 
-	return writeExportedEML(cmd, sourceMessageID, outputPath, rawData)
+		return writeExportedEML(cmd, sourceMessageID, outputPath, rawData)
+	}, openErrorf("open store: %w"))
 }
 
 func writeExportedEML(cmd *cobra.Command, sourceMessageID, outputPath string, rawData []byte) error {
@@ -125,74 +124,72 @@ func runExportEMLThread(cmd *cobra.Command, messageRef, account, outputDir strin
 	if outputDir == "" {
 		outputDir = "."
 	}
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	engine := daemonclient.NewEngineAdapter(s)
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
+		engine := daemonclient.NewEngineAdapter(s)
 
-	ref := query.MessageRef{Account: account}
-	if id, parseErr := strconv.ParseInt(messageRef, 10, 64); parseErr == nil && id > 0 {
-		ref.ID = id
-	} else {
-		ref.SourceMessageID = messageRef
-	}
-
-	header, err := engine.ListThread(cmd.Context(), query.ThreadQuery{MessageRef: ref, All: true})
-	if ref.ID != 0 && errors.Is(err, store.ErrMessageNotFound) {
-		ref.ID, ref.SourceMessageID = 0, messageRef
-		header, err = engine.ListThread(cmd.Context(), query.ThreadQuery{MessageRef: ref, All: true})
-	}
-	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", messageRef)
-	}
-	if errors.Is(err, query.ErrAmbiguousReference) {
-		return fmt.Errorf("list thread: %w; pass --account", err)
-	}
-	if err != nil {
-		return fmt.Errorf("list thread: %w", err)
-	}
-	messages := header.Messages
-
-	if err := fileutil.SecureMkdirAll(outputDir, 0o700); err != nil {
-		return fmt.Errorf("create output directory: %w", err)
-	}
-	width := len(strconv.Itoa(len(messages)))
-	exported := 0
-	for i, msg := range messages {
-		if !msg.HasRaw {
-			cmd.Printf("Skipped %s: no original MIME stored\n", msg.SourceMessageID)
-			continue
+		ref := query.MessageRef{Account: account}
+		if id, parseErr := strconv.ParseInt(messageRef, 10, 64); parseErr == nil && id > 0 {
+			ref.ID = id
+		} else {
+			ref.SourceMessageID = messageRef
 		}
-		original, err := engine.ReadOriginalMessage(cmd.Context(), query.MessageRef{ID: msg.ID}, 0)
+
+		header, err := engine.ListThread(cmd.Context(), query.ThreadQuery{MessageRef: ref, All: true})
+		if ref.ID != 0 && errors.Is(err, store.ErrMessageNotFound) {
+			ref.ID, ref.SourceMessageID = 0, messageRef
+			header, err = engine.ListThread(cmd.Context(), query.ThreadQuery{MessageRef: ref, All: true})
+		}
 		if errors.Is(err, store.ErrMessageNotFound) {
-			cmd.Printf("Skipped %s: message no longer available\n", msg.SourceMessageID)
-			continue
+			return fmt.Errorf("message not found: %s", messageRef)
 		}
-		if errors.Is(err, query.ErrOriginalMIMEUnavailable) {
-			cmd.Printf("Skipped %s: no original MIME stored\n", msg.SourceMessageID)
-			continue
+		if errors.Is(err, query.ErrAmbiguousReference) {
+			return fmt.Errorf("list thread: %w; pass --account", err)
 		}
 		if err != nil {
-			return fmt.Errorf("export message %d: %w", msg.ID, err)
+			return fmt.Errorf("list thread: %w", err)
 		}
-		name := fmt.Sprintf("%0*d-%s", width, i+1, sanitizeEMLFilename(msg.SourceMessageID))
-		if err := fileutil.SecureWriteFile(filepath.Join(outputDir, name), original.MIME, emlFileMode); err != nil {
-			return fmt.Errorf("write file: %w", err)
-		}
-		exported++
-	}
+		messages := header.Messages
 
-	cmd.Printf("Exported %d of %d messages in thread %s to %s\n",
-		exported, len(messages), header.SourceConversationID, outputDir)
-	if header.LastSyncAt != nil {
-		cmd.Printf("%s last synced %s; newer replies may not be archived yet\n",
-			header.Account, header.LastSyncAt.Format(time.RFC3339))
-	} else {
-		cmd.Printf("%s has never completed a sync; newer replies may not be archived yet\n", header.Account)
-	}
-	return nil
+		if err := fileutil.SecureMkdirAll(outputDir, 0o700); err != nil {
+			return fmt.Errorf("create output directory: %w", err)
+		}
+		width := len(strconv.Itoa(len(messages)))
+		exported := 0
+		for i, msg := range messages {
+			if !msg.HasRaw {
+				cmd.Printf("Skipped %s: no original MIME stored\n", msg.SourceMessageID)
+				continue
+			}
+			original, err := engine.ReadOriginalMessage(cmd.Context(), query.MessageRef{ID: msg.ID}, 0)
+			if errors.Is(err, store.ErrMessageNotFound) {
+				cmd.Printf("Skipped %s: message no longer available\n", msg.SourceMessageID)
+				continue
+			}
+			if errors.Is(err, query.ErrOriginalMIMEUnavailable) {
+				cmd.Printf("Skipped %s: no original MIME stored\n", msg.SourceMessageID)
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("export message %d: %w", msg.ID, err)
+			}
+			name := fmt.Sprintf("%0*d-%s", width, i+1, sanitizeEMLFilename(msg.SourceMessageID))
+			if err := fileutil.SecureWriteFile(filepath.Join(outputDir, name), original.MIME, emlFileMode); err != nil {
+				return fmt.Errorf("write file: %w", err)
+			}
+			exported++
+		}
+
+		cmd.Printf("Exported %d of %d messages in thread %s to %s\n",
+			exported, len(messages), header.SourceConversationID, outputDir)
+		if header.LastSyncAt != nil {
+			cmd.Printf("%s last synced %s; newer replies may not be archived yet\n",
+				header.Account, header.LastSyncAt.Format(time.RFC3339))
+		} else {
+			cmd.Printf("%s has never completed a sync; newer replies may not be archived yet\n", header.Account)
+		}
+		return nil
+	}, openErrorf("open store: %w"))
 }
 
 func init() {

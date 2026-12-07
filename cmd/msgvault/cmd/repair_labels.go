@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -59,78 +60,77 @@ func runRepairLabelsLocal(cmd *cobra.Command, only string, apply bool) error {
 	// idiom the store package uses elsewhere for a dry-run plan (see
 	// errAttributeDryRun) — a read-only connection would reject the writes
 	// outright before rollback ever came into it.
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return fmt.Errorf("open archive for label repair: %w", err)
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) error {
+		st := archive.Store
+		var err error
 
-	var sources []*store.Source
-	if only == "" {
-		sources, err = st.ListSourcesContext(cmd.Context(), sourceTypeIMAP)
-		if err != nil {
-			return fmt.Errorf("list IMAP sources: %w", err)
-		}
-	} else {
-		// A source's Identifier is its full connection string
-		// (imaps://user@host:993), not the email a person would type, so
-		// resolve against identifier or display name the same way
-		// remove-account and repair-identity do — and fail loudly on no
-		// match instead of silently repairing nothing.
-		source, err := sourceops.ResolveExactOne(st, sourceops.Selector{
-			Account: only, SourceType: sourceTypeIMAP,
-		})
-		if err != nil {
-			return err
-		}
-		sources = []*store.Source{source}
-	}
-
-	// Each source repairs (and, with --apply, commits) independently. If a
-	// later source fails, or an output write fails, sources already
-	// repaired above this point must still be reflected in the analytics
-	// cache — so accumulate totals before anything that can still fail, and
-	// rebuild the cache below unconditionally on --apply rather than only
-	// after a fully successful loop.
-	var totalScanned, totalChanged int
-	runErr := func() error {
-		for _, src := range sources {
-			summary, err := st.RepairIMAPSourceLabels(cmd.Context(), src.ID, apply)
+		var sources []*store.Source
+		if only == "" {
+			sources, err = st.ListSourcesContext(cmd.Context(), sourceTypeIMAP)
 			if err != nil {
-				return fmt.Errorf("repair labels for %s: %w", src.Identifier, err)
+				return fmt.Errorf("list IMAP sources: %w", err)
 			}
-			totalScanned += summary.Scanned
-			totalChanged += summary.Changed
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s: scanned=%d changed=%d\n",
-				src.Identifier, summary.Scanned, summary.Changed); err != nil {
-				return fmt.Errorf("write label repair line: %w", err)
+		} else {
+			// A source's Identifier is its full connection string
+			// (imaps://user@host:993), not the email a person would type, so
+			// resolve against identifier or display name the same way
+			// remove-account and repair-identity do — and fail loudly on no
+			// match instead of silently repairing nothing.
+			source, err := sourceops.ResolveExactOne(st, sourceops.Selector{
+				Account: only, SourceType: sourceTypeIMAP,
+			})
+			if err != nil {
+				return err
 			}
+			sources = []*store.Source{source}
 		}
 
-		mode := "dry run"
-		if apply {
-			mode = "applied"
-		}
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(),
-			"Label repair %s: scanned=%d changed=%d\n", mode, totalScanned, totalChanged); err != nil {
-			return fmt.Errorf("write label repair summary: %w", err)
-		}
-		if !apply && totalChanged > 0 {
-			if _, err := fmt.Fprintln(cmd.OutOrStdout(),
-				"Dry run: no rows were modified. Re-run with --apply to write repairs."); err != nil {
-				return fmt.Errorf("write label repair dry-run guidance: %w", err)
+		// Each source repairs (and, with --apply, commits) independently. If a
+		// later source fails, or an output write fails, sources already
+		// repaired above this point must still be reflected in the analytics
+		// cache — so accumulate totals before anything that can still fail, and
+		// rebuild the cache below unconditionally on --apply rather than only
+		// after a fully successful loop.
+		var totalScanned, totalChanged int
+		runErr := func() error {
+			for _, src := range sources {
+				summary, err := st.RepairIMAPSourceLabels(cmd.Context(), src.ID, apply)
+				if err != nil {
+					return fmt.Errorf("repair labels for %s: %w", src.Identifier, err)
+				}
+				totalScanned += summary.Scanned
+				totalChanged += summary.Changed
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s: scanned=%d changed=%d\n",
+					src.Identifier, summary.Scanned, summary.Changed); err != nil {
+					return fmt.Errorf("write label repair line: %w", err)
+				}
 			}
-		}
-		return nil
-	}()
 
-	if !apply {
+			mode := "dry run"
+			if apply {
+				mode = "applied"
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(),
+				"Label repair %s: scanned=%d changed=%d\n", mode, totalScanned, totalChanged); err != nil {
+				return fmt.Errorf("write label repair summary: %w", err)
+			}
+			if !apply && totalChanged > 0 {
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(),
+					"Dry run: no rows were modified. Re-run with --apply to write repairs."); err != nil {
+					return fmt.Errorf("write label repair dry-run guidance: %w", err)
+				}
+			}
+			return nil
+		}()
+
+		if !apply {
+			return runErr
+		}
+		if cacheErr := rebuildCacheAfterWrite(cmd.Context(), cfg.DatabaseDSN(), state); cacheErr != nil {
+			return errors.Join(runErr, cacheErr)
+		}
 		return runErr
-	}
-	if cacheErr := rebuildCacheAfterWrite(cmd.Context(), cfg.DatabaseDSN(), state); cacheErr != nil {
-		return errors.Join(runErr, cacheErr)
-	}
-	return runErr
+	}, openErrorf("open archive for label repair: %w"))
 }
 
 func init() {

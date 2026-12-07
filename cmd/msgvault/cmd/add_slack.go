@@ -122,32 +122,30 @@ Examples:
 				return fmt.Errorf("save slack token: %w", err)
 			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
 
-			identifier := auth.TeamID + ":" + auth.UserID
-			source, err := s.GetOrCreateSource(sourceTypeSlack, identifier)
-			if err != nil {
-				return fmt.Errorf("create source for %s: %w", identifier, err)
-			}
-			displayName := "Slack " + auth.Team
-			if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
-				return fmt.Errorf("set display name for %s: %w", identifier, err)
-			}
-			if !noDefaultIdentityAddSlack {
-				confirmDefaultSlackIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, auth.TeamID, auth.UserID, state.logger)
-			}
-			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-				return fmt.Errorf("post-source-create migrations: %w", err)
-			}
+				identifier := auth.TeamID + ":" + auth.UserID
+				source, err := s.GetOrCreateSource(sourceTypeSlack, identifier)
+				if err != nil {
+					return fmt.Errorf("create source for %s: %w", identifier, err)
+				}
+				displayName := "Slack " + auth.Team
+				if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
+					return fmt.Errorf("set display name for %s: %w", identifier, err)
+				}
+				if !noDefaultIdentityAddSlack {
+					confirmDefaultSlackIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, auth.TeamID, auth.UserID, state.logger)
+				}
+				if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+					return fmt.Errorf("post-source-create migrations: %w", err)
+				}
 
-			writeAddedSlackWorkspace(cmd.OutOrStdout(), auth.Team, auth.TeamID, identifier)
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nYou can now run:")
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-slack %s\n", auth.TeamID)
-			return nil
+				writeAddedSlackWorkspace(cmd.OutOrStdout(), auth.Team, auth.TeamID, identifier)
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nYou can now run:")
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-slack %s\n", auth.TeamID)
+				return nil
+			})
 		},
 	}
 	cmd.Flags().StringVar(&addSlackTokenFile, "token-file", "", "read the Slack user token from this file")

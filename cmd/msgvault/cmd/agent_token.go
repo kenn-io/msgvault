@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -60,19 +61,17 @@ var agentTokenIssueCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		result, err := client.IssueAgentToken(cmd.Context(), agentTokenLabel, agentTokenPermissions, sourceIDs, senderSelections, incomingSenders, expires)
-		if err != nil {
-			return err
-		}
-		if agentTokenJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), result, json.Deterministic(true)) // issue output intentionally contains the one-time secret
-		}
-		printAgentTokenIssueResult(cmd, result)
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			result, err := call.client.IssueAgentToken(cmd.Context(), agentTokenLabel, agentTokenPermissions, sourceIDs, senderSelections, incomingSenders, expires)
+			if err != nil {
+				return err
+			}
+			if agentTokenJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), result, json.Deterministic(true)) // issue output intentionally contains the one-time secret
+			}
+			printAgentTokenIssueResult(cmd, result)
+			return nil
+		})
 	},
 }
 
@@ -81,19 +80,17 @@ var agentTokenListCmd = &cobra.Command{
 	Short: "List agent grant tokens, including expired ones",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		tokens, err := client.ListAgentTokens(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if agentTokenJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), map[string]any{"tokens": tokens}, json.Deterministic(true))
-		}
-		printAgentTokenList(cmd, tokens)
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			tokens, err := call.client.ListAgentTokens(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if agentTokenJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), map[string]any{"tokens": tokens}, json.Deterministic(true))
+			}
+			printAgentTokenList(cmd, tokens)
+			return nil
+		})
 	},
 }
 
@@ -106,15 +103,13 @@ var agentTokenRevokeCmd = &cobra.Command{
 		if id == "" {
 			return errors.New("token ID must not be empty")
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if err := client.RevokeAgentToken(cmd.Context(), id); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Token revoked.")
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			if err := call.client.RevokeAgentToken(cmd.Context(), id); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Token revoked.")
+			return nil
+		})
 	},
 }
 

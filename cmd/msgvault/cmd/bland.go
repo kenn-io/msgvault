@@ -121,21 +121,19 @@ var addBlandCmd = &cobra.Command{
 		if err := runBlandProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, bland.SourceType,
-			source.Identifier, source.AccountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBland call source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-bland %s\n", source.Identifier)
-		return nil
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			if _, err := registerMeetingSource(cmd.OutOrStdout(), st, bland.SourceType,
+				source.Identifier, source.AccountEmail); err != nil {
+				return err
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBland call source %s registered.\n", source.Identifier)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-bland %s\n", source.Identifier)
+			return nil
+		})
 	},
 }
 
@@ -192,46 +190,44 @@ raise the cap and run --full to retry them.`,
 			return runBlandProbe(cmd.Context(), cmd.OutOrStdout(), client)
 		}
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
-		// Each source syncs even when another fails; the cache refreshes once.
-		written := &bland.ImportSummary{}
-		var errs []error
-		for _, source := range sources {
-			registered, err := requireBlandRegistered(cmd.Context(), st, source.Identifier)
-			if err == nil && registered.MergedIntoSourceID != 0 {
-				if len(args) == 0 {
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			dbPath := cfg.DatabaseDSN()
+			// Each source syncs even when another fails; the cache refreshes once.
+			written := &bland.ImportSummary{}
+			var errs []error
+			for _, source := range sources {
+				registered, err := requireBlandRegistered(cmd.Context(), st, source.Identifier)
+				if err == nil && registered.MergedIntoSourceID != 0 {
+					if len(args) == 0 {
+						continue
+					}
+					err = fmt.Errorf("bland call source %q is retired: %w", source.Identifier, store.ErrSourceRetired)
+				}
+				var client *bland.Client
+				if err == nil {
+					client, err = newBlandSourceClient(source)
+				}
+				if err != nil {
+					errs = append(errs, fmt.Errorf("bland sync %s failed: %w", source.Identifier, err))
 					continue
 				}
-				err = fmt.Errorf("bland call source %q is retired: %w", source.Identifier, store.ErrSourceRetired)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Bland calls for %s\n\n", source.Identifier)
+				summary, importErr := bland.NewImporter(st, client).Import(cmd.Context(), bland.ImportOptions{
+					Identifier: source.Identifier, AccountEmail: source.AccountEmail,
+					Full: syncBlandFull || !after.IsZero(), Limit: syncBlandLimit,
+					CreatedAfter: after, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: source.MediaPolicy(),
+				})
+				accumulateCallWrites(written, summary)
+				if summary != nil {
+					writeCallSyncSummary(cmd.OutOrStdout(), "Bland", "sync-bland", source.Identifier, summary, importErr != nil, callResumeFlags(syncBlandLimit, syncBlandAfter, syncBlandFull))
+				}
+				if importErr != nil {
+					errs = append(errs, fmt.Errorf("bland sync %s failed: %w", source.Identifier, importErr))
+				}
 			}
-			var client *bland.Client
-			if err == nil {
-				client, err = newBlandSourceClient(source)
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("bland sync %s failed: %w", source.Identifier, err))
-				continue
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Bland calls for %s\n\n", source.Identifier)
-			summary, importErr := bland.NewImporter(st, client).Import(cmd.Context(), bland.ImportOptions{
-				Identifier: source.Identifier, AccountEmail: source.AccountEmail,
-				Full: syncBlandFull || !after.IsZero(), Limit: syncBlandLimit,
-				CreatedAfter: after, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: source.MediaPolicy(),
-			})
-			accumulateCallWrites(written, summary)
-			if summary != nil {
-				writeCallSyncSummary(cmd.OutOrStdout(), "Bland", "sync-bland", source.Identifier, summary, importErr != nil, callResumeFlags(syncBlandLimit, syncBlandAfter, syncBlandFull))
-			}
-			if importErr != nil {
-				errs = append(errs, fmt.Errorf("bland sync %s failed: %w", source.Identifier, importErr))
-			}
-		}
-		return finishCallSync(errors.Join(errs...), written, func() error { return rebuildBlandCacheAfterWrite(dbPath, state) })
+			return finishCallSync(errors.Join(errs...), written, func() error { return rebuildBlandCacheAfterWrite(dbPath, state) })
+		})
 	},
 }
 

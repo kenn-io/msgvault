@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -150,32 +151,30 @@ func runCommentCommand(cmd *cobra.Command, args []string, action meta.CommentAct
 	if !isDaemonCLISubprocess() {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	target, err := meta.ResolveCommentTarget(cmd.Context(), st, id)
-	if errors.Is(err, store.ErrMessageNotFound) {
-		return opserr.NotFound(fmt.Errorf("%w; it may already be deleted from Meta", err))
-	}
-	if err != nil {
-		return err
-	}
-	profile, err := commentProfileFor(state.cfg, target, action)
-	if err != nil {
-		return err
-	}
-	safe := textutil.SanitizeTerminal
-	line, err := act(commentCommand{st: st, target: target, profile: profile,
-		description: fmt.Sprintf("%s comment %s by %s (message %d)", target.Provider(), safe(target.CommentID), safe(target.Author), target.MessageID)})
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintln(cmd.OutOrStdout(), line); err != nil {
-		return fmt.Errorf("write comment result: %w", err)
-	}
-	return nil
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		st := archive.Store
+		target, err := meta.ResolveCommentTarget(cmd.Context(), st, id)
+		if errors.Is(err, store.ErrMessageNotFound) {
+			return opserr.NotFound(fmt.Errorf("%w; it may already be deleted from Meta", err))
+		}
+		if err != nil {
+			return err
+		}
+		profile, err := commentProfileFor(state.cfg, target, action)
+		if err != nil {
+			return err
+		}
+		safe := textutil.SanitizeTerminal
+		line, err := act(commentCommand{st: st, target: target, profile: profile,
+			description: fmt.Sprintf("%s comment %s by %s (message %d)", target.Provider(), safe(target.CommentID), safe(target.Author), target.MessageID)})
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), line); err != nil {
+			return fmt.Errorf("write comment result: %w", err)
+		}
+		return nil
+	})
 }
 
 type commentProfile struct {

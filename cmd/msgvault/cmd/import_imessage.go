@@ -101,93 +101,91 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
 
-	chatDBPath, err := resolveChatDBPath(state.cfg.IMessage.DBPath)
-	if err != nil {
-		return err
-	}
+		chatDBPath, err := resolveChatDBPath(state.cfg.IMessage.DBPath)
+		if err != nil {
+			return err
+		}
 
-	clientOpts, err := buildImessageOpts(
-		state.logger, state.cfg.AttachmentsDir(), importImessageMessagesRoot,
-		importImessageNoAttachments,
-		imessageMediaPolicy(importImessageMaxMediaMB, state.cfg),
-	)
-	if err != nil {
-		return err
-	}
-	me := importImessageMe
-	if me == "" {
-		me = state.cfg.IMessage.Me
-	}
-	if me != "" {
-		clientOpts = append(
-			clientOpts, imessage.WithOwnerHandle(me),
+		clientOpts, err := buildImessageOpts(
+			state.logger, state.cfg.AttachmentsDir(), importImessageMessagesRoot,
+			importImessageNoAttachments,
+			imessageMediaPolicy(importImessageMaxMediaMB, state.cfg),
 		)
-	}
-
-	client, err := imessage.NewClient(cmd.Context(), chatDBPath, clientOpts...)
-	if err != nil {
-		return fmt.Errorf("open iMessage database: %w", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	src, err := resolveImessageSource(s)
-	if err != nil {
-		return fmt.Errorf("get or create source: %w", err)
-	}
-	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		fmt.Println("\nInterrupted.")
-		cancel()
-	}()
-
-	startTime := time.Now()
-	totalEstimate := client.CountFilteredMessages(ctx)
-	fmt.Printf("Importing iMessages from %s\n", chatDBPath)
-	if totalEstimate > 0 {
-		fmt.Printf("Messages to import: ~%d\n", totalEstimate)
-	}
-	printImessageDateFilter()
-	if importImessageLimit > 0 {
-		fmt.Printf("Limit: %d messages\n", importImessageLimit)
-	}
-	fmt.Println()
-
-	summary, err := importImessageRecorded(ctx, s, client, src.ID)
-	if err != nil {
-		if ctx.Err() != nil {
-			fmt.Println("\nImport interrupted.")
-			printImessageSummary(summary, startTime)
-			return finishImessageImport(ctx, s, state, summary)
+		if err != nil {
+			return err
 		}
-		if errors.Is(err, imessage.ErrAttachmentImport) {
-			printImessageSummary(summary, startTime)
-			finishErr := finishImessageImport(ctx, s, state, summary)
-			importErr := fmt.Errorf("import failed: %w", err)
-			if finishErr != nil {
-				return errors.Join(importErr, fmt.Errorf("finish iMessage import: %w", finishErr))
+		me := importImessageMe
+		if me == "" {
+			me = state.cfg.IMessage.Me
+		}
+		if me != "" {
+			clientOpts = append(
+				clientOpts, imessage.WithOwnerHandle(me),
+			)
+		}
+
+		client, err := imessage.NewClient(cmd.Context(), chatDBPath, clientOpts...)
+		if err != nil {
+			return fmt.Errorf("open iMessage database: %w", err)
+		}
+		defer func() { _ = client.Close() }()
+
+		src, err := resolveImessageSource(s)
+		if err != nil {
+			return fmt.Errorf("get or create source: %w", err)
+		}
+		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
+		}
+
+		ctx, cancel := context.WithCancel(cmd.Context())
+		defer cancel()
+
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			<-sigChan
+			fmt.Println("\nInterrupted.")
+			cancel()
+		}()
+
+		startTime := time.Now()
+		totalEstimate := client.CountFilteredMessages(ctx)
+		fmt.Printf("Importing iMessages from %s\n", chatDBPath)
+		if totalEstimate > 0 {
+			fmt.Printf("Messages to import: ~%d\n", totalEstimate)
+		}
+		printImessageDateFilter()
+		if importImessageLimit > 0 {
+			fmt.Printf("Limit: %d messages\n", importImessageLimit)
+		}
+		fmt.Println()
+
+		summary, err := importImessageRecorded(ctx, s, client, src.ID)
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("\nImport interrupted.")
+				printImessageSummary(summary, startTime)
+				return finishImessageImport(ctx, s, state, summary)
 			}
-			return importErr
+			if errors.Is(err, imessage.ErrAttachmentImport) {
+				printImessageSummary(summary, startTime)
+				finishErr := finishImessageImport(ctx, s, state, summary)
+				importErr := fmt.Errorf("import failed: %w", err)
+				if finishErr != nil {
+					return errors.Join(importErr, fmt.Errorf("finish iMessage import: %w", finishErr))
+				}
+				return importErr
+			}
+			return fmt.Errorf("import failed: %w", err)
 		}
-		return fmt.Errorf("import failed: %w", err)
-	}
 
-	printImessageSummary(summary, startTime)
-	return finishImessageImport(ctx, s, state, summary)
+		printImessageSummary(summary, startTime)
+		return finishImessageImport(ctx, s, state, summary)
+	})
 }
 
 // finishImessageImport runs the post-import name backfill, refreshes

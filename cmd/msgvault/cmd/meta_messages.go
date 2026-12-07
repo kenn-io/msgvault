@@ -128,25 +128,23 @@ func (p inboxProvider) addCmd(short, long string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			var errs []error
-			for _, profile := range profiles {
-				client, err := profile.client()
-				var source *store.Source
-				if err == nil {
-					source, err = meta.NewInboxImporter(st, client).Register(cmd.Context(), profile.inbox)
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				var errs []error
+				for _, profile := range profiles {
+					client, err := profile.client()
+					var source *store.Source
+					if err == nil {
+						source, err = meta.NewInboxImporter(st, client).Register(cmd.Context(), profile.inbox)
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("profile %s: %w", profile.identifier, metaSourceStateError(err, p.name)))
+						continue
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered %s inbox for %s (source %d)\n", source.DisplayName.String, profile.identifier, source.ID)
 				}
-				if err != nil {
-					errs = append(errs, fmt.Errorf("profile %s: %w", profile.identifier, metaSourceStateError(err, p.name)))
-					continue
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered %s inbox for %s (source %d)\n", source.DisplayName.String, profile.identifier, source.ID)
-			}
-			return errors.Join(errors.Join(errs...), runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state))
+				return errors.Join(errors.Join(errs...), runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state))
+			})
 		},
 	}
 }
@@ -170,36 +168,34 @@ func (p inboxProvider) syncCmd(short, long string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving inbox checkpoints...")
-			defer stop()
-			var errs []error
-			for _, profile := range profiles {
-				if ctx.Err() != nil {
-					errs = append(errs, ctx.Err())
-					break
-				}
-				sum, err := p.importProfile(ctx, st, profile, options)
-				if sum != nil {
-					skipped := ""
-					if sum.ConversationsSkipped > 0 {
-						skipped = fmt.Sprintf(", %d conversations skipped (not a one-to-one chat)", sum.ConversationsSkipped)
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving inbox checkpoints...")
+				defer stop()
+				var errs []error
+				for _, profile := range profiles {
+					if ctx.Err() != nil {
+						errs = append(errs, ctx.Err())
+						break
 					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %d messages processed (%d added, %d updated), %d requests%s\n", profile.identifier, sum.MessagesProcessed, sum.MessagesAdded, sum.MessagesUpdated, sum.Requests, skipped)
-					if sum.Partial {
-						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Partial coverage; the next sync resumes where this one stopped.")
+					sum, err := p.importProfile(ctx, st, profile, options)
+					if sum != nil {
+						skipped := ""
+						if sum.ConversationsSkipped > 0 {
+							skipped = fmt.Sprintf(", %d conversations skipped (not a one-to-one chat)", sum.ConversationsSkipped)
+						}
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %d messages processed (%d added, %d updated), %d requests%s\n", profile.identifier, sum.MessagesProcessed, sum.MessagesAdded, sum.MessagesUpdated, sum.Requests, skipped)
+						if sum.Partial {
+							_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Partial coverage; the next sync resumes where this one stopped.")
+						}
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("profile %s: %w", profile.identifier, err))
 					}
 				}
-				if err != nil {
-					errs = append(errs, fmt.Errorf("profile %s: %w", profile.identifier, err))
-				}
-			}
-			// Refresh accepted partial writes even after cancellation/provider errors.
-			return errors.Join(errors.Join(errs...), rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
+				// Refresh accepted partial writes even after cancellation/provider errors.
+				return errors.Join(errors.Join(errs...), rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
+			})
 		},
 	}
 	cmd.Flags().IntVar(&options.MaxRequests, "max-requests", meta.DefaultMaxRequests, "maximum API reads per inbox; each reads up to 25 conversations")

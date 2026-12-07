@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -48,34 +49,32 @@ var relationshipTypeListCmd = &cobra.Command{
 	Short: "List person relationship types",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.ListRelationshipTypesResp, error) {
-				return api.ListRelationshipTypesWithResponse(cmd.Context())
-			})
-		if err != nil {
-			return err
-		}
-		if resp.JSON200 == nil {
-			return errors.New("relationship types response was empty")
-		}
-		if personJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.RelationshipTypes, json.Deterministic(true))
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tSLUG\tFORWARD\tREVERSE\tSYMMETRIC\tVCARD TYPE\tOWNER\tREVISION")
-		for _, relationshipType := range resp.JSON200.RelationshipTypes {
-			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%t\t%s\t%s\t%d\n",
-				relationshipType.ID, relationshipType.Slug, relationshipType.ForwardLabel,
-				relationshipType.ReverseLabel, relationshipType.IsSymmetric,
-				optionalCLIString(relationshipType.VcardRelatedType), relationshipType.Ownership,
-				relationshipType.Revision)
-		}
-		return w.Flush()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.ListRelationshipTypesResp, error) {
+					return api.ListRelationshipTypesWithResponse(cmd.Context())
+				})
+			if err != nil {
+				return err
+			}
+			if resp.JSON200 == nil {
+				return errors.New("relationship types response was empty")
+			}
+			if personJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.RelationshipTypes, json.Deterministic(true))
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tSLUG\tFORWARD\tREVERSE\tSYMMETRIC\tVCARD TYPE\tOWNER\tREVISION")
+			for _, relationshipType := range resp.JSON200.RelationshipTypes {
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%t\t%s\t%s\t%d\n",
+					relationshipType.ID, relationshipType.Slug, relationshipType.ForwardLabel,
+					relationshipType.ReverseLabel, relationshipType.IsSymmetric,
+					optionalCLIString(relationshipType.VcardRelatedType), relationshipType.Ownership,
+					relationshipType.Revision)
+			}
+			return w.Flush()
+		})
 	},
 }
 
@@ -95,24 +94,22 @@ var relationshipTypeCreateCmd = &cobra.Command{
 		if relationshipTypeSymmetric && forward != reverse {
 			return usageErr(cmd, errors.New("a symmetric type requires identical forward and reverse labels"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		body := generated.CreateRelationshipTypeBody{
-			Slug: slug, ForwardLabel: forward, ReverseLabel: reverse, IsSymmetric: &relationshipTypeSymmetric,
-			Color: optionalCLIFlag(relationshipTypeColor), Icon: optionalCLIFlag(relationshipTypeIcon),
-		}
-		resp, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusCreated},
-			func(api *apiclient.Client) (*generated.CreateRelationshipTypeResp, error) {
-				return api.CreateRelationshipTypeWithResponse(cmd.Context(),
-					&generated.CreateRelationshipTypeRequestOptions{Body: &body})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIRelationshipType(cmd, resp.JSON201)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			body := generated.CreateRelationshipTypeBody{
+				Slug: slug, ForwardLabel: forward, ReverseLabel: reverse, IsSymmetric: &relationshipTypeSymmetric,
+				Color: optionalCLIFlag(relationshipTypeColor), Icon: optionalCLIFlag(relationshipTypeIcon),
+			}
+			resp, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusCreated},
+				func(api *apiclient.Client) (*generated.CreateRelationshipTypeResp, error) {
+					return api.CreateRelationshipTypeWithResponse(cmd.Context(),
+						&generated.CreateRelationshipTypeRequestOptions{Body: &body})
+				})
+			if err != nil {
+				return err
+			}
+			return writeCLIRelationshipType(cmd, resp.JSON201)
+		})
 	},
 }
 
@@ -129,32 +126,30 @@ var relationshipTypeUpdateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIRelationshipType(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("relationship type response was empty")
-		}
-		etag := fmt.Sprintf(`"relationship-type-%d-r%d"`, id, current.JSON200.Revision)
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.PatchRelationshipTypeResp, error) {
-				return api.PatchRelationshipTypeWithResponse(cmd.Context(),
-					&generated.PatchRelationshipTypeRequestOptions{
-						PathParams: &generated.PatchRelationshipTypePath{ID: id},
-						Header:     &generated.PatchRelationshipTypeHeaders{IfMatch: etag},
-						Body:       body,
-					})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIRelationshipType(cmd, resp.JSON200)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIRelationshipType(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("relationship type response was empty")
+			}
+			etag := fmt.Sprintf(`"relationship-type-%d-r%d"`, id, current.JSON200.Revision)
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.PatchRelationshipTypeResp, error) {
+					return api.PatchRelationshipTypeWithResponse(cmd.Context(),
+						&generated.PatchRelationshipTypeRequestOptions{
+							PathParams: &generated.PatchRelationshipTypePath{ID: id},
+							Header:     &generated.PatchRelationshipTypeHeaders{IfMatch: etag},
+							Body:       body,
+						})
+				})
+			if err != nil {
+				return err
+			}
+			return writeCLIRelationshipType(cmd, resp.JSON200)
+		})
 	},
 }
 
@@ -207,31 +202,29 @@ var relationshipTypeDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIRelationshipType(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("relationship type response was empty")
-		}
-		etag := fmt.Sprintf(`"relationship-type-%d-r%d"`, id, current.JSON200.Revision)
-		if _, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusNoContent},
-			func(api *apiclient.Client) (*generated.DeleteRelationshipTypeResp, error) {
-				return api.DeleteRelationshipTypeWithResponse(cmd.Context(),
-					&generated.DeleteRelationshipTypeRequestOptions{
-						PathParams: &generated.DeleteRelationshipTypePath{ID: id},
-						Header:     &generated.DeleteRelationshipTypeHeaders{IfMatch: etag},
-					})
-			}); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted relationship type %d\n", id)
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIRelationshipType(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("relationship type response was empty")
+			}
+			etag := fmt.Sprintf(`"relationship-type-%d-r%d"`, id, current.JSON200.Revision)
+			if _, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusNoContent},
+				func(api *apiclient.Client) (*generated.DeleteRelationshipTypeResp, error) {
+					return api.DeleteRelationshipTypeWithResponse(cmd.Context(),
+						&generated.DeleteRelationshipTypeRequestOptions{
+							PathParams: &generated.DeleteRelationshipTypePath{ID: id},
+							Header:     &generated.DeleteRelationshipTypeHeaders{IfMatch: etag},
+						})
+				}); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted relationship type %d\n", id)
+			return nil
+		})
 	},
 }
 
@@ -249,41 +242,39 @@ var personRelationshipListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		query := &generated.ListPersonRelationshipsQuery{}
-		if relationshipIncludeEnded {
-			query.IncludeEnded = &relationshipIncludeEnded
-		}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.ListPersonRelationshipsResp, error) {
-				return api.ListPersonRelationshipsWithResponse(cmd.Context(),
-					&generated.ListPersonRelationshipsRequestOptions{
-						PathParams: &generated.ListPersonRelationshipsPath{ID: personID}, Query: query,
-					})
-			})
-		if err != nil {
-			return err
-		}
-		if resp.JSON200 == nil {
-			return errors.New("person relationships response was empty")
-		}
-		if personJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Relationships, json.Deterministic(true))
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tCOUNTERPART\tIS\tDIRECTION\tFROM\tUNTIL\tSTATUS")
-		for _, view := range resp.JSON200.Relationships {
-			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				view.Relationship.ID, formatCLIRelationshipCounterpart(view.CounterpartPersonID,
-					view.CounterpartDisplayName, view.CounterpartVcardUID), view.CounterpartLabel,
-				view.Direction, formatCLIPartialDate(view.Relationship.StartDate),
-				formatCLIPartialDate(view.Relationship.EndDate), view.Relationship.Status)
-		}
-		return w.Flush()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			query := &generated.ListPersonRelationshipsQuery{}
+			if relationshipIncludeEnded {
+				query.IncludeEnded = &relationshipIncludeEnded
+			}
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.ListPersonRelationshipsResp, error) {
+					return api.ListPersonRelationshipsWithResponse(cmd.Context(),
+						&generated.ListPersonRelationshipsRequestOptions{
+							PathParams: &generated.ListPersonRelationshipsPath{ID: personID}, Query: query,
+						})
+				})
+			if err != nil {
+				return err
+			}
+			if resp.JSON200 == nil {
+				return errors.New("person relationships response was empty")
+			}
+			if personJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Relationships, json.Deterministic(true))
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tCOUNTERPART\tIS\tDIRECTION\tFROM\tUNTIL\tSTATUS")
+			for _, view := range resp.JSON200.Relationships {
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					view.Relationship.ID, formatCLIRelationshipCounterpart(view.CounterpartPersonID,
+						view.CounterpartDisplayName, view.CounterpartVcardUID), view.CounterpartLabel,
+					view.Direction, formatCLIPartialDate(view.Relationship.StartDate),
+					formatCLIPartialDate(view.Relationship.EndDate), view.Relationship.Status)
+			}
+			return w.Flush()
+		})
 	},
 }
 
@@ -310,25 +301,23 @@ var personRelationshipAddCmd = &cobra.Command{
 		if sourceID == targetID {
 			return usageErr(cmd, errors.New("a person cannot have a relationship with itself"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		body := generated.CreatePersonRelationshipBody{
-			SourcePersonID: sourceID, TargetPersonID: targetID, RelationshipTypeSlug: typeSlug,
-			StartDate: optionalCLIFlag(relationshipStartDate), EndDate: optionalCLIFlag(relationshipEndDate),
-			Notes: optionalCLIFlag(relationshipNotes),
-		}
-		resp, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusCreated},
-			func(api *apiclient.Client) (*generated.CreatePersonRelationshipResp, error) {
-				return api.CreatePersonRelationshipWithResponse(cmd.Context(),
-					&generated.CreatePersonRelationshipRequestOptions{Body: &body})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIPersonRelationship(cmd, resp.JSON201)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			body := generated.CreatePersonRelationshipBody{
+				SourcePersonID: sourceID, TargetPersonID: targetID, RelationshipTypeSlug: typeSlug,
+				StartDate: optionalCLIFlag(relationshipStartDate), EndDate: optionalCLIFlag(relationshipEndDate),
+				Notes: optionalCLIFlag(relationshipNotes),
+			}
+			resp, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusCreated},
+				func(api *apiclient.Client) (*generated.CreatePersonRelationshipResp, error) {
+					return api.CreatePersonRelationshipWithResponse(cmd.Context(),
+						&generated.CreatePersonRelationshipRequestOptions{Body: &body})
+				})
+			if err != nil {
+				return err
+			}
+			return writeCLIPersonRelationship(cmd, resp.JSON201)
+		})
 	},
 }
 
@@ -345,32 +334,30 @@ var personRelationshipEndCmd = &cobra.Command{
 		if until == "" {
 			return usageErr(cmd, errors.New("an end date is required"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIPersonRelationship(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("relationship response was empty")
-		}
-		etag := fmt.Sprintf(`"person-relationship-%d-r%d"`, id, current.JSON200.Revision)
-		body := generated.PatchPersonRelationshipBody{EndDate: &until}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.PatchPersonRelationshipResp, error) {
-				return api.PatchPersonRelationshipWithResponse(cmd.Context(),
-					&generated.PatchPersonRelationshipRequestOptions{
-						PathParams: &generated.PatchPersonRelationshipPath{ID: id},
-						Header:     &generated.PatchPersonRelationshipHeaders{IfMatch: etag}, Body: &body,
-					})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIPersonRelationship(cmd, resp.JSON200)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIPersonRelationship(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("relationship response was empty")
+			}
+			etag := fmt.Sprintf(`"person-relationship-%d-r%d"`, id, current.JSON200.Revision)
+			body := generated.PatchPersonRelationshipBody{EndDate: &until}
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.PatchPersonRelationshipResp, error) {
+					return api.PatchPersonRelationshipWithResponse(cmd.Context(),
+						&generated.PatchPersonRelationshipRequestOptions{
+							PathParams: &generated.PatchPersonRelationshipPath{ID: id},
+							Header:     &generated.PatchPersonRelationshipHeaders{IfMatch: etag}, Body: &body,
+						})
+				})
+			if err != nil {
+				return err
+			}
+			return writeCLIPersonRelationship(cmd, resp.JSON200)
+		})
 	},
 }
 
@@ -383,31 +370,29 @@ var personRelationshipDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIPersonRelationship(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("relationship response was empty")
-		}
-		etag := fmt.Sprintf(`"person-relationship-%d-r%d"`, id, current.JSON200.Revision)
-		if _, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusNoContent},
-			func(api *apiclient.Client) (*generated.DeletePersonRelationshipResp, error) {
-				return api.DeletePersonRelationshipWithResponse(cmd.Context(),
-					&generated.DeletePersonRelationshipRequestOptions{
-						PathParams: &generated.DeletePersonRelationshipPath{ID: id},
-						Header:     &generated.DeletePersonRelationshipHeaders{IfMatch: etag},
-					})
-			}); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted relationship %d\n", id)
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIPersonRelationship(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("relationship response was empty")
+			}
+			etag := fmt.Sprintf(`"person-relationship-%d-r%d"`, id, current.JSON200.Revision)
+			if _, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusNoContent},
+				func(api *apiclient.Client) (*generated.DeletePersonRelationshipResp, error) {
+					return api.DeletePersonRelationshipWithResponse(cmd.Context(),
+						&generated.DeletePersonRelationshipRequestOptions{
+							PathParams: &generated.DeletePersonRelationshipPath{ID: id},
+							Header:     &generated.DeletePersonRelationshipHeaders{IfMatch: etag},
+						})
+				}); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted relationship %d\n", id)
+			return nil
+		})
 	},
 }
 
@@ -427,36 +412,34 @@ var personRelationshipReviewsCmd = &cobra.Command{
 				return usageErr(cmd, errors.New("status must be pending, accepted, or rejected"))
 			}
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.ListPersonRelationshipReviewsResp, error) {
-				return api.ListPersonRelationshipReviewsWithResponse(cmd.Context(),
-					&generated.ListPersonRelationshipReviewsRequestOptions{Query: query})
-			})
-		if err != nil {
-			return err
-		}
-		if resp.JSON200 == nil {
-			return errors.New("person relationship reviews response was empty")
-		}
-		if personJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Reviews, json.Deterministic(true))
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tPERSON\tRELATED VALUE\tTYPE\tKIND\tMATCHED\tSTATUS")
-		for _, review := range resp.JSON200.Reviews {
-			matched := "-"
-			if review.MatchedPersonID != nil {
-				matched = strconv.FormatInt(*review.MatchedPersonID, 10)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.ListPersonRelationshipReviewsResp, error) {
+					return api.ListPersonRelationshipReviewsWithResponse(cmd.Context(),
+						&generated.ListPersonRelationshipReviewsRequestOptions{Query: query})
+				})
+			if err != nil {
+				return err
 			}
-			_, _ = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n", review.ID, review.PersonID,
-				review.RawRelatedValue, dashIfEmpty(review.RawRelatedType), review.ValueKind, matched, review.Status)
-		}
-		return w.Flush()
+			if resp.JSON200 == nil {
+				return errors.New("person relationship reviews response was empty")
+			}
+			if personJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Reviews, json.Deterministic(true))
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tPERSON\tRELATED VALUE\tTYPE\tKIND\tMATCHED\tSTATUS")
+			for _, review := range resp.JSON200.Reviews {
+				matched := "-"
+				if review.MatchedPersonID != nil {
+					matched = strconv.FormatInt(*review.MatchedPersonID, 10)
+				}
+				_, _ = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n", review.ID, review.PersonID,
+					review.RawRelatedValue, dashIfEmpty(review.RawRelatedType), review.ValueKind, matched, review.Status)
+			}
+			return w.Flush()
+		})
 	},
 }
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -128,37 +129,35 @@ func runAddTeamsLocal(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
 
-	source, err := s.GetOrCreateSource(sourceTypeTeams, email)
-	if err != nil {
-		return fmt.Errorf("create source: %w", err)
-	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, email, state.logger); err != nil {
-		return fmt.Errorf("set display name: %w", err)
-	}
+		source, err := s.GetOrCreateSource(sourceTypeTeams, email)
+		if err != nil {
+			return fmt.Errorf("create source: %w", err)
+		}
+		if err := updateSourceDisplayNameForRegistration(s, source.ID, email, state.logger); err != nil {
+			return fmt.Errorf("set display name: %w", err)
+		}
 
-	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddTeams); err != nil {
-		return err
-	}
-	if !noDefaultIdentityAddTeams {
-		confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
-	}
-	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
+		if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddTeams); err != nil {
+			return err
+		}
+		if !noDefaultIdentityAddTeams {
+			confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+		}
+		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
+		}
 
-	fmt.Printf("\nMicrosoft Teams account authorized successfully!\n")
-	fmt.Printf("  Email: %s\n", email)
-	fmt.Println()
-	fmt.Println("You can now run:")
-	fmt.Printf("  msgvault sync-teams %s\n", email)
+		fmt.Printf("\nMicrosoft Teams account authorized successfully!\n")
+		fmt.Printf("  Email: %s\n", email)
+		fmt.Println()
+		fmt.Println("You can now run:")
+		fmt.Printf("  msgvault sync-teams %s\n", email)
 
-	return nil
+		return nil
+	})
 }
 
 func init() {

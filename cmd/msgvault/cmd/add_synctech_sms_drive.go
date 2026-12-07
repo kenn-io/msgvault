@@ -133,13 +133,11 @@ func runConfiguredSynctechSMSSource(ctx context.Context, src config.SynctechSMSS
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+		st := archive.Store
 
-	return runConfiguredSynctechSMSSourceWithStore(ctx, st, src)
+		return runConfiguredSynctechSMSSourceWithStore(ctx, st, src)
+	})
 }
 
 func runConfiguredSynctechSMSSourceWithStore(ctx context.Context, st *store.Store, src config.SynctechSMSSource) error {

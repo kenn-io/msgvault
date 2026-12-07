@@ -34,17 +34,16 @@ func newSyncMatrixCmd() *cobra.Command {
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Matrix checkpoint...")
-			defer stop()
-			err = runMatrixSync(ctx, s, state.cfg, syncMatrixAccount, syncMatrixFull, syncMatrixNoMedia, nil,
-				func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }, cmd.OutOrStdout())
-			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-			return errors.Join(err, cacheErr)
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				var err error
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Matrix checkpoint...")
+				defer stop()
+				err = runMatrixSync(ctx, s, state.cfg, syncMatrixAccount, syncMatrixFull, syncMatrixNoMedia, nil,
+					func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }, cmd.OutOrStdout())
+				cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
+				return errors.Join(err, cacheErr)
+			})
 		},
 	}
 	cmd.Flags().BoolVar(&syncMatrixFull, "full", false, "re-fetch complete room history, rescan archived messages for media, and retry media downloads immediately")

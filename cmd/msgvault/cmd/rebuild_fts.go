@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -32,23 +33,21 @@ daemon even when a remote is configured.`,
 }
 
 func runHTTPRebuildFTS(cmd *cobra.Command) error {
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	errOut := cmd.ErrOrStderr()
-	_, _ = fmt.Fprintln(errOut, "Rebuilding full-text search index...")
-	n, err := st.RebuildCLIFTS(cmd.Context(), func(done, total int64) {
-		writeCLIProgressPercent(errOut, done, total)
+		errOut := cmd.ErrOrStderr()
+		_, _ = fmt.Fprintln(errOut, "Rebuilding full-text search index...")
+		n, err := st.RebuildCLIFTS(cmd.Context(), func(done, total int64) {
+			writeCLIProgressPercent(errOut, done, total)
+		})
+		if err != nil {
+			_, _ = fmt.Fprintln(errOut)
+			return fmt.Errorf("rebuild FTS: %w", err)
+		}
+		writeCLIIndexedProgressComplete(errOut, n)
+		return nil
 	})
-	if err != nil {
-		_, _ = fmt.Fprintln(errOut)
-		return fmt.Errorf("rebuild FTS: %w", err)
-	}
-	writeCLIIndexedProgressComplete(errOut, n)
-	return nil
 }
 
 func init() {

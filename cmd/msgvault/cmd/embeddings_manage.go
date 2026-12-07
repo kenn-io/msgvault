@@ -527,27 +527,25 @@ func confirmEmbeddingsPlanHTTP(
 	gen vector.GenerationID,
 	force bool,
 ) error {
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	plan, err := st.PlanCLIEmbeddings(cmd.Context(), daemonclient.CLIEmbeddingsPlanRequest{
-		Operation:    operation,
-		GenerationID: int64(gen),
-		Force:        force,
-	})
-	if err != nil {
-		return err
-	}
-	if plan == nil || !plan.NeedsConfirmation {
+		plan, err := st.PlanCLIEmbeddings(cmd.Context(), daemonclient.CLIEmbeddingsPlanRequest{
+			Operation:    operation,
+			GenerationID: int64(gen),
+			Force:        force,
+		})
+		if err != nil {
+			return err
+		}
+		if plan == nil || !plan.NeedsConfirmation {
+			return nil
+		}
+		if !confirmEmbed(cmd, plan.Prompt) {
+			return errors.New("aborted")
+		}
 		return nil
-	}
-	if !confirmEmbed(cmd, plan.Prompt) {
-		return errors.New("aborted")
-	}
-	return nil
+	})
 }
 
 func planCLIEmbeddings(ctx context.Context, req api.CLIEmbeddingsPlanRequest) (api.CLIEmbeddingsPlanResponse, error) {

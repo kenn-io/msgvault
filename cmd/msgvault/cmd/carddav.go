@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -72,35 +73,33 @@ func newAddCardDAVCmd() *cobra.Command {
 		} else if !google {
 			baseURL, username = args[0], args[1]
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		body := generated.SaveCardDAVAccountBody{BaseURL: baseURL, Username: username, Password: &password, Enabled: !disabled, Connection: selector}
-		if google {
-			provider := generated.Google
-			body.Provider = &provider
-			body.OauthApp = &oauthApp
-			body.Password = nil
-		}
-		if msContacts {
-			provider := generated.Microsoft
-			body.Provider = &provider
-			body.Password = nil
-		}
-		if schedule != "" {
-			body.Schedule = &schedule
-		}
-		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.SaveCardDAVAccountResp, error) {
-			return api.SaveCardDAVAccountWithResponse(cmd.Context(), &generated.SaveCardDAVAccountRequestOptions{Body: &body})
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			body := generated.SaveCardDAVAccountBody{BaseURL: baseURL, Username: username, Password: &password, Enabled: !disabled, Connection: selector}
+			if google {
+				provider := generated.Google
+				body.Provider = &provider
+				body.OauthApp = &oauthApp
+				body.Password = nil
+			}
+			if msContacts {
+				provider := generated.Microsoft
+				body.Provider = &provider
+				body.Password = nil
+			}
+			if schedule != "" {
+				body.Schedule = &schedule
+			}
+			resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.SaveCardDAVAccountResp, error) {
+				return api.SaveCardDAVAccountWithResponse(cmd.Context(), &generated.SaveCardDAVAccountRequestOptions{Body: &body})
+			})
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Configured CardDAV account %s with %d discovered address books\n",
+				textutil.SanitizeTerminal(resp.JSON200.Username), resp.JSON200.Books)
+			return nil
 		})
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Configured CardDAV account %s with %d discovered address books\n",
-			textutil.SanitizeTerminal(resp.JSON200.Username), resp.JSON200.Books)
-		return nil
 	}
 	cmd.Flags().StringVar(&connection, "connection", "", "Connection name (default when omitted)")
 	cmd.Flags().BoolVar(&google, "google", false, "Use Google Contacts with an authorized OAuth token")
@@ -194,35 +193,33 @@ func newSyncCardDAVCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		body := generated.SyncCardDAVBody{Full: &full, Connection: selector}
-		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.SyncCardDAVResp, error) {
-			return api.SyncCardDAVWithResponse(cmd.Context(), &generated.SyncCardDAVRequestOptions{Body: &body})
-		})
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CardDAV sync: %d books, %d created, %d updated, %d removed\n", resp.JSON200.Books, resp.JSON200.Created, resp.JSON200.Updated, resp.JSON200.Removed)
-		if resp.JSON200.BindingConflicts != nil && *resp.JSON200.BindingConflicts > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", *resp.JSON200.BindingConflicts)
-		}
-		if resp.JSON200.Status != nil && *resp.JSON200.Status != "succeeded" {
-			for _, outcome := range resp.JSON200.Connections {
-				if outcome.Status != "succeeded" {
-					code := "sync_failed"
-					if outcome.ErrorCode != nil {
-						code = *outcome.ErrorCode
-					}
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "CardDAV %s: %s\n", textutil.SanitizeTerminal(outcome.Connection), textutil.SanitizeTerminal(code))
-				}
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			body := generated.SyncCardDAVBody{Full: &full, Connection: selector}
+			resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.SyncCardDAVResp, error) {
+				return api.SyncCardDAVWithResponse(cmd.Context(), &generated.SyncCardDAVRequestOptions{Body: &body})
+			})
+			if err != nil {
+				return err
 			}
-			return fmt.Errorf("CardDAV sync %s", *resp.JSON200.Status)
-		}
-		return nil
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CardDAV sync: %d books, %d created, %d updated, %d removed\n", resp.JSON200.Books, resp.JSON200.Created, resp.JSON200.Updated, resp.JSON200.Removed)
+			if resp.JSON200.BindingConflicts != nil && *resp.JSON200.BindingConflicts > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", *resp.JSON200.BindingConflicts)
+			}
+			if resp.JSON200.Status != nil && *resp.JSON200.Status != "succeeded" {
+				for _, outcome := range resp.JSON200.Connections {
+					if outcome.Status != "succeeded" {
+						code := "sync_failed"
+						if outcome.ErrorCode != nil {
+							code = *outcome.ErrorCode
+						}
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "CardDAV %s: %s\n", textutil.SanitizeTerminal(outcome.Connection), textutil.SanitizeTerminal(code))
+					}
+				}
+				return fmt.Errorf("CardDAV sync %s", *resp.JSON200.Status)
+			}
+			return nil
+		})
 	}
 	cmd.Flags().StringVar(&connection, "connection", "", "Sync one saved connection, including disabled connections")
 	cmd.Flags().BoolVar(&full, "full", false, "force a full address-book reconciliation")
@@ -240,19 +237,17 @@ func newCardDAVCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		body := generated.UpdateCardDAVBookRolesBody{WriteTarget: writeTarget, Subscribed: subscribed, LookupSource: lookup}
-		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UpdateCardDAVBookRolesResp, error) {
-			return api.UpdateCardDAVBookRolesWithResponse(cmd.Context(), &generated.UpdateCardDAVBookRolesRequestOptions{PathParams: &generated.UpdateCardDAVBookRolesPath{ID: id}, Body: &body})
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			body := generated.UpdateCardDAVBookRolesBody{WriteTarget: writeTarget, Subscribed: subscribed, LookupSource: lookup}
+			resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UpdateCardDAVBookRolesResp, error) {
+				return api.UpdateCardDAVBookRolesWithResponse(cmd.Context(), &generated.UpdateCardDAVBookRolesRequestOptions{PathParams: &generated.UpdateCardDAVBookRolesPath{ID: id}, Body: &body})
+			})
+			if err != nil {
+				return err
+			}
+			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 		})
-		if err != nil {
-			return err
-		}
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 	}
 	setRole.Flags().BoolVar(&writeTarget, "write-target", false, "make this the subscribed publication target")
 	setRole.Flags().BoolVar(&subscribed, "subscribed", false, "import unbound cards and synchronize changes")
@@ -276,60 +271,54 @@ func runCardDAVBooks(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListCardDAVBooksResp, error) {
-		return api.ListCardDAVBooksWithResponse(cmd.Context(), &generated.ListCardDAVBooksRequestOptions{Query: &generated.ListCardDAVBooksQuery{Connection: selector}})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListCardDAVBooksResp, error) {
+			return api.ListCardDAVBooksWithResponse(cmd.Context(), &generated.ListCardDAVBooksRequestOptions{Query: &generated.ListCardDAVBooksQuery{Connection: selector}})
+		})
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "ID\tCONNECTION\tNAME\tWRITE\tSUBSCRIBED\tLOOKUP\tRECONCILE")
+		for _, b := range resp.JSON200.Books {
+			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%t\t%t\t%t\t%t\n", b.ID, cardDAVCLIOptionalString(b.Connection),
+				textutil.SanitizeTerminal(b.Name), b.WriteTarget, b.Subscribed,
+				b.LookupSource, b.NeedsFullReconcile)
+		}
+		if err := w.Flush(); err != nil {
+			return fmt.Errorf("flush CardDAV address books: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tCONNECTION\tNAME\tWRITE\tSUBSCRIBED\tLOOKUP\tRECONCILE")
-	for _, b := range resp.JSON200.Books {
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%t\t%t\t%t\t%t\n", b.ID, cardDAVCLIOptionalString(b.Connection),
-			textutil.SanitizeTerminal(b.Name), b.WriteTarget, b.Subscribed,
-			b.LookupSource, b.NeedsFullReconcile)
-	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("flush CardDAV address books: %w", err)
-	}
-	return nil
 }
 func runCardDAVConflicts(cmd *cobra.Command, _ []string) error {
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListCardDAVConflictsResp, error) {
-		return api.ListCardDAVConflictsWithResponse(cmd.Context())
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListCardDAVConflictsResp, error) {
+			return api.ListCardDAVConflictsWithResponse(cmd.Context())
+		})
+		if err != nil {
+			return err
+		}
+		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 	})
-	if err != nil {
-		return err
-	}
-	return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 }
 func runCardDAVConflictShow(cmd *cobra.Command, args []string) error {
 	id, err := cardDAVCLIPositiveID(cmd, args[0])
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetCardDAVConflictResp, error) {
-		return api.GetCardDAVConflictWithResponse(cmd.Context(), &generated.GetCardDAVConflictRequestOptions{PathParams: &generated.GetCardDAVConflictPath{ID: id}})
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetCardDAVConflictResp, error) {
+			return api.GetCardDAVConflictWithResponse(cmd.Context(), &generated.GetCardDAVConflictRequestOptions{PathParams: &generated.GetCardDAVConflictPath{ID: id}})
+		})
+		if err != nil {
+			return err
+		}
+		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 	})
-	if err != nil {
-		return err
-	}
-	return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 }
 func runCardDAVResolve(cmd *cobra.Command, args []string) error {
 	id, err := cardDAVCLIPositiveID(cmd, args[0])
@@ -340,16 +329,14 @@ func runCardDAVResolve(cmd *cobra.Command, args []string) error {
 	if err = choice.Validate(); err != nil {
 		return usageErr(cmd, err)
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		body := generated.ResolveCardDAVConflictBody{Choice: choice}
+		_, err = daemonclient.APIResponseWithStatuses(client, []int{http.StatusOK}, func(api *apiclient.Client) (*generated.ResolveCardDAVConflictResp, error) {
+			return api.ResolveCardDAVConflictWithResponse(cmd.Context(), &generated.ResolveCardDAVConflictRequestOptions{PathParams: &generated.ResolveCardDAVConflictPath{ID: id}, Body: &body})
+		})
 		return err
-	}
-	defer func() { _ = client.Close() }()
-	body := generated.ResolveCardDAVConflictBody{Choice: choice}
-	_, err = daemonclient.APIResponseWithStatuses(client, []int{http.StatusOK}, func(api *apiclient.Client) (*generated.ResolveCardDAVConflictResp, error) {
-		return api.ResolveCardDAVConflictWithResponse(cmd.Context(), &generated.ResolveCardDAVConflictRequestOptions{PathParams: &generated.ResolveCardDAVConflictPath{ID: id}, Body: &body})
 	})
-	return err
 }
 func cardDAVCLIPositiveID(cmd *cobra.Command, raw string) (int64, error) {
 	id, err := strconv.ParseInt(raw, 10, 64)
@@ -379,38 +366,36 @@ func newPersonCardDAVCommand(action string, publish bool) *cobra.Command {
 		if preview && approvalToken != "" {
 			return usageErr(cmd, errors.New("--preview and --approve cannot be combined"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		switch {
-		case preview:
-			resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.PreviewCardDAVPublicationResp, error) {
-				return api.PreviewCardDAVPublicationWithResponse(cmd.Context(), &generated.PreviewCardDAVPublicationRequestOptions{PathParams: &generated.PreviewCardDAVPublicationPath{PersonID: id}})
-			})
-			if err != nil {
-				return err
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			switch {
+			case preview:
+				resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.PreviewCardDAVPublicationResp, error) {
+					return api.PreviewCardDAVPublicationWithResponse(cmd.Context(), &generated.PreviewCardDAVPublicationRequestOptions{PathParams: &generated.PreviewCardDAVPublicationPath{PersonID: id}})
+				})
+				if err != nil {
+					return err
+				}
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
+			case approvalToken != "":
+				body := generated.ApproveCardDAVPublicationBody{ApprovalToken: approvalToken}
+				_, err = daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ApproveCardDAVPublicationResp, error) {
+					return api.ApproveCardDAVPublicationWithResponse(cmd.Context(), &generated.ApproveCardDAVPublicationRequestOptions{PathParams: &generated.ApproveCardDAVPublicationPath{PersonID: id}, Body: &body})
+				})
+			case publish:
+				_, err = daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.PublishCardDAVPersonResp, error) {
+					return api.PublishCardDAVPersonWithResponse(cmd.Context(), &generated.PublishCardDAVPersonRequestOptions{PathParams: &generated.PublishCardDAVPersonPath{PersonID: id}})
+				})
+			default:
+				_, err = daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UnpublishCardDAVPersonResp, error) {
+					return api.UnpublishCardDAVPersonWithResponse(cmd.Context(), &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: id}})
+				})
 			}
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
-		case approvalToken != "":
-			body := generated.ApproveCardDAVPublicationBody{ApprovalToken: approvalToken}
-			_, err = daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ApproveCardDAVPublicationResp, error) {
-				return api.ApproveCardDAVPublicationWithResponse(cmd.Context(), &generated.ApproveCardDAVPublicationRequestOptions{PathParams: &generated.ApproveCardDAVPublicationPath{PersonID: id}, Body: &body})
-			})
-		case publish:
-			_, err = daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.PublishCardDAVPersonResp, error) {
-				return api.PublishCardDAVPersonWithResponse(cmd.Context(), &generated.PublishCardDAVPersonRequestOptions{PathParams: &generated.PublishCardDAVPersonPath{PersonID: id}})
-			})
-		default:
-			_, err = daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UnpublishCardDAVPersonResp, error) {
-				return api.UnpublishCardDAVPersonWithResponse(cmd.Context(), &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: id}})
-			})
-		}
-		if err == nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Person %d CardDAV publication updated\n", id)
-		}
-		return err
+			if err == nil {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Person %d CardDAV publication updated\n", id)
+			}
+			return err
+		})
 	}
 	return cmd
 }
@@ -438,28 +423,26 @@ func cardDAVCLIOptionalString(value *string) string {
 }
 
 func runCardDAVConnections(cmd *cobra.Command, _ []string) error {
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	response, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListCardDAVConnectionsResp, error) {
-		return api.ListCardDAVConnectionsWithResponse(cmd.Context())
-	})
-	if err != nil {
-		return err
-	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "CONNECTION\tENABLED\tAVAILABLE\tSTATE")
-	for _, connection := range response.JSON200.Connections {
-		state := "configured"
-		if connection.Orphaned {
-			state = "orphaned (restore configuration)"
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		response, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListCardDAVConnectionsResp, error) {
+			return api.ListCardDAVConnectionsWithResponse(cmd.Context())
+		})
+		if err != nil {
+			return err
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%t\t%t\t%s\n", textutil.SanitizeTerminal(connection.Connection), connection.Status.Enabled, connection.Status.Available, state)
-	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("flush CardDAV connections: %w", err)
-	}
-	return nil
+		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "CONNECTION\tENABLED\tAVAILABLE\tSTATE")
+		for _, connection := range response.JSON200.Connections {
+			state := "configured"
+			if connection.Orphaned {
+				state = "orphaned (restore configuration)"
+			}
+			_, _ = fmt.Fprintf(w, "%s\t%t\t%t\t%s\n", textutil.SanitizeTerminal(connection.Connection), connection.Status.Enabled, connection.Status.Available, state)
+		}
+		if err := w.Flush(); err != nil {
+			return fmt.Errorf("flush CardDAV connections: %w", err)
+		}
+		return nil
+	})
 }

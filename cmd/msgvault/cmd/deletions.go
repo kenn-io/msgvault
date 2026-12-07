@@ -1296,92 +1296,90 @@ func runDeleteStagedHTTP(cmd *cobra.Command, args []string) error {
 		batchID = args[0]
 	}
 	remoteDeleteAllowed := remoteDeleteEnabled(false, invocationFromCommand(cmd))
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	plan, err := st.PlanCLIDeleteStaged(cmd.Context(), daemonclient.CLIDeleteStagedPlanRequest{
-		BatchID:             batchID,
-		Permanent:           deletePermanent,
-		Yes:                 deleteYes,
-		DryRun:              deleteDryRun,
-		List:                deleteList,
-		Account:             deleteAccount,
-		SourceID:            deleteStagedSourceIDPtr(cmd),
-		RemoteDeleteEnabled: remoteDeleteAllowed,
+		plan, err := st.PlanCLIDeleteStaged(cmd.Context(), daemonclient.CLIDeleteStagedPlanRequest{
+			BatchID:             batchID,
+			Permanent:           deletePermanent,
+			Yes:                 deleteYes,
+			DryRun:              deleteDryRun,
+			List:                deleteList,
+			Account:             deleteAccount,
+			SourceID:            deleteStagedSourceIDPtr(cmd),
+			RemoteDeleteEnabled: remoteDeleteAllowed,
+		})
+		if err != nil {
+			return err
+		}
+		if plan != nil && plan.Stdout != "" {
+			_, _ = fmt.Fprint(cmd.OutOrStdout(), plan.Stdout)
+		}
+		if plan == nil || !plan.NeedsExecution {
+			return nil
+		}
+		if plan.BlockedError != "" {
+			return errors.New(plan.BlockedError)
+		}
+		promptInput := bufio.NewReader(cmd.InOrStdin())
+		if plan.NeedsConfirmation {
+			ok, err := confirmDeleteStaged(promptInput, cmd.OutOrStdout(), plan.ConfirmationMode)
+			if err != nil || !ok {
+				return err
+			}
+		}
+		if plan.NeedsScopeEscalation {
+			ok, err := promptScopeEscalationConfirmation(
+				promptInput,
+				cmd.OutOrStdout(),
+				plan.ScopeEscalationHeadline,
+				plan.ScopeEscalationBodyLines,
+				plan.ScopeEscalationCancelHint,
+			)
+			if err != nil || !ok {
+				return err
+			}
+			if err := preflightDeleteStagedScopeEscalation(cmd.Context(), plan); err != nil {
+				return err
+			}
+			if err := cmd.Flags().Set(deleteStagedScopeEscalationConfirmedFlag, "true"); err != nil {
+				return fmt.Errorf("set --%s after scope confirmation: %w", deleteStagedScopeEscalationConfirmedFlag, err)
+			}
+		}
+		if len(plan.PlannedBatchIDs) == 0 || plan.PlanFingerprint == "" {
+			return errors.New("delete-staged plan response did not include pinned batch IDs; upgrade the daemon and retry")
+		}
+		if err := cmd.Flags().Set(deleteStagedConfirmedFlag, "true"); err != nil {
+			return fmt.Errorf("set --%s after confirmation: %w", deleteStagedConfirmedFlag, err)
+		}
+		if err := cmd.Flags().Set(deleteStagedSkipPreludeFlag, "true"); err != nil {
+			return fmt.Errorf("set --%s after planning: %w", deleteStagedSkipPreludeFlag, err)
+		}
+		if plan.PlanFingerprint != "" {
+			if err := cmd.Flags().Set(deleteStagedPlanFingerprintFlag, plan.PlanFingerprint); err != nil {
+				return fmt.Errorf("set --%s after planning: %w", deleteStagedPlanFingerprintFlag, err)
+			}
+		}
+		if plan.ResolvedSourceID != nil {
+			deleteAccount = ""
+			if accountFlag := cmd.Flags().Lookup("account"); accountFlag != nil {
+				accountFlag.Changed = false
+			}
+			if err := cmd.Flags().Set("source-id", strconv.FormatInt(*plan.ResolvedSourceID, 10)); err != nil {
+				return fmt.Errorf("set resolved deletion source ID: %w", err)
+			}
+		}
+		for _, batchID := range plan.PlannedBatchIDs {
+			if err := cmd.Flags().Set(deleteStagedPlannedBatchFlag, batchID); err != nil {
+				return fmt.Errorf("set --%s after planning: %w", deleteStagedPlannedBatchFlag, err)
+			}
+		}
+		var env map[string]string
+		if remoteDeleteAllowed {
+			env = map[string]string{remoteDeleteEnvVar: "1"}
+		}
+		return runDaemonCLICommandHTTPFromCobraWithEnv(cmd, nil, env)
 	})
-	if err != nil {
-		return err
-	}
-	if plan != nil && plan.Stdout != "" {
-		_, _ = fmt.Fprint(cmd.OutOrStdout(), plan.Stdout)
-	}
-	if plan == nil || !plan.NeedsExecution {
-		return nil
-	}
-	if plan.BlockedError != "" {
-		return errors.New(plan.BlockedError)
-	}
-	promptInput := bufio.NewReader(cmd.InOrStdin())
-	if plan.NeedsConfirmation {
-		ok, err := confirmDeleteStaged(promptInput, cmd.OutOrStdout(), plan.ConfirmationMode)
-		if err != nil || !ok {
-			return err
-		}
-	}
-	if plan.NeedsScopeEscalation {
-		ok, err := promptScopeEscalationConfirmation(
-			promptInput,
-			cmd.OutOrStdout(),
-			plan.ScopeEscalationHeadline,
-			plan.ScopeEscalationBodyLines,
-			plan.ScopeEscalationCancelHint,
-		)
-		if err != nil || !ok {
-			return err
-		}
-		if err := preflightDeleteStagedScopeEscalation(cmd.Context(), plan); err != nil {
-			return err
-		}
-		if err := cmd.Flags().Set(deleteStagedScopeEscalationConfirmedFlag, "true"); err != nil {
-			return fmt.Errorf("set --%s after scope confirmation: %w", deleteStagedScopeEscalationConfirmedFlag, err)
-		}
-	}
-	if len(plan.PlannedBatchIDs) == 0 || plan.PlanFingerprint == "" {
-		return errors.New("delete-staged plan response did not include pinned batch IDs; upgrade the daemon and retry")
-	}
-	if err := cmd.Flags().Set(deleteStagedConfirmedFlag, "true"); err != nil {
-		return fmt.Errorf("set --%s after confirmation: %w", deleteStagedConfirmedFlag, err)
-	}
-	if err := cmd.Flags().Set(deleteStagedSkipPreludeFlag, "true"); err != nil {
-		return fmt.Errorf("set --%s after planning: %w", deleteStagedSkipPreludeFlag, err)
-	}
-	if plan.PlanFingerprint != "" {
-		if err := cmd.Flags().Set(deleteStagedPlanFingerprintFlag, plan.PlanFingerprint); err != nil {
-			return fmt.Errorf("set --%s after planning: %w", deleteStagedPlanFingerprintFlag, err)
-		}
-	}
-	if plan.ResolvedSourceID != nil {
-		deleteAccount = ""
-		if accountFlag := cmd.Flags().Lookup("account"); accountFlag != nil {
-			accountFlag.Changed = false
-		}
-		if err := cmd.Flags().Set("source-id", strconv.FormatInt(*plan.ResolvedSourceID, 10)); err != nil {
-			return fmt.Errorf("set resolved deletion source ID: %w", err)
-		}
-	}
-	for _, batchID := range plan.PlannedBatchIDs {
-		if err := cmd.Flags().Set(deleteStagedPlannedBatchFlag, batchID); err != nil {
-			return fmt.Errorf("set --%s after planning: %w", deleteStagedPlannedBatchFlag, err)
-		}
-	}
-	var env map[string]string
-	if remoteDeleteAllowed {
-		env = map[string]string{remoteDeleteEnvVar: "1"}
-	}
-	return runDaemonCLICommandHTTPFromCobraWithEnv(cmd, nil, env)
 }
 
 func deleteStagedSourceIDPtr(cmd *cobra.Command) *int64 {

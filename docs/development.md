@@ -725,6 +725,28 @@ upgrade procedure.
 - **Cancellation**: Context-based cancellation for long operations
 - **Encoding**: Charset detection via `gogs/chardet`, conversion via `golang.org/x/text/encoding`
 
+### Startup, shutdown, and archive access
+
+The daemon and the commands build what they need through `go.uber.org/fx`,
+run by `go.kenn.io/kit/lifecycle`. Never call fx's own `Start`, `Stop`, or
+`Run`.
+
+- **Daemon** (`cmd/msgvault/cmd/serve_app.go`): each component is a
+  constructor that acquires its resource and registers the release next to
+  it. A constructor never starts work. Slow work runs in a named worker added
+  with `Workers.Go` or `Workers.GoErr`; workers start after the daemon serves
+  and are joined before anything they use is released. A worker that returns
+  an error or panics stops the daemon. `TestServeGraphProvidesEveryDependency`
+  fails when a component asks for a type nothing provides.
+- **Commands** (`cmd/msgvault/cmd/cli_graph.go`): a command validates its
+  arguments, then calls `withDaemon` for a daemon connection or `withArchive`
+  for the archive database opened one of four ways. The connection or
+  database is closed when the body returns. Checks that must fail before
+  anything connects go before that call. A function that returns the open
+  connection to its caller keeps calling the opener directly.
+- **Scheduled jobs** (`cmd/msgvault/cmd/serve_jobs.go`): add a job kind as one
+  constructor and one line in `serveJobKinds`.
+
 ### API operation authorization
 
 List every new `/api/v1/` operation in `internal/api/operation_policy.go`.

@@ -89,19 +89,17 @@ var addTwentyCmd = &cobra.Command{
 		if err := runTwentyProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeTwenty, source.Identifier, email); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwenty source %s registered.\nRun: msgvault sync-twenty %s\n", source.Identifier, source.Identifier)
-		return nil
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeTwenty, source.Identifier, email); err != nil {
+				return err
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwenty source %s registered.\nRun: msgvault sync-twenty %s\n", source.Identifier, source.Identifier)
+			return nil
+		})
 	},
 }
 
@@ -176,48 +174,46 @@ incomplete scans. --probe validates access without archive writes.`,
 		if !ready {
 			return errors.Join(setupErrors...)
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		var pendingWrites int64
-		var syncErrors []error
-		importFailed := false
-		for i, source := range sources {
-			if err := cmd.Context().Err(); err != nil {
-				syncErrors = append(syncErrors, err)
-				break
-			}
-			if clientErrors[i] != nil {
-				syncErrors = append(syncErrors, clientErrors[i])
-				continue
-			}
-			email := emails[i]
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Twenty meetings for %s\n", source.Identifier)
-			summary, importErr := twenty.NewImporter(st, clients[i]).Import(cmd.Context(), twenty.ImportOptions{Identifier: source.Identifier, AccountEmail: email, Full: syncTwentyFull, Limit: syncTwentyLimit, StartedAfter: after, Progress: func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }})
-			if summary != nil {
-				pendingWrites += summary.MeetingsAdded + summary.MeetingsUpdated
-			}
-			if importErr != nil {
-				importFailed = true
-				// Later sources still run; the cache refresh below covers
-				// every source's writes once.
-				run := meetingSyncRun{provider: "twenty", identifier: source.Identifier, err: importErr}
-				syncErrors = append(syncErrors, run.finish(nil))
-				if cmd.Context().Err() != nil {
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			var pendingWrites int64
+			var syncErrors []error
+			importFailed := false
+			for i, source := range sources {
+				if err := cmd.Context().Err(); err != nil {
+					syncErrors = append(syncErrors, err)
 					break
 				}
-				continue
+				if clientErrors[i] != nil {
+					syncErrors = append(syncErrors, clientErrors[i])
+					continue
+				}
+				email := emails[i]
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Twenty meetings for %s\n", source.Identifier)
+				summary, importErr := twenty.NewImporter(st, clients[i]).Import(cmd.Context(), twenty.ImportOptions{Identifier: source.Identifier, AccountEmail: email, Full: syncTwentyFull, Limit: syncTwentyLimit, StartedAfter: after, Progress: func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }})
+				if summary != nil {
+					pendingWrites += summary.MeetingsAdded + summary.MeetingsUpdated
+				}
+				if importErr != nil {
+					importFailed = true
+					// Later sources still run; the cache refresh below covers
+					// every source's writes once.
+					run := meetingSyncRun{provider: "twenty", identifier: source.Identifier, err: importErr}
+					syncErrors = append(syncErrors, run.finish(nil))
+					if cmd.Context().Err() != nil {
+						break
+					}
+					continue
+				}
+				writeTwentySummary(cmd.OutOrStdout(), summary)
 			}
-			writeTwentySummary(cmd.OutOrStdout(), summary)
-		}
-		if !importFailed || pendingWrites > 0 {
-			if err := rebuildTwentyCacheAfterWrite(state.cfg.DatabaseDSN(), state); err != nil {
-				syncErrors = append(syncErrors, err)
+			if !importFailed || pendingWrites > 0 {
+				if err := rebuildTwentyCacheAfterWrite(state.cfg.DatabaseDSN(), state); err != nil {
+					syncErrors = append(syncErrors, err)
+				}
 			}
-		}
-		return errors.Join(syncErrors...)
+			return errors.Join(syncErrors...)
+		})
 	},
 }
 

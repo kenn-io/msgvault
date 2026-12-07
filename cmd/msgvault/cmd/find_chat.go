@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -39,40 +40,38 @@ Results are candidates: read the messages before linking identities.`,
 			if err := store.ValidateChatDiscoveryQuery(q); err != nil {
 				return usageErr(cmd, err)
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			page, err := client.SearchChats(cmd.Context(), q)
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), page, json.Deterministic(true))
-			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(writer, "CONVERSATION\tMESSAGE\tSOURCE\tNETWORK\tPROVIDER CHAT\tMATCH\tTITLE\tMATCHED")
-			clean := func(value string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(value), "\t", "\\t") }
-			for _, result := range page.Results {
-				matched := strings.Join(result.MatchedNames, ", ")
-				if result.EvidenceTruncated {
-					matched += " …"
-				}
-				_, _ = fmt.Fprintf(writer, "%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", result.ConversationID, result.MessageID,
-					result.SourceID, clean(result.Network), clean(result.SourceConversationID),
-					result.MatchKind, clean(result.Title), clean(matched))
-			}
-			if err := writer.Flush(); err != nil {
-				return fmt.Errorf("write chat discovery results: %w", err)
-			}
-			if page.HasMore {
-				_, err := fmt.Fprintln(cmd.ErrOrStderr(), "More matches available; use --limit up to 100 or narrow the name or --source-id.")
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				page, err := client.SearchChats(cmd.Context(), q)
 				if err != nil {
-					return fmt.Errorf("write chat discovery pagination hint: %w", err)
+					return err
 				}
-			}
-			return nil
+				if asJSON {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), page, json.Deterministic(true))
+				}
+				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+				_, _ = fmt.Fprintln(writer, "CONVERSATION\tMESSAGE\tSOURCE\tNETWORK\tPROVIDER CHAT\tMATCH\tTITLE\tMATCHED")
+				clean := func(value string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(value), "\t", "\\t") }
+				for _, result := range page.Results {
+					matched := strings.Join(result.MatchedNames, ", ")
+					if result.EvidenceTruncated {
+						matched += " …"
+					}
+					_, _ = fmt.Fprintf(writer, "%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", result.ConversationID, result.MessageID,
+						result.SourceID, clean(result.Network), clean(result.SourceConversationID),
+						result.MatchKind, clean(result.Title), clean(matched))
+				}
+				if err := writer.Flush(); err != nil {
+					return fmt.Errorf("write chat discovery results: %w", err)
+				}
+				if page.HasMore {
+					_, err := fmt.Fprintln(cmd.ErrOrStderr(), "More matches available; use --limit up to 100 or narrow the name or --source-id.")
+					if err != nil {
+						return fmt.Errorf("write chat discovery pagination hint: %w", err)
+					}
+				}
+				return nil
+			})
 		},
 	}
 	command.Flags().IntVar(&limit, "limit", store.DefaultChatDiscoveryLimit, "Maximum results (1..100)")

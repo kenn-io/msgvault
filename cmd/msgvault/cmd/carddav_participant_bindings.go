@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -40,38 +41,36 @@ Correct the source card to keep undone memberships from returning on sync.`,
 		Example: "  msgvault carddav bind-participants --dry-run\n  msgvault carddav bind-participants --undo --dry-run",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ReconcileCardDAVParticipantBindingsResp, error) {
-				return api.ReconcileCardDAVParticipantBindingsWithResponse(cmd.Context(), &generated.ReconcileCardDAVParticipantBindingsRequestOptions{Body: &options})
-			})
-			if err != nil {
-				return err
-			}
-			result := response.JSON200
-			if result == nil {
-				return errors.New("CardDAV participant binding response was empty")
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), result, json.Deterministic(true))
-			}
-			prefix := "CardDAV bindings"
-			if options.DryRun {
-				prefix += " (dry run)"
-			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %d cards scanned, %d participants bound, %d participants unbound, %d conflicts\n", prefix, result.CardsScanned, result.ParticipantsBound, result.ParticipantsUnbound, result.Conflicts); err != nil {
-				return fmt.Errorf("write CardDAV binding summary: %w", err)
-			}
-			for _, conflict := range result.ConflictDetails {
-				explanation := cardDAVParticipantBindingConflictExplanation(string(conflict.Reason))
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  participant %d, people %v: %s\n", conflict.ParticipantID, conflict.PersonIds, explanation); err != nil {
-					return fmt.Errorf("write CardDAV binding conflict: %w", err)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ReconcileCardDAVParticipantBindingsResp, error) {
+					return api.ReconcileCardDAVParticipantBindingsWithResponse(cmd.Context(), &generated.ReconcileCardDAVParticipantBindingsRequestOptions{Body: &options})
+				})
+				if err != nil {
+					return err
 				}
-			}
-			return nil
+				result := response.JSON200
+				if result == nil {
+					return errors.New("CardDAV participant binding response was empty")
+				}
+				if jsonOutput {
+					return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), result, json.Deterministic(true))
+				}
+				prefix := "CardDAV bindings"
+				if options.DryRun {
+					prefix += " (dry run)"
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %d cards scanned, %d participants bound, %d participants unbound, %d conflicts\n", prefix, result.CardsScanned, result.ParticipantsBound, result.ParticipantsUnbound, result.Conflicts); err != nil {
+					return fmt.Errorf("write CardDAV binding summary: %w", err)
+				}
+				for _, conflict := range result.ConflictDetails {
+					explanation := cardDAVParticipantBindingConflictExplanation(string(conflict.Reason))
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  participant %d, people %v: %s\n", conflict.ParticipantID, conflict.PersonIds, explanation); err != nil {
+						return fmt.Errorf("write CardDAV binding conflict: %w", err)
+					}
+				}
+				return nil
+			})
 		},
 	}
 	command.Flags().BoolVar(&options.DryRun, "dry-run", false, "Preview counts without changing the archive")

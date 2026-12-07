@@ -57,51 +57,49 @@ duplicate messages receive every mailbox label where they appear.`,
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
 
-			attachmentsDir := cfg.AttachmentsDir()
-			if flags.noAttachments {
-				attachmentsDir = ""
-			}
-			dbPath := cfg.DatabaseDSN()
-			summary, importErr := runImport(ctx, st, args[0], importer.EMLImportOptions{
-				SourceType:         flags.sourceType,
-				Identifier:         flags.identifier,
-				NoResume:           flags.noResume,
-				CheckpointInterval: flags.checkpointInterval,
-				AttachmentsDir:     attachmentsDir,
-				RemoteImages:       configuredRemoteImageFetcher(cfg),
-				RelayedSenders:     cfg.RelayedSenders,
-				Logger:             logger,
+				attachmentsDir := cfg.AttachmentsDir()
+				if flags.noAttachments {
+					attachmentsDir = ""
+				}
+				dbPath := cfg.DatabaseDSN()
+				summary, importErr := runImport(ctx, st, args[0], importer.EMLImportOptions{
+					SourceType:         flags.sourceType,
+					Identifier:         flags.identifier,
+					NoResume:           flags.noResume,
+					CheckpointInterval: flags.checkpointInterval,
+					AttachmentsDir:     attachmentsDir,
+					RemoteImages:       configuredRemoteImageFetcher(cfg),
+					RelayedSenders:     cfg.RelayedSenders,
+					Logger:             logger,
+				})
+				if importErr != nil {
+					return errors.Join(importErr, rebuildCacheAfterWrite(ctx, dbPath, state))
+				}
+
+				if err := runEMLPostImportMigrations(
+					ctx,
+					cmd.OutOrStdout(), st, summary, flags, state,
+				); err != nil {
+					return errors.Join(err, rebuildCacheAfterWrite(ctx, dbPath, state))
+				}
+
+				out := cmd.OutOrStdout()
+				_, _ = fmt.Fprintf(out, "Mailboxes: %d/%d\n", summary.MailboxesImported, summary.MailboxesTotal)
+				_, _ = fmt.Fprintf(out, "Messages: %d added, %d updated, %d skipped, %d error(s)\n",
+					summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped, summary.Errors)
+				if summary.WasResumed {
+					_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
+				}
+
+				resultErr := ctx.Err()
+				if resultErr == nil && summary.HardErrors {
+					resultErr = fmt.Errorf("import completed with %d errors", summary.Errors)
+				}
+				return errors.Join(resultErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 			})
-			if importErr != nil {
-				return errors.Join(importErr, rebuildCacheAfterWrite(ctx, dbPath, state))
-			}
-
-			if err := runEMLPostImportMigrations(
-				ctx,
-				cmd.OutOrStdout(), st, summary, flags, state,
-			); err != nil {
-				return errors.Join(err, rebuildCacheAfterWrite(ctx, dbPath, state))
-			}
-
-			out := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(out, "Mailboxes: %d/%d\n", summary.MailboxesImported, summary.MailboxesTotal)
-			_, _ = fmt.Fprintf(out, "Messages: %d added, %d updated, %d skipped, %d error(s)\n",
-				summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped, summary.Errors)
-			if summary.WasResumed {
-				_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
-			}
-
-			resultErr := ctx.Err()
-			if resultErr == nil && summary.HardErrors {
-				resultErr = fmt.Errorf("import completed with %d errors", summary.Errors)
-			}
-			return errors.Join(resultErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 		},
 	}
 

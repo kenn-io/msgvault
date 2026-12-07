@@ -56,21 +56,19 @@ removed feed again resumes it.`,
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			if opml != "" {
-				return followOPML(cmd.Context(), s, opml, cmd.OutOrStdout())
-			}
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving feed progress...")
-			defer stop()
-			summary, err := newFeedSyncer(s, state).Follow(ctx, args)
-			err = errors.Join(err, runPostSourceCreateMigrationsForInvocation(ctx, s, state))
-			printFeedSummary(cmd.OutOrStdout(), summary)
-			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-			return errors.Join(err, feedFailures(summary), cacheErr)
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				if opml != "" {
+					return followOPML(cmd.Context(), s, opml, cmd.OutOrStdout())
+				}
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving feed progress...")
+				defer stop()
+				summary, err := newFeedSyncer(s, state).Follow(ctx, args)
+				err = errors.Join(err, runPostSourceCreateMigrationsForInvocation(ctx, s, state))
+				printFeedSummary(cmd.OutOrStdout(), summary)
+				cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
+				return errors.Join(err, feedFailures(summary), cacheErr)
+			})
 		},
 	}
 	cmd.Flags().String("opml", "", "OPML subscription file")
@@ -128,25 +126,23 @@ func newListFeedsCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("read --json: %w", err)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			list, err := feeds.NewRegistry(s).List(cmd.Context())
-			if err != nil {
-				return err
-			}
-			shown := make([]feeds.Feed, 0, len(list))
-			for _, feed := range list {
-				if all || feed.Followed() {
-					shown = append(shown, feed)
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				list, err := feeds.NewRegistry(s).List(cmd.Context())
+				if err != nil {
+					return err
 				}
-			}
-			if asJSON {
-				return writeFeedsJSON(cmd.OutOrStdout(), shown)
-			}
-			return writeFeedsTable(cmd.OutOrStdout(), shown)
+				shown := make([]feeds.Feed, 0, len(list))
+				for _, feed := range list {
+					if all || feed.Followed() {
+						shown = append(shown, feed)
+					}
+				}
+				if asJSON {
+					return writeFeedsJSON(cmd.OutOrStdout(), shown)
+				}
+				return writeFeedsTable(cmd.OutOrStdout(), shown)
+			})
 		},
 	}
 	cmd.Flags().Bool("all", false, "include removed feeds")
@@ -230,22 +226,20 @@ again to resume it.`,
 			if state == nil {
 				return errors.New("configuration is unavailable")
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			registry := feeds.NewRegistry(s)
-			var errs []error
-			for _, raw := range args {
-				feed, err := registry.Remove(cmd.Context(), raw)
-				if err != nil {
-					errs = append(errs, err)
-					continue
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				registry := feeds.NewRegistry(s)
+				var errs []error
+				for _, raw := range args {
+					feed, err := registry.Remove(cmd.Context(), raw)
+					if err != nil {
+						errs = append(errs, err)
+						continue
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Stopped following %s; its archived items stay.\n", feed.URL)
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Stopped following %s; its archived items stay.\n", feed.URL)
-			}
-			return errors.Join(errs...)
+				return errors.Join(errs...)
+			})
 		},
 	}
 }
@@ -271,21 +265,19 @@ that fails is reported and the others still sync.`,
 			if err != nil {
 				return fmt.Errorf("read --full: %w", err)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving feed progress...")
-			defer stop()
-			summary, err := newFeedSyncer(s, state).Sync(ctx, feeds.SyncOptions{URLs: args, Full: full})
-			printFeedSummary(cmd.OutOrStdout(), summary)
-			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-			err = recordSyncAttempt(ctx, feeds.SourceType, feeds.SourceIdentifier, err)
-			if !errors.Is(err, feeds.ErrEveryFeedFailed) {
-				err = errors.Join(err, feedFailures(summary))
-			}
-			return errors.Join(err, cacheErr)
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving feed progress...")
+				defer stop()
+				summary, err := newFeedSyncer(s, state).Sync(ctx, feeds.SyncOptions{URLs: args, Full: full})
+				printFeedSummary(cmd.OutOrStdout(), summary)
+				cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
+				err = recordSyncAttempt(ctx, feeds.SourceType, feeds.SourceIdentifier, err)
+				if !errors.Is(err, feeds.ErrEveryFeedFailed) {
+					err = errors.Join(err, feedFailures(summary))
+				}
+				return errors.Join(err, cacheErr)
+			})
 		},
 	}
 	cmd.Flags().Bool("full", false, "download every feed again, even when unchanged")

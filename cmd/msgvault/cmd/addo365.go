@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -57,14 +58,15 @@ func preflightAddO365Authorize(cmd *cobra.Command, email string) (string, error)
 	if IsRemoteMode(state) {
 		return email, nil
 	}
-	st, _, err := OpenHTTPStore(cmd.Context())
+	var accounts []daemonclient.CLIAccount
+	err = withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) (err error) {
+		if accounts, err = call.client.GetCLIAccounts(cmd.Context()); err != nil {
+			return fmt.Errorf("look up existing source: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
-	}
-	accounts, err := st.GetCLIAccounts(cmd.Context())
-	_ = st.Close()
-	if err != nil {
-		return "", fmt.Errorf("look up existing source: %w", err)
 	}
 	account, undetermined, err := selectO365AccountForCommand(cmd, accounts, email, o365Graph)
 	if err != nil {
@@ -292,129 +294,127 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 	logger := state.logger
 	email := args[0]
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	typ := sourceTypeIMAP
-	if o365Graph {
-		typ = sourceTypeMSMail
-	}
-	existing, err := s.ListSources(typ)
-	if err != nil {
-		return fmt.Errorf("look up existing source: %w", err)
-	}
-	accounts := make([]daemonclient.CLIAccount, 0, len(existing))
-	for _, src := range existing {
-		account := daemonclient.CLIAccount{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier, OAuthApp: sourceOAuthApp(src), MergedIntoSourceID: src.MergedIntoSourceID}
-		if src.SyncConfig.Valid {
-			if imapCfg, parseErr := imapclient.ConfigFromJSON(src.SyncConfig.String); parseErr == nil {
-				account.AuthMethod = string(imapCfg.EffectiveAuthMethod())
-			}
-		}
-		accounts = append(accounts, account)
-	}
-	account, unknown, err := selectO365AccountForCommand(cmd, accounts, email, o365Graph)
-	if err != nil {
-		return err
-	}
-	if unknown {
-		return fmt.Errorf("cannot determine the IMAP authentication method for %s; update the daemon or check the account's authentication configuration", email)
-	}
-	var source *store.Source
-	if account != nil {
-		for _, src := range existing {
-			if src.ID == account.ID {
-				source = src
-				break
-			}
-		}
-	}
-	stored := sql.NullString{}
-	if source != nil {
-		stored = source.OAuthApp
-	}
-	binding := resolveAddAccountBinding(o365OAuthApp, cmd.Flags().Changed("oauth-app"), stored, source != nil)
-	if source != nil {
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
+		typ := sourceTypeIMAP
 		if o365Graph {
-			email = source.Identifier
-		} else {
-			parsed, err := imapclient.ParseIdentifier(source.Identifier)
-			if err != nil {
-				return fmt.Errorf("parse source identifier: %w", err)
-			}
-			email = parsed.Username
+			typ = sourceTypeMSMail
 		}
-	}
-	app, dir, err := microsoftMailApp(cfg, binding.resolvedApp)
-	if err != nil {
-		return err
-	}
-	if app.ClientID == "" {
-		return requireMicrosoftOAuthConfig(cfg)
-	}
-	if binding.bindingChanged {
-		fmt.Println("Switching OAuth app...")
-	}
-	if o365Graph {
-		return runAddO365GraphLocal(cmd, email, mailWrite, s, source, binding, app, dir)
-	}
-	msMgr := microsoft.NewManager(app.ClientID, o365AppTenant(app), app.EffectiveRedirectURI(), dir, logger)
-
-	preflighted, err := oauthPreflighted(cmd)
-	if err != nil {
-		return err
-	}
-	if !preflighted {
-		if err := authorizeO365(cmd, email, mailWrite, app, dir); err != nil {
+		existing, err := s.ListSources(typ)
+		if err != nil {
+			return fmt.Errorf("look up existing source: %w", err)
+		}
+		accounts := make([]daemonclient.CLIAccount, 0, len(existing))
+		for _, src := range existing {
+			account := daemonclient.CLIAccount{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier, OAuthApp: sourceOAuthApp(src), MergedIntoSourceID: src.MergedIntoSourceID}
+			if src.SyncConfig.Valid {
+				if imapCfg, parseErr := imapclient.ConfigFromJSON(src.SyncConfig.String); parseErr == nil {
+					account.AuthMethod = string(imapCfg.EffectiveAuthMethod())
+				}
+			}
+			accounts = append(accounts, account)
+		}
+		account, unknown, err := selectO365AccountForCommand(cmd, accounts, email, o365Graph)
+		if err != nil {
 			return err
 		}
-	}
+		if unknown {
+			return fmt.Errorf("cannot determine the IMAP authentication method for %s; update the daemon or check the account's authentication configuration", email)
+		}
+		var source *store.Source
+		if account != nil {
+			for _, src := range existing {
+				if src.ID == account.ID {
+					source = src
+					break
+				}
+			}
+		}
+		stored := sql.NullString{}
+		if source != nil {
+			stored = source.OAuthApp
+		}
+		binding := resolveAddAccountBinding(o365OAuthApp, cmd.Flags().Changed("oauth-app"), stored, source != nil)
+		if source != nil {
+			if o365Graph {
+				email = source.Identifier
+			} else {
+				parsed, err := imapclient.ParseIdentifier(source.Identifier)
+				if err != nil {
+					return fmt.Errorf("parse source identifier: %w", err)
+				}
+				email = parsed.Username
+			}
+		}
+		app, dir, err := microsoftMailApp(cfg, binding.resolvedApp)
+		if err != nil {
+			return err
+		}
+		if app.ClientID == "" {
+			return requireMicrosoftOAuthConfig(cfg)
+		}
+		if binding.bindingChanged {
+			fmt.Println("Switching OAuth app...")
+		}
+		if o365Graph {
+			return runAddO365GraphLocal(cmd, email, mailWrite, s, source, binding, app, dir)
+		}
+		msMgr := microsoft.NewManager(app.ClientID, o365AppTenant(app), app.EffectiveRedirectURI(), dir, logger)
 
-	// Determine the correct IMAP host from the token that was just saved.
-	// Personal accounts (hotmail.com, outlook.com, etc.) use outlook.office.com;
-	// organizational accounts use outlook.office365.com.
-	imapHost, err := msMgr.IMAPHost(email)
-	if err != nil {
-		return fmt.Errorf("determine IMAP host: %w", err)
-	}
+		preflighted, err := oauthPreflighted(cmd)
+		if err != nil {
+			return err
+		}
+		if !preflighted {
+			if err := authorizeO365(cmd, email, mailWrite, app, dir); err != nil {
+				return err
+			}
+		}
 
-	identifier, cfgJSON, err := o365IMAPRegistration(imapHost, email, source, existing)
-	if err != nil {
-		return err
-	}
-	source, err = s.RegisterMicrosoftMail(cmd.Context(), source, sourceTypeIMAP, identifier, sql.NullString{String: binding.resolvedApp, Valid: binding.resolvedApp != ""}, cfgJSON)
-	if err != nil {
-		return fmt.Errorf("store OAuth app: %w", err)
-	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, email, state.logger); err != nil {
-		return fmt.Errorf("set display name: %w", err)
-	}
+		// Determine the correct IMAP host from the token that was just saved.
+		// Personal accounts (hotmail.com, outlook.com, etc.) use outlook.office.com;
+		// organizational accounts use outlook.office365.com.
+		imapHost, err := msMgr.IMAPHost(email)
+		if err != nil {
+			return fmt.Errorf("determine IMAP host: %w", err)
+		}
 
-	// Auto-default-identity must run BEFORE the legacy migration
-	// retry — see comment in account_identity.go.
-	if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddO365); err != nil {
-		return err
-	}
-	if !noDefaultIdentityAddO365 {
-		confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
-	}
-	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
+		identifier, cfgJSON, err := o365IMAPRegistration(imapHost, email, source, existing)
+		if err != nil {
+			return err
+		}
+		source, err = s.RegisterMicrosoftMail(cmd.Context(), source, sourceTypeIMAP, identifier, sql.NullString{String: binding.resolvedApp, Valid: binding.resolvedApp != ""}, cfgJSON)
+		if err != nil {
+			return fmt.Errorf("store OAuth app: %w", err)
+		}
+		if err := updateSourceDisplayNameForRegistration(s, source.ID, email, state.logger); err != nil {
+			return fmt.Errorf("set display name: %w", err)
+		}
 
-	if err := printMailAccountResult(cmd, source.ID, identifier); err != nil {
-		return err
-	}
-	fmt.Printf("\nMicrosoft 365 account added successfully!\n")
-	fmt.Printf("  Email:      %s\n", email)
-	fmt.Printf("  Identifier: %s\n", identifier)
-	fmt.Println()
-	fmt.Println("You can now run:")
-	oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
+		// Auto-default-identity must run BEFORE the legacy migration
+		// retry — see comment in account_identity.go.
+		if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddO365); err != nil {
+			return err
+		}
+		if !noDefaultIdentityAddO365 {
+			confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+		}
+		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
+		}
 
-	return nil
+		if err := printMailAccountResult(cmd, source.ID, identifier); err != nil {
+			return err
+		}
+		fmt.Printf("\nMicrosoft 365 account added successfully!\n")
+		fmt.Printf("  Email:      %s\n", email)
+		fmt.Printf("  Identifier: %s\n", identifier)
+		fmt.Println()
+		fmt.Println("You can now run:")
+		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
+
+		return nil
+	})
 }
 
 func o365MailWrite(cmd *cobra.Command) (bool, error) {

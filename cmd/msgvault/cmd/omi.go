@@ -104,26 +104,24 @@ Examples:
 			return fmt.Errorf("validate Omi API key: %w", err)
 		}
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
+		return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+			s := archive.Store
 
-		if _, err := registerMeetingSource(
-			cmd.OutOrStdout(), s, omi.SourceType, src.Identifier, accountEmail,
-		); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
+			if _, err := registerMeetingSource(
+				cmd.OutOrStdout(), s, omi.SourceType, src.Identifier, accountEmail,
+			); err != nil {
+				return err
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
 
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nOmi account registered successfully!\n")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-omi %s\n", src.Identifier)
-		return nil
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nOmi account registered successfully!\n")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-omi %s\n", src.Identifier)
+			return nil
+		})
 	},
 }
 
@@ -193,84 +191,82 @@ Examples:
 			})
 		}
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			s := archive.Store
+			dbPath := cfg.DatabaseDSN()
 
-		interruptCtx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current conversation...")
-		defer stop()
+			interruptCtx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current conversation...")
+			defer stop()
 
-		paused := false
-		var pendingWrites int64
-		finish := func(identifier string, err error) error {
-			return (meetingSyncRun{provider: "omi", identifier: identifier, writes: pendingWrites, err: err}).finish(func() error { return rebuildOmiCacheAfterWrite(dbPath, state) })
-		}
-		for _, validated := range validatedSources {
-			src := validated.source
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Omi for %s\n\n", src.Identifier)
-
-			ctx, cancel := context.WithTimeoutCause(interruptCtx, omiPassRuntime, jobctx.ErrRunBudgetExceeded)
-			imp := omi.NewImporter(s, newOmiClient(src.BaseURL, src.APIKey, omiPaceDir(cfg)))
-			sum, err := imp.Import(ctx, omi.ImportOptions{
-				Identifier:   src.Identifier,
-				AccountEmail: validated.accountEmail,
-				Full:         syncOmiFull || !after.IsZero(),
-				Limit:        syncOmiLimit,
-				CreatedAfter: after,
-				ExplicitScan: cmd.Flags().Changed("full") || cmd.Flags().Changed("limit") || cmd.Flags().Changed("after"),
-				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
-			})
-			cancel()
-			if sum != nil {
-				pendingWrites += sum.MeetingsAdded + sum.MeetingsUpdated
+			paused := false
+			var pendingWrites int64
+			finish := func(identifier string, err error) error {
+				return (meetingSyncRun{provider: "omi", identifier: identifier, writes: pendingWrites, err: err}).finish(func() error { return rebuildOmiCacheAfterWrite(dbPath, state) })
 			}
-			if err == nil && sum != nil && sum.PauseReason != nil {
-				paused = true
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Omi sync for %s paused. Run the same command again", src.Identifier)
-				if sum != nil && sum.CheckpointSaved {
-					_, _ = fmt.Fprint(cmd.OutOrStdout(), " to continue the saved scan")
+			for _, validated := range validatedSources {
+				src := validated.source
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Omi for %s\n\n", src.Identifier)
+
+				ctx, cancel := context.WithTimeoutCause(interruptCtx, omiPassRuntime, jobctx.ErrRunBudgetExceeded)
+				imp := omi.NewImporter(s, newOmiClient(src.BaseURL, src.APIKey, omiPaceDir(cfg)))
+				sum, err := imp.Import(ctx, omi.ImportOptions{
+					Identifier:   src.Identifier,
+					AccountEmail: validated.accountEmail,
+					Full:         syncOmiFull || !after.IsZero(),
+					Limit:        syncOmiLimit,
+					CreatedAfter: after,
+					ExplicitScan: cmd.Flags().Changed("full") || cmd.Flags().Changed("limit") || cmd.Flags().Changed("after"),
+					Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
+				})
+				cancel()
+				if sum != nil {
+					pendingWrites += sum.MeetingsAdded + sum.MeetingsUpdated
 				}
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), ".")
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), sum.PauseReason)
-				continue
-			}
-			if interruptCtx.Err() != nil {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "\nInterrupted.")
-				if sum != nil && sum.CheckpointSaved {
-					_, _ = fmt.Fprint(cmd.OutOrStdout(), " Run sync-omi again to resume.")
+				if err == nil && sum != nil && sum.PauseReason != nil {
+					paused = true
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Omi sync for %s paused. Run the same command again", src.Identifier)
+					if sum != nil && sum.CheckpointSaved {
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), " to continue the saved scan")
+					}
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), ".")
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), sum.PauseReason)
+					continue
 				}
+				if interruptCtx.Err() != nil {
+					_, _ = fmt.Fprint(cmd.OutOrStdout(), "\nInterrupted.")
+					if sum != nil && sum.CheckpointSaved {
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), " Run sync-omi again to resume.")
+					}
+					_, _ = fmt.Fprintln(cmd.OutOrStdout())
+					if err == nil {
+						err = interruptCtx.Err()
+					}
+					return finish(src.Identifier, err)
+				}
+				if finishErr := finish(src.Identifier, err); finishErr != nil {
+					return finishErr
+				}
+
 				_, _ = fmt.Fprintln(cmd.OutOrStdout())
-				if err == nil {
-					err = interruptCtx.Err()
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Omi sync complete!")
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:           %s\n", sum.Duration.Round(time.Second))
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Meetings processed: %d\n", sum.MeetingsProcessed)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Meetings added:     %d\n", sum.MeetingsAdded)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Meetings updated:   %d\n", sum.MeetingsUpdated)
+				if sum.Errors > 0 {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:             %d\n", sum.Errors)
 				}
-				return finish(src.Identifier, err)
-			}
-			if finishErr := finish(src.Identifier, err); finishErr != nil {
-				return finishErr
 			}
 
-			_, _ = fmt.Fprintln(cmd.OutOrStdout())
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Omi sync complete!")
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:           %s\n", sum.Duration.Round(time.Second))
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Meetings processed: %d\n", sum.MeetingsProcessed)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Meetings added:     %d\n", sum.MeetingsAdded)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Meetings updated:   %d\n", sum.MeetingsUpdated)
-			if sum.Errors > 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:             %d\n", sum.Errors)
+			if err := rebuildOmiCacheAfterWrite(dbPath, state); err != nil {
+				return err
 			}
-		}
-
-		if err := rebuildOmiCacheAfterWrite(dbPath, state); err != nil {
-			return err
-		}
-		if paused && isDaemonCLISubprocess() {
-			cmd.SilenceErrors = true
-			return ErrSyncPaused
-		}
-		return nil
+			if paused && isDaemonCLISubprocess() {
+				cmd.SilenceErrors = true
+				return ErrSyncPaused
+			}
+			return nil
+		})
 	},
 }
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -58,50 +59,48 @@ use 'person directory --query <name>' or '--address <address>'.`,
 			return usageErr(cmd, fmt.Errorf("--limit must be between 1 and 100, got %d", personSearchLimit))
 		}
 
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
 
-		limit := int64(personSearchLimit)
-		body := generated.SearchPeopleBody{Query: query, Limit: &limit}
-		if personSearchOrganizationID != 0 {
-			body.OrganizationID = &personSearchOrganizationID
-		}
-		response, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.SearchPeopleResp, error) {
-				return api.SearchPeopleWithResponse(cmd.Context(), &generated.SearchPeopleRequestOptions{
-					Body: &body,
+			limit := int64(personSearchLimit)
+			body := generated.SearchPeopleBody{Query: query, Limit: &limit}
+			if personSearchOrganizationID != 0 {
+				body.OrganizationID = &personSearchOrganizationID
+			}
+			response, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.SearchPeopleResp, error) {
+					return api.SearchPeopleWithResponse(cmd.Context(), &generated.SearchPeopleRequestOptions{
+						Body: &body,
+					})
 				})
-			})
-		if err != nil {
-			if semanticPeopleSearchDisabled(err) {
-				return fmt.Errorf("%w; run 'msgvault setup status' to see how to enable semantic people search", err)
+			if err != nil {
+				if semanticPeopleSearchDisabled(err) {
+					return fmt.Errorf("%w; run 'msgvault setup status' to see how to enable semantic people search", err)
+				}
+				return err
 			}
-			return err
-		}
-		if response.JSON200 == nil {
-			return errors.New("person search response was empty")
-		}
-
-		output := personSearchCLIResponse{Results: make([]personSearchCLIResult, len(response.JSON200.Results))}
-		for i, result := range response.JSON200.Results {
-			output.Results[i] = personSearchCLIResult{
-				ID: result.Person.ID, DisplayName: result.Person.DisplayName, Score: result.Score, VCardUID: result.Person.VcardUID,
+			if response.JSON200 == nil {
+				return errors.New("person search response was empty")
 			}
-		}
-		if personSearchJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), output, json.Deterministic(true))
-		}
 
-		writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(writer, "ID\tDISPLAY NAME\tSCORE")
-		for _, result := range output.Results {
-			_, _ = fmt.Fprintf(writer, "%d\t%s\t%.6f\n",
-				result.ID, personDisplayName(result.DisplayName), result.Score)
-		}
-		return writer.Flush()
+			output := personSearchCLIResponse{Results: make([]personSearchCLIResult, len(response.JSON200.Results))}
+			for i, result := range response.JSON200.Results {
+				output.Results[i] = personSearchCLIResult{
+					ID: result.Person.ID, DisplayName: result.Person.DisplayName, Score: result.Score, VCardUID: result.Person.VcardUID,
+				}
+			}
+			if personSearchJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), output, json.Deterministic(true))
+			}
+
+			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(writer, "ID\tDISPLAY NAME\tSCORE")
+			for _, result := range output.Results {
+				_, _ = fmt.Fprintf(writer, "%d\t%s\t%.6f\n",
+					result.ID, personDisplayName(result.DisplayName), result.Score)
+			}
+			return writer.Flush()
+		})
 	},
 }
 

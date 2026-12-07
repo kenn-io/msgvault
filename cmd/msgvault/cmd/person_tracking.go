@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 
@@ -34,33 +35,31 @@ JSON object per line.`,
 				}
 				personIDs[i] = personID
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
 
-			body := generated.SetPersonTrackingBody{Tracked: tracked}
-			for _, personID := range personIDs {
-				response, err := daemonclient.APIResponse(client,
-					func(api *apiclient.Client) (*generated.SetPersonTrackingResp, error) {
-						return api.SetPersonTrackingWithResponse(cmd.Context(),
-							&generated.SetPersonTrackingRequestOptions{
-								PathParams: &generated.SetPersonTrackingPath{ID: personID},
-								Body:       &body,
-							})
-					})
-				if err != nil {
-					return fmt.Errorf("%s person %d: %w", action, personID, err)
+				body := generated.SetPersonTrackingBody{Tracked: tracked}
+				for _, personID := range personIDs {
+					response, err := daemonclient.APIResponse(client,
+						func(api *apiclient.Client) (*generated.SetPersonTrackingResp, error) {
+							return api.SetPersonTrackingWithResponse(cmd.Context(),
+								&generated.SetPersonTrackingRequestOptions{
+									PathParams: &generated.SetPersonTrackingPath{ID: personID},
+									Body:       &body,
+								})
+						})
+					if err != nil {
+						return fmt.Errorf("%s person %d: %w", action, personID, err)
+					}
+					if response.JSON200 == nil {
+						return fmt.Errorf("%s person %d: person tracking response was empty", action, personID)
+					}
+					if err = writePersonTrackingState(cmd, personID, response); err != nil {
+						return err
+					}
 				}
-				if response.JSON200 == nil {
-					return fmt.Errorf("%s person %d: person tracking response was empty", action, personID)
-				}
-				if err = writePersonTrackingState(cmd, personID, response); err != nil {
-					return err
-				}
-			}
-			return nil
+				return nil
+			})
 		},
 	}
 }

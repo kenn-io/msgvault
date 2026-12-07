@@ -76,47 +76,45 @@ Examples:
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
-			defer stop()
-			if attachmentMessage != "" {
-				service := syncer.New(nil, s, &syncer.Options{AttachmentsDir: cfg.AttachmentsDir()})
-				if err := service.RepairMessageAttachments(ctx, syncer.RepairRequest{Reference: attachmentMessage, SourceID: sourceID}); err != nil {
-					return fmt.Errorf("repair message attachments: %w", err)
-				}
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Attachments restored")
-				return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
-			}
-
-			sources, err := repairDerivedTargets(s)
-			if err != nil {
-				return err
-			}
-			if len(sources) == 0 {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No matching sources")
-				return nil
-			}
-
-			for _, src := range sources {
-				label := src.SourceType + "/" + src.Identifier
-				rerr := repairDerivedSource(ctx, cmd.OutOrStdout(), s, src)
-				if ctx.Err() != nil {
-					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run repair-derived to finish (idempotent).")
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
+				defer stop()
+				if attachmentMessage != "" {
+					service := syncer.New(nil, s, &syncer.Options{AttachmentsDir: cfg.AttachmentsDir()})
+					if err := service.RepairMessageAttachments(ctx, syncer.RepairRequest{Reference: attachmentMessage, SourceID: sourceID}); err != nil {
+						return fmt.Errorf("repair message attachments: %w", err)
+					}
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Attachments restored")
 					return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
 				}
-				if rerr != nil {
-					return errors.Join(
-						fmt.Errorf("repair failed for %s: %w", label, rerr),
-						rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state),
-					)
-				}
-			}
 
-			return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
+				sources, err := repairDerivedTargets(s)
+				if err != nil {
+					return err
+				}
+				if len(sources) == 0 {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No matching sources")
+					return nil
+				}
+
+				for _, src := range sources {
+					label := src.SourceType + "/" + src.Identifier
+					rerr := repairDerivedSource(ctx, cmd.OutOrStdout(), s, src)
+					if ctx.Err() != nil {
+						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run repair-derived to finish (idempotent).")
+						return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
+					}
+					if rerr != nil {
+						return errors.Join(
+							fmt.Errorf("repair failed for %s: %w", label, rerr),
+							rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state),
+						)
+					}
+				}
+
+				return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
+			})
 		},
 	}
 	cmd.Flags().StringArrayVar(&repairDerivedSourceTypes, "source-type", nil,

@@ -135,29 +135,27 @@ func exportMessagesRequestFromFlags(cmd *cobra.Command) (export.MessagesRequest,
 
 // runExportMessagesHTTP streams the export from the local daemon or a remote.
 func runExportMessagesHTTP(cmd *cobra.Command, request export.MessagesRequest) error {
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	body, err := client.OpenMessageExport(cmd.Context(), request)
-	if err != nil {
-		return err
-	}
-	out := &lastLineWriter{w: cmd.OutOrStdout()}
-	_, copyErr := io.Copy(out, body)
-	if err := errors.Join(copyErr, body.Close()); err != nil {
-		return err
-	}
-	// The server reports a failure after the first byte only by ending the
-	// stream without its completion record.
-	var last struct {
-		RecordType string `json:"record_type"`
-	}
-	if json.Unmarshal(out.last, &last) != nil || last.RecordType != "complete" {
-		return errors.New("message export ended without its completion record; the output is incomplete")
-	}
-	return nil
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		body, err := client.OpenMessageExport(cmd.Context(), request)
+		if err != nil {
+			return err
+		}
+		out := &lastLineWriter{w: cmd.OutOrStdout()}
+		_, copyErr := io.Copy(out, body)
+		if err := errors.Join(copyErr, body.Close()); err != nil {
+			return err
+		}
+		// The server reports a failure after the first byte only by ending the
+		// stream without its completion record.
+		var last struct {
+			RecordType string `json:"record_type"`
+		}
+		if json.Unmarshal(out.last, &last) != nil || last.RecordType != "complete" {
+			return errors.New("message export ended without its completion record; the output is incomplete")
+		}
+		return nil
+	})
 }
 
 // maxCompletionRecordBytes bounds what lastLineWriter keeps of a line. The

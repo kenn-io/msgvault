@@ -148,26 +148,24 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
 
-	if _, err := registerMeetingSource(
-		cmd.OutOrStdout(), s, sourceTypeCircleback, src.Identifier, accountEmail,
-	); err != nil {
-		return err
-	}
-	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
+		if _, err := registerMeetingSource(
+			cmd.OutOrStdout(), s, sourceTypeCircleback, src.Identifier, accountEmail,
+		); err != nil {
+			return err
+		}
+		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
+		}
 
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nCircleback account authorized successfully!\n")
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
-	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-circleback %s\n", src.Identifier)
-	return nil
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nCircleback account authorized successfully!\n")
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  msgvault sync-circleback %s\n", src.Identifier)
+		return nil
+	})
 }
 
 var syncCirclebackCmd = &cobra.Command{
@@ -222,66 +220,64 @@ Examples:
 			return probeCircleback(cmd, &src)
 		}
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			s := archive.Store
+			dbPath := cfg.DatabaseDSN()
 
-		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Circleback sync...")
-		defer stop()
+			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Circleback sync...")
+			defer stop()
 
-		var pendingWrites int64
-		finish := func(identifier string, err error) error {
-			return meetingSyncRun{
-				provider: "circleback", identifier: identifier, writes: pendingWrites,
-				err: err, canceled: circlebackCanceled(ctx, err),
-			}.finish(func() error { return rebuildCacheAfterManualSync(dbPath, state) })
-		}
-		for i := range sources {
-			src := sources[i]
-			accountEmail, err := src.EffectiveAccountEmail()
-			if err != nil {
-				return finish(src.Identifier, err)
+			var pendingWrites int64
+			finish := func(identifier string, err error) error {
+				return meetingSyncRun{
+					provider: "circleback", identifier: identifier, writes: pendingWrites,
+					err: err, canceled: circlebackCanceled(ctx, err),
+				}.finish(func() error { return rebuildCacheAfterManualSync(dbPath, state) })
 			}
+			for i := range sources {
+				src := sources[i]
+				accountEmail, err := src.EffectiveAccountEmail()
+				if err != nil {
+					return finish(src.Identifier, err)
+				}
+				if ctx.Err() != nil {
+					return finish(src.Identifier, nil)
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Circleback for %s\n\n", src.Identifier)
+
+				mgr := circlebackManager(&src, state)
+				session, err := circleback.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
+				if err != nil {
+					return finish(src.Identifier, err)
+				}
+				imp := circleback.NewImporter(s, session)
+				sum, err := imp.Import(ctx, circleback.ImportOptions{
+					Identifier:   src.Identifier,
+					AccountEmail: accountEmail,
+					Full:         syncCirclebackFull || !after.IsZero(),
+					Limit:        syncCirclebackLimit,
+					CreatedAfter: after,
+					Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
+				})
+				if sum != nil {
+					pendingWrites += sum.MeetingsAdded + sum.MeetingsUpdated
+				}
+				_ = session.Close()
+				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-circleback to resume.")
+				}
+				if finishErr := finish(src.Identifier, err); finishErr != nil {
+					return finishErr
+				}
+
+				writeCirclebackSummary(cmd.OutOrStdout(), sum)
+			}
+
 			if ctx.Err() != nil {
-				return finish(src.Identifier, nil)
+				return finish(sources[len(sources)-1].Identifier, nil)
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Circleback for %s\n\n", src.Identifier)
-
-			mgr := circlebackManager(&src, state)
-			session, err := circleback.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
-			if err != nil {
-				return finish(src.Identifier, err)
-			}
-			imp := circleback.NewImporter(s, session)
-			sum, err := imp.Import(ctx, circleback.ImportOptions{
-				Identifier:   src.Identifier,
-				AccountEmail: accountEmail,
-				Full:         syncCirclebackFull || !after.IsZero(),
-				Limit:        syncCirclebackLimit,
-				CreatedAfter: after,
-				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
-			})
-			if sum != nil {
-				pendingWrites += sum.MeetingsAdded + sum.MeetingsUpdated
-			}
-			_ = session.Close()
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-circleback to resume.")
-			}
-			if finishErr := finish(src.Identifier, err); finishErr != nil {
-				return finishErr
-			}
-
-			writeCirclebackSummary(cmd.OutOrStdout(), sum)
-		}
-
-		if ctx.Err() != nil {
-			return finish(sources[len(sources)-1].Identifier, nil)
-		}
-		return rebuildCacheAfterManualSync(dbPath, state)
+			return rebuildCacheAfterManualSync(dbPath, state)
+		})
 	},
 }
 

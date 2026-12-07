@@ -83,142 +83,140 @@ func runRepairDatesLocal(
 		return errors.New("configuration is unavailable")
 	}
 	cfg := state.cfg
-	st, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(ctx, state, func(_ context.Context, archive writableStore) (runErr error) {
+		st := archive.Store
 
-	plan, err := scanAndPlanDateRepairs(ctx, st, now)
-	if err != nil {
-		return err
-	}
-	printDateRepairPlan(cmd, plan)
-
-	if !apply {
-		if _, err := fmt.Fprintln(
-			cmd.OutOrStdout(),
-			"\nDry run: no rows were modified. Re-run with --apply to write repairs.",
-		); err != nil {
-			return fmt.Errorf("write date repair dry-run summary: %w", err)
-		}
-		return nil
-	}
-	if len(plan.repairs) == 0 {
-		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Nothing to repair."); err != nil {
-			return fmt.Errorf("write empty date repair summary: %w", err)
-		}
-		return nil
-	}
-
-	lowerBound, upperBound := mime.PlausibleDateBounds(now)
-	ledgerPath, err := availableDateRepairLedgerPath(cfg.Data.DataDir, now)
-	if err != nil {
-		return err
-	}
-	ledger := newDateRepairLedger(plan, now)
-	if err := writeDateRepairLedger(ledgerPath, ledger); err != nil {
-		return fmt.Errorf("write date repair ledger: %w", err)
-	}
-
-	usesAnalyticsCache := dateRepairUsesAnalyticsCache(cfg.DatabaseDSN())
-	unlockCache := func() error { return nil }
-	if usesAnalyticsCache {
-		releaseCacheLocks, err := lockCacheAndInvalidateSyncState(st, cfg.AnalyticsDir())
+		plan, err := scanAndPlanDateRepairs(ctx, st, now)
 		if err != nil {
-			return fmt.Errorf("protect analytics cache for date repair: %w", err)
+			return err
 		}
-		released := false
-		unlockCache = func() error {
-			if released {
-				return nil
+		printDateRepairPlan(cmd, plan)
+
+		if !apply {
+			if _, err := fmt.Fprintln(
+				cmd.OutOrStdout(),
+				"\nDry run: no rows were modified. Re-run with --apply to write repairs.",
+			); err != nil {
+				return fmt.Errorf("write date repair dry-run summary: %w", err)
 			}
-			released = true
-			return wrapError(releaseCacheLocks(), "release analytics cache lock")
+			return nil
 		}
-		defer func() {
-			runErr = errors.Join(runErr, unlockCache())
-		}()
-	}
+		if len(plan.repairs) == 0 {
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Nothing to repair."); err != nil {
+				return fmt.Errorf("write empty date repair summary: %w", err)
+			}
+			return nil
+		}
 
-	if err := applyPlannedDateRepairs(
-		ctx,
-		st,
-		plan,
-		lowerBound,
-		upperBound,
-		ledgerPath,
-		ledger,
-	); err != nil {
-		return err
-	}
+		lowerBound, upperBound := mime.PlausibleDateBounds(now)
+		ledgerPath, err := availableDateRepairLedgerPath(cfg.Data.DataDir, now)
+		if err != nil {
+			return err
+		}
+		ledger := newDateRepairLedger(plan, now)
+		if err := writeDateRepairLedger(ledgerPath, ledger); err != nil {
+			return fmt.Errorf("write date repair ledger: %w", err)
+		}
 
-	appliedAt := time.Now().UTC()
-	ledger.AppliedAt = &appliedAt
-	if err := st.MarkAllContactStateDirtyContext(ctx); err != nil {
-		ledger.Status = "applied-invalidation-failed"
-		ledger.Error = err.Error()
-		if ledgerErr := writeDateRepairLedger(ledgerPath, ledger); ledgerErr != nil {
-			err = errors.Join(
+		usesAnalyticsCache := dateRepairUsesAnalyticsCache(cfg.DatabaseDSN())
+		unlockCache := func() error { return nil }
+		if usesAnalyticsCache {
+			releaseCacheLocks, err := lockCacheAndInvalidateSyncState(st, cfg.AnalyticsDir())
+			if err != nil {
+				return fmt.Errorf("protect analytics cache for date repair: %w", err)
+			}
+			released := false
+			unlockCache = func() error {
+				if released {
+					return nil
+				}
+				released = true
+				return wrapError(releaseCacheLocks(), "release analytics cache lock")
+			}
+			defer func() {
+				runErr = errors.Join(runErr, unlockCache())
+			}()
+		}
+
+		if err := applyPlannedDateRepairs(
+			ctx,
+			st,
+			plan,
+			lowerBound,
+			upperBound,
+			ledgerPath,
+			ledger,
+		); err != nil {
+			return err
+		}
+
+		appliedAt := time.Now().UTC()
+		ledger.AppliedAt = &appliedAt
+		if err := st.MarkAllContactStateDirtyContext(ctx); err != nil {
+			ledger.Status = "applied-invalidation-failed"
+			ledger.Error = err.Error()
+			if ledgerErr := writeDateRepairLedger(ledgerPath, ledger); ledgerErr != nil {
+				err = errors.Join(
+					err,
+					fmt.Errorf("record contact-state invalidation failure in audit ledger: %w",
+						ledgerErr),
+				)
+			}
+			return dateRepairContactInvalidationError(err)
+		}
+
+		ledger.Status = "applied"
+		if err := writeDateRepairLedger(ledgerPath, ledger); err != nil {
+			return dateRepairPostApplyRecoveryError(
+				"audit ledger finalization failed",
 				err,
-				fmt.Errorf("record contact-state invalidation failure in audit ledger: %w",
-					ledgerErr),
 			)
 		}
-		return dateRepairContactInvalidationError(err)
-	}
 
-	ledger.Status = "applied"
-	if err := writeDateRepairLedger(ledgerPath, ledger); err != nil {
-		return dateRepairPostApplyRecoveryError(
-			"audit ledger finalization failed",
-			err,
-		)
-	}
-
-	cacheRebuilt := false
-	if usesAnalyticsCache {
-		if _, err := buildCacheLocked(
-			ctx,
-			cfg.DatabaseDSN(),
-			cfg.AnalyticsDir(),
-			true,
-			false,
-			analyticsBuilderOverrides(cfg.Analytics),
-		); err != nil {
-			ledger.Status = "applied-cache-failed"
-			ledger.Error = err.Error()
-			_ = writeDateRepairLedger(ledgerPath, ledger)
-			return dateRepairCacheRefreshError(err)
+		cacheRebuilt := false
+		if usesAnalyticsCache {
+			if _, err := buildCacheLocked(
+				ctx,
+				cfg.DatabaseDSN(),
+				cfg.AnalyticsDir(),
+				true,
+				false,
+				analyticsBuilderOverrides(cfg.Analytics),
+			); err != nil {
+				ledger.Status = "applied-cache-failed"
+				ledger.Error = err.Error()
+				_ = writeDateRepairLedger(ledgerPath, ledger)
+				return dateRepairCacheRefreshError(err)
+			}
+			cacheRebuilt = true
 		}
-		cacheRebuilt = true
-	}
 
-	ledger.Status = "complete"
-	ledger.CacheRebuilt = cacheRebuilt
-	completedAt := time.Now().UTC()
-	ledger.CompletedAt = &completedAt
-	if err := writeDateRepairLedger(ledgerPath, ledger); err != nil {
-		return fmt.Errorf(
-			"date repairs and cache refresh completed, but audit ledger finalization failed: %w",
-			err,
-		)
-	}
+		ledger.Status = "complete"
+		ledger.CacheRebuilt = cacheRebuilt
+		completedAt := time.Now().UTC()
+		ledger.CompletedAt = &completedAt
+		if err := writeDateRepairLedger(ledgerPath, ledger); err != nil {
+			return fmt.Errorf(
+				"date repairs and cache refresh completed, but audit ledger finalization failed: %w",
+				err,
+			)
+		}
 
-	cacheSummary := "Analytics cache not used for PostgreSQL."
-	if cacheRebuilt {
-		cacheSummary = "Analytics cache rebuilt."
-	}
-	if _, err = fmt.Fprintf(
-		cmd.OutOrStdout(),
-		"Repaired %d message(s).\nRepair ledger: %s\n%s\n",
-		len(plan.repairs),
-		ledgerPath,
-		cacheSummary,
-	); err != nil {
-		return fmt.Errorf("write completed date repair summary: %w", err)
-	}
-	return nil
+		cacheSummary := "Analytics cache not used for PostgreSQL."
+		if cacheRebuilt {
+			cacheSummary = "Analytics cache rebuilt."
+		}
+		if _, err = fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Repaired %d message(s).\nRepair ledger: %s\n%s\n",
+			len(plan.repairs),
+			ledgerPath,
+			cacheSummary,
+		); err != nil {
+			return fmt.Errorf("write completed date repair summary: %w", err)
+		}
+		return nil
+	})
 }
 
 func dateRepairUsesAnalyticsCache(dsn string) bool {

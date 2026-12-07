@@ -177,19 +177,17 @@ func runAddPlaudLocal(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if _, err = registerPlaudAccount(cmd.Context(), st, src.Identifier, email, live); err != nil {
-		return err
-	}
-	if err = runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Plaud account %s authorized. Confirmed account email: %s. Run msgvault sync-plaud %s\n", src.Identifier, email, src.Identifier)
-	return nil
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		st := archive.Store
+		if _, err = registerPlaudAccount(cmd.Context(), st, src.Identifier, email, live); err != nil {
+			return err
+		}
+		if err = runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Plaud account %s authorized. Confirmed account email: %s. Run msgvault sync-plaud %s\n", src.Identifier, email, src.Identifier)
+		return nil
+	})
 }
 
 func authorizePlaudAccount(ctx context.Context, mgr *plaud.Manager, identifier, email string) (string, error) {
@@ -235,25 +233,23 @@ func registerPlaudAccount(ctx context.Context, st *store.Store, identifier, emai
 }
 
 func validatePlaudOwnerBeforeAuthorization(ctx context.Context, state *invocation, identifier, email string) error {
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-	if err != nil {
-		return fmt.Errorf("open archive before Plaud authorization: %w", err)
-	}
-	defer cleanup()
+	return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+		st := archive.Store
 
-	registered, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypePlaud, identifier)
-	if errors.Is(err, store.ErrSourceNotFound) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("find existing Plaud source before authorization: %w", err)
-	}
-	if registered.SyncConfig.Valid {
-		if err := plaud.ValidateOwner(registered, email); err != nil {
-			return fmt.Errorf("validate existing Plaud source owner: %w", err)
+		registered, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypePlaud, identifier)
+		if errors.Is(err, store.ErrSourceNotFound) {
+			return nil
 		}
-	}
-	return nil
+		if err != nil {
+			return fmt.Errorf("find existing Plaud source before authorization: %w", err)
+		}
+		if registered.SyncConfig.Valid {
+			if err := plaud.ValidateOwner(registered, email); err != nil {
+				return fmt.Errorf("validate existing Plaud source owner: %w", err)
+			}
+		}
+		return nil
+	}, openErrorf("open archive before Plaud authorization: %w"))
 }
 
 func newSyncPlaudCmd() *cobra.Command {
@@ -332,65 +328,63 @@ func runSyncPlaud(cmd *cobra.Command, args []string) error {
 		}
 		return probePlaud(cmd, src)
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	explicitSource := len(args) > 0
-	sources, err = resolvePlaudSyncSources(cmd.Context(), st, sources, explicitSource)
-	if err != nil {
-		return err
-	}
-	if len(sources) == 0 {
-		return nil
-	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	total := &plaud.ImportSummary{}
-	refresh := func() error { return rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state) }
-	for _, src := range sources {
-		if err = registeredPlaudSource(ctx, st, src); err != nil {
-			if errors.Is(err, store.ErrSourceRetired) && !explicitSource {
-				continue
-			}
-			return finishPlaudImport(ctx, src.Identifier, total, err, refresh)
-		}
-		if err = ctx.Err(); err != nil {
-			return finishPlaudImport(ctx, src.Identifier, total, err, refresh)
-		}
-		email, emailErr := src.EffectiveAccountEmail()
-		if emailErr != nil {
-			return finishPlaudImport(ctx, src.Identifier, total, emailErr, refresh)
-		}
-		mgr := plaudManager(&src, state)
-		session, connectErr := plaud.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
-		if connectErr != nil {
-			return finishPlaudImport(ctx, src.Identifier, total, connectErr, refresh)
-		}
-		runOpts := opts
-		runOpts.Identifier = src.Identifier
-		runOpts.AccountEmail = email
-		runOpts.Progress = func(current, count int, title string) {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %d/%d %s\n", current, count, title)
-		}
-		sum, importErr := plaud.NewImporter(st, session).Import(ctx, runOpts)
-		_ = session.Close()
-		if sum != nil {
-			total.MeetingsAdded += sum.MeetingsAdded
-			total.MeetingsUpdated += sum.MeetingsUpdated
-		}
-		if err = finishPlaudImport(ctx, src.Identifier, total, importErr, refresh); err != nil {
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		st := archive.Store
+		explicitSource := len(args) > 0
+		sources, err = resolvePlaudSyncSources(cmd.Context(), st, sources, explicitSource)
+		if err != nil {
 			return err
 		}
-		if sum != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Plaud %s: %d processed, %d added, %d updated (%s)\n", src.Identifier, sum.MeetingsProcessed, sum.MeetingsAdded, sum.MeetingsUpdated, sum.Duration.Round(time.Second))
+		if len(sources) == 0 {
+			return nil
 		}
-	}
-	if err = ctx.Err(); err != nil {
-		return finishPlaudImport(ctx, sources[len(sources)-1].Identifier, total, err, refresh)
-	}
-	return refresh()
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		total := &plaud.ImportSummary{}
+		refresh := func() error { return rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state) }
+		for _, src := range sources {
+			if err = registeredPlaudSource(ctx, st, src); err != nil {
+				if errors.Is(err, store.ErrSourceRetired) && !explicitSource {
+					continue
+				}
+				return finishPlaudImport(ctx, src.Identifier, total, err, refresh)
+			}
+			if err = ctx.Err(); err != nil {
+				return finishPlaudImport(ctx, src.Identifier, total, err, refresh)
+			}
+			email, emailErr := src.EffectiveAccountEmail()
+			if emailErr != nil {
+				return finishPlaudImport(ctx, src.Identifier, total, emailErr, refresh)
+			}
+			mgr := plaudManager(&src, state)
+			session, connectErr := plaud.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
+			if connectErr != nil {
+				return finishPlaudImport(ctx, src.Identifier, total, connectErr, refresh)
+			}
+			runOpts := opts
+			runOpts.Identifier = src.Identifier
+			runOpts.AccountEmail = email
+			runOpts.Progress = func(current, count int, title string) {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %d/%d %s\n", current, count, title)
+			}
+			sum, importErr := plaud.NewImporter(st, session).Import(ctx, runOpts)
+			_ = session.Close()
+			if sum != nil {
+				total.MeetingsAdded += sum.MeetingsAdded
+				total.MeetingsUpdated += sum.MeetingsUpdated
+			}
+			if err = finishPlaudImport(ctx, src.Identifier, total, importErr, refresh); err != nil {
+				return err
+			}
+			if sum != nil {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Plaud %s: %d processed, %d added, %d updated (%s)\n", src.Identifier, sum.MeetingsProcessed, sum.MeetingsAdded, sum.MeetingsUpdated, sum.Duration.Round(time.Second))
+			}
+		}
+		if err = ctx.Err(); err != nil {
+			return finishPlaudImport(ctx, sources[len(sources)-1].Identifier, total, err, refresh)
+		}
+		return refresh()
+	})
 }
 func registeredPlaudSource(ctx context.Context, st *store.Store, src config.PlaudSource) error {
 	// The lookup is a short local read. It ignores cancellation, as it did

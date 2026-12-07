@@ -92,48 +92,46 @@ Examples:
 				return fmt.Errorf("save beeper token: %w", err)
 			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
 
-			added := 0
-			for _, acct := range accounts {
-				if !cfg.Beeper.AccountIncluded(acct.AccountID) {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Skipping %s (filtered by [beeper] config)\n", acct.AccountID)
-					continue
-				}
-				source, err := s.GetOrCreateSource(sourceTypeBeeper, acct.AccountID)
-				if err != nil {
-					return fmt.Errorf("create source for %s: %w", acct.AccountID, err)
-				}
-				displayName, keepName := beeperRegistrationDisplayName(source.DisplayName, acct)
-				if !keepName {
-					if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
-						return fmt.Errorf("set display name for %s: %w", acct.AccountID, err)
+				added := 0
+				for _, acct := range accounts {
+					if !cfg.Beeper.AccountIncluded(acct.AccountID) {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Skipping %s (filtered by [beeper] config)\n", acct.AccountID)
+						continue
 					}
+					source, err := s.GetOrCreateSource(sourceTypeBeeper, acct.AccountID)
+					if err != nil {
+						return fmt.Errorf("create source for %s: %w", acct.AccountID, err)
+					}
+					displayName, keepName := beeperRegistrationDisplayName(source.DisplayName, acct)
+					if !keepName {
+						if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
+							return fmt.Errorf("set display name for %s: %w", acct.AccountID, err)
+						}
+					}
+					if !noDefaultIdentityAddBeeper {
+						confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID,
+							acct.AccountID, beeperSelfIdentity(acct), "account-identifier", state.logger)
+					}
+					nameNote := ""
+					if keepName {
+						nameNote = "; kept existing display name"
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Added %s (%s%s)%s\n",
+						acct.AccountID, displayName, nameNote, beeperAccountOrigin(acct))
+					added++
 				}
-				if !noDefaultIdentityAddBeeper {
-					confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID,
-						acct.AccountID, beeperSelfIdentity(acct), "account-identifier", state.logger)
+				if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+					return fmt.Errorf("post-source-create migrations: %w", err)
 				}
-				nameNote := ""
-				if keepName {
-					nameNote = "; kept existing display name"
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Added %s (%s%s)%s\n",
-					acct.AccountID, displayName, nameNote, beeperAccountOrigin(acct))
-				added++
-			}
-			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-				return fmt.Errorf("post-source-create migrations: %w", err)
-			}
 
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBeeper Desktop added: %d account(s).\n", added)
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nYou can now run:")
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  msgvault sync-beeper")
-			return nil
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBeeper Desktop added: %d account(s).\n", added)
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nYou can now run:")
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  msgvault sync-beeper")
+				return nil
+			})
 		},
 	}
 	cmd.Flags().StringVar(&addBeeperTokenFile, "token-file", "", "read the Beeper Desktop access token from this file")

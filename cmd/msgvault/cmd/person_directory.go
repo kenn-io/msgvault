@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -69,19 +70,17 @@ Filters combine to narrow the existing Directory page.`,
 			if contactState != "" {
 				query.ContactState = &contactState
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListDirectoryPeopleResp, error) {
-					return api.ListDirectoryPeopleWithResponse(cmd.Context(), &generated.ListDirectoryPeopleRequestOptions{Query: query})
-				})
-			if err != nil {
-				return err
-			}
-			return writePersonDirectoryPage(cmd, response.JSON200, jsonOutput)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListDirectoryPeopleResp, error) {
+						return api.ListDirectoryPeopleWithResponse(cmd.Context(), &generated.ListDirectoryPeopleRequestOptions{Query: query})
+					})
+				if err != nil {
+					return err
+				}
+				return writePersonDirectoryPage(cmd, response.JSON200, jsonOutput)
+			})
 		},
 	}
 	command.Flags().Int64Var(&limit, "limit", 50, "Rows per page, maximum 100")

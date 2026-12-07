@@ -65,23 +65,21 @@ Examples:
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Telegram checkpoint...")
-			defer stop()
-			paused, err := runTelegramSync(ctx, s, state.cfg, account, after, limit, cmd.OutOrStdout(), syncAccount)
-			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-			if joined := errors.Join(err, cacheErr); joined != nil {
-				return joined
-			}
-			if paused && isDaemonCLISubprocess() {
-				cmd.SilenceErrors = true
-				return ErrSyncPaused
-			}
-			return nil
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Telegram checkpoint...")
+				defer stop()
+				paused, err := runTelegramSync(ctx, s, state.cfg, account, after, limit, cmd.OutOrStdout(), syncAccount)
+				cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
+				if joined := errors.Join(err, cacheErr); joined != nil {
+					return joined
+				}
+				if paused && isDaemonCLISubprocess() {
+					cmd.SilenceErrors = true
+					return ErrSyncPaused
+				}
+				return nil
+			})
 		},
 	}
 	cmd.Flags().StringVar(&account, "account", "", "sync only this Telegram account (user<id>)")

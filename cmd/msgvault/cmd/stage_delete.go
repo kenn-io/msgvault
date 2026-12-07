@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -71,128 +72,126 @@ func runStageDeleteFromQuery(cmd *cobra.Command, queryText string) error {
 
 	// Default cache intent: a daemon this command has to spawn builds its
 	// analytical cache before Explore runs, instead of answering 503.
-	store, _, err := openHTTPStoreWithStartupCacheIntent(cmd.Context(), startupCacheBuildIntentDefault)
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = store.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		store := call.client
 
-	// Staging trusts the full-text index as the complete match set, so an
-	// index still being verified or backfilled must block staging instead of
-	// silently omitting messages. The probe also starts the daemon's
-	// background completeness check, so a retry succeeds once it finishes.
-	indexProbe, err := store.GetCLISearch(cmd.Context(), daemonclient.CLISearchRequest{
-		Query: queryText,
-		Limit: 1,
-	})
-	if err != nil {
-		return fmt.Errorf("check search index readiness: %w", err)
-	}
-	switch indexProbe.IndexState {
-	case "building":
-		return errors.New("the full-text search index is being rebuilt in the background, " +
-			"so staging from search criteria could miss matching messages; " +
-			"retry when the rebuild finishes")
-	case "checking":
-		return errors.New("full-text search index completeness is still being verified, " +
-			"so staging from search criteria could miss matching messages; retry shortly")
-	}
-
-	searchMode := generated.ExploreHTTPRequestSearchModeFullText
-	limit := int64(1)
-	filters := []generated.ExploreFilter{{
-		Dimension: generated.ExploreFilterDimensionDeletion,
-		Values:    []string{"active"},
-	}}
-	if cmd.Flags().Changed("source-id") {
-		filters = append(filters, generated.ExploreFilter{
-			Dimension: generated.ExploreFilterDimensionSource,
-			Values:    []string{strconv.FormatInt(sourceID, 10)},
+		// Staging trusts the full-text index as the complete match set, so an
+		// index still being verified or backfilled must block staging instead of
+		// silently omitting messages. The probe also starts the daemon's
+		// background completeness check, so a retry succeeds once it finishes.
+		indexProbe, err := store.GetCLISearch(cmd.Context(), daemonclient.CLISearchRequest{
+			Query: queryText,
+			Limit: 1,
 		})
-	}
-	predicate := generated.ExploreHTTPRequest{
-		Query:      &queryText,
-		Filters:    filters,
-		SearchMode: &searchMode,
-	}
-	exploreResp, err := daemonclient.APIResponse(store, func(client *apiclient.Client) (*generated.ExploreResp, error) {
-		return client.ExploreWithResponse(cmd.Context(), &generated.ExploreRequestOptions{
-			Body: &generated.ExploreBody{
-				Filters:    predicate.Filters,
-				Query:      predicate.Query,
-				SearchMode: predicate.SearchMode,
-				Limit:      &limit,
-			},
-		})
-	})
-	if err != nil {
-		return stageDeleteDaemonErr("explore search", err)
-	}
-	if exploreResp == nil || exploreResp.JSON200 == nil {
-		return errors.New("explore search returned no response")
-	}
-
-	selection := generated.ExploreSelection{
-		CacheRevision:       exploreResp.JSON200.CacheRevision,
-		CandidateSnapshotID: exploreResp.JSON200.CandidateSnapshotID,
-		Mode:                generated.ExploreSelectionModeAllMatching,
-		Predicate:           predicate,
-		SearchProvenance:    exploreResp.JSON200.SearchProvenance,
-	}
-	preflightResp, err := daemonclient.APIResponse(store, func(client *apiclient.Client) (*generated.PreflightExploreSelectionResp, error) {
-		return client.PreflightExploreSelectionWithResponse(cmd.Context(), &generated.PreflightExploreSelectionRequestOptions{
-			Body: &generated.PreflightExploreSelectionBody{Selection: selection},
-		})
-	})
-	if err != nil {
-		return stageDeleteDaemonErr("preflight search selection", err)
-	}
-	if preflightResp == nil || preflightResp.JSON200 == nil {
-		return errors.New("preflight search selection returned no response")
-	}
-
-	reviewed := preflightResp.JSON200
-	if reviewed.DeletableCount < reviewed.Count {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(),
-			"Preflight: %d matching item(s); %d message(s) can be staged; %d item(s) will be skipped.\n",
-			reviewed.Count, reviewed.DeletableCount, reviewed.Count-reviewed.DeletableCount); err != nil {
-			return fmt.Errorf("write preflight summary: %w", err)
+		if err != nil {
+			return fmt.Errorf("check search index readiness: %w", err)
 		}
-	}
+		switch indexProbe.IndexState {
+		case "building":
+			return errors.New("the full-text search index is being rebuilt in the background, " +
+				"so staging from search criteria could miss matching messages; " +
+				"retry when the rebuild finishes")
+		case "checking":
+			return errors.New("full-text search index completeness is still being verified, " +
+				"so staging from search criteria could miss matching messages; retry shortly")
+		}
 
-	description := "staged from CLI search"
-	operationToken := preflightResp.JSON200.OperationToken
-	stageResp, err := daemonclient.APIResponseWithStatuses(store, []int{200, 201}, func(client *apiclient.Client) (*generated.StageDeletionResp, error) {
-		return client.StageDeletionWithResponse(cmd.Context(), &generated.StageDeletionRequestOptions{
-			Body: &generated.StageDeletionBody{
-				Description:    &description,
-				DryRun:         &stageDeleteDryRun,
-				OperationToken: &operationToken,
-				Selection:      &selection,
-			},
+		searchMode := generated.ExploreHTTPRequestSearchModeFullText
+		limit := int64(1)
+		filters := []generated.ExploreFilter{{
+			Dimension: generated.ExploreFilterDimensionDeletion,
+			Values:    []string{"active"},
+		}}
+		if cmd.Flags().Changed("source-id") {
+			filters = append(filters, generated.ExploreFilter{
+				Dimension: generated.ExploreFilterDimensionSource,
+				Values:    []string{strconv.FormatInt(sourceID, 10)},
+			})
+		}
+		predicate := generated.ExploreHTTPRequest{
+			Query:      &queryText,
+			Filters:    filters,
+			SearchMode: &searchMode,
+		}
+		exploreResp, err := daemonclient.APIResponse(store, func(client *apiclient.Client) (*generated.ExploreResp, error) {
+			return client.ExploreWithResponse(cmd.Context(), &generated.ExploreRequestOptions{
+				Body: &generated.ExploreBody{
+					Filters:    predicate.Filters,
+					Query:      predicate.Query,
+					SearchMode: predicate.SearchMode,
+					Limit:      &limit,
+				},
+			})
 		})
-	})
-	if err != nil {
-		return stageDeleteDaemonErr("stage deletion", err)
-	}
-	if stageResp == nil {
-		return errors.New("stage deletion returned no response")
-	}
+		if err != nil {
+			return stageDeleteDaemonErr("explore search", err)
+		}
+		if exploreResp == nil || exploreResp.JSON200 == nil {
+			return errors.New("explore search returned no response")
+		}
 
-	var result *generated.StageDeletionResponse
-	switch {
-	case stageResp.JSON200 != nil:
-		result = stageResp.JSON200
-	case stageResp.JSON201 != nil:
-		result = stageResp.JSON201
-	default:
-		return errors.New("stage deletion returned no response body")
-	}
-	if result == nil {
-		return errors.New("stage deletion returned no response body")
-	}
+		selection := generated.ExploreSelection{
+			CacheRevision:       exploreResp.JSON200.CacheRevision,
+			CandidateSnapshotID: exploreResp.JSON200.CandidateSnapshotID,
+			Mode:                generated.ExploreSelectionModeAllMatching,
+			Predicate:           predicate,
+			SearchProvenance:    exploreResp.JSON200.SearchProvenance,
+		}
+		preflightResp, err := daemonclient.APIResponse(store, func(client *apiclient.Client) (*generated.PreflightExploreSelectionResp, error) {
+			return client.PreflightExploreSelectionWithResponse(cmd.Context(), &generated.PreflightExploreSelectionRequestOptions{
+				Body: &generated.PreflightExploreSelectionBody{Selection: selection},
+			})
+		})
+		if err != nil {
+			return stageDeleteDaemonErr("preflight search selection", err)
+		}
+		if preflightResp == nil || preflightResp.JSON200 == nil {
+			return errors.New("preflight search selection returned no response")
+		}
 
-	return writeStageDeleteOutcome(cmd.OutOrStdout(), result)
+		reviewed := preflightResp.JSON200
+		if reviewed.DeletableCount < reviewed.Count {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(),
+				"Preflight: %d matching item(s); %d message(s) can be staged; %d item(s) will be skipped.\n",
+				reviewed.Count, reviewed.DeletableCount, reviewed.Count-reviewed.DeletableCount); err != nil {
+				return fmt.Errorf("write preflight summary: %w", err)
+			}
+		}
+
+		description := "staged from CLI search"
+		operationToken := preflightResp.JSON200.OperationToken
+		stageResp, err := daemonclient.APIResponseWithStatuses(store, []int{200, 201}, func(client *apiclient.Client) (*generated.StageDeletionResp, error) {
+			return client.StageDeletionWithResponse(cmd.Context(), &generated.StageDeletionRequestOptions{
+				Body: &generated.StageDeletionBody{
+					Description:    &description,
+					DryRun:         &stageDeleteDryRun,
+					OperationToken: &operationToken,
+					Selection:      &selection,
+				},
+			})
+		})
+		if err != nil {
+			return stageDeleteDaemonErr("stage deletion", err)
+		}
+		if stageResp == nil {
+			return errors.New("stage deletion returned no response")
+		}
+
+		var result *generated.StageDeletionResponse
+		switch {
+		case stageResp.JSON200 != nil:
+			result = stageResp.JSON200
+		case stageResp.JSON201 != nil:
+			result = stageResp.JSON201
+		default:
+			return errors.New("stage deletion returned no response body")
+		}
+		if result == nil {
+			return errors.New("stage deletion returned no response body")
+		}
+
+		return writeStageDeleteOutcome(cmd.OutOrStdout(), result)
+	}, openErrorf("open store: %w"), startingCacheBuild(startupCacheBuildIntentDefault))
 }
 
 func runStageDeleteFromIDs(cmd *cobra.Command) error {
@@ -205,43 +204,41 @@ func runStageDeleteFromIDs(cmd *cobra.Command) error {
 		return usageErr(cmd, err)
 	}
 
-	store, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = store.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		store := call.client
 
-	description := "staged from CLI message IDs"
-	stageResp, err := daemonclient.APIResponseWithStatuses(store, []int{200, 201}, func(client *apiclient.Client) (*generated.StageDeletionResp, error) {
-		return client.StageDeletionWithResponse(cmd.Context(), &generated.StageDeletionRequestOptions{
-			Body: &generated.StageDeletionBody{
-				Description: &description,
-				DryRun:      &stageDeleteDryRun,
-				MessageIds:  messageIDs,
-			},
+		description := "staged from CLI message IDs"
+		stageResp, err := daemonclient.APIResponseWithStatuses(store, []int{200, 201}, func(client *apiclient.Client) (*generated.StageDeletionResp, error) {
+			return client.StageDeletionWithResponse(cmd.Context(), &generated.StageDeletionRequestOptions{
+				Body: &generated.StageDeletionBody{
+					Description: &description,
+					DryRun:      &stageDeleteDryRun,
+					MessageIds:  messageIDs,
+				},
+			})
 		})
-	})
-	if err != nil {
-		return stageDeleteMessageIDsDaemonErr(err)
-	}
-	if stageResp == nil {
-		return errors.New("stage deletion returned no response")
-	}
+		if err != nil {
+			return stageDeleteMessageIDsDaemonErr(err)
+		}
+		if stageResp == nil {
+			return errors.New("stage deletion returned no response")
+		}
 
-	var result *generated.StageDeletionResponse
-	switch {
-	case stageResp.JSON200 != nil:
-		result = stageResp.JSON200
-	case stageResp.JSON201 != nil:
-		result = stageResp.JSON201
-	default:
-		return errors.New("stage deletion returned no response body")
-	}
-	if result == nil {
-		return errors.New("stage deletion returned no response body")
-	}
+		var result *generated.StageDeletionResponse
+		switch {
+		case stageResp.JSON200 != nil:
+			result = stageResp.JSON200
+		case stageResp.JSON201 != nil:
+			result = stageResp.JSON201
+		default:
+			return errors.New("stage deletion returned no response body")
+		}
+		if result == nil {
+			return errors.New("stage deletion returned no response body")
+		}
 
-	return writeStageDeleteOutcome(cmd.OutOrStdout(), result)
+		return writeStageDeleteOutcome(cmd.OutOrStdout(), result)
+	}, openErrorf("open store: %w"))
 }
 
 func parseStageDeleteMessageIDs(raw string) ([]int64, error) {

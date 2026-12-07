@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -29,82 +30,80 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 		// source-scoped archive serves keyword search only.
 		return fmt.Errorf("--mode=%s is not available through a remote with credential_provider; use --mode=fts", mode)
 	}
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	kind := "hybrid"
-	if mode == "vector" {
-		kind = "semantic"
-	}
-	if strings.TrimSpace(queryStr) != "" {
-		defer reportSuccessfulCLIAction(cmd, s, "search_run", "search_type", kind, &result)
-	}
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) (result error) {
+		s := call.client
+		kind := "hybrid"
+		if mode == "vector" {
+			kind = "semantic"
+		}
+		if strings.TrimSpace(queryStr) != "" {
+			defer reportSuccessfulCLIAction(cmd, s, "search_run", "search_type", kind, &result)
+		}
 
-	logger.Info("vector search start",
-		"mode", mode,
-		"query_len", len(queryStr),
-		"limit", searchLimit,
-		"explain", explain,
-	)
-	started := time.Now()
-
-	resp, err := s.GetCLIHybridSearch(cmd.Context(), daemonclient.CLIHybridSearchRequest{
-		Query:        queryStr,
-		Account:      searchAccount,
-		Collection:   searchCollection,
-		MessageTypes: searchMessageTypes,
-		Mode:         mode,
-		Limit:        searchLimit,
-	})
-	if err != nil {
-		logger.Warn("vector search failed",
+		logger.Info("vector search start",
 			"mode", mode,
+			"query_len", len(queryStr),
+			"limit", searchLimit,
+			"explain", explain,
+		)
+		started := time.Now()
+
+		resp, err := s.GetCLIHybridSearch(cmd.Context(), daemonclient.CLIHybridSearchRequest{
+			Query:        queryStr,
+			Account:      searchAccount,
+			Collection:   searchCollection,
+			MessageTypes: searchMessageTypes,
+			Mode:         mode,
+			Limit:        searchLimit,
+		})
+		if err != nil {
+			logger.Warn("vector search failed",
+				"mode", mode,
+				"duration_ms", time.Since(started).Milliseconds(),
+				"error", err.Error(),
+			)
+			return err
+		}
+
+		if searchCollection != "" {
+			label := resp.ScopeLabel
+			if label == "" {
+				label = searchCollection
+			}
+			n := resp.ScopeSourceCount
+			suffix := "s"
+			if n == 1 {
+				suffix = ""
+			}
+			fmt.Fprintf(os.Stderr,
+				"Searching collection %q (%d account%s)\n",
+				label, n, suffix,
+			)
+		}
+
+		logger.Info("vector search done",
+			"mode", mode,
+			"results", len(resp.Results),
 			"duration_ms", time.Since(started).Milliseconds(),
-			"error", err.Error(),
 		)
-		return err
-	}
 
-	if searchCollection != "" {
-		label := resp.ScopeLabel
-		if label == "" {
-			label = searchCollection
+		if searchSort == "date" {
+			sortSemanticResultsByDate(resp.Results)
 		}
-		n := resp.ScopeSourceCount
-		suffix := "s"
-		if n == 1 {
-			suffix = ""
+
+		if strings.TrimSpace(queryStr) != "" && len(resp.Results) == 0 {
+			defer reportSuccessfulCLIAction(cmd, s, "search_empty", "search_type", kind, &result)
 		}
-		fmt.Fprintf(os.Stderr,
-			"Searching collection %q (%d account%s)\n",
-			label, n, suffix,
-		)
-	}
-
-	logger.Info("vector search done",
-		"mode", mode,
-		"results", len(resp.Results),
-		"duration_ms", time.Since(started).Milliseconds(),
-	)
-
-	if searchSort == "date" {
-		sortSemanticResultsByDate(resp.Results)
-	}
-
-	if strings.TrimSpace(queryStr) != "" && len(resp.Results) == 0 {
-		defer reportSuccessfulCLIAction(cmd, s, "search_empty", "search_type", kind, &result)
-	}
-	if searchJSON {
-		return outputHybridResultsJSON(resp, explain)
-	}
-	defer func() {
-		for _, hint := range semanticMoreResultsHints(resp) {
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hint: "+hint["message"])
+		if searchJSON {
+			return outputHybridResultsJSON(resp, explain)
 		}
-	}()
-	return outputHybridResultsTable(resp, explain)
+		defer func() {
+			for _, hint := range semanticMoreResultsHints(resp) {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hint: "+hint["message"])
+			}
+		}()
+		return outputHybridResultsTable(resp, explain)
+	}, openErrorf("open store: %w"))
 }
 
 func outputHybridResultsTable(resp *daemonclient.CLIHybridSearch, explain bool) error {

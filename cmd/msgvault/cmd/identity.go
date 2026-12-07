@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -194,17 +195,20 @@ func fetchHTTPIdentityRows(
 	cmd *cobra.Command,
 	req daemonclient.CLIIdentitiesRequest,
 ) ([]identityRow, error) {
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return nil, fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	var (
+		out []identityRow
+	)
+	callErr := withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
 
-	rows, err := s.GetCLIIdentities(cmd.Context(), req)
-	if err != nil {
-		return nil, fmt.Errorf("list identities: %w", err)
-	}
-	return identityRowsFromDaemon(rows), nil
+		rows, err := s.GetCLIIdentities(cmd.Context(), req)
+		if err != nil {
+			return fmt.Errorf("list identities: %w", err)
+		}
+		out = identityRowsFromDaemon(rows)
+		return nil
+	}, openErrorf("open store: %w"))
+	return out, callErr
 }
 
 func identityRowsFromDaemon(rows []daemonclient.CLIIdentityRow) []identityRow {
@@ -268,22 +272,20 @@ func runIdentityAdd(cmd *cobra.Command, args []string) error {
 }
 
 func runHTTPIdentityAdd(cmd *cobra.Command, selector daemonclient.CLIIdentitySourceSelector, identifier string) error {
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
 
-	result, err := s.AddCLIIdentity(cmd.Context(), daemonclient.CLIIdentityAddRequest{
-		SourceSelector: selector,
-		Identifier:     identifier,
-		Signal:         identityAddSignal,
-	})
-	if err != nil {
-		return err
-	}
-	renderIdentityAddResult(cmd.OutOrStdout(), *result)
-	return nil
+		result, err := s.AddCLIIdentity(cmd.Context(), daemonclient.CLIIdentityAddRequest{
+			SourceSelector: selector,
+			Identifier:     identifier,
+			Signal:         identityAddSignal,
+		})
+		if err != nil {
+			return err
+		}
+		renderIdentityAddResult(cmd.OutOrStdout(), *result)
+		return nil
+	}, openErrorf("open store: %w"))
 }
 
 func renderIdentityAddResult(w io.Writer, result daemonclient.CLIIdentityAddResult) {
@@ -357,24 +359,22 @@ func runIdentityImport(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("parse identity import: %w", err)
 	}
 
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = client.Close() }()
-	result, err := client.ImportCLIIdentities(cmd.Context(), identityops.ImportRequest{
-		SourceSelector: selector,
-		Entries:        entries,
-		Signal:         identityImportSignal,
-		Apply:          identityImportApply,
-	})
-	if err != nil {
-		return fmt.Errorf("import identities: %w", err)
-	}
-	if result == nil {
-		return errors.New("identity import ended without a result")
-	}
-	return renderIdentityImport(cmd.OutOrStdout(), *result, identityImportJSON)
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		result, err := client.ImportCLIIdentities(cmd.Context(), identityops.ImportRequest{
+			SourceSelector: selector,
+			Entries:        entries,
+			Signal:         identityImportSignal,
+			Apply:          identityImportApply,
+		})
+		if err != nil {
+			return fmt.Errorf("import identities: %w", err)
+		}
+		if result == nil {
+			return errors.New("identity import ended without a result")
+		}
+		return renderIdentityImport(cmd.OutOrStdout(), *result, identityImportJSON)
+	}, openErrorf("open store: %w"))
 }
 
 func renderIdentityImport(w io.Writer, result identityops.ImportResult, jsonOutput bool) error {
@@ -423,39 +423,37 @@ func runIdentityDiscover(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = client.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
 
-	var result *identityops.DiscoverResult
-	err = client.DiscoverCLIIdentities(cmd.Context(), identityops.DiscoverRequest{
-		SourceSelector: selector,
-		Apply:          identityDiscoverApply,
-		Provider:       identityDiscoverProvider,
-		Confirm:        append([]string(nil), identityDiscoverConfirm...),
-	}, func(event identityops.DiscoverEvent) error {
-		switch event.Type {
-		case "progress":
-			if !identityDiscoverJSON && event.Progress != nil {
-				return renderIdentityDiscoverProgress(cmd.ErrOrStderr(), *event.Progress)
+		var result *identityops.DiscoverResult
+		err = client.DiscoverCLIIdentities(cmd.Context(), identityops.DiscoverRequest{
+			SourceSelector: selector,
+			Apply:          identityDiscoverApply,
+			Provider:       identityDiscoverProvider,
+			Confirm:        append([]string(nil), identityDiscoverConfirm...),
+		}, func(event identityops.DiscoverEvent) error {
+			switch event.Type {
+			case "progress":
+				if !identityDiscoverJSON && event.Progress != nil {
+					return renderIdentityDiscoverProgress(cmd.ErrOrStderr(), *event.Progress)
+				}
+			case "result":
+				if event.Result != nil {
+					copyResult := *event.Result
+					result = &copyResult
+				}
 			}
-		case "result":
-			if event.Result != nil {
-				copyResult := *event.Result
-				result = &copyResult
-			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("discover identities: %w", err)
 		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("discover identities: %w", err)
-	}
-	if result == nil {
-		return errors.New("identity discovery ended without a result")
-	}
-	return renderIdentityDiscover(cmd.OutOrStdout(), *result, identityDiscoverJSON)
+		if result == nil {
+			return errors.New("identity discovery ended without a result")
+		}
+		return renderIdentityDiscover(cmd.OutOrStdout(), *result, identityDiscoverJSON)
+	}, openErrorf("open store: %w"))
 }
 
 func renderIdentityDiscoverProgress(w io.Writer, progress identityops.DiscoverProgress) error {
@@ -565,24 +563,22 @@ func runIdentityRemove(cmd *cobra.Command, args []string) error {
 }
 
 func runHTTPIdentityRemove(cmd *cobra.Command, selector daemonclient.CLIIdentitySourceSelector, identifier string) error {
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
 
-	result, err := s.RemoveCLIIdentity(cmd.Context(), daemonclient.CLIIdentityRemoveRequest{
-		SourceSelector: selector,
-		Identifier:     identifier,
-	})
-	if err != nil {
-		return err
-	}
-	renderIdentityRemoveResult(cmd.OutOrStdout(), *result)
-	if result.NoIdentity {
-		renderIdentityNoIdentityWarning(cmd.OutOrStdout(), result.Account)
-	}
-	return nil
+		result, err := s.RemoveCLIIdentity(cmd.Context(), daemonclient.CLIIdentityRemoveRequest{
+			SourceSelector: selector,
+			Identifier:     identifier,
+		})
+		if err != nil {
+			return err
+		}
+		renderIdentityRemoveResult(cmd.OutOrStdout(), *result)
+		if result.NoIdentity {
+			renderIdentityNoIdentityWarning(cmd.OutOrStdout(), result.Account)
+		}
+		return nil
+	}, openErrorf("open store: %w"))
 }
 
 func renderIdentityRemoveResult(w io.Writer, result daemonclient.CLIIdentityRemoveResult) {

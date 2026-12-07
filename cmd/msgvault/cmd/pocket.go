@@ -80,19 +80,17 @@ as a meeting source. The identifier may be omitted when exactly one
 		if account.Email != email {
 			return errors.New("pocket account email does not match configuration")
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err = pocket.RegisterSource(st, src.Identifier, account); err != nil {
-			return err
-		}
-		if err = runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket source %s registered. Run msgvault sync-pocket %s.\n", src.Identifier, src.Identifier)
-		return nil
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			if _, err = pocket.RegisterSource(st, src.Identifier, account); err != nil {
+				return err
+			}
+			if err = runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket source %s registered. Run msgvault sync-pocket %s.\n", src.Identifier, src.Identifier)
+			return nil
+		})
 	}}
 }
 
@@ -154,36 +152,34 @@ The daemon reads API keys from the configured environment variables.`, Args: cob
 		if err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
-		defer stop()
-		total := &pocket.ImportSummary{}
-		defer func() {
-			err = finishPocketImport(ctx, total, err, func(context.Context) error { return rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state) })
-		}()
-		return syncPocketSources(ctx, sources, func(ctx context.Context, src config.PocketSource) (*pocket.ImportSummary, error) {
-			email, err := src.EffectiveAccountEmail()
-			if err != nil {
-				return nil, err
-			}
-			client, err := pocketClient(src)
-			if err != nil {
-				return nil, err
-			}
-			sourceOpts := opts
-			sourceOpts.AccountEmail = email
-			sourceOpts.Identifier = src.Identifier
-			return pocket.NewImporter(st, client).Import(ctx, sourceOpts)
-		}, func(src config.PocketSource, sum *pocket.ImportSummary) {
-			if sum != nil {
-				total.MeetingsAdded += sum.MeetingsAdded
-				total.MeetingsUpdated += sum.MeetingsUpdated
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket %s: %d processed, %d added, %d updated, %d errors\n", src.Identifier, sum.MeetingsProcessed, sum.MeetingsAdded, sum.MeetingsUpdated, sum.Errors)
-			}
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) (err error) {
+			st := archive.Store
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			total := &pocket.ImportSummary{}
+			defer func() {
+				err = finishPocketImport(ctx, total, err, func(context.Context) error { return rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state) })
+			}()
+			return syncPocketSources(ctx, sources, func(ctx context.Context, src config.PocketSource) (*pocket.ImportSummary, error) {
+				email, err := src.EffectiveAccountEmail()
+				if err != nil {
+					return nil, err
+				}
+				client, err := pocketClient(src)
+				if err != nil {
+					return nil, err
+				}
+				sourceOpts := opts
+				sourceOpts.AccountEmail = email
+				sourceOpts.Identifier = src.Identifier
+				return pocket.NewImporter(st, client).Import(ctx, sourceOpts)
+			}, func(src config.PocketSource, sum *pocket.ImportSummary) {
+				if sum != nil {
+					total.MeetingsAdded += sum.MeetingsAdded
+					total.MeetingsUpdated += sum.MeetingsUpdated
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket %s: %d processed, %d added, %d updated, %d errors\n", src.Identifier, sum.MeetingsProcessed, sum.MeetingsAdded, sum.MeetingsUpdated, sum.Errors)
+				}
+			})
 		})
 	}
 	return cmd

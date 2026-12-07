@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -49,74 +50,72 @@ func newPersonCreateCommand() *cobra.Command {
 		if err := store.ValidatePersonCreateInput(input); err != nil {
 			return usageErr(cmd, err)
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		person, err := client.CreateStandalonePerson(cmd.Context(), input)
-		if err != nil {
-			var conflict *daemonclient.APIError
-			if errors.As(err, &conflict) && (conflict.Code == store.PersonCreateCodeAmbiguous || conflict.Code == store.PersonCreateCodeMatchesParticipant) {
-				if jsonOutput {
-					if writeErr := json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), struct {
-						Error   string         `json:"error"`
-						Message string         `json:"message"`
-						Details jsontext.Value `json:"details,omitempty"`
-					}{conflict.Code, conflict.Message, conflict.Details}); writeErr != nil {
-						return writeErr
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			person, err := client.CreateStandalonePerson(cmd.Context(), input)
+			if err != nil {
+				var conflict *daemonclient.APIError
+				if errors.As(err, &conflict) && (conflict.Code == store.PersonCreateCodeAmbiguous || conflict.Code == store.PersonCreateCodeMatchesParticipant) {
+					if jsonOutput {
+						if writeErr := json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), struct {
+							Error   string         `json:"error"`
+							Message string         `json:"message"`
+							Details jsontext.Value `json:"details,omitempty"`
+						}{conflict.Code, conflict.Message, conflict.Details}); writeErr != nil {
+							return writeErr
+						}
 					}
+					return fmt.Errorf("%s: %s", conflict.Code, conflict.Message)
 				}
-				return fmt.Errorf("%s: %s", conflict.Code, conflict.Message)
+				return err
 			}
-			return err
-		}
-		if person == nil {
-			return errors.New("person creation response was empty")
-		}
-		out := cmd.OutOrStdout()
-		if jsonOutput {
-			err = json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true))
-		} else if person.Ensure != nil && store.PersonEnsureStatus(person.Ensure.Status) == store.PersonEnsureMatchedExisting {
-			name := ""
-			if person.DisplayName != nil {
-				name = *person.DisplayName
+			if person == nil {
+				return errors.New("person creation response was empty")
 			}
-			if len(person.Ensure.MatchBasis) > 0 {
-				match := person.Ensure.MatchBasis[0]
-				_, err = fmt.Fprintf(out, "Matched person %d (%s) by %s %s\n", person.ID,
-					textutil.SanitizeTerminal(name), match.Kind, textutil.SanitizeTerminal(match.Value))
-			} else {
-				_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", person.ID, textutil.SanitizeTerminal(name))
-			}
-		} else {
-			_, err = fmt.Fprintf(out, "Created person %d: %s\n",
-				person.ID, textutil.SanitizeTerminal(strings.TrimSpace(input.Name)))
-		}
-		if err != nil {
-			return fmt.Errorf("write created person: %w", err)
-		}
-		if !publish || (input.IfExists == store.PersonIfExistsReturn && (person.Ensure == nil || store.PersonEnsureStatus(person.Ensure.Status) != store.PersonEnsureCreated)) {
-			return nil
-		}
-		_, err = daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.PublishCardDAVPersonResp, error) {
-				return api.PublishCardDAVPersonWithResponse(cmd.Context(),
-					&generated.PublishCardDAVPersonRequestOptions{
-						PathParams: &generated.PublishCardDAVPersonPath{PersonID: person.ID},
-					})
-			})
-		if err != nil {
+			out := cmd.OutOrStdout()
 			if jsonOutput {
-				err = fmt.Errorf("person %d was created; %w", person.ID, err)
+				err = json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true))
+			} else if person.Ensure != nil && store.PersonEnsureStatus(person.Ensure.Status) == store.PersonEnsureMatchedExisting {
+				name := ""
+				if person.DisplayName != nil {
+					name = *person.DisplayName
+				}
+				if len(person.Ensure.MatchBasis) > 0 {
+					match := person.Ensure.MatchBasis[0]
+					_, err = fmt.Fprintf(out, "Matched person %d (%s) by %s %s\n", person.ID,
+						textutil.SanitizeTerminal(name), match.Kind, textutil.SanitizeTerminal(match.Value))
+				} else {
+					_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", person.ID, textutil.SanitizeTerminal(name))
+				}
+			} else {
+				_, err = fmt.Fprintf(out, "Created person %d: %s\n",
+					person.ID, textutil.SanitizeTerminal(strings.TrimSpace(input.Name)))
 			}
-			return fmt.Errorf("CardDAV publication failed: %w; retry with msgvault person publish %d "+
-				"(use --preview and --approve if review is required)", err, person.ID)
-		}
-		if !jsonOutput {
-			_, _ = fmt.Fprintf(out, "Person %d CardDAV publication updated\n", person.ID)
-		}
-		return nil
+			if err != nil {
+				return fmt.Errorf("write created person: %w", err)
+			}
+			if !publish || (input.IfExists == store.PersonIfExistsReturn && (person.Ensure == nil || store.PersonEnsureStatus(person.Ensure.Status) != store.PersonEnsureCreated)) {
+				return nil
+			}
+			_, err = daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.PublishCardDAVPersonResp, error) {
+					return api.PublishCardDAVPersonWithResponse(cmd.Context(),
+						&generated.PublishCardDAVPersonRequestOptions{
+							PathParams: &generated.PublishCardDAVPersonPath{PersonID: person.ID},
+						})
+				})
+			if err != nil {
+				if jsonOutput {
+					err = fmt.Errorf("person %d was created; %w", person.ID, err)
+				}
+				return fmt.Errorf("CardDAV publication failed: %w; retry with msgvault person publish %d "+
+					"(use --preview and --approve if review is required)", err, person.ID)
+			}
+			if !jsonOutput {
+				_, _ = fmt.Fprintf(out, "Person %d CardDAV publication updated\n", person.ID)
+			}
+			return nil
+		})
 	}
 	return command
 }

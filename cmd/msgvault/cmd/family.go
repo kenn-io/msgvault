@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -50,20 +51,18 @@ Examples:
 			if err != nil || id < 1 {
 				return usageErr(cmd, errors.New("message ID must be a positive archive ID"))
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return fmt.Errorf("open store: %w", err)
-			}
-			defer func() { _ = client.Close() }()
-			family, err := client.EmailFamilyContext(cmd.Context(), id)
-			if err != nil {
-				return fmt.Errorf("get related copies: %w", err)
-			}
-			if asJSON {
-				enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
-				return json.MarshalEncode(enc, family, json.Deterministic(true))
-			}
-			return writeRelatedCopies(cmd, family)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				family, err := client.EmailFamilyContext(cmd.Context(), id)
+				if err != nil {
+					return fmt.Errorf("get related copies: %w", err)
+				}
+				if asJSON {
+					enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
+					return json.MarshalEncode(enc, family, json.Deterministic(true))
+				}
+				return writeRelatedCopies(cmd, family)
+			}, openErrorf("open store: %w"))
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, flagJSON, false, "Output the full response as JSON")

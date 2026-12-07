@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -95,62 +96,60 @@ Examples:
 			}
 			fmt.Printf("Connected successfully as %s\n", profile.EmailAddress)
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
 
-			// Build identifier and save credentials
-			identifier := imapCfg.Identifier()
+				// Build identifier and save credentials
+				identifier := imapCfg.Identifier()
 
-			if err := imapclient.SaveCredentials(cfg.TokensDir(), identifier, password); err != nil {
-				return fmt.Errorf("save credentials: %w", err)
-			}
+				if err := imapclient.SaveCredentials(cfg.TokensDir(), identifier, password); err != nil {
+					return fmt.Errorf("save credentials: %w", err)
+				}
 
-			// Create source record
-			source, err := s.GetOrCreateSource(sourceTypeIMAP, identifier)
-			if err != nil {
-				return fmt.Errorf("create source: %w", err)
-			}
+				// Create source record
+				source, err := s.GetOrCreateSource(sourceTypeIMAP, identifier)
+				if err != nil {
+					return fmt.Errorf("create source: %w", err)
+				}
 
-			// Store config JSON
-			cfgJSON, err := imapCfg.ToJSON()
-			if err != nil {
-				return fmt.Errorf("serialize config: %w", err)
-			}
-			if err := s.UpdateSourceSyncConfig(cmd.Context(), source.ID, cfgJSON); err != nil {
-				return fmt.Errorf("store config: %w", err)
-			}
+				// Store config JSON
+				cfgJSON, err := imapCfg.ToJSON()
+				if err != nil {
+					return fmt.Errorf("serialize config: %w", err)
+				}
+				if err := s.UpdateSourceSyncConfig(cmd.Context(), source.ID, cfgJSON); err != nil {
+					return fmt.Errorf("store config: %w", err)
+				}
 
-			// Set display name from username
-			if err := updateSourceDisplayNameForRegistration(s, source.ID, imapUsername, logger); err != nil {
-				return fmt.Errorf("set display name: %w", err)
-			}
+				// Set display name from username
+				if err := updateSourceDisplayNameForRegistration(s, source.ID, imapUsername, logger); err != nil {
+					return fmt.Errorf("set display name: %w", err)
+				}
 
-			// Auto-default-identity must run BEFORE the legacy migration
-			// retry — see comment in account_identity.go.
-			if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddImap); err != nil {
-				return err
-			}
-			if !noDefaultIdentityAddImap {
-				confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, imapUsername, imapUsername, "account-identifier", state.logger)
-			}
-			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-				return fmt.Errorf("post-source-create migrations: %w", err)
-			}
+				// Auto-default-identity must run BEFORE the legacy migration
+				// retry — see comment in account_identity.go.
+				if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddImap); err != nil {
+					return err
+				}
+				if !noDefaultIdentityAddImap {
+					confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, imapUsername, imapUsername, "account-identifier", state.logger)
+				}
+				if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+					return fmt.Errorf("post-source-create migrations: %w", err)
+				}
 
-			if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
-				return err
-			}
-			fmt.Printf("\nIMAP account added successfully!\n")
-			fmt.Printf("  Identifier: %s\n", identifier)
-			fmt.Printf("  Note: Password stored on disk at %s\n", imapclient.CredentialsPath(cfg.TokensDir(), identifier))
-			fmt.Println()
-			fmt.Println("You can now run:")
-			oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", identifier)...)
+				if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+					return err
+				}
+				fmt.Printf("\nIMAP account added successfully!\n")
+				fmt.Printf("  Identifier: %s\n", identifier)
+				fmt.Printf("  Note: Password stored on disk at %s\n", imapclient.CredentialsPath(cfg.TokensDir(), identifier))
+				fmt.Println()
+				fmt.Println("You can now run:")
+				oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", identifier)...)
 
-			return nil
+				return nil
+			})
 		},
 	}
 	registerMailAccountResultFlag(cmd)

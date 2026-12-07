@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 
 	"github.com/spf13/cobra"
@@ -33,19 +34,17 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			opts.AttachmentsDir = cfg.AttachmentsDir()
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			summary, err := synctechsms.NewImporter(st, opts).ImportPath(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
-				summary.SMSImported, summary.MMSImported, summary.CallsImported,
-				summary.AttachmentsImported, summary.FilesImported)
-			return nil
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				summary, err := synctechsms.NewImporter(st, opts).ImportPath(cmd.Context(), args[0])
+				if err != nil {
+					return err
+				}
+				cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
+					summary.SMSImported, summary.MMSImported, summary.CallsImported,
+					summary.AttachmentsImported, summary.FilesImported)
+				return nil
+			})
 		},
 	}
 	cmd.Flags().StringVar(&opts.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")

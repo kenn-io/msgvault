@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -76,24 +77,22 @@ func runUnpackAttachmentsLocal(cmd *cobra.Command) (runErr error) {
 	if err := refuseUnpackWithLiveDaemon(cfg.Data.DataDir); err != nil {
 		return err
 	}
-	s, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) (runErr error) {
+		s := archive.Store
 
-	maintenance, err := newAttachmentMaintenance(s, cfg.AttachmentsDir(), nil, false)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = maintenance.close() }()
-	stats, err := maintenance.unpack(cmd.Context())
-	if err != nil {
-		return err
-	}
+		maintenance, err := newAttachmentMaintenance(s, cfg.AttachmentsDir(), nil, false)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = maintenance.close() }()
+		stats, err := maintenance.unpack(cmd.Context())
+		if err != nil {
+			return err
+		}
 
-	writeUnpackAttachmentsStats(cmd.OutOrStdout(), stats)
-	return nil
+		writeUnpackAttachmentsStats(cmd.OutOrStdout(), stats)
+		return nil
+	})
 }
 
 func writeUnpackAttachmentsStats(out io.Writer, stats packstore.UnpackStats) {

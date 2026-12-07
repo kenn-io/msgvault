@@ -198,21 +198,19 @@ var addNotionMeetingsCmd = &cobra.Command{
 		if err := runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users); err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeNotionMeetings,
-			source.Identifier, accountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nNotion meeting source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-notion-meetings %s\n", source.Identifier)
-		return nil
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeNotionMeetings,
+				source.Identifier, accountEmail); err != nil {
+				return err
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nNotion meeting source %s registered.\n", source.Identifier)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-notion-meetings %s\n", source.Identifier)
+			return nil
+		})
 	},
 }
 
@@ -261,39 +259,37 @@ maintenance. --probe validates access without printing meeting content.`,
 			return runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users)
 		}
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
-		var pendingWrites int64
-		for _, source := range sources {
-			accountEmail, _ := source.EffectiveAccountEmail()
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Notion meetings for %s\n\n", source.Identifier)
-			client, users := configuredNotionClients(source)
-			importer := notionmeetings.NewImporter(st, client).WithUserSource(users)
-			summary, importErr := importer.Import(cmd.Context(), notionmeetings.ImportOptions{
-				Identifier: source.Identifier, AccountEmail: accountEmail,
-				Full: syncNotionMeetingsFull || !after.IsZero(), Limit: syncNotionMeetingsLimit,
-				CreatedAfter: after,
-				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
-			})
-			if summary != nil {
-				pendingWrites += summary.MeetingsAdded + summary.MeetingsUpdated
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			dbPath := cfg.DatabaseDSN()
+			var pendingWrites int64
+			for _, source := range sources {
+				accountEmail, _ := source.EffectiveAccountEmail()
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Notion meetings for %s\n\n", source.Identifier)
+				client, users := configuredNotionClients(source)
+				importer := notionmeetings.NewImporter(st, client).WithUserSource(users)
+				summary, importErr := importer.Import(cmd.Context(), notionmeetings.ImportOptions{
+					Identifier: source.Identifier, AccountEmail: accountEmail,
+					Full: syncNotionMeetingsFull || !after.IsZero(), Limit: syncNotionMeetingsLimit,
+					CreatedAfter: after,
+					Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
+				})
+				if summary != nil {
+					pendingWrites += summary.MeetingsAdded + summary.MeetingsUpdated
+				}
+				run := meetingSyncRun{
+					provider: "notion meetings", identifier: source.Identifier,
+					writes: pendingWrites, err: importErr,
+				}
+				if err := run.finish(func() error {
+					return rebuildNotionMeetingsCacheAfterWrite(dbPath, state)
+				}); err != nil {
+					return err
+				}
+				writeNotionMeetingsSummary(cmd.OutOrStdout(), summary)
 			}
-			run := meetingSyncRun{
-				provider: "notion meetings", identifier: source.Identifier,
-				writes: pendingWrites, err: importErr,
-			}
-			if err := run.finish(func() error {
-				return rebuildNotionMeetingsCacheAfterWrite(dbPath, state)
-			}); err != nil {
-				return err
-			}
-			writeNotionMeetingsSummary(cmd.OutOrStdout(), summary)
-		}
-		return rebuildNotionMeetingsCacheAfterWrite(dbPath, state)
+			return rebuildNotionMeetingsCacheAfterWrite(dbPath, state)
+		})
 	},
 }
 

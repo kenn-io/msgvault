@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -41,24 +42,22 @@ func newArchiveRemoteImagesCmd() *cobra.Command {
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted.")
-			defer stop()
-			result, err := remoteimage.NewFetcher().Backfill(ctx, st, cfg.AttachmentsDir(), sourceID, limit, logger)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %d\nDownloaded: %d images\nAlready archived: %d images\nErrors: %d\n", result.Messages, result.Downloaded, result.Reused, result.Errors)
-			if result.Errors > 0 {
-				err = errors.Join(err, fmt.Errorf("%d remote image errors; successful downloads were preserved", result.Errors))
-			}
-			// Attachment-only changes do not advance message or sync watermarks.
-			if result.Downloaded > 0 || result.Reused > 0 {
-				err = errors.Join(err, st.AdvanceDerivedDataRevision())
-			}
-			// Partial success and cancellation can still leave new attachments.
-			return errors.Join(err, rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state))
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted.")
+				defer stop()
+				result, err := remoteimage.NewFetcher().Backfill(ctx, st, cfg.AttachmentsDir(), sourceID, limit, logger)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %d\nDownloaded: %d images\nAlready archived: %d images\nErrors: %d\n", result.Messages, result.Downloaded, result.Reused, result.Errors)
+				if result.Errors > 0 {
+					err = errors.Join(err, fmt.Errorf("%d remote image errors; successful downloads were preserved", result.Errors))
+				}
+				// Attachment-only changes do not advance message or sync watermarks.
+				if result.Downloaded > 0 || result.Reused > 0 {
+					err = errors.Join(err, st.AdvanceDerivedDataRevision())
+				}
+				// Partial success and cancellation can still leave new attachments.
+				return errors.Join(err, rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state))
+			})
 		},
 	}
 	command.Flags().BoolVar(&allowTracking, "allow-tracking", false, "Consent to sender-controlled image requests and tracking pixels")

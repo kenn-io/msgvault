@@ -155,12 +155,12 @@ func newCalendarControlCmd(run calendarRunner) *cobra.Command {
 			runner := run
 			if runner == nil {
 				runner = func(ctx context.Context, r calcontrol.Request) (*calcontrol.Result, error) {
-					client, _, err := OpenHTTPStore(ctx)
-					if err != nil {
-						return nil, err
-					}
-					defer func() { _ = client.Close() }()
-					return client.ControlCalendar(ctx, r)
+					var result *calcontrol.Result
+					callErr := withDaemon(ctx, func(_ context.Context, call daemonCall) (err error) {
+						result, err = call.client.ControlCalendar(ctx, r)
+						return err
+					})
+					return result, callErr
 				}
 			}
 			result, err := runner(cmd.Context(), request)

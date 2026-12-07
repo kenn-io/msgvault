@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -48,46 +49,44 @@ var attributeDefinitionListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
 
-		options := &generated.ListAttributeDefinitionsRequestOptions{
-			Query: &generated.ListAttributeDefinitionsQuery{},
-		}
-		if objectType != "" {
-			options.Query.ObjectType = &objectType
-		}
-		if attributeDefinitionIncludeHidden {
-			includeHidden := true
-			options.Query.IncludeHidden = &includeHidden
-		}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.ListAttributeDefinitionsResp, error) {
-				return api.ListAttributeDefinitionsWithResponse(cmd.Context(), options)
-			})
-		if err != nil {
-			return err
-		}
-		if resp.JSON200 == nil {
-			return errors.New("attribute definitions response was empty")
-		}
-		if attributeDefinitionJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Definitions, json.Deterministic(true))
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w,
-			"ID\tSLUG\tLABEL\tOBJECT\tVALUE TYPE\tWIDGET\tCARDINALITY\tOWNER\tSENSITIVE\tMODE\tUNIVERSAL ID")
-		for _, definition := range resp.JSON200.Definitions {
-			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\n",
-				definition.ID, definition.Slug, definition.Label,
-				definition.ObjectType, definition.ValueType, definition.FieldType,
-				definition.Cardinality, definition.Ownership, definition.IsSensitive,
-				attributeDefinitionMode(definition), definition.UniversalID)
-		}
-		return w.Flush()
+			options := &generated.ListAttributeDefinitionsRequestOptions{
+				Query: &generated.ListAttributeDefinitionsQuery{},
+			}
+			if objectType != "" {
+				options.Query.ObjectType = &objectType
+			}
+			if attributeDefinitionIncludeHidden {
+				includeHidden := true
+				options.Query.IncludeHidden = &includeHidden
+			}
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.ListAttributeDefinitionsResp, error) {
+					return api.ListAttributeDefinitionsWithResponse(cmd.Context(), options)
+				})
+			if err != nil {
+				return err
+			}
+			if resp.JSON200 == nil {
+				return errors.New("attribute definitions response was empty")
+			}
+			if attributeDefinitionJSON {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Definitions, json.Deterministic(true))
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w,
+				"ID\tSLUG\tLABEL\tOBJECT\tVALUE TYPE\tWIDGET\tCARDINALITY\tOWNER\tSENSITIVE\tMODE\tUNIVERSAL ID")
+			for _, definition := range resp.JSON200.Definitions {
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\n",
+					definition.ID, definition.Slug, definition.Label,
+					definition.ObjectType, definition.ValueType, definition.FieldType,
+					definition.Cardinality, definition.Ownership, definition.IsSensitive,
+					attributeDefinitionMode(definition), definition.UniversalID)
+			}
+			return w.Flush()
+		})
 	},
 }
 
@@ -110,16 +109,14 @@ var attributeDefinitionGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		resp, err := getCLIAttributeDefinition(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		return writeCLIAttributeDefinition(cmd, resp.JSON200)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			resp, err := getCLIAttributeDefinition(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			return writeCLIAttributeDefinition(cmd, resp.JSON200)
+		})
 	},
 }
 
@@ -148,21 +145,19 @@ var attributeDefinitionCreateCmd = &cobra.Command{
 				"Would create attribute definition:\n%s\n", encoded)
 			return nil
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		resp, err := daemonclient.APIResponseWithStatuses(client,
-			[]int{http.StatusCreated},
-			func(api *apiclient.Client) (*generated.CreateAttributeDefinitionResp, error) {
-				return api.CreateAttributeDefinitionWithResponse(cmd.Context(),
-					&generated.CreateAttributeDefinitionRequestOptions{Body: body})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIAttributeDefinition(cmd, resp.JSON201)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			resp, err := daemonclient.APIResponseWithStatuses(client,
+				[]int{http.StatusCreated},
+				func(api *apiclient.Client) (*generated.CreateAttributeDefinitionResp, error) {
+					return api.CreateAttributeDefinitionWithResponse(cmd.Context(),
+						&generated.CreateAttributeDefinitionRequestOptions{Body: body})
+				})
+			if err != nil {
+				return err
+			}
+			return writeCLIAttributeDefinition(cmd, resp.JSON201)
+		})
 	},
 }
 
@@ -186,43 +181,41 @@ var attributeDefinitionRenameCmd = &cobra.Command{
 			return usageErr(cmd, errors.New(
 				"--clear-description cannot be combined with --description"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIAttributeDefinition(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("attribute definition response was empty")
-		}
-		etag := fmt.Sprintf(`"attribute-definition-%d-r%d"`, id, current.JSON200.Revision)
-		body := generated.PatchAttributeDefinitionBody{}
-		if label != "" {
-			body.Label = &label
-		}
-		switch {
-		case attributeDefinitionClearDescription:
-			empty := ""
-			body.Description = &empty
-		case description != "":
-			body.Description = &description
-		}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.PatchAttributeDefinitionResp, error) {
-				return api.PatchAttributeDefinitionWithResponse(cmd.Context(),
-					&generated.PatchAttributeDefinitionRequestOptions{
-						PathParams: &generated.PatchAttributeDefinitionPath{ID: id},
-						Header:     &generated.PatchAttributeDefinitionHeaders{IfMatch: etag},
-						Body:       &body,
-					})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIAttributeDefinition(cmd, resp.JSON200)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIAttributeDefinition(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("attribute definition response was empty")
+			}
+			etag := fmt.Sprintf(`"attribute-definition-%d-r%d"`, id, current.JSON200.Revision)
+			body := generated.PatchAttributeDefinitionBody{}
+			if label != "" {
+				body.Label = &label
+			}
+			switch {
+			case attributeDefinitionClearDescription:
+				empty := ""
+				body.Description = &empty
+			case description != "":
+				body.Description = &description
+			}
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.PatchAttributeDefinitionResp, error) {
+					return api.PatchAttributeDefinitionWithResponse(cmd.Context(),
+						&generated.PatchAttributeDefinitionRequestOptions{
+							PathParams: &generated.PatchAttributeDefinitionPath{ID: id},
+							Header:     &generated.PatchAttributeDefinitionHeaders{IfMatch: etag},
+							Body:       &body,
+						})
+				})
+			if err != nil {
+				return err
+			}
+			return writeCLIAttributeDefinition(cmd, resp.JSON200)
+		})
 	},
 }
 
@@ -238,33 +231,31 @@ var attributeDefinitionDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIAttributeDefinition(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("attribute definition response was empty")
-		}
-		etag := fmt.Sprintf(`"attribute-definition-%d-r%d"`, id, current.JSON200.Revision)
-		_, err = daemonclient.APIResponseWithStatuses(client,
-			[]int{http.StatusNoContent},
-			func(api *apiclient.Client) (*generated.DeleteAttributeDefinitionResp, error) {
-				return api.DeleteAttributeDefinitionWithResponse(cmd.Context(),
-					&generated.DeleteAttributeDefinitionRequestOptions{
-						PathParams: &generated.DeleteAttributeDefinitionPath{ID: id},
-						Header:     &generated.DeleteAttributeDefinitionHeaders{IfMatch: etag},
-					})
-			})
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted attribute definition %d\n", id)
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			current, err := getCLIAttributeDefinition(cmd, client, id)
+			if err != nil {
+				return err
+			}
+			if current.JSON200 == nil {
+				return errors.New("attribute definition response was empty")
+			}
+			etag := fmt.Sprintf(`"attribute-definition-%d-r%d"`, id, current.JSON200.Revision)
+			_, err = daemonclient.APIResponseWithStatuses(client,
+				[]int{http.StatusNoContent},
+				func(api *apiclient.Client) (*generated.DeleteAttributeDefinitionResp, error) {
+					return api.DeleteAttributeDefinitionWithResponse(cmd.Context(),
+						&generated.DeleteAttributeDefinitionRequestOptions{
+							PathParams: &generated.DeleteAttributeDefinitionPath{ID: id},
+							Header:     &generated.DeleteAttributeDefinitionHeaders{IfMatch: etag},
+						})
+				})
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted attribute definition %d\n", id)
+			return nil
+		})
 	},
 }
 

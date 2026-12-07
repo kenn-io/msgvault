@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -42,70 +43,68 @@ func runDeleteDeduped(cmd *cobra.Command, _ []string) error {
 		return usageErr(cmd, errors.New("must specify --batch or --all-hidden"))
 	}
 
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	req := daemonclient.CLIDeleteDedupedRequest{
-		BatchIDs:  append([]string(nil), deleteDedupedBatchIDs...),
-		AllHidden: deleteDedupedAllHidden,
-		NoBackup:  deleteDedupedNoBackup,
-	}
-	plan, err := st.PlanCLIDeleteDeduped(cmd.Context(), req)
-	if err != nil {
-		return fmt.Errorf("plan delete-deduped: %w", err)
-	}
-
-	printDeleteDedupedPlan(cmd, plan)
-	if plan.Total == 0 {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Nothing to delete.")
-		return nil
-	}
-
-	// --all-hidden always prompts, even when --yes is set; spec rung 03 invariant.
-	// Mode picks how EOF is handled: AllHidden treats closed stdin as a contract
-	// violation (must not be silently bypassed), YesNo treats it as cancel.
-	if !deleteDedupedYes || deleteDedupedAllHidden {
-		mode := ConfirmModeYesNo
-		if deleteDedupedAllHidden {
-			mode = ConfirmModeAllHidden
+		req := daemonclient.CLIDeleteDedupedRequest{
+			BatchIDs:  append([]string(nil), deleteDedupedBatchIDs...),
+			AllHidden: deleteDedupedAllHidden,
+			NoBackup:  deleteDedupedNoBackup,
 		}
-		ok, err := confirmDestructive(cmd.InOrStdin(), cmd.OutOrStdout(), mode)
+		plan, err := st.PlanCLIDeleteDeduped(cmd.Context(), req)
 		if err != nil {
-			return err
+			return fmt.Errorf("plan delete-deduped: %w", err)
 		}
-		if !ok {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Aborted.")
+
+		printDeleteDedupedPlan(cmd, plan)
+		if plan.Total == 0 {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Nothing to delete.")
 			return nil
 		}
-	}
 
-	// Note: parquet analytics and the vector index may contain entries
-	// for deleted rows; the post-run summary recommends maintaining each
-	// separately ('build-cache --full-rebuild' and 'embeddings prune').
+		// --all-hidden always prompts, even when --yes is set; spec rung 03 invariant.
+		// Mode picks how EOF is handled: AllHidden treats closed stdin as a contract
+		// violation (must not be silently bypassed), YesNo treats it as cancel.
+		if !deleteDedupedYes || deleteDedupedAllHidden {
+			mode := ConfirmModeYesNo
+			if deleteDedupedAllHidden {
+				mode = ConfirmModeAllHidden
+			}
+			ok, err := confirmDestructive(cmd.InOrStdin(), cmd.OutOrStdout(), mode)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Aborted.")
+				return nil
+			}
+		}
 
-	expectedTotal := plan.Total
-	expectedBatchCount := plan.BatchCount
-	req.ExpectedTotal = &expectedTotal
-	req.ExpectedBatchCount = &expectedBatchCount
-	req.ExpectedBatches = append([]daemonclient.CLIDeleteDedupedBatch{}, plan.Batches...)
-	executed, err := st.ExecuteCLIDeleteDeduped(cmd.Context(), req)
-	if err != nil {
-		return fmt.Errorf("delete deduped: %w", err)
-	}
+		// Note: parquet analytics and the vector index may contain entries
+		// for deleted rows; the post-run summary recommends maintaining each
+		// separately ('build-cache --full-rebuild' and 'embeddings prune').
 
-	out := cmd.OutOrStdout()
-	if !deleteDedupedNoBackup && executed.BackupPath != "" {
-		_, _ = fmt.Fprintf(out, "Backing up database to %s...\n", filepath.Base(executed.BackupPath))
-	}
-	_, _ = fmt.Fprintf(out, "\nDeleted %d message(s) from %d batch(es).\n\n", executed.Deleted, executed.BatchCount)
-	_, _ = fmt.Fprintln(out, "Caches may have stale entries; maintain each separately:")
-	_, _ = fmt.Fprintln(out, "  'msgvault build-cache --full-rebuild'        (parquet analytics)")
-	_, _ = fmt.Fprintln(out, "  'msgvault embeddings prune'                  (vector index, if enabled)")
+		expectedTotal := plan.Total
+		expectedBatchCount := plan.BatchCount
+		req.ExpectedTotal = &expectedTotal
+		req.ExpectedBatchCount = &expectedBatchCount
+		req.ExpectedBatches = append([]daemonclient.CLIDeleteDedupedBatch{}, plan.Batches...)
+		executed, err := st.ExecuteCLIDeleteDeduped(cmd.Context(), req)
+		if err != nil {
+			return fmt.Errorf("delete deduped: %w", err)
+		}
 
-	return nil
+		out := cmd.OutOrStdout()
+		if !deleteDedupedNoBackup && executed.BackupPath != "" {
+			_, _ = fmt.Fprintf(out, "Backing up database to %s...\n", filepath.Base(executed.BackupPath))
+		}
+		_, _ = fmt.Fprintf(out, "\nDeleted %d message(s) from %d batch(es).\n\n", executed.Deleted, executed.BatchCount)
+		_, _ = fmt.Fprintln(out, "Caches may have stale entries; maintain each separately:")
+		_, _ = fmt.Fprintln(out, "  'msgvault build-cache --full-rebuild'        (parquet analytics)")
+		_, _ = fmt.Fprintln(out, "  'msgvault embeddings prune'                  (vector index, if enabled)")
+
+		return nil
+	})
 }
 
 func printDeleteDedupedPlan(cmd *cobra.Command, plan *daemonclient.CLIDeleteDedupedPlan) {

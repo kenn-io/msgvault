@@ -105,123 +105,121 @@ func newAddCalendarLocalCmd() *cobra.Command {
 				return usageErr(cmd, err)
 			}
 
-			st, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withArchive(ctx, state, func(_ context.Context, archive writableStore) error {
+				st := archive.Store
 
-			appDecision, err := calendarAddOAuthAppDecision(ctx, st, email, calAddOAuthApp, oauthAppExplicit)
-			if err != nil {
-				return err
-			}
-			oauthApp := appDecision.OAuthApp
+				appDecision, err := calendarAddOAuthAppDecision(ctx, st, email, calAddOAuthApp, oauthAppExplicit)
+				if err != nil {
+					return err
+				}
+				oauthApp := appDecision.OAuthApp
 
-			// A service-account app authenticates by domain-wide delegation:
-			// there is no per-user token to inspect and no consent screen to
-			// send anyone to, so the whole authorize/escalate dance below does
-			// not apply. buildCalendarClient already mints delegated token
-			// sources for these apps; RegisterCalendars is then the live proof
-			// that the Calendar scope was actually granted.
-			if cfg.OAuth.ServiceAccountKeyFor(oauthApp) != "" {
-				client, err := buildCalendarClient(ctx, email, oauthApp, false, calAddWrite)
+				// A service-account app authenticates by domain-wide delegation:
+				// there is no per-user token to inspect and no consent screen to
+				// send anyone to, so the whole authorize/escalate dance below does
+				// not apply. buildCalendarClient already mints delegated token
+				// sources for these apps; RegisterCalendars is then the live proof
+				// that the Calendar scope was actually granted.
+				if cfg.OAuth.ServiceAccountKeyFor(oauthApp) != "" {
+					client, err := buildCalendarClient(ctx, email, oauthApp, false, calAddWrite)
+					if err != nil {
+						return err
+					}
+					defer func() { _ = client.Close() }()
+					return registerCalendarsAndReport(ctx, cmd.OutOrStdout(), st, client, email, oauthApp,
+						oauthAppExplicit || appDecision.BindingChanged)
+				}
+
+				secretsPath, err := cfg.OAuth.CredentialsFor(oauthApp)
+				if err != nil {
+					return err
+				}
+				mgr, err := newCalendarOAuthManager(ctx, secretsPath, email, state, calAddWrite)
+				if err != nil {
+					return wrapOAuthError(fmt.Errorf("create oauth manager: %w", err), cfg)
+				}
+				info, err := mgr.SelectedTokenInfo(ctx, email)
+				if err != nil && mgr.CommandTokens() {
+					return err
+				}
+				hasToken := info.Exists
+				hasCalendarScope := info.HasScope(oauth.ScopeCalendarReadonly) && (!calAddWrite || info.HasScope(oauth.ScopeCalendarEvents))
+				tokenReusable := calendarAddTokenReusable(ctx, mgr, email, appDecision)
+
+				// A token that exists, carries the calendar scope, and matches the
+				// client still looks reusable even when its refresh token is expired
+				// or revoked. Probe it so a dead token is reauthorized here instead
+				// of falling through to buildCalendarClient and failing with a
+				// non-interactive invalid_grant that the recovery hint would only
+				// tell the user to repeat.
+				tokenExpiredOrRevoked := hasToken && hasCalendarScope && tokenReusable &&
+					calendarTokenExpiredOrRevoked(ctx, mgr, email)
+
+				// A headless host cannot complete Google's browser consent, and the
+				// OAuth device flow does not support Calendar scopes. If this account
+				// still needs Calendar authorization, mirror add-account --headless:
+				// print copy-the-token instructions and stop — without launching a
+				// browser or touching the existing Gmail token. Once the dual-scope
+				// token is copied in, re-running add-calendar --headless skips this
+				// and registers the calendars (an API call that needs no browser).
+				if calAddHeadless && (!hasToken || !hasCalendarScope || !tokenReusable || tokenExpiredOrRevoked) {
+					if cfg.OAuth.Tokens.Enabled() {
+						accountArgs := oauth.HeadlessAccountArgs("add-calendar", email, oauthApp, false, calAddWrite)
+						printCommandHeadlessInstructions(cmd.OutOrStdout(), email, accountArgs, true)
+					} else {
+						oauth.PrintCalendarHeadlessInstructions(email, cfg.TokensDir(), oauthApp, calAddWrite)
+					}
+					return nil
+				}
+
+				switch {
+				case !hasToken:
+					fmt.Printf("Authorizing %s for Calendar...\n", email)
+					if err := mgr.Authorize(ctx, email); err != nil {
+						return wrapOAuthError(err, cfg)
+					}
+				case tokenExpiredOrRevoked:
+					fmt.Printf("Calendar token for %s is expired or revoked. Re-authorizing...\n", email)
+					if err := mgr.AuthorizePreservingGrantedScopes(ctx, email); err != nil {
+						return wrapOAuthError(err, cfg)
+					}
+				case !hasCalendarScope:
+					headline, body, cancelHint := calendarScopeEscalationPrompt(calAddWrite)
+					existingScopes := info.Scopes
+					requiredScopes := calendarEscalationScopes(existingScopes,
+						calendarShouldPreserveGmail(hasToken, len(info.Scopes) > 0, existingScopes), calAddWrite)
+					confirmed, err := cmd.Flags().GetBool(calScopeEscalationConfirmedFlag)
+					if err != nil {
+						return fmt.Errorf("read --%s flag: %w", calScopeEscalationConfirmedFlag, err)
+					}
+					if confirmed {
+						if err := authorizeScopeEscalation(ctx, email, requiredScopes, mgr); err != nil {
+							return err
+						}
+					} else {
+						if err := promptScopeEscalation(ctx, email, requiredScopes,
+							headline, body, cancelHint, mgr); err != nil {
+							if errors.Is(err, errUserCanceled) {
+								return nil
+							}
+							return err
+						}
+					}
+				case !tokenReusable:
+					fmt.Printf("OAuth app for %s requires reauthorization. Authorizing...\n", email)
+					if err := mgr.Authorize(ctx, email); err != nil {
+						return wrapOAuthError(err, cfg)
+					}
+				}
+
+				client, err := buildCalendarClient(ctx, email, oauthApp, interactiveStdin(), calAddWrite)
 				if err != nil {
 					return err
 				}
 				defer func() { _ = client.Close() }()
 				return registerCalendarsAndReport(ctx, cmd.OutOrStdout(), st, client, email, oauthApp,
 					oauthAppExplicit || appDecision.BindingChanged)
-			}
-
-			secretsPath, err := cfg.OAuth.CredentialsFor(oauthApp)
-			if err != nil {
-				return err
-			}
-			mgr, err := newCalendarOAuthManager(ctx, secretsPath, email, state, calAddWrite)
-			if err != nil {
-				return wrapOAuthError(fmt.Errorf("create oauth manager: %w", err), cfg)
-			}
-			info, err := mgr.SelectedTokenInfo(ctx, email)
-			if err != nil && mgr.CommandTokens() {
-				return err
-			}
-			hasToken := info.Exists
-			hasCalendarScope := info.HasScope(oauth.ScopeCalendarReadonly) && (!calAddWrite || info.HasScope(oauth.ScopeCalendarEvents))
-			tokenReusable := calendarAddTokenReusable(ctx, mgr, email, appDecision)
-
-			// A token that exists, carries the calendar scope, and matches the
-			// client still looks reusable even when its refresh token is expired
-			// or revoked. Probe it so a dead token is reauthorized here instead
-			// of falling through to buildCalendarClient and failing with a
-			// non-interactive invalid_grant that the recovery hint would only
-			// tell the user to repeat.
-			tokenExpiredOrRevoked := hasToken && hasCalendarScope && tokenReusable &&
-				calendarTokenExpiredOrRevoked(ctx, mgr, email)
-
-			// A headless host cannot complete Google's browser consent, and the
-			// OAuth device flow does not support Calendar scopes. If this account
-			// still needs Calendar authorization, mirror add-account --headless:
-			// print copy-the-token instructions and stop — without launching a
-			// browser or touching the existing Gmail token. Once the dual-scope
-			// token is copied in, re-running add-calendar --headless skips this
-			// and registers the calendars (an API call that needs no browser).
-			if calAddHeadless && (!hasToken || !hasCalendarScope || !tokenReusable || tokenExpiredOrRevoked) {
-				if cfg.OAuth.Tokens.Enabled() {
-					accountArgs := oauth.HeadlessAccountArgs("add-calendar", email, oauthApp, false, calAddWrite)
-					printCommandHeadlessInstructions(cmd.OutOrStdout(), email, accountArgs, true)
-				} else {
-					oauth.PrintCalendarHeadlessInstructions(email, cfg.TokensDir(), oauthApp, calAddWrite)
-				}
-				return nil
-			}
-
-			switch {
-			case !hasToken:
-				fmt.Printf("Authorizing %s for Calendar...\n", email)
-				if err := mgr.Authorize(ctx, email); err != nil {
-					return wrapOAuthError(err, cfg)
-				}
-			case tokenExpiredOrRevoked:
-				fmt.Printf("Calendar token for %s is expired or revoked. Re-authorizing...\n", email)
-				if err := mgr.AuthorizePreservingGrantedScopes(ctx, email); err != nil {
-					return wrapOAuthError(err, cfg)
-				}
-			case !hasCalendarScope:
-				headline, body, cancelHint := calendarScopeEscalationPrompt(calAddWrite)
-				existingScopes := info.Scopes
-				requiredScopes := calendarEscalationScopes(existingScopes,
-					calendarShouldPreserveGmail(hasToken, len(info.Scopes) > 0, existingScopes), calAddWrite)
-				confirmed, err := cmd.Flags().GetBool(calScopeEscalationConfirmedFlag)
-				if err != nil {
-					return fmt.Errorf("read --%s flag: %w", calScopeEscalationConfirmedFlag, err)
-				}
-				if confirmed {
-					if err := authorizeScopeEscalation(ctx, email, requiredScopes, mgr); err != nil {
-						return err
-					}
-				} else {
-					if err := promptScopeEscalation(ctx, email, requiredScopes,
-						headline, body, cancelHint, mgr); err != nil {
-						if errors.Is(err, errUserCanceled) {
-							return nil
-						}
-						return err
-					}
-				}
-			case !tokenReusable:
-				fmt.Printf("OAuth app for %s requires reauthorization. Authorizing...\n", email)
-				if err := mgr.Authorize(ctx, email); err != nil {
-					return wrapOAuthError(err, cfg)
-				}
-			}
-
-			client, err := buildCalendarClient(ctx, email, oauthApp, interactiveStdin(), calAddWrite)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			return registerCalendarsAndReport(ctx, cmd.OutOrStdout(), st, client, email, oauthApp,
-				oauthAppExplicit || appDecision.BindingChanged)
+			})
 		},
 	}
 	cmd.Flags().StringVar(&calAddOAuthApp, "oauth-app", "", "named OAuth app to use")
@@ -290,41 +288,39 @@ func runAddCalendarHTTP(cmd *cobra.Command, args []string) error {
 		return usageErr(cmd, err)
 	}
 
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	plan, err := st.PlanCLIAddCalendar(cmd.Context(), daemonclient.CLIAddCalendarPlanRequest{
-		Email:            email,
-		OAuthApp:         calAddOAuthApp,
-		OAuthAppExplicit: cmd.Flags().Changed("oauth-app"),
-		Headless:         calAddHeadless,
-		Write:            calAddWrite,
-	})
-	if err != nil {
-		return err
-	}
-	escalationConfirmed := false
-	if plan != nil && plan.NeedsScopeEscalation {
-		ok, err := promptAddCalendarScopeEscalation(cmd.InOrStdin(), cmd.OutOrStdout(), *plan)
+		plan, err := st.PlanCLIAddCalendar(cmd.Context(), daemonclient.CLIAddCalendarPlanRequest{
+			Email:            email,
+			OAuthApp:         calAddOAuthApp,
+			OAuthAppExplicit: cmd.Flags().Changed("oauth-app"),
+			Headless:         calAddHeadless,
+			Write:            calAddWrite,
+		})
 		if err != nil {
 			return err
 		}
-		if !ok {
-			return nil
+		escalationConfirmed := false
+		if plan != nil && plan.NeedsScopeEscalation {
+			ok, err := promptAddCalendarScopeEscalation(cmd.InOrStdin(), cmd.OutOrStdout(), *plan)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+			escalationConfirmed = true
+			if err := cmd.Flags().Set(calScopeEscalationConfirmedFlag, "true"); err != nil {
+				return fmt.Errorf("set --%s after confirmation: %w", calScopeEscalationConfirmedFlag, err)
+			}
 		}
-		escalationConfirmed = true
-		if err := cmd.Flags().Set(calScopeEscalationConfirmedFlag, "true"); err != nil {
-			return fmt.Errorf("set --%s after confirmation: %w", calScopeEscalationConfirmedFlag, err)
+		if err := preflightAddCalendarAuthorize(cmd.Context(), email, plan, escalationConfirmed,
+			calAddOAuthApp, cmd.Flags().Changed("oauth-app")); err != nil {
+			return err
 		}
-	}
-	if err := preflightAddCalendarAuthorize(cmd.Context(), email, plan, escalationConfirmed,
-		calAddOAuthApp, cmd.Flags().Changed("oauth-app")); err != nil {
-		return err
-	}
-	return runDaemonCLICommandHTTPFromCobra(cmd, args)
+		return runDaemonCLICommandHTTPFromCobra(cmd, args)
+	})
 }
 
 // preflightCalendarOAuthApp picks the OAuth app for the client-side
@@ -510,88 +506,86 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 				return usageErr(cmd, err)
 			}
 
-			st, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
+			return withArchive(ctx, state, func(_ context.Context, archive writableStore) (retErr error) {
+				st := archive.Store
 
-			existing, err := st.GetSourcesByTypeAndAccount(sourceTypeCalendar, email)
-			if err != nil {
-				return fmt.Errorf("load registered calendar sources for %s: %w", email, err)
-			}
-			hasMS, err := hasMSCalendarSources(st, email)
-			if err != nil {
-				return err
-			}
-			if hasMS {
-				// With active Google calendars on the same account, the
-				// options select among those.
-				activeGoogle := len(activeSyncSources(existing)) > 0
-				if !activeGoogle {
-					if err := rejectMSCalendarSyncFlags(cmd); err != nil {
-						return usageErr(cmd, err)
+				existing, err := st.GetSourcesByTypeAndAccount(sourceTypeCalendar, email)
+				if err != nil {
+					return fmt.Errorf("load registered calendar sources for %s: %w", email, err)
+				}
+				hasMS, err := hasMSCalendarSources(st, email)
+				if err != nil {
+					return err
+				}
+				if hasMS {
+					// With active Google calendars on the same account, the
+					// options select among those.
+					activeGoogle := len(activeSyncSources(existing)) > 0
+					if !activeGoogle {
+						if err := rejectMSCalendarSyncFlags(cmd); err != nil {
+							return usageErr(cmd, err)
+						}
 					}
+					msErr := runMSCalendarSyncAndReport(ctx, cmd.OutOrStdout(), st, email, calSyncFull, state)
+					if !activeGoogle {
+						return msErr
+					}
+					// A Microsoft failure does not stop the Google calendars.
+					defer func() { retErr = errors.Join(msErr, retErr) }()
 				}
-				msErr := runMSCalendarSyncAndReport(ctx, cmd.OutOrStdout(), st, email, calSyncFull, state)
-				if !activeGoogle {
-					return msErr
+				if err := retiredCalendarSelectionError(existing, calendars); err != nil {
+					return err
 				}
-				// A Microsoft failure does not stop the Google calendars.
-				defer func() { retErr = errors.Join(msErr, retErr) }()
-			}
-			if err := retiredCalendarSelectionError(existing, calendars); err != nil {
-				return err
-			}
-			activeExisting := activeSyncSources(existing)
-			explicitDiscovery := calSyncFull || calSyncAll || calSyncMinRole != "" || hasFullOnlyOptions
-			// Scheduled syncs stay quiet when every registered calendar is
-			// retired. Explicit full/discovery options still enumerate the account;
-			// the syncer skips retired calendars individually while finding new ones.
-			if len(existing) > 0 && len(activeExisting) == 0 && len(calendars) == 0 && !explicitDiscovery {
-				return nil
-			}
-			existing = activeExisting
-			appDecision, err := calendarSyncOAuthAppDecision(ctx, st, email, existing, oauthApp, oauthAppProvided)
-			if err != nil {
-				return err
-			}
-			oauthApp = appDecision.OAuthApp
+				activeExisting := activeSyncSources(existing)
+				explicitDiscovery := calSyncFull || calSyncAll || calSyncMinRole != "" || hasFullOnlyOptions
+				// Scheduled syncs stay quiet when every registered calendar is
+				// retired. Explicit full/discovery options still enumerate the account;
+				// the syncer skips retired calendars individually while finding new ones.
+				if len(existing) > 0 && len(activeExisting) == 0 && len(calendars) == 0 && !explicitDiscovery {
+					return nil
+				}
+				existing = activeExisting
+				appDecision, err := calendarSyncOAuthAppDecision(ctx, st, email, existing, oauthApp, oauthAppProvided)
+				if err != nil {
+					return err
+				}
+				oauthApp = appDecision.OAuthApp
 
-			client, err := buildClient(ctx, email, oauthApp, interactiveStdin())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
+				client, err := buildClient(ctx, email, oauthApp, interactiveStdin())
+				if err != nil {
+					return err
+				}
+				defer func() { _ = client.Close() }()
 
-			syncer := calsync.New(client, st, calsync.Options{
-				AccountEmail:  email,
-				OAuthApp:      oauthApp,
-				OAuthAppSet:   appDecision.OAuthAppSet,
-				Calendars:     calendars,
-				AllCalendars:  calSyncAll,
-				MinAccessRole: calSyncMinRole,
-				TimeMin:       timeMin,
-				TimeMax:       timeMax,
-				Limit:         calSyncLimit,
-				NoResume:      calSyncNoResume,
+				syncer := calsync.New(client, st, calsync.Options{
+					AccountEmail:  email,
+					OAuthApp:      oauthApp,
+					OAuthAppSet:   appDecision.OAuthAppSet,
+					Calendars:     calendars,
+					AllCalendars:  calSyncAll,
+					MinAccessRole: calSyncMinRole,
+					TimeMin:       timeMin,
+					TimeMax:       timeMax,
+					Limit:         calSyncLimit,
+					NoResume:      calSyncNoResume,
+				})
+				if logger != nil {
+					syncer = syncer.WithLogger(logger)
+				}
+
+				var res calsync.Result
+				if calendarSyncShouldRunFullForSources(existing, calSyncFull, calSyncAll, calSyncMinRole, calendars, hasFullOnlyOptions) {
+					res, err = syncer.Full(ctx)
+				} else {
+					res, err = syncer.Incremental(ctx)
+				}
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d cancelled\n",
+					res.CalendarsSynced, res.EventsAdded, res.EventsCancelled)
+				return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
 			})
-			if logger != nil {
-				syncer = syncer.WithLogger(logger)
-			}
-
-			var res calsync.Result
-			if calendarSyncShouldRunFullForSources(existing, calSyncFull, calSyncAll, calSyncMinRole, calendars, hasFullOnlyOptions) {
-				res, err = syncer.Full(ctx)
-			} else {
-				res, err = syncer.Incremental(ctx)
-			}
-			if err != nil {
-				return err
-			}
-			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d cancelled\n",
-				res.CalendarsSynced, res.EventsAdded, res.EventsCancelled)
-			return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
 		},
 	}
 	cmd.Flags().StringVar(&calSyncOAuthApp, "oauth-app", "", "named OAuth app to use")

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -202,125 +203,124 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		return errors.New("invocation state is unavailable")
 	}
 	logger := state.logger
-	s, info, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
-	if searchOffset == 0 && strings.TrimSpace(queryStr) != "" {
-		defer reportSuccessfulCLIAction(cmd, s, "search_run", "search_type", "text", &result)
-	}
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) (result error) {
+		s := call.client
+		info := call.info
+		if searchOffset == 0 && strings.TrimSpace(queryStr) != "" {
+			defer reportSuccessfulCLIAction(cmd, s, "search_run", "search_type", "text", &result)
+		}
 
-	prefix := "Searching..."
-	if info.Kind == HTTPStoreConfiguredRemote || info.Kind == HTTPStoreAgentDelegated {
-		prefix = fmt.Sprintf("Searching %s...", info.URL)
-	}
-	stopStatus := startSearchStatus(cmd.Context(), prefix, info)
+		prefix := "Searching..."
+		if info.Kind == HTTPStoreConfiguredRemote || info.Kind == HTTPStoreAgentDelegated {
+			prefix = fmt.Sprintf("Searching %s...", info.URL)
+		}
+		stopStatus := startSearchStatus(cmd.Context(), prefix, info)
 
-	hasAccount := searchAccount != "" || searchCollection != ""
-	logger.Info("search start",
-		"query_len", len(queryStr),
-		"has_account", hasAccount,
-		"limit", searchLimit,
-		"offset", searchOffset,
-	)
-	logger.Debug("search start detail",
-		"query", queryStr,
-		"account", searchAccount,
-		"collection", searchCollection,
-	)
-	started := time.Now()
-
-	// Only send an explicitly requested scope: the daemon's default is
-	// already active-only.
-	deletionScope := ""
-	if cmd.Flags().Changed("deletion-scope") {
-		deletionScope = searchDeletionScope
-	}
-	resp, err := s.GetCLISearch(cmd.Context(), daemonclient.CLISearchRequest{
-		Query:          queryStr,
-		IncludeSnippet: searchJSON || searchShowSnippet,
-		Account:        searchAccount,
-		Collection:     searchCollection,
-		MessageTypes:   searchMessageTypes,
-		DeletionScope:  deletionScope,
-		Limit:          searchLimit,
-		Offset:         searchOffset,
-	})
-	stopStatus()
-	if err != nil {
-		logger.Warn("search failed",
+		hasAccount := searchAccount != "" || searchCollection != ""
+		logger.Info("search start",
 			"query_len", len(queryStr),
+			"has_account", hasAccount,
+			"limit", searchLimit,
+			"offset", searchOffset,
+		)
+		logger.Debug("search start detail",
+			"query", queryStr,
+			"account", searchAccount,
+			"collection", searchCollection,
+		)
+		started := time.Now()
+
+		// Only send an explicitly requested scope: the daemon's default is
+		// already active-only.
+		deletionScope := ""
+		if cmd.Flags().Changed("deletion-scope") {
+			deletionScope = searchDeletionScope
+		}
+		resp, err := s.GetCLISearch(cmd.Context(), daemonclient.CLISearchRequest{
+			Query:          queryStr,
+			IncludeSnippet: searchJSON || searchShowSnippet,
+			Account:        searchAccount,
+			Collection:     searchCollection,
+			MessageTypes:   searchMessageTypes,
+			DeletionScope:  deletionScope,
+			Limit:          searchLimit,
+			Offset:         searchOffset,
+		})
+		stopStatus()
+		if err != nil {
+			logger.Warn("search failed",
+				"query_len", len(queryStr),
+				"duration_ms", time.Since(started).Milliseconds(),
+				"error", err.Error(),
+			)
+			return query.HintRepairEncoding(fmt.Errorf("search: %w", err))
+		}
+		if searchOffset == 0 && strings.TrimSpace(queryStr) != "" && len(resp.Results) == 0 && resp.IndexState == "" {
+			defer reportSuccessfulCLIAction(cmd, s, "search_empty", "search_type", "text", &result)
+		}
+
+		if resp.IndexBuilt {
+			// Pre-0.18 daemons built the index synchronously inside the request.
+			fmt.Fprintf(os.Stderr, "Built search index (%d messages indexed).\n", resp.IndexedMessages)
+		}
+		switch resp.IndexState {
+		case "checking":
+			if isAgentMode(state) {
+				fmt.Fprintln(os.Stderr, "Note: the search index is being checked; results may be incomplete.")
+			}
+		case "unverified":
+			if isAgentMode(state) {
+				fmt.Fprintln(os.Stderr, "Note: the search index could not be verified for this request; results may be incomplete. Ask the archive owner to search once or run rebuild-fts.")
+			} else {
+				fmt.Fprintln(os.Stderr, "Note: couldn't check the text-search index, so results may miss messages. Search again or run msgvault rebuild-fts.")
+			}
+		case "awaiting_owner":
+			fmt.Fprintln(os.Stderr, "Note: the search index is incomplete; run rebuild-fts with owner access. Results may be incomplete until it finishes.")
+		case "building":
+			fmt.Fprintln(os.Stderr,
+				"Note: the search index is rebuilding or awaiting a rebuild in the background; results may be incomplete until it finishes.")
+		}
+		if searchCollection != "" {
+			label := resp.ScopeLabel
+			if label == "" {
+				label = searchCollection
+			}
+			n := resp.ScopeSourceCount
+			suffix := "s"
+			if n == 1 {
+				suffix = ""
+			}
+			fmt.Fprintf(os.Stderr,
+				"Searching collection %q (%d account%s)\n",
+				label, n, suffix,
+			)
+		}
+		logger.Info("search done",
+			"query_len", len(queryStr),
+			"has_account", hasAccount,
+			"results", len(resp.Results),
 			"duration_ms", time.Since(started).Milliseconds(),
-			"error", err.Error(),
 		)
-		return query.HintRepairEncoding(fmt.Errorf("search: %w", err))
-	}
-	if searchOffset == 0 && strings.TrimSpace(queryStr) != "" && len(resp.Results) == 0 && resp.IndexState == "" {
-		defer reportSuccessfulCLIAction(cmd, s, "search_empty", "search_type", "text", &result)
-	}
 
-	if resp.IndexBuilt {
-		// Pre-0.18 daemons built the index synchronously inside the request.
-		fmt.Fprintf(os.Stderr, "Built search index (%d messages indexed).\n", resp.IndexedMessages)
-	}
-	switch resp.IndexState {
-	case "checking":
-		if isAgentMode(state) {
-			fmt.Fprintln(os.Stderr, "Note: the search index is being checked; results may be incomplete.")
+		if len(resp.Results) == 0 && resp.HybridAvailable {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "No full-text matches. Try --mode hybrid for an intent search with your active embeddings.")
 		}
-	case "unverified":
-		if isAgentMode(state) {
-			fmt.Fprintln(os.Stderr, "Note: the search index could not be verified for this request; results may be incomplete. Ask the archive owner to search once or run rebuild-fts.")
+		if resp.HasMore {
+			defer func() {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more messages match; use --offset %d for the next page\n", searchOffset+len(resp.Results))
+			}()
+		}
+		// JSON mode must stay machine-parseable even with zero results:
+		// emit an empty array, never prose.
+		if searchJSON {
+			result = outputSearchResultsJSON(resp.Results)
+		} else if len(resp.Results) == 0 {
+			_, result = fmt.Println("No messages found.")
 		} else {
-			fmt.Fprintln(os.Stderr, "Note: couldn't check the text-search index, so results may miss messages. Search again or run msgvault rebuild-fts.")
+			result = outputSearchResultsTable(resp.Results)
 		}
-	case "awaiting_owner":
-		fmt.Fprintln(os.Stderr, "Note: the search index is incomplete; run rebuild-fts with owner access. Results may be incomplete until it finishes.")
-	case "building":
-		fmt.Fprintln(os.Stderr,
-			"Note: the search index is rebuilding or awaiting a rebuild in the background; results may be incomplete until it finishes.")
-	}
-	if searchCollection != "" {
-		label := resp.ScopeLabel
-		if label == "" {
-			label = searchCollection
-		}
-		n := resp.ScopeSourceCount
-		suffix := "s"
-		if n == 1 {
-			suffix = ""
-		}
-		fmt.Fprintf(os.Stderr,
-			"Searching collection %q (%d account%s)\n",
-			label, n, suffix,
-		)
-	}
-	logger.Info("search done",
-		"query_len", len(queryStr),
-		"has_account", hasAccount,
-		"results", len(resp.Results),
-		"duration_ms", time.Since(started).Milliseconds(),
-	)
-
-	if len(resp.Results) == 0 && resp.HybridAvailable {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "No full-text matches. Try --mode hybrid for an intent search with your active embeddings.")
-	}
-	if resp.HasMore {
-		defer func() {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more messages match; use --offset %d for the next page\n", searchOffset+len(resp.Results))
-		}()
-	}
-	// JSON mode must stay machine-parseable even with zero results:
-	// emit an empty array, never prose.
-	if searchJSON {
-		result = outputSearchResultsJSON(resp.Results)
-	} else if len(resp.Results) == 0 {
-		_, result = fmt.Println("No messages found.")
-	} else {
-		result = outputSearchResultsTable(resp.Results)
-	}
-	return result
+		return result
+	}, openErrorf("open store: %w"))
 }
 
 func outputSearchResultsTable(results []query.MessageSummary) error {

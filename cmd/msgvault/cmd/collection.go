@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -75,21 +76,19 @@ func runCollectionCreate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	result, err := st.CreateCLICollection(cmd.Context(), daemonclient.CLICollectionCreateRequest{
-		Name:     args[0],
-		Accounts: accounts,
+		result, err := st.CreateCLICollection(cmd.Context(), daemonclient.CLICollectionCreateRequest{
+			Name:     args[0],
+			Accounts: accounts,
+		})
+		if err != nil {
+			return err
+		}
+		renderCollectionCreateResult(cmd.OutOrStdout(), *result)
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	renderCollectionCreateResult(cmd.OutOrStdout(), *result)
-	return nil
 }
 
 func renderCollectionCreateResult(out io.Writer, result collectionops.MutationResult) {
@@ -98,18 +97,16 @@ func renderCollectionCreateResult(out io.Writer, result collectionops.MutationRe
 }
 
 func runCollectionList(cmd *cobra.Command, _ []string) error {
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	collections, err := st.GetCLICollections(cmd.Context())
-	if err != nil {
-		return err
-	}
-	renderCollectionList(cmd.OutOrStdout(), collections)
-	return nil
+		collections, err := st.GetCLICollections(cmd.Context())
+		if err != nil {
+			return err
+		}
+		renderCollectionList(cmd.OutOrStdout(), collections)
+		return nil
+	})
 }
 
 func renderCollectionList(out io.Writer, collections []daemonclient.CLICollection) {
@@ -129,18 +126,16 @@ func renderCollectionList(out io.Writer, collections []daemonclient.CLICollectio
 }
 
 func runCollectionShow(cmd *cobra.Command, args []string) error {
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	coll, err := st.GetCLICollection(cmd.Context(), args[0])
-	if err != nil {
-		return err
-	}
-	renderCollectionShow(cmd.OutOrStdout(), *coll)
-	return nil
+		coll, err := st.GetCLICollection(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		renderCollectionShow(cmd.OutOrStdout(), *coll)
+		return nil
+	})
 }
 
 func renderCollectionShow(out io.Writer, coll daemonclient.CLICollection) {
@@ -175,20 +170,18 @@ func runCollectionAdd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	result, err := st.AddCLICollectionSources(cmd.Context(), args[0], daemonclient.CLICollectionSourcesRequest{
-		Accounts: accounts,
+		result, err := st.AddCLICollectionSources(cmd.Context(), args[0], daemonclient.CLICollectionSourcesRequest{
+			Accounts: accounts,
+		})
+		if err != nil {
+			return err
+		}
+		renderCollectionAddResult(cmd.OutOrStdout(), *result)
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	renderCollectionAddResult(cmd.OutOrStdout(), *result)
-	return nil
 }
 
 func renderCollectionAddResult(out io.Writer, result collectionops.MutationResult) {
@@ -202,20 +195,18 @@ func runCollectionRemove(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	result, err := st.RemoveCLICollectionSources(cmd.Context(), args[0], daemonclient.CLICollectionSourcesRequest{
-		Accounts: accounts,
+		result, err := st.RemoveCLICollectionSources(cmd.Context(), args[0], daemonclient.CLICollectionSourcesRequest{
+			Accounts: accounts,
+		})
+		if err != nil {
+			return err
+		}
+		renderCollectionRemoveResult(cmd.OutOrStdout(), *result)
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	renderCollectionRemoveResult(cmd.OutOrStdout(), *result)
-	return nil
 }
 
 func renderCollectionRemoveResult(out io.Writer, result collectionops.MutationResult) {
@@ -224,18 +215,16 @@ func renderCollectionRemoveResult(out io.Writer, result collectionops.MutationRe
 }
 
 func runCollectionDelete(cmd *cobra.Command, args []string) error {
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	result, err := st.DeleteCLICollection(cmd.Context(), args[0])
-	if err != nil {
-		return err
-	}
-	renderCollectionDeleteResult(cmd.OutOrStdout(), *result)
-	return nil
+		result, err := st.DeleteCLICollection(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		renderCollectionDeleteResult(cmd.OutOrStdout(), *result)
+		return nil
+	})
 }
 
 func renderCollectionDeleteResult(out io.Writer, result collectionops.MutationResult) {

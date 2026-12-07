@@ -108,105 +108,103 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		return runDeduplicateInteractiveHTTP(cmd)
 	}
 
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) error {
+		st := archive.Store
 
-	// dbPath is the on-disk filesystem path used by VACUUM INTO
-	// backup; resolving it now also rejects non-file DSNs (e.g.
-	// postgres://) up-front rather than at the first backup attempt.
-	dbPath, err := cfg.DatabasePath()
-	if err != nil {
-		return fmt.Errorf("resolve database path: %w", err)
-	}
+		// dbPath is the on-disk filesystem path used by VACUUM INTO
+		// backup; resolving it now also rejects non-file DSNs (e.g.
+		// postgres://) up-front rather than at the first backup attempt.
+		dbPath, err := cfg.DatabasePath()
+		if err != nil {
+			return fmt.Errorf("resolve database path: %w", err)
+		}
 
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
+		deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
 
-	// --undo operates on a recorded batch ID; scope is captured in the
-	// batch itself. Cobra rejects --undo combined with --account or
-	// --collection, so by the time we reach this branch undo can run
-	// without resolving scope flags (a stale or renamed account would
-	// otherwise block a valid undo).
-	if len(dedupUndo) > 0 {
-		undoConfig := dedup.Config{DeletionsDir: deletionsDir}
-		engine := dedup.NewEngine(st, undoConfig, logger)
-		var allStillRunning []string
-		var undoErrs []error
-		for _, batchID := range dedupUndo {
-			restored, stillRunning, err := engine.Undo(cmd.Context(), batchID)
-			// Undo is best-effort: database rows may have been restored
-			// even if cancelling pending manifests failed. Always report
-			// the restored count and any still-running manifests before
-			// continuing so the user isn't left thinking the undo did
-			// nothing. Errors aggregate across batches so a failure on
-			// one batch ID doesn't skip the rest.
-			fmt.Printf("Restored %d messages from batch %q.\n",
-				restored, batchID)
-			allStillRunning = append(allStillRunning, stillRunning...)
+		// --undo operates on a recorded batch ID; scope is captured in the
+		// batch itself. Cobra rejects --undo combined with --account or
+		// --collection, so by the time we reach this branch undo can run
+		// without resolving scope flags (a stale or renamed account would
+		// otherwise block a valid undo).
+		if len(dedupUndo) > 0 {
+			undoConfig := dedup.Config{DeletionsDir: deletionsDir}
+			engine := dedup.NewEngine(st, undoConfig, logger)
+			var allStillRunning []string
+			var undoErrs []error
+			for _, batchID := range dedupUndo {
+				restored, stillRunning, err := engine.Undo(cmd.Context(), batchID)
+				// Undo is best-effort: database rows may have been restored
+				// even if cancelling pending manifests failed. Always report
+				// the restored count and any still-running manifests before
+				// continuing so the user isn't left thinking the undo did
+				// nothing. Errors aggregate across batches so a failure on
+				// one batch ID doesn't skip the rest.
+				fmt.Printf("Restored %d messages from batch %q.\n",
+					restored, batchID)
+				allStillRunning = append(allStillRunning, stillRunning...)
+				if err != nil {
+					fmt.Fprintf(os.Stderr,
+						"\nError cancelling one or more pending manifests "+
+							"for batch %q:\n  %v\n", batchID, err)
+					undoErrs = append(undoErrs, fmt.Errorf("undo dedup %q: %w", batchID, err))
+				}
+			}
+			printStillRunningWarning(allStillRunning)
+			return errors.Join(undoErrs...)
+		}
+
+		var preferenceWarnings io.Writer = os.Stderr
+		if dedupPlanConfirmed {
+			preferenceWarnings = nil
+		}
+		preference := deduplicateSourcePreference(dedupPrefer, preferenceWarnings)
+		scope, err := resolveDeduplicateScope(cmd.Context(), st, deduplicateScopeRequest{
+			Account:    dedupAccount,
+			Collection: dedupCollection,
+			SourceID:   dedupSourceID,
+		})
+		if err != nil {
+			return err
+		}
+
+		config := dedup.Config{
+			SourcePreference:           preference,
+			ContentHashFallback:        dedupContentHash,
+			DryRun:                     dedupDryRun,
+			AccountSourceIDs:           scope.SourceIDs,
+			Account:                    scope.DisplayName,
+			ScopeIsCollection:          scope.IsCollection,
+			DeleteDupsFromSourceServer: dedupDeleteFromSourceSrvr,
+			DeletionsDir:               deletionsDir,
+		}
+
+		if len(scope.SourceIDs) > 0 {
+			bySource, err := loadPerSourceIdentities(cmd.Context(), st, scope.SourceIDs)
 			if err != nil {
-				fmt.Fprintf(os.Stderr,
-					"\nError cancelling one or more pending manifests "+
-						"for batch %q:\n  %v\n", batchID, err)
-				undoErrs = append(undoErrs, fmt.Errorf("undo dedup %q: %w", batchID, err))
+				return fmt.Errorf("load per-source identities: %w", err)
+			}
+			config.IdentityAddressesBySource = bySource
+			if len(bySource) > 0 {
+				logger.Info("dedup per-source identities loaded",
+					"sources", len(bySource))
 			}
 		}
-		printStillRunningWarning(allStillRunning)
-		return errors.Join(undoErrs...)
-	}
 
-	var preferenceWarnings io.Writer = os.Stderr
-	if dedupPlanConfirmed {
-		preferenceWarnings = nil
-	}
-	preference := deduplicateSourcePreference(dedupPrefer, preferenceWarnings)
-	scope, err := resolveDeduplicateScope(cmd.Context(), st, deduplicateScopeRequest{
-		Account:    dedupAccount,
-		Collection: dedupCollection,
-		SourceID:   dedupSourceID,
+		if scope.IntroStdout != "" && !dedupPlanConfirmed {
+			fmt.Print(scope.IntroStdout)
+		}
+
+		if len(scope.SourceIDs) == 0 {
+			// Per-source path constructs its own scoped engines per
+			// source, so no top-level engine is needed here.
+			return runDeduplicatePerSource(cmd, st, dbPath, config, logger)
+		}
+
+		// Single-account/single-collection path uses one engine shared
+		// across the whole scope.
+		engine := dedup.NewEngine(st, config, logger)
+		return runDeduplicateOnce(cmd, st, dbPath, config, engine)
 	})
-	if err != nil {
-		return err
-	}
-
-	config := dedup.Config{
-		SourcePreference:           preference,
-		ContentHashFallback:        dedupContentHash,
-		DryRun:                     dedupDryRun,
-		AccountSourceIDs:           scope.SourceIDs,
-		Account:                    scope.DisplayName,
-		ScopeIsCollection:          scope.IsCollection,
-		DeleteDupsFromSourceServer: dedupDeleteFromSourceSrvr,
-		DeletionsDir:               deletionsDir,
-	}
-
-	if len(scope.SourceIDs) > 0 {
-		bySource, err := loadPerSourceIdentities(cmd.Context(), st, scope.SourceIDs)
-		if err != nil {
-			return fmt.Errorf("load per-source identities: %w", err)
-		}
-		config.IdentityAddressesBySource = bySource
-		if len(bySource) > 0 {
-			logger.Info("dedup per-source identities loaded",
-				"sources", len(bySource))
-		}
-	}
-
-	if scope.IntroStdout != "" && !dedupPlanConfirmed {
-		fmt.Print(scope.IntroStdout)
-	}
-
-	if len(scope.SourceIDs) == 0 {
-		// Per-source path constructs its own scoped engines per
-		// source, so no top-level engine is needed here.
-		return runDeduplicatePerSource(cmd, st, dbPath, config, logger)
-	}
-
-	// Single-account/single-collection path uses one engine shared
-	// across the whole scope.
-	engine := dedup.NewEngine(st, config, logger)
-	return runDeduplicateOnce(cmd, st, dbPath, config, engine)
 }
 
 func deduplicateCanUseDaemonRunner() bool {
@@ -215,87 +213,85 @@ func deduplicateCanUseDaemonRunner() bool {
 
 func runDeduplicateInteractiveHTTP(cmd *cobra.Command) error {
 	_ = deduplicateSourcePreference(dedupPrefer, cmd.ErrOrStderr())
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	plan, err := st.PlanCLIDeduplicate(cmd.Context(), daemonclient.CLIDeduplicatePlanRequest{
-		Account:                    dedupAccount,
-		Collection:                 dedupCollection,
-		Prefer:                     dedupPrefer,
-		ContentHash:                dedupContentHash,
-		DeleteDupsFromSourceServer: dedupDeleteFromSourceSrvr,
-	})
-	if err != nil {
-		return fmt.Errorf("plan deduplicate: %w", err)
-	}
-	if plan == nil {
-		return errors.New("deduplicate plan response was empty")
-	}
-	out := cmd.OutOrStdout()
-	if plan.PrefixStdout != "" {
-		_, _ = fmt.Fprint(out, plan.PrefixStdout)
-	}
-
-	promptReader := newDedupPromptReader(cmd)
-	approved := make([]daemonclient.CLIDeduplicatePlanItem, 0, len(plan.Items))
-	for _, item := range plan.Items {
-		if item.Stdout != "" {
-			_, _ = fmt.Fprint(out, item.Stdout)
-		}
-		if !item.NeedsConfirmation {
-			continue
-		}
-		if item.PlanFingerprint == "" {
-			return errors.New("deduplicate plan response did not include a fingerprint; upgrade the daemon and retry")
-		}
-		printDeduplicateBackfillPromptNote(cmd, item)
-		printDeduplicatePrompt(cmd, item)
-		ok, err := readDedupYesNo(promptReader)
+		plan, err := st.PlanCLIDeduplicate(cmd.Context(), daemonclient.CLIDeduplicatePlanRequest{
+			Account:                    dedupAccount,
+			Collection:                 dedupCollection,
+			Prefer:                     dedupPrefer,
+			ContentHash:                dedupContentHash,
+			DeleteDupsFromSourceServer: dedupDeleteFromSourceSrvr,
+		})
 		if err != nil {
-			return err
+			return fmt.Errorf("plan deduplicate: %w", err)
 		}
-		if !ok {
-			if item.SourceID > 0 {
-				_, _ = fmt.Fprintln(out, "Skipped.")
+		if plan == nil {
+			return errors.New("deduplicate plan response was empty")
+		}
+		out := cmd.OutOrStdout()
+		if plan.PrefixStdout != "" {
+			_, _ = fmt.Fprint(out, plan.PrefixStdout)
+		}
+
+		promptReader := newDedupPromptReader(cmd)
+		approved := make([]daemonclient.CLIDeduplicatePlanItem, 0, len(plan.Items))
+		for _, item := range plan.Items {
+			if item.Stdout != "" {
+				_, _ = fmt.Fprint(out, item.Stdout)
+			}
+			if !item.NeedsConfirmation {
 				continue
 			}
-			_, _ = fmt.Fprintln(out, "Aborted.")
+			if item.PlanFingerprint == "" {
+				return errors.New("deduplicate plan response did not include a fingerprint; upgrade the daemon and retry")
+			}
+			printDeduplicateBackfillPromptNote(cmd, item)
+			printDeduplicatePrompt(cmd, item)
+			ok, err := readDedupYesNo(promptReader)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				if item.SourceID > 0 {
+					_, _ = fmt.Fprintln(out, "Skipped.")
+					continue
+				}
+				_, _ = fmt.Fprintln(out, "Aborted.")
+				return nil
+			}
+			approved = append(approved, item)
+		}
+		if plan.FooterStdout != "" {
+			_, _ = fmt.Fprint(out, plan.FooterStdout)
+		}
+		if len(approved) == 0 {
 			return nil
 		}
-		approved = append(approved, item)
-	}
-	if plan.FooterStdout != "" {
-		_, _ = fmt.Fprint(out, plan.FooterStdout)
-	}
-	if len(approved) == 0 {
-		return nil
-	}
 
-	if err := cmd.Flags().Set("yes", "true"); err != nil {
-		return fmt.Errorf("set --yes after dedup confirmation: %w", err)
-	}
-	if err := cmd.Flags().Set("dedup-plan-confirmed", "true"); err != nil {
-		return fmt.Errorf("set --dedup-plan-confirmed after dedup confirmation: %w", err)
-	}
-	if len(approved) == 1 && approved[0].SourceID == 0 {
-		if err := cmd.Flags().Set("dedup-plan-fingerprint", approved[0].PlanFingerprint); err != nil {
-			return fmt.Errorf("set --dedup-plan-fingerprint after dedup planning: %w", err)
+		if err := cmd.Flags().Set("yes", "true"); err != nil {
+			return fmt.Errorf("set --yes after dedup confirmation: %w", err)
+		}
+		if err := cmd.Flags().Set("dedup-plan-confirmed", "true"); err != nil {
+			return fmt.Errorf("set --dedup-plan-confirmed after dedup confirmation: %w", err)
+		}
+		if len(approved) == 1 && approved[0].SourceID == 0 {
+			if err := cmd.Flags().Set("dedup-plan-fingerprint", approved[0].PlanFingerprint); err != nil {
+				return fmt.Errorf("set --dedup-plan-fingerprint after dedup planning: %w", err)
+			}
+			return runDaemonCLICommandHTTPFromCobra(cmd, nil)
+		}
+		for _, item := range approved {
+			if item.SourceID <= 0 {
+				return errors.New("deduplicate per-source plan response did not include source IDs; upgrade the daemon and retry")
+			}
+			value := fmt.Sprintf("%d:%s", item.SourceID, item.PlanFingerprint)
+			if err := cmd.Flags().Set("dedup-source-plan", value); err != nil {
+				return fmt.Errorf("set --dedup-source-plan after dedup planning: %w", err)
+			}
 		}
 		return runDaemonCLICommandHTTPFromCobra(cmd, nil)
-	}
-	for _, item := range approved {
-		if item.SourceID <= 0 {
-			return errors.New("deduplicate per-source plan response did not include source IDs; upgrade the daemon and retry")
-		}
-		value := fmt.Sprintf("%d:%s", item.SourceID, item.PlanFingerprint)
-		if err := cmd.Flags().Set("dedup-source-plan", value); err != nil {
-			return fmt.Errorf("set --dedup-source-plan after dedup planning: %w", err)
-		}
-	}
-	return runDaemonCLICommandHTTPFromCobra(cmd, nil)
+	})
 }
 
 func printDeduplicateBackfillPromptNote(cmd *cobra.Command, item daemonclient.CLIDeduplicatePlanItem) {

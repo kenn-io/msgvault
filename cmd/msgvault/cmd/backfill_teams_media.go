@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -42,46 +43,44 @@ Examples:
 
 		email := args[0]
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			s := archive.Store
+			dbPath := cfg.DatabaseDSN()
 
-		if err := requireMicrosoftOAuthConfig(cfg); err != nil {
-			return err
-		}
-		client, err := newTeamsClient(cmd.Context(), cfg, logger, email)
-		if err != nil {
-			return fmt.Errorf("load Teams token: %w (run 'add-teams' first)", err)
-		}
+			if err := requireMicrosoftOAuthConfig(cfg); err != nil {
+				return err
+			}
+			client, err := newTeamsClient(cmd.Context(), cfg, logger, email)
+			if err != nil {
+				return fmt.Errorf("load Teams token: %w (run 'add-teams' first)", err)
+			}
 
-		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
-		defer stop()
+			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
+			defer stop()
 
-		imp := teams.NewImporter(s, client)
+			imp := teams.NewImporter(s, client)
 
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Backfilling Teams inline media for %s\n\n", email)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Backfilling Teams inline media for %s\n\n", email)
 
-		sum, err := imp.BackfillInlineMedia(ctx, teams.ImportOptions{
-			Email:          email,
-			AttachmentsDir: cfg.AttachmentsDir(),
-			MediaPolicy:    cfg.Teams.MediaPolicy(email),
-			OnlyIncomplete: backfillTeamsMediaOnlyIncomplete,
-			Progress:       func(s string) { fmt.Println(s) },
-		})
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run backfill-teams-media to resume (idempotent).")
+			sum, err := imp.BackfillInlineMedia(ctx, teams.ImportOptions{
+				Email:          email,
+				AttachmentsDir: cfg.AttachmentsDir(),
+				MediaPolicy:    cfg.Teams.MediaPolicy(email),
+				OnlyIncomplete: backfillTeamsMediaOnlyIncomplete,
+				Progress:       func(s string) { fmt.Println(s) },
+			})
+			if ctx.Err() != nil {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run backfill-teams-media to resume (idempotent).")
+				return rebuildCacheAfterWrite(ctx, dbPath, state)
+			}
+			if err != nil {
+				return fmt.Errorf("teams inline-media backfill failed: %w", err)
+			}
+
+			writeTeamsMediaBackfillSummary(cmd.OutOrStdout(), sum)
+
 			return rebuildCacheAfterWrite(ctx, dbPath, state)
-		}
-		if err != nil {
-			return fmt.Errorf("teams inline-media backfill failed: %w", err)
-		}
-
-		writeTeamsMediaBackfillSummary(cmd.OutOrStdout(), sum)
-
-		return rebuildCacheAfterWrite(ctx, dbPath, state)
+		})
 	},
 }
 

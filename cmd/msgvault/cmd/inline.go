@@ -105,28 +105,26 @@ Examples:
 			if _, err := config.EditInlineAccount(state.cfg.ConfigFilePath(), snapshot.ETag, entry); err != nil {
 				return fmt.Errorf("save Inline selection: %w", err)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			src, err := s.GetOrCreateSource(sourceTypeInline, account.Identifier())
-			if err != nil {
-				return err
-			}
-			if err := updateSourceDisplayNameForRegistration(s, src.ID, "Inline", state.logger); err != nil {
-				return err
-			}
-			if !noDefaultIdentity {
-				confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, src.ID, account.Identifier(), account.Identifier(), "account-identifier", state.logger)
-			}
-			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-				return err
-			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Added Inline account %s. Run msgvault sync-inline %s. Restart the daemon after changing scheduled accounts.\n", account.Identifier(), account.Identifier()); err != nil {
-				return fmt.Errorf("write Inline account confirmation: %w", err)
-			}
-			return nil
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				src, err := s.GetOrCreateSource(sourceTypeInline, account.Identifier())
+				if err != nil {
+					return err
+				}
+				if err := updateSourceDisplayNameForRegistration(s, src.ID, "Inline", state.logger); err != nil {
+					return err
+				}
+				if !noDefaultIdentity {
+					confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, src.ID, account.Identifier(), account.Identifier(), "account-identifier", state.logger)
+				}
+				if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
+					return err
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Added Inline account %s. Run msgvault sync-inline %s. Restart the daemon after changing scheduled accounts.\n", account.Identifier(), account.Identifier()); err != nil {
+					return fmt.Errorf("write Inline account confirmation: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 	cmd.Flags().StringArrayVar(&chatIDs, "chat-id", nil, "canonical chat ID to archive (repeat for each selected chat)")
@@ -252,27 +250,25 @@ func newInlineReadCommand(backfill bool) *cobra.Command {
 				}
 				return errors.Join(errs...)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			var errs []error
-			for _, account := range accounts {
-				if ctx.Err() != nil {
-					break
+			return withArchive(ctx, state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				var errs []error
+				for _, account := range accounts {
+					if ctx.Err() != nil {
+						break
+					}
+					sum, err := runInlineAccount(ctx, state, s, account, full, noMedia, backfill, limit)
+					if sum != nil {
+						writeInlineSummary(cmd.OutOrStdout(), account.Identifier, sum)
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("%s: %w", account.Identifier, err))
+					}
 				}
-				sum, err := runInlineAccount(ctx, state, s, account, full, noMedia, backfill, limit)
-				if sum != nil {
-					writeInlineSummary(cmd.OutOrStdout(), account.Identifier, sum)
-				}
-				if err != nil {
-					errs = append(errs, fmt.Errorf("%s: %w", account.Identifier, err))
-				}
-			}
-			// Partial committed work must be visible even after cancellation or a
-			// different account's failure. Cache work uses the existing daemon path.
-			return errors.Join(ctx.Err(), errors.Join(errs...), rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
+				// Partial committed work must be visible even after cancellation or a
+				// different account's failure. Cache work uses the existing daemon path.
+				return errors.Join(ctx.Err(), errors.Join(errs...), rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
+			})
 		},
 	}
 	if !backfill {

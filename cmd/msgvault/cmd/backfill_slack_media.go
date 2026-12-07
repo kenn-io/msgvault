@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,49 +41,47 @@ Examples:
 			if len(args) > 0 {
 				flagTeam = args[0]
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			sources, err := resolveSlackSyncSources(cmd.Context(), s, flagTeam)
-			if err != nil {
-				return err
-			}
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted.")
-			defer stop()
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				sources, err := resolveSlackSyncSources(cmd.Context(), s, flagTeam)
+				if err != nil {
+					return err
+				}
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted.")
+				defer stop()
 
-			var runErrors []error
-			for _, src := range sources {
-				if ctx.Err() != nil {
-					break
+				var runErrors []error
+				for _, src := range sources {
+					if ctx.Err() != nil {
+						break
+					}
+					teamID, userID, ok := splitSlackIdentifier(src.Identifier)
+					if !ok {
+						runErrors = append(runErrors, fmt.Errorf("%s: malformed slack identifier", src.Identifier))
+						continue
+					}
+					client, terr := slack.LoadClient("", cfg.TokensDir(), teamID, userID)
+					if terr != nil {
+						runErrors = append(runErrors, fmt.Errorf("%s: %w", teamID, terr))
+						continue
+					}
+					imp := slack.NewImporter(s, client, teamID)
+					sum, berr := imp.BackfillMedia(ctx, slackImportOptions(teamID, userID, state.cfg))
+					if ctx.Err() != nil {
+						break
+					}
+					if berr != nil {
+						runErrors = append(runErrors, fmt.Errorf("%s: %w", teamID, berr))
+						continue
+					}
+					writeSlackMediaBackfillSummary(cmd.OutOrStdout(), teamID, sum)
 				}
-				teamID, userID, ok := splitSlackIdentifier(src.Identifier)
-				if !ok {
-					runErrors = append(runErrors, fmt.Errorf("%s: malformed slack identifier", src.Identifier))
-					continue
-				}
-				client, terr := slack.LoadClient("", cfg.TokensDir(), teamID, userID)
-				if terr != nil {
-					runErrors = append(runErrors, fmt.Errorf("%s: %w", teamID, terr))
-					continue
-				}
-				imp := slack.NewImporter(s, client, teamID)
-				sum, berr := imp.BackfillMedia(ctx, slackImportOptions(teamID, userID, state.cfg))
-				if ctx.Err() != nil {
-					break
-				}
-				if berr != nil {
-					runErrors = append(runErrors, fmt.Errorf("%s: %w", teamID, berr))
-					continue
-				}
-				writeSlackMediaBackfillSummary(cmd.OutOrStdout(), teamID, sum)
-			}
-			return slackMediaBackfillExit(
-				ctx.Err(),
-				runErrors,
-				rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state),
-			)
+				return slackMediaBackfillExit(
+					ctx.Err(),
+					runErrors,
+					rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state),
+				)
+			})
 		},
 	}
 	return cmd

@@ -51,79 +51,77 @@ func runImportGvoice(cmd *cobra.Command, args []string) error {
 
 	takeoutDir := args[0]
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
 
-	clientOpts, err := buildGvoiceOpts(state.logger)
-	if err != nil {
-		return err
-	}
-	clientOpts = append(
-		clientOpts, gvoice.WithAttachmentsDir(cfg.AttachmentsDir()),
-	)
-
-	client, err := gvoice.NewClient(takeoutDir, clientOpts...)
-	if err != nil {
-		return fmt.Errorf("open Google Voice takeout: %w", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	src, err := s.GetOrCreateSource(
-		"google_voice", client.Identifier(),
-	)
-	if err != nil {
-		return fmt.Errorf("get or create source: %w", err)
-	}
-
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		fmt.Println("\nInterrupted.")
-		cancel()
-	}()
-
-	startTime := time.Now()
-	fmt.Printf(
-		"Importing Google Voice from %s\n", takeoutDir,
-	)
-	printGvoiceDateFilter()
-	if importGvoiceLimit > 0 {
-		fmt.Printf("Limit: %d messages\n", importGvoiceLimit)
-	}
-	fmt.Println()
-
-	summary, err := client.Import(ctx, s, src.ID)
-	if err != nil {
-		if ctx.Err() != nil {
-			fmt.Println("\nImport interrupted.")
-			printGvoiceSummary(summary, startTime)
-			return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
+		clientOpts, err := buildGvoiceOpts(state.logger)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("import failed: %w", err)
-	}
+		clientOpts = append(
+			clientOpts, gvoice.WithAttachmentsDir(cfg.AttachmentsDir()),
+		)
 
-	phone := client.Identifier()
-	// The import committed. A stop request that lands now must not skip
-	// recording the owner or the migration that follows.
-	post := context.WithoutCancel(ctx)
-	// Auto-default-identity must run BEFORE the legacy migration
-	// retry — see comment in account_identity.go.
-	if !noDefaultIdentityImportGVoice && strings.HasPrefix(phone, "+") {
-		confirmDefaultIdentity(post, cmd.OutOrStdout(), s, src.ID, phone, phone, "phone-e164", state.logger)
-	}
-	if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
+		client, err := gvoice.NewClient(takeoutDir, clientOpts...)
+		if err != nil {
+			return fmt.Errorf("open Google Voice takeout: %w", err)
+		}
+		defer func() { _ = client.Close() }()
 
-	printGvoiceSummary(summary, startTime)
-	return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
+		src, err := s.GetOrCreateSource(
+			"google_voice", client.Identifier(),
+		)
+		if err != nil {
+			return fmt.Errorf("get or create source: %w", err)
+		}
+
+		ctx, cancel := context.WithCancel(cmd.Context())
+		defer cancel()
+
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			<-sigChan
+			fmt.Println("\nInterrupted.")
+			cancel()
+		}()
+
+		startTime := time.Now()
+		fmt.Printf(
+			"Importing Google Voice from %s\n", takeoutDir,
+		)
+		printGvoiceDateFilter()
+		if importGvoiceLimit > 0 {
+			fmt.Printf("Limit: %d messages\n", importGvoiceLimit)
+		}
+		fmt.Println()
+
+		summary, err := client.Import(ctx, s, src.ID)
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("\nImport interrupted.")
+				printGvoiceSummary(summary, startTime)
+				return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
+			}
+			return fmt.Errorf("import failed: %w", err)
+		}
+
+		phone := client.Identifier()
+		// The import committed. A stop request that lands now must not skip
+		// recording the owner or the migration that follows.
+		post := context.WithoutCancel(ctx)
+		// Auto-default-identity must run BEFORE the legacy migration
+		// retry — see comment in account_identity.go.
+		if !noDefaultIdentityImportGVoice && strings.HasPrefix(phone, "+") {
+			confirmDefaultIdentity(post, cmd.OutOrStdout(), s, src.ID, phone, phone, "phone-e164", state.logger)
+		}
+		if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
+		}
+
+		printGvoiceSummary(summary, startTime)
+		return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
+	})
 }
 
 func buildGvoiceOpts(logger *slog.Logger) ([]gvoice.ClientOption, error) {

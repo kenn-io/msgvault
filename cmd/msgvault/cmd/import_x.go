@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -51,22 +52,20 @@ func runImportX(cmd *cobra.Command, root string, opts xCLIOptions) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run to continue.")
-	defer stop()
-	summary, importErr := xarchive.Import(ctx, st, xarchive.ImportOptions{RootDir: root, Me: opts.Me, AttachmentsDir: state.cfg.AttachmentsDir()})
-	migrationErr := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, opts.NoDefaultIdentity, state)
-	var cacheErr error
-	if summary.SourceID != 0 {
-		cacheErr = rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
-	}
-	if summary.SourceID != 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "X DM import: %d direct and %d group conversation entries\n  Messages: %d added, %d duplicates\n  Skipped: %d events, %d invalid records\n  Media: %d stored, %d missing, unsafe or oversized\nRe-run to safely retry unfinished work and missing media.\n", summary.DirectConversations, summary.GroupConversations, summary.MessagesAdded, summary.MessagesSkipped, summary.EventsSkipped, summary.InvalidRecords, summary.AttachmentsStored, summary.AttachmentsMissing)
-	}
-	return errors.Join(importErr, migrationErr, cacheErr)
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		st := archive.Store
+		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run to continue.")
+		defer stop()
+		summary, importErr := xarchive.Import(ctx, st, xarchive.ImportOptions{RootDir: root, Me: opts.Me, AttachmentsDir: state.cfg.AttachmentsDir()})
+		migrationErr := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, opts.NoDefaultIdentity, state)
+		var cacheErr error
+		if summary.SourceID != 0 {
+			cacheErr = rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
+		}
+		if summary.SourceID != 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "X DM import: %d direct and %d group conversation entries\n  Messages: %d added, %d duplicates\n  Skipped: %d events, %d invalid records\n  Media: %d stored, %d missing, unsafe or oversized\nRe-run to safely retry unfinished work and missing media.\n", summary.DirectConversations, summary.GroupConversations, summary.MessagesAdded, summary.MessagesSkipped, summary.EventsSkipped, summary.InvalidRecords, summary.AttachmentsStored, summary.AttachmentsMissing)
+		}
+		return errors.Join(importErr, migrationErr, cacheErr)
+	})
 }
 func init() { rootCmd.AddCommand(newImportXCmd()) }

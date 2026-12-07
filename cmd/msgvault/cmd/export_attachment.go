@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
@@ -70,24 +71,22 @@ func runExportAttachmentHTTP(cmd *cobra.Command, contentHash string) error {
 	if cmd == nil {
 		return errors.New("command context is required for HTTP attachment export")
 	}
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
 
-	body, err := s.OpenCLIAttachment(cmd.Context(), contentHash)
-	if err != nil {
-		return err
-	}
-	if exportAttachmentJSON {
-		return errors.Join(exportAttachmentStreamAsJSON(body, contentHash), body.Close())
-	}
+		body, err := s.OpenCLIAttachment(cmd.Context(), contentHash)
+		if err != nil {
+			return err
+		}
+		if exportAttachmentJSON {
+			return errors.Join(exportAttachmentStreamAsJSON(body, contentHash), body.Close())
+		}
 
-	if exportAttachmentBase64 {
-		return errors.Join(exportAttachmentStreamAsBase64(body), body.Close())
-	}
-	return exportAttachmentBinaryDownload(body)
+		if exportAttachmentBase64 {
+			return errors.Join(exportAttachmentStreamAsBase64(body), body.Close())
+		}
+		return exportAttachmentBinaryDownload(body)
+	}, openErrorf("open store: %w"))
 }
 
 // exportAttachmentStreamAsJSON writes the same document as a deterministic

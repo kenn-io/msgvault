@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -39,26 +40,24 @@ func runPackAttachmentsLocal(cmd *cobra.Command) error {
 		return errors.New("configuration is unavailable")
 	}
 	cfg := state.cfg
-	s, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) error {
+		s := archive.Store
 
-	maintenance, err := newAttachmentMaintenance(
-		s, cfg.AttachmentsDir(), nil, !cfg.Data.LooseAttachments,
-	)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = maintenance.close() }()
-	stats, err := maintenance.pack(cmd.Context(), 0)
-	if err != nil {
-		return err
-	}
+		maintenance, err := newAttachmentMaintenance(
+			s, cfg.AttachmentsDir(), nil, !cfg.Data.LooseAttachments,
+		)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = maintenance.close() }()
+		stats, err := maintenance.pack(cmd.Context(), 0)
+		if err != nil {
+			return err
+		}
 
-	writePackAttachmentsStats(cmd.OutOrStdout(), stats)
-	return nil
+		writePackAttachmentsStats(cmd.OutOrStdout(), stats)
+		return nil
+	})
 }
 
 func writePackAttachmentsStats(out io.Writer, stats packstore.PackStats) {

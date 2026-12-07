@@ -32,37 +32,35 @@ func syncRecorderSources[S recorderCommandSource, R any](cmd *cobra.Command, arg
 		}
 	}
 
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	dbPath := cfg.DatabaseDSN()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		st := archive.Store
+		dbPath := cfg.DatabaseDSN()
 
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current meeting...")
-	defer stop()
+		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current meeting...")
+		defer stop()
 
-	var pendingWrites int64
-	for _, source := range sources {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing %s for %s\n\n", name, identifier(source))
-		summary, importErr := importSource(ctx, st, source, after)
-		if summary != nil {
-			pendingWrites += writes(summary)
+		var pendingWrites int64
+		for _, source := range sources {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing %s for %s\n\n", name, identifier(source))
+			summary, importErr := importSource(ctx, st, source, after)
+			if summary != nil {
+				pendingWrites += writes(summary)
+			}
+			run := meetingSyncRun{
+				provider: kind, identifier: identifier(source),
+				writes: pendingWrites, err: importErr,
+			}
+			refreshOnFailure := func() error { return refresh(dbPath, state) }
+			if err := run.finish(refreshOnFailure); err != nil {
+				return err
+			}
+			summarize(cmd.OutOrStdout(), summary)
 		}
-		run := meetingSyncRun{
-			provider: kind, identifier: identifier(source),
-			writes: pendingWrites, err: importErr,
+		if pendingWrites > 0 {
+			return refresh(dbPath, state)
 		}
-		refreshOnFailure := func() error { return refresh(dbPath, state) }
-		if err := run.finish(refreshOnFailure); err != nil {
-			return err
-		}
-		summarize(cmd.OutOrStdout(), summary)
-	}
-	if pendingWrites > 0 {
-		return refresh(dbPath, state)
-	}
-	return nil
+		return nil
+	})
 }
 
 // syncConfiguredRecorder keeps registration, attempt reporting and scheduled cache retries together.

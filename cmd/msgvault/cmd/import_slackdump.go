@@ -70,62 +70,60 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 	}
 
 	dbPath := cfg.DatabaseDSN()
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, opened ingestStore) error {
+		st := opened.Store
 
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Slackdump import...")
-	defer stop()
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Slackdump export from %s\n", sourcePath)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n\n", opts.Me)
-	summary, importErr := slack.ImportSlackdump(ctx, st, sourcePath, slack.SlackdumpImportOptions{
-		Me:             opts.Me,
-		Limit:          opts.Limit,
-		AttachmentsDir: cfg.AttachmentsDir(),
-		MediaPolicyForTeam: func(teamID string) attachmentpolicy.Policy {
-			return resolveSlackdumpMediaPolicy(teamID, opts.MaxMediaMB, cfg)
-		},
-		Progress: func(line string) { writeSlackProgress(cmd.OutOrStdout(), line) },
-	})
-	var postImportErr error
-	if summary != nil {
-		postImportErr = runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, opts.NoDefaultIdentity, state)
-	}
-	// Default identity selection may have just confirmed a self participant.
-	// Settle the policy before publishing the refreshed archive cache when
-	// that, or anything else, left it due.
-	policyErr := initializeConversationPolicy(context.WithoutCancel(ctx), st, cfg, time.Now())
-	postImportErr = errors.Join(postImportErr, policyErr)
-	if importErr != nil {
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run the command to import the export again.")
+		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Slackdump import...")
+		defer stop()
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Slackdump export from %s\n", sourcePath)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n\n", opts.Me)
+		summary, importErr := slack.ImportSlackdump(ctx, st, sourcePath, slack.SlackdumpImportOptions{
+			Me:             opts.Me,
+			Limit:          opts.Limit,
+			AttachmentsDir: cfg.AttachmentsDir(),
+			MediaPolicyForTeam: func(teamID string) attachmentpolicy.Policy {
+				return resolveSlackdumpMediaPolicy(teamID, opts.MaxMediaMB, cfg)
+			},
+			Progress: func(line string) { writeSlackProgress(cmd.OutOrStdout(), line) },
+		})
+		var postImportErr error
+		if summary != nil {
+			postImportErr = runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, opts.NoDefaultIdentity, state)
 		}
-		return errors.Join(
-			fmt.Errorf("import Slackdump: %w", importErr),
-			postImportErr,
-			rebuildCacheAfterWrite(ctx, dbPath, state),
-		)
-	}
-	if postImportErr != nil {
-		return errors.Join(postImportErr, rebuildCacheAfterWrite(ctx, dbPath, state))
-	}
+		// Default identity selection may have just confirmed a self participant.
+		// Settle the policy before publishing the refreshed archive cache when
+		// that, or anything else, left it due.
+		policyErr := initializeConversationPolicy(context.WithoutCancel(ctx), st, cfg, time.Now())
+		postImportErr = errors.Join(postImportErr, policyErr)
+		if importErr != nil {
+			if ctx.Err() != nil {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run the command to import the export again.")
+			}
+			return errors.Join(
+				fmt.Errorf("import Slackdump: %w", importErr),
+				postImportErr,
+				rebuildCacheAfterWrite(ctx, dbPath, state),
+			)
+		}
+		if postImportErr != nil {
+			return errors.Join(postImportErr, rebuildCacheAfterWrite(ctx, dbPath, state))
+		}
 
-	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport complete!")
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:      %s\n", summary.Duration.Round(time.Millisecond))
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Conversations: %d\n", summary.ConversationsProcessed)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:      %d processed, %d added, %d updated\n",
-		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:   %d stored, %d missing, %d skipped\n",
-		summary.AttachmentsDownloaded, summary.AttachmentsMissing, summary.AttachmentsSkipped)
-	for _, title := range summary.ConversationsWithoutFolder {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  No folder:     %s (empty, or missing from the export)\n", textutil.SanitizeTerminal(title))
-	}
-	if summary.Errors > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:        %d\n", summary.Errors)
-	}
-	return rebuildCacheAfterWrite(ctx, dbPath, state)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport complete!")
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:      %s\n", summary.Duration.Round(time.Millisecond))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Conversations: %d\n", summary.ConversationsProcessed)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:      %d processed, %d added, %d updated\n",
+			summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:   %d stored, %d missing, %d skipped\n",
+			summary.AttachmentsDownloaded, summary.AttachmentsMissing, summary.AttachmentsSkipped)
+		for _, title := range summary.ConversationsWithoutFolder {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  No folder:     %s (empty, or missing from the export)\n", textutil.SanitizeTerminal(title))
+		}
+		if summary.Errors > 0 {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:        %d\n", summary.Errors)
+		}
+		return rebuildCacheAfterWrite(ctx, dbPath, state)
+	})
 }
 
 func resolveSlackdumpMediaPolicy(teamID string, overrideMB int64, cfg *config.Config) attachmentpolicy.Policy {

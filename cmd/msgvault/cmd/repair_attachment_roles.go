@@ -37,22 +37,20 @@ func runRepairAttachmentRolesLocal(cmd *cobra.Command) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return fmt.Errorf("open archive for attachment role repair: %w", err)
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) error {
+		st := archive.Store
 
-	summary, err := repairHistoricalAttachmentRoles(cmd.Context(), st, repairLogger(state.logger))
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(),
-		"Attachment role repair complete: messages scanned=%d attachments updated=%d\n",
-		summary.MessagesScanned, summary.AttachmentsUpdated); err != nil {
-		return fmt.Errorf("write attachment role repair summary: %w", err)
-	}
-	return nil
+		summary, err := repairHistoricalAttachmentRoles(cmd.Context(), st, repairLogger(state.logger))
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(),
+			"Attachment role repair complete: messages scanned=%d attachments updated=%d\n",
+			summary.MessagesScanned, summary.AttachmentsUpdated); err != nil {
+			return fmt.Errorf("write attachment role repair summary: %w", err)
+		}
+		return nil
+	}, openErrorf("open archive for attachment role repair: %w"))
 }
 
 // attachmentRoleRepairSummary totals the batches of one repair run.

@@ -399,51 +399,50 @@ func runBuildCacheHTTP(cmd *cobra.Command, fullRebuild bool) error {
 	if fullRebuild {
 		intent = startupCacheBuildIntentFull
 	}
-	st, info, err := openHTTPStoreWithStartupCacheIntent(cmd.Context(), intent)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
-	if info.StartedLocalDaemon {
-		switch info.StartupCacheBuildOutcome {
-		case startupCacheBuildOutcomeFulfilled:
-			_, writeErr := fmt.Fprintln(cmd.OutOrStdout(),
-				"Cache build complete. The daemon is running and using the analytics cache.")
-			if writeErr != nil {
-				return fmt.Errorf("write build-cache completion: %w", writeErr)
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
+		info := call.info
+		if info.StartedLocalDaemon {
+			switch info.StartupCacheBuildOutcome {
+			case startupCacheBuildOutcomeFulfilled:
+				_, writeErr := fmt.Fprintln(cmd.OutOrStdout(),
+					"Cache build complete. The daemon is running and using the analytics cache.")
+				if writeErr != nil {
+					return fmt.Errorf("write build-cache completion: %w", writeErr)
+				}
+				return nil
+			case startupCacheBuildOutcomeFailed:
+				return fmt.Errorf(
+					"analytics cache build failed during daemon startup; "+
+						"the daemon is running with live SQL\nLogs: %s",
+					info.DaemonLogPath,
+				)
+			case startupCacheBuildOutcomeFatal:
+				return fmt.Errorf(
+					"analytics cache build failed during required DuckDB initialization; "+
+						"the daemon is shutting down\nLogs: %s",
+					info.DaemonLogPath,
+				)
+			case startupCacheBuildOutcomeNone, startupCacheBuildOutcomeUnconsumed:
+			}
+		}
+
+		return st.BuildCLICache(cmd.Context(), fullRebuild, func(stream, data string) error {
+			switch stream {
+			case cliStreamStdout:
+				_, err := fmt.Fprint(cmd.OutOrStdout(), data)
+				if err != nil {
+					return fmt.Errorf("write build-cache stdout: %w", err)
+				}
+			case cliStreamStderr:
+				_, err := fmt.Fprint(cmd.ErrOrStderr(), data)
+				if err != nil {
+					return fmt.Errorf("write build-cache stderr: %w", err)
+				}
 			}
 			return nil
-		case startupCacheBuildOutcomeFailed:
-			return fmt.Errorf(
-				"analytics cache build failed during daemon startup; "+
-					"the daemon is running with live SQL\nLogs: %s",
-				info.DaemonLogPath,
-			)
-		case startupCacheBuildOutcomeFatal:
-			return fmt.Errorf(
-				"analytics cache build failed during required DuckDB initialization; "+
-					"the daemon is shutting down\nLogs: %s",
-				info.DaemonLogPath,
-			)
-		case startupCacheBuildOutcomeNone, startupCacheBuildOutcomeUnconsumed:
-		}
-	}
-
-	return st.BuildCLICache(cmd.Context(), fullRebuild, func(stream, data string) error {
-		switch stream {
-		case cliStreamStdout:
-			_, err := fmt.Fprint(cmd.OutOrStdout(), data)
-			if err != nil {
-				return fmt.Errorf("write build-cache stdout: %w", err)
-			}
-		case cliStreamStderr:
-			_, err := fmt.Fprint(cmd.ErrOrStderr(), data)
-			if err != nil {
-				return fmt.Errorf("write build-cache stderr: %w", err)
-			}
-		}
-		return nil
-	})
+		})
+	}, startingCacheBuild(intent))
 }
 
 func runBuildCacheLocal(ctx context.Context, fullRebuild, auto bool, state *invocation) error {
@@ -1810,17 +1809,15 @@ dedup-hidden rows and messages without a timestamp. This differs from the
 record.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		st, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = st.Close() }()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			st := call.client
 
-		stats, err := st.GetCLICacheStats(cmd.Context())
-		if err != nil {
-			return fmt.Errorf("cache stats: %w", err)
-		}
-		return printCacheStats(cmd.OutOrStdout(), cmd.ErrOrStderr(), stats)
+			stats, err := st.GetCLICacheStats(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("cache stats: %w", err)
+			}
+			return printCacheStats(cmd.OutOrStdout(), cmd.ErrOrStderr(), stats)
+		})
 	},
 }
 

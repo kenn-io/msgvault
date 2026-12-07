@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -59,88 +60,87 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	scoped := statsAccount != "" || statsCollection != ""
 
-	s, info, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
+		info := call.info
 
-	resp, err := s.GetCLIStats(cmd.Context(), statsAccount, statsCollection)
-	if err != nil {
-		logger.Warn("stats failed", "error", err.Error())
-		return fmt.Errorf("get stats: %w", err)
-	}
-	dbStats := resp.Stats
-	// A host that limits an unscoped request to some sources labels the
-	// result and withholds the archive's size, which is global.
-	hostScoped := !scoped && resp.ScopeLabel != ""
-	showSize := !hostScoped && info.Kind != HTTPStoreAgentDelegated
-	logger.Info("stats",
-		tableMessages, dbStats.MessageCount,
-		"threads", dbStats.ThreadCount,
-		tableAttachments, dbStats.AttachmentCount,
-		tableLabels, dbStats.LabelCount,
-		"accounts", dbStats.SourceCount,
-		"db_bytes", dbStats.DatabaseSize,
-	)
+		resp, err := s.GetCLIStats(cmd.Context(), statsAccount, statsCollection)
+		if err != nil {
+			logger.Warn("stats failed", "error", err.Error())
+			return fmt.Errorf("get stats: %w", err)
+		}
+		dbStats := resp.Stats
+		// A host that limits an unscoped request to some sources labels the
+		// result and withholds the archive's size, which is global.
+		hostScoped := !scoped && resp.ScopeLabel != ""
+		showSize := !hostScoped && info.Kind != HTTPStoreAgentDelegated
+		logger.Info("stats",
+			tableMessages, dbStats.MessageCount,
+			"threads", dbStats.ThreadCount,
+			tableAttachments, dbStats.AttachmentCount,
+			tableLabels, dbStats.LabelCount,
+			"accounts", dbStats.SourceCount,
+			"db_bytes", dbStats.DatabaseSize,
+		)
 
-	label := resp.ScopeLabel
-	if scoped && label == "" {
-		if statsAccount != "" {
-			label = statsAccount
+		label := resp.ScopeLabel
+		if scoped && label == "" {
+			if statsAccount != "" {
+				label = statsAccount
+			} else {
+				label = statsCollection
+			}
+		}
+		jsonOutput, _ := cmd.Flags().GetBool("json")
+		if jsonOutput {
+			scope := statsJSONScope{Kind: "archive", SourceCount: dbStats.SourceCount}
+			switch {
+			case statsAccount != "":
+				scope.Kind = "account"
+			case statsCollection != "":
+				scope.Kind = "collection"
+			case info.Kind == HTTPStoreAgentDelegated:
+				scope.Kind = "agent_grant"
+			case hostScoped:
+				scope.Kind = "authorized_sources"
+			}
+			if scoped || hostScoped || info.Kind == HTTPStoreAgentDelegated {
+				scope.Label = label
+			}
+			result := statsJSONOutput{
+				TotalMessages:         dbStats.MessageCount + dbStats.SourceDeletedCount,
+				ActiveMessages:        dbStats.MessageCount,
+				SourceDeletedMessages: dbStats.SourceDeletedCount,
+				TotalThreads:          dbStats.ThreadCount,
+				TotalAttachments:      dbStats.AttachmentCount,
+				TotalLabels:           dbStats.LabelCount,
+				TotalAccounts:         dbStats.SourceCount,
+				Scope:                 scope,
+			}
+			if showSize {
+				result.DatabaseSizeBytes = &dbStats.DatabaseSize
+				result.DatabaseSizeScope = "global"
+			}
+			return printJSONTo(out, result)
+		}
+
+		if scoped {
+			printScopedStats(out, dbStats, statsAccount != "", label, resp.ScopeSourceCount, showSize)
+			return nil
+		}
+
+		if info.Kind == HTTPStoreConfiguredRemote || info.Kind == HTTPStoreAgentDelegated {
+			_, _ = fmt.Fprintf(out, "Remote: %s\n", info.URL)
 		} else {
-			label = statsCollection
+			_, _ = fmt.Fprintf(out, "Database: %s\n", cfg.DatabaseDSN())
 		}
-	}
-	jsonOutput, _ := cmd.Flags().GetBool("json")
-	if jsonOutput {
-		scope := statsJSONScope{Kind: "archive", SourceCount: dbStats.SourceCount}
-		switch {
-		case statsAccount != "":
-			scope.Kind = "account"
-		case statsCollection != "":
-			scope.Kind = "collection"
-		case info.Kind == HTTPStoreAgentDelegated:
-			scope.Kind = "agent_grant"
-		case hostScoped:
-			scope.Kind = "authorized_sources"
+		if hostScoped {
+			_, _ = fmt.Fprintf(out, "Scope: %s\n", resp.ScopeLabel)
 		}
-		if scoped || hostScoped || info.Kind == HTTPStoreAgentDelegated {
-			scope.Label = label
-		}
-		result := statsJSONOutput{
-			TotalMessages:         dbStats.MessageCount + dbStats.SourceDeletedCount,
-			ActiveMessages:        dbStats.MessageCount,
-			SourceDeletedMessages: dbStats.SourceDeletedCount,
-			TotalThreads:          dbStats.ThreadCount,
-			TotalAttachments:      dbStats.AttachmentCount,
-			TotalLabels:           dbStats.LabelCount,
-			TotalAccounts:         dbStats.SourceCount,
-			Scope:                 scope,
-		}
-		if showSize {
-			result.DatabaseSizeBytes = &dbStats.DatabaseSize
-			result.DatabaseSizeScope = "global"
-		}
-		return printJSONTo(out, result)
-	}
 
-	if scoped {
-		printScopedStats(out, dbStats, statsAccount != "", label, resp.ScopeSourceCount, showSize)
+		printStats(out, dbStats, showSize)
 		return nil
-	}
-
-	if info.Kind == HTTPStoreConfiguredRemote || info.Kind == HTTPStoreAgentDelegated {
-		_, _ = fmt.Fprintf(out, "Remote: %s\n", info.URL)
-	} else {
-		_, _ = fmt.Fprintf(out, "Database: %s\n", cfg.DatabaseDSN())
-	}
-	if hostScoped {
-		_, _ = fmt.Fprintf(out, "Scope: %s\n", resp.ScopeLabel)
-	}
-
-	printStats(out, dbStats, showSize)
-	return nil
+	}, openErrorf("open store: %w"))
 }
 
 func printScopedStats(

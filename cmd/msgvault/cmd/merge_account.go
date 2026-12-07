@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -25,31 +26,29 @@ func newMergeAccountCmd() *cobra.Command {
 			if !request.DryRun && !confirmed {
 				return errors.New("merge retires the historical source; preview with --dry-run, then repeat with --yes to apply")
 			}
-			st, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = st.Close() }()
-			result, err := st.MergeCLIAccounts(cmd.Context(), request)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				data, err := json.Marshal(result)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				st := call.client
+				result, err := st.MergeCLIAccounts(cmd.Context(), request)
 				if err != nil {
 					return err
 				}
-				_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+				if jsonOutput {
+					data, err := json.Marshal(result)
+					if err != nil {
+						return err
+					}
+					_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+					if err != nil {
+						return fmt.Errorf("write merge report: %w", err)
+					}
+					return nil
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Source %d into %d: %d messages moved, %d duplicates hidden, %d ambiguous matches preserved (dry-run: %t, already merged: %t)\n", result.FromSourceID, result.IntoSourceID, result.MessagesMoved, result.DuplicatesHidden, result.AmbiguousMatches, result.DryRun, result.AlreadyMerged)
 				if err != nil {
 					return fmt.Errorf("write merge report: %w", err)
 				}
 				return nil
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Source %d into %d: %d messages moved, %d duplicates hidden, %d ambiguous matches preserved (dry-run: %t, already merged: %t)\n", result.FromSourceID, result.IntoSourceID, result.MessagesMoved, result.DuplicatesHidden, result.AmbiguousMatches, result.DryRun, result.AlreadyMerged)
-			if err != nil {
-				return fmt.Errorf("write merge report: %w", err)
-			}
-			return nil
+			})
 		},
 	}
 	cmd.Flags().StringVar(&request.From, "from", "", "Historical account identifier or alias")

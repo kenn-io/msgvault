@@ -45,35 +45,33 @@ type cliAttachmentClient interface {
 }
 
 func runExportAttachmentsHTTP(cmd *cobra.Command, idStr string) error {
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
 
-	msg, err := s.GetCLIMessage(cmd.Context(), idStr)
-	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", idStr)
-	}
-	if err != nil {
-		return fmt.Errorf("get message: %w", err)
-	}
-	if msg == nil {
-		return fmt.Errorf("message not found: %s", idStr)
-	}
+		msg, err := s.GetCLIMessage(cmd.Context(), idStr)
+		if errors.Is(err, store.ErrMessageNotFound) {
+			return fmt.Errorf("message not found: %s", idStr)
+		}
+		if err != nil {
+			return fmt.Errorf("get message: %w", err)
+		}
+		if msg == nil {
+			return fmt.Errorf("message not found: %s", idStr)
+		}
 
-	if len(msg.Attachments) == 0 {
-		fmt.Fprintln(os.Stderr, "No attachments on this message.")
-		return nil
-	}
+		if len(msg.Attachments) == 0 {
+			fmt.Fprintln(os.Stderr, "No attachments on this message.")
+			return nil
+		}
 
-	outputDir, err := resolveExportAttachmentsOutputDir()
-	if err != nil {
-		return err
-	}
+		outputDir, err := resolveExportAttachmentsOutputDir()
+		if err != nil {
+			return err
+		}
 
-	result := exportAttachmentsFromHTTP(cmd.Context(), s, outputDir, msg.Attachments)
-	return printExportAttachmentsResult(result, len(msg.Attachments), outputDir)
+		result := exportAttachmentsFromHTTP(cmd.Context(), s, outputDir, msg.Attachments)
+		return printExportAttachmentsResult(result, len(msg.Attachments), outputDir)
+	}, openErrorf("open store: %w"))
 }
 
 func resolveExportAttachmentsOutputDir() (string, error) {

@@ -31,27 +31,25 @@ func runHexClientAdd(cmd *cobra.Command, args []string) error {
 	if err := probeHexMeetings(cmd.Context(), source.EffectiveMeetingsDir()); err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	client.SetBusyNotifier(func(string) {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hex daemon is busy; waiting to retry (Ctrl+C to cancel).")
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		client.SetBusyNotifier(func(string) {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hex daemon is busy; waiting to retry (Ctrl+C to cancel).")
+		})
+		_, err = client.ImportHex(cmd.Context(), hex.RemoteRequest{Action: "register", Source: meetingimport.Source{Identifier: source.Identifier, AccountEmail: email}})
+		if err != nil {
+			return err
+		}
+		// The daemon may no longer hold meetings this Mac uploaded before, such as
+		// after the source was removed, so the next sync offers every meeting.
+		opts := hexImportOptions(source)
+		opts.RemoteTarget, opts.LockDir = state.cfg.Remote.URL, hexSyncStateDir(state.cfg)
+		if err := hex.ForgetRemoteUploads(cmd.Context(), opts); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprint(cmd.OutOrStdout(), "Hex source registered. "+hexCaptureNextStep(source, true))
+		return nil
 	})
-	_, err = client.ImportHex(cmd.Context(), hex.RemoteRequest{Action: "register", Source: meetingimport.Source{Identifier: source.Identifier, AccountEmail: email}})
-	if err != nil {
-		return err
-	}
-	// The daemon may no longer hold meetings this Mac uploaded before, such as
-	// after the source was removed, so the next sync offers every meeting.
-	opts := hexImportOptions(source)
-	opts.RemoteTarget, opts.LockDir = state.cfg.Remote.URL, hexSyncStateDir(state.cfg)
-	if err := hex.ForgetRemoteUploads(cmd.Context(), opts); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprint(cmd.OutOrStdout(), "Hex source registered. "+hexCaptureNextStep(source, true))
-	return nil
 }
 
 func runHexClientSync(cmd *cobra.Command, args []string) error {

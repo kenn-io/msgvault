@@ -86,115 +86,113 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		}
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	dbPath := cfg.DatabaseDSN()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
+		dbPath := cfg.DatabaseDSN()
 
-	// Set up context with cancellation.
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
+		// Set up context with cancellation.
+		ctx, cancel := context.WithCancel(cmd.Context())
+		defer cancel()
 
-	// Handle Ctrl+C gracefully.
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		fmt.Println("\nInterrupted. Saving progress...")
-		cancel()
-	}()
+		// Handle Ctrl+C gracefully.
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			<-sigChan
+			fmt.Println("\nInterrupted. Saving progress...")
+			cancel()
+		}()
 
-	// Build import options.
-	opts := whatsapp.DefaultOptions()
-	opts.Phone = importPhone
-	opts.DisplayName = importDisplayName
-	opts.MediaDir = importMediaDir
-	opts.AttachmentsDir = cfg.AttachmentsDir()
-	opts.Limit = importLimit
-	opts.Full = importFull
-	opts.After = after
-	opts.Before = before
+		// Build import options.
+		opts := whatsapp.DefaultOptions()
+		opts.Phone = importPhone
+		opts.DisplayName = importDisplayName
+		opts.MediaDir = importMediaDir
+		opts.AttachmentsDir = cfg.AttachmentsDir()
+		opts.Limit = importLimit
+		opts.Full = importFull
+		opts.After = after
+		opts.Before = before
 
-	// Create importer with CLI progress.
-	progress := &ImportCLIProgress{}
-	importer := whatsapp.NewImporter(s, progress)
+		// Create importer with CLI progress.
+		progress := &ImportCLIProgress{}
+		importer := whatsapp.NewImporter(s, progress)
 
-	fmt.Printf("Importing WhatsApp messages from %s\n", sourcePath)
-	fmt.Printf("Phone: %s\n", importPhone)
-	if importMediaDir != "" {
-		fmt.Printf("Media: %s\n", importMediaDir)
-	}
-	if importLimit > 0 {
-		fmt.Printf("Limit: %d messages\n", importLimit)
-	}
-	if importWhatsAppAfter != "" {
-		fmt.Printf("After: %s\n", importWhatsAppAfter)
-	}
-	if importWhatsAppBefore != "" {
-		fmt.Printf("Before: %s\n", importWhatsAppBefore)
-	}
-	fmt.Println()
-
-	summary, err := importer.Import(ctx, sourcePath, opts)
-	if err != nil {
-		if ctx.Err() != nil {
-			fmt.Println("\nImport interrupted. Run again to continue.")
-			return rebuildCacheAfterWrite(ctx, dbPath, state)
+		fmt.Printf("Importing WhatsApp messages from %s\n", sourcePath)
+		fmt.Printf("Phone: %s\n", importPhone)
+		if importMediaDir != "" {
+			fmt.Printf("Media: %s\n", importMediaDir)
 		}
-		return fmt.Errorf("import failed: %w", err)
-	}
-
-	// The import committed. A stop request that lands now must not skip
-	// recording the owner or the migration that follows.
-	post := context.WithoutCancel(ctx)
-	// Auto-default-identity must run BEFORE the legacy migration
-	// retry — see comment in account_identity.go.
-	if !noDefaultIdentityImportWhatsApp && summary.SourceID != 0 {
-		confirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, importPhone, importPhone, "phone-e164", state.logger)
-	}
-
-	if summary.SourceID != 0 {
-		if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
+		if importLimit > 0 {
+			fmt.Printf("Limit: %d messages\n", importLimit)
 		}
-	}
+		if importWhatsAppAfter != "" {
+			fmt.Printf("After: %s\n", importWhatsAppAfter)
+		}
+		if importWhatsAppBefore != "" {
+			fmt.Printf("Before: %s\n", importWhatsAppBefore)
+		}
+		fmt.Println()
 
-	// Import contacts if provided.
-	if importContacts != "" {
-		fmt.Printf("\nImporting contacts from %s...\n", importContacts)
-		matched, total, err := whatsapp.ImportContacts(ctx, s, importContacts)
+		summary, err := importer.Import(ctx, sourcePath, opts)
 		if err != nil {
-			return fmt.Errorf("contact import: %w", err)
+			if ctx.Err() != nil {
+				fmt.Println("\nImport interrupted. Run again to continue.")
+				return rebuildCacheAfterWrite(ctx, dbPath, state)
+			}
+			return fmt.Errorf("import failed: %w", err)
 		}
-		fmt.Printf("  Contacts: %d in file, %d phone numbers matched to participants\n", total, matched)
-	}
 
-	// Print summary.
-	fmt.Println()
-	fmt.Println("Import complete!")
-	fmt.Printf("  Duration:       %s\n", summary.Duration.Round(time.Second))
-	fmt.Printf("  Chats:          %d\n", summary.ChatsProcessed)
-	fmt.Printf("  Messages:       %d processed, %d added, %d updated, %d skipped\n",
-		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
-	fmt.Printf("  Participants:   %d\n", summary.Participants)
-	fmt.Printf("  Reactions:      %d\n", summary.ReactionsAdded)
-	fmt.Printf("  Attachments:    %d found", summary.AttachmentsFound)
-	if summary.MediaCopied > 0 {
-		fmt.Printf(", %d files copied", summary.MediaCopied)
-	}
-	fmt.Println()
-	if summary.Errors > 0 {
-		fmt.Printf("  Errors:         %d\n", summary.Errors)
-	}
+		// The import committed. A stop request that lands now must not skip
+		// recording the owner or the migration that follows.
+		post := context.WithoutCancel(ctx)
+		// Auto-default-identity must run BEFORE the legacy migration
+		// retry — see comment in account_identity.go.
+		if !noDefaultIdentityImportWhatsApp && summary.SourceID != 0 {
+			confirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, importPhone, importPhone, "phone-e164", state.logger)
+		}
 
-	if summary.MessagesAdded > 0 {
-		rate := float64(summary.MessagesAdded) / summary.Duration.Seconds()
-		fmt.Printf("  Rate:           %.0f messages/sec\n", rate)
-	}
+		if summary.SourceID != 0 {
+			if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
+		}
 
-	return rebuildCacheAfterWrite(ctx, dbPath, state)
+		// Import contacts if provided.
+		if importContacts != "" {
+			fmt.Printf("\nImporting contacts from %s...\n", importContacts)
+			matched, total, err := whatsapp.ImportContacts(ctx, s, importContacts)
+			if err != nil {
+				return fmt.Errorf("contact import: %w", err)
+			}
+			fmt.Printf("  Contacts: %d in file, %d phone numbers matched to participants\n", total, matched)
+		}
+
+		// Print summary.
+		fmt.Println()
+		fmt.Println("Import complete!")
+		fmt.Printf("  Duration:       %s\n", summary.Duration.Round(time.Second))
+		fmt.Printf("  Chats:          %d\n", summary.ChatsProcessed)
+		fmt.Printf("  Messages:       %d processed, %d added, %d updated, %d skipped\n",
+			summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
+		fmt.Printf("  Participants:   %d\n", summary.Participants)
+		fmt.Printf("  Reactions:      %d\n", summary.ReactionsAdded)
+		fmt.Printf("  Attachments:    %d found", summary.AttachmentsFound)
+		if summary.MediaCopied > 0 {
+			fmt.Printf(", %d files copied", summary.MediaCopied)
+		}
+		fmt.Println()
+		if summary.Errors > 0 {
+			fmt.Printf("  Errors:         %d\n", summary.Errors)
+		}
+
+		if summary.MessagesAdded > 0 {
+			rate := float64(summary.MessagesAdded) / summary.Duration.Seconds()
+			fmt.Printf("  Rate:           %.0f messages/sec\n", rate)
+		}
+
+		return rebuildCacheAfterWrite(ctx, dbPath, state)
+	})
 }
 
 // parseWhatsAppDateWindow parses --after/--before like import-imessage does:

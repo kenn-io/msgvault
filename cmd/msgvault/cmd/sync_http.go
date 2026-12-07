@@ -146,49 +146,54 @@ func runSyncHTTP(cmd *cobra.Command, req daemonclient.CLISyncRequest) error {
 }
 
 func runSyncHTTPWithOutcome(cmd *cobra.Command, req daemonclient.CLISyncRequest) (bool, error) {
-	st, info, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = st.Close() }()
-	if req.RefreshLabels {
-		accounts, err := st.GetCLIAccounts(cmd.Context())
-		if err != nil {
-			return false, fmt.Errorf("resolve Gmail label-refresh source: %w", err)
-		}
-		sourceID, err := gmailLabelRefreshSourceID(accounts, req)
-		if err != nil {
-			return false, err
-		}
-		// Pin account-name selection to the validated identity before reauth
-		// and execution, even if an alias changes while the request is sent.
-		req.Email, req.SourceID, req.SourceIDSet = "", sourceID, true
-	}
-
-	if err := preflightReauth(cmd.Context(), buildSyncPreflight(st, info, invocationFromCommand(cmd)), req.Email, req.SourceID); err != nil {
-		return false, err
-	}
-
-	interrupted := false
-	err = st.RunCLISync(cmd.Context(), req, func(stream, data string) error {
-		switch stream {
-		case "outcome":
-			interrupted = interrupted || data == "interrupted"
-		case cliStreamStdout:
-			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
-				return fmt.Errorf("write sync stdout: %w", err)
+	var (
+		out bool
+	)
+	callErr := withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
+		info := call.info
+		var err error
+		if req.RefreshLabels {
+			accounts, err := st.GetCLIAccounts(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("resolve Gmail label-refresh source: %w", err)
 			}
-		case cliStreamStderr:
-			if _, err := fmt.Fprint(cmd.ErrOrStderr(), data); err != nil {
-				return fmt.Errorf("write sync stderr: %w", err)
+			sourceID, err := gmailLabelRefreshSourceID(accounts, req)
+			if err != nil {
+				return err
 			}
+			// Pin account-name selection to the validated identity before reauth
+			// and execution, even if an alias changes while the request is sent.
+			req.Email, req.SourceID, req.SourceIDSet = "", sourceID, true
 		}
-		return nil
+
+		if err := preflightReauth(cmd.Context(), buildSyncPreflight(st, info, invocationFromCommand(cmd)), req.Email, req.SourceID); err != nil {
+			return err
+		}
+
+		interrupted := false
+		err = st.RunCLISync(cmd.Context(), req, func(stream, data string) error {
+			switch stream {
+			case "outcome":
+				interrupted = interrupted || data == "interrupted"
+			case cliStreamStdout:
+				if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
+					return fmt.Errorf("write sync stdout: %w", err)
+				}
+			case cliStreamStderr:
+				if _, err := fmt.Fprint(cmd.ErrOrStderr(), data); err != nil {
+					return fmt.Errorf("write sync stderr: %w", err)
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			reportCLISyncFinished(cmd, st)
+		}
+		out = interrupted
+		return err
 	})
-	if err == nil {
-		reportCLISyncFinished(cmd, st)
-	}
-	return interrupted, err
+	return out, callErr
 }
 
 func gmailLabelRefreshSourceID(accounts []daemonclient.CLIAccount, req daemonclient.CLISyncRequest) (int64, error) {

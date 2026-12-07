@@ -133,21 +133,19 @@ var addTwilioCmd = &cobra.Command{
 		if err := runTwilioProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeTwilio,
-			source.Identifier, accountEmail); err != nil {
-			return err
-		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwilio source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-twilio %s\n", source.Identifier)
-		return nil
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeTwilio,
+				source.Identifier, accountEmail); err != nil {
+				return err
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
+				return fmt.Errorf("post-source-create migrations: %w", err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwilio source %s registered.\n", source.Identifier)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-twilio %s\n", source.Identifier)
+			return nil
+		})
 	},
 }
 
@@ -193,47 +191,45 @@ This command does not place calls or enable paid processing.`,
 			return runTwilioProbe(cmd.Context(), cmd.OutOrStdout(), client)
 		}
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
-		// Each source syncs even when another fails; the cache refreshes once.
-		written := &twilio.ImportSummary{}
-		var errs []error
-		for _, source := range sources {
-			registered, err := requireTwilioRegistered(cmd.Context(), st, source.Identifier)
-			if err == nil && registered.MergedIntoSourceID != 0 {
-				if len(args) == 0 {
+		return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+			st := archive.Store
+			dbPath := cfg.DatabaseDSN()
+			// Each source syncs even when another fails; the cache refreshes once.
+			written := &twilio.ImportSummary{}
+			var errs []error
+			for _, source := range sources {
+				registered, err := requireTwilioRegistered(cmd.Context(), st, source.Identifier)
+				if err == nil && registered.MergedIntoSourceID != 0 {
+					if len(args) == 0 {
+						continue
+					}
+					err = fmt.Errorf("twilio source %q is retired: %w", source.Identifier, store.ErrSourceRetired)
+				}
+				var client *twilio.Client
+				var accountEmail string
+				if err == nil {
+					client, accountEmail, err = newTwilioSourceClient(source)
+				}
+				if err != nil {
+					errs = append(errs, fmt.Errorf("twilio sync %s failed: %w", source.Identifier, err))
 					continue
 				}
-				err = fmt.Errorf("twilio source %q is retired: %w", source.Identifier, store.ErrSourceRetired)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Twilio calls for %s\n\n", source.Identifier)
+				summary, importErr := twilio.NewImporter(st, client).Import(cmd.Context(), twilio.ImportOptions{
+					Identifier: source.Identifier, AccountEmail: accountEmail,
+					Full: syncTwilioFull || !after.IsZero(), Limit: syncTwilioLimit,
+					CreatedAfter: after, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: source.MediaPolicy(),
+				})
+				accumulateCallWrites(written, summary)
+				if summary != nil {
+					writeCallSyncSummary(cmd.OutOrStdout(), "Twilio", "sync-twilio", source.Identifier, summary, importErr != nil, callResumeFlags(syncTwilioLimit, syncTwilioAfter, syncTwilioFull))
+				}
+				if importErr != nil {
+					errs = append(errs, fmt.Errorf("twilio sync %s failed: %w", source.Identifier, importErr))
+				}
 			}
-			var client *twilio.Client
-			var accountEmail string
-			if err == nil {
-				client, accountEmail, err = newTwilioSourceClient(source)
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("twilio sync %s failed: %w", source.Identifier, err))
-				continue
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Twilio calls for %s\n\n", source.Identifier)
-			summary, importErr := twilio.NewImporter(st, client).Import(cmd.Context(), twilio.ImportOptions{
-				Identifier: source.Identifier, AccountEmail: accountEmail,
-				Full: syncTwilioFull || !after.IsZero(), Limit: syncTwilioLimit,
-				CreatedAfter: after, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: source.MediaPolicy(),
-			})
-			accumulateCallWrites(written, summary)
-			if summary != nil {
-				writeCallSyncSummary(cmd.OutOrStdout(), "Twilio", "sync-twilio", source.Identifier, summary, importErr != nil, callResumeFlags(syncTwilioLimit, syncTwilioAfter, syncTwilioFull))
-			}
-			if importErr != nil {
-				errs = append(errs, fmt.Errorf("twilio sync %s failed: %w", source.Identifier, importErr))
-			}
-		}
-		return finishCallSync(errors.Join(errs...), written, func() error { return rebuildTwilioCacheAfterWrite(dbPath, state) })
+			return finishCallSync(errors.Join(errs...), written, func() error { return rebuildTwilioCacheAfterWrite(dbPath, state) })
+		})
 	},
 }
 

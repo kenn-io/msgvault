@@ -40,48 +40,46 @@ func runListFoldersLocal(cmd *cobra.Command, args []string) error {
 	}
 	cfg := state.cfg
 	logger := state.logger
-	s, cleanup, err := openReadOnlyStoreForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive readOnlyStore) error {
+		s := archive.Store
 
-	ctx := cmd.Context()
+		ctx := cmd.Context()
 
-	var sources []*store.Source
-	if len(args) == 1 {
-		matches, err := s.GetSourcesByIdentifierOrDisplayName(args[0])
-		if err != nil {
-			return fmt.Errorf("lookup source: %w", err)
+		var sources []*store.Source
+		if len(args) == 1 {
+			matches, err := s.GetSourcesByIdentifierOrDisplayName(args[0])
+			if err != nil {
+				return fmt.Errorf("lookup source: %w", err)
+			}
+			for _, src := range matches {
+				if src.SourceType == sourceTypeIMAP {
+					sources = append(sources, src)
+				}
+			}
+			if len(sources) == 0 && len(matches) > 0 {
+				return fmt.Errorf("account %q is not an IMAP source (type: %s)", args[0], matches[0].SourceType)
+			}
+		} else {
+			all, err := s.ListSources(sourceTypeIMAP)
+			if err != nil {
+				return fmt.Errorf("list IMAP sources: %w", err)
+			}
+			sources = all
 		}
-		for _, src := range matches {
-			if src.SourceType == sourceTypeIMAP {
-				sources = append(sources, src)
+		if len(sources) == 0 {
+			return errors.New("no IMAP accounts configured")
+		}
+
+		for i, src := range sources {
+			if i > 0 {
+				fmt.Println()
+			}
+			if err := listFolders(ctx, src, cfg, logger); err != nil {
+				return err
 			}
 		}
-		if len(sources) == 0 && len(matches) > 0 {
-			return fmt.Errorf("account %q is not an IMAP source (type: %s)", args[0], matches[0].SourceType)
-		}
-	} else {
-		all, err := s.ListSources(sourceTypeIMAP)
-		if err != nil {
-			return fmt.Errorf("list IMAP sources: %w", err)
-		}
-		sources = all
-	}
-	if len(sources) == 0 {
-		return errors.New("no IMAP accounts configured")
-	}
-
-	for i, src := range sources {
-		if i > 0 {
-			fmt.Println()
-		}
-		if err := listFolders(ctx, src, cfg, logger); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func listFolders(ctx context.Context, src *store.Source, cfg *config.Config, logger *slog.Logger) error {

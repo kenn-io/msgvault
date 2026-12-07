@@ -64,75 +64,73 @@ Examples:
 			if len(args) > 0 {
 				flagTeam = args[0]
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			sources, err := resolveSlackSyncSources(cmd.Context(), s, flagTeam)
-			if err != nil {
-				return err
-			}
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
-			defer stop()
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				s := archive.Store
+				sources, err := resolveSlackSyncSources(cmd.Context(), s, flagTeam)
+				if err != nil {
+					return err
+				}
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
+				defer stop()
 
-			var syncErrors []string
-			refusedChannels := map[int][]string{} // keyed by index in syncErrors
-			for _, src := range sources {
-				if ctx.Err() != nil {
-					break
-				}
-				teamID, userID, ok := splitSlackIdentifier(src.Identifier)
-				if !ok {
-					syncErrors = append(syncErrors, src.Identifier+": malformed slack identifier")
-					continue
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Slack workspace %s\n", teamID)
-				client, terr := slack.LoadClient("", cfg.TokensDir(), teamID, userID)
-				if terr != nil {
-					syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", teamID, terr))
-					continue
-				}
-				imp := slack.NewImporter(s, client, teamID)
-				opts := slackImportOptions(teamID, userID, cfg)
-				applySlackConversationOverrides(cmd, &opts, syncPrivateChannels, syncDMs, syncGroupDMs)
-				opts.Limit = syncSlackLimit
-				opts.Full = syncSlackFull
-				opts.NoThreads = syncSlackNoThreads
-				opts.Maintenance = syncSlackMaintenance
-				opts.NoMedia = opts.NoMedia || syncSlackNoMedia
-				opts.Progress = func(line string) { writeSlackProgress(cmd.OutOrStdout(), line) }
-				sum, serr := imp.Import(ctx, opts)
-				if ctx.Err() != nil {
-					break
-				}
-				// One broken workspace must not block the others; collect and
-				// keep syncing (multi-account convention).
-				if serr != nil {
-					if sum != nil {
-						refusedChannels[len(syncErrors)] = sum.RefusedChannels
+				var syncErrors []string
+				refusedChannels := map[int][]string{} // keyed by index in syncErrors
+				for _, src := range sources {
+					if ctx.Err() != nil {
+						break
 					}
-					syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", teamID, serr))
-					continue
+					teamID, userID, ok := splitSlackIdentifier(src.Identifier)
+					if !ok {
+						syncErrors = append(syncErrors, src.Identifier+": malformed slack identifier")
+						continue
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Slack workspace %s\n", teamID)
+					client, terr := slack.LoadClient("", cfg.TokensDir(), teamID, userID)
+					if terr != nil {
+						syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", teamID, terr))
+						continue
+					}
+					imp := slack.NewImporter(s, client, teamID)
+					opts := slackImportOptions(teamID, userID, cfg)
+					applySlackConversationOverrides(cmd, &opts, syncPrivateChannels, syncDMs, syncGroupDMs)
+					opts.Limit = syncSlackLimit
+					opts.Full = syncSlackFull
+					opts.NoThreads = syncSlackNoThreads
+					opts.Maintenance = syncSlackMaintenance
+					opts.NoMedia = opts.NoMedia || syncSlackNoMedia
+					opts.Progress = func(line string) { writeSlackProgress(cmd.OutOrStdout(), line) }
+					sum, serr := imp.Import(ctx, opts)
+					if ctx.Err() != nil {
+						break
+					}
+					// One broken workspace must not block the others; collect and
+					// keep syncing (multi-account convention).
+					if serr != nil {
+						if sum != nil {
+							refusedChannels[len(syncErrors)] = sum.RefusedChannels
+						}
+						syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", teamID, serr))
+						continue
+					}
+					printSlackSummary(cmd, teamID, sum)
 				}
-				printSlackSummary(cmd, teamID, sum)
-			}
 
-			// Successful workspaces' messages must reach the analytics cache
-			// regardless of interruptions or per-workspace failures.
-			cacheErr := rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
-			if ctx.Err() != nil {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-slack to resume.")
-			} else if len(syncErrors) > 0 {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nErrors:")
-				for i, e := range syncErrors {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
-					for _, detail := range refusedChannels[i] {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "    %s\n", detail)
+				// Successful workspaces' messages must reach the analytics cache
+				// regardless of interruptions or per-workspace failures.
+				cacheErr := rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
+				if ctx.Err() != nil {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-slack to resume.")
+				} else if len(syncErrors) > 0 {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nErrors:")
+					for i, e := range syncErrors {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
+						for _, detail := range refusedChannels[i] {
+							_, _ = fmt.Fprintf(cmd.OutOrStdout(), "    %s\n", detail)
+						}
 					}
 				}
-			}
-			return slackSyncExit(ctx.Err(), syncErrors, cacheErr)
+				return slackSyncExit(ctx.Err(), syncErrors, cacheErr)
+			})
 		},
 	}
 	cmd.Flags().IntVar(&syncSlackLimit, "limit", 0, "max messages of work per conversation this run, thread replies and a workspace-wide sweep budget included (0 = no limit; every phase resumes next run so standing limited schedules converge; only the maintenance rescan is skipped)")

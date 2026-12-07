@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -29,22 +30,20 @@ supported); supported means the value can be a draft recipient.`,
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListPersonIdentitiesResp, error) {
-					return api.ListPersonIdentitiesWithResponse(cmd.Context(),
-						&generated.ListPersonIdentitiesRequestOptions{
-							PathParams: &generated.ListPersonIdentitiesPath{ID: id},
-						})
-				})
-			if err != nil {
-				return err
-			}
-			return writePersonIdentities(cmd, response.JSON200, jsonOutput)
+			return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+				client := call.client
+				response, err := daemonclient.APIResponse(client,
+					func(api *apiclient.Client) (*generated.ListPersonIdentitiesResp, error) {
+						return api.ListPersonIdentitiesWithResponse(cmd.Context(),
+							&generated.ListPersonIdentitiesRequestOptions{
+								PathParams: &generated.ListPersonIdentitiesPath{ID: id},
+							})
+					})
+				if err != nil {
+					return err
+				}
+				return writePersonIdentities(cmd, response.JSON200, jsonOutput)
+			})
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")

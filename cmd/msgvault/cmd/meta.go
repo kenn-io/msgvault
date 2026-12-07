@@ -100,21 +100,19 @@ func newAddFacebookCommentsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			var errs []error
-			for _, profile := range profiles {
-				source, err := registerFacebookCommentsProfile(cmd.Context(), st, profile)
-				if err != nil {
-					errs = append(errs, fmt.Errorf("facebook profile %s: %w", profile.Identifier, err))
-					continue
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				var errs []error
+				for _, profile := range profiles {
+					source, err := registerFacebookCommentsProfile(cmd.Context(), st, profile)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("facebook profile %s: %w", profile.Identifier, err))
+						continue
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered Facebook Page %s for %s (source %d)\n", profile.PageID, profile.Identifier, source.ID)
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered Facebook Page %s for %s (source %d)\n", profile.PageID, profile.Identifier, source.ID)
-			}
-			return errors.Join(errors.Join(errs...), runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state))
+				return errors.Join(errors.Join(errs...), runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state))
+			})
 		},
 	}
 }
@@ -139,32 +137,30 @@ func newSyncFacebookCommentsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Facebook comment checkpoints...")
-			defer stop()
-			var errs []error
-			for _, profile := range profiles {
-				if ctx.Err() != nil {
-					errs = append(errs, ctx.Err())
-					break
-				}
-				sum, err := importFacebookCommentsProfile(ctx, st, profile, options)
-				if sum != nil {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Facebook %s: %d messages processed (%d added, %d updated), %d requests\n", profile.Identifier, sum.MessagesProcessed, sum.MessagesAdded, sum.MessagesUpdated, sum.Requests)
-					if sum.Partial {
-						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Some comments weren't synced. The next sync will continue.")
+			return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+				st := archive.Store
+				ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Facebook comment checkpoints...")
+				defer stop()
+				var errs []error
+				for _, profile := range profiles {
+					if ctx.Err() != nil {
+						errs = append(errs, ctx.Err())
+						break
+					}
+					sum, err := importFacebookCommentsProfile(ctx, st, profile, options)
+					if sum != nil {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Facebook %s: %d messages processed (%d added, %d updated), %d requests\n", profile.Identifier, sum.MessagesProcessed, sum.MessagesAdded, sum.MessagesUpdated, sum.Requests)
+						if sum.Partial {
+							_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Some comments weren't synced. The next sync will continue.")
+						}
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("facebook profile %s: %w", profile.Identifier, err))
 					}
 				}
-				if err != nil {
-					errs = append(errs, fmt.Errorf("facebook profile %s: %w", profile.Identifier, err))
-				}
-			}
-			// Refresh accepted partial writes even after cancellation/provider errors.
-			return errors.Join(errors.Join(errs...), rebuildFacebookCommentsCacheAfterWrite(state.cfg.DatabaseDSN(), state))
+				// Refresh accepted partial writes even after cancellation/provider errors.
+				return errors.Join(errors.Join(errs...), rebuildFacebookCommentsCacheAfterWrite(state.cfg.DatabaseDSN(), state))
+			})
 		},
 	}
 	cmd.Flags().IntVar(&options.MaxRequests, "max-requests", meta.DefaultMaxRequests, "maximum API reads per Page, including identity checks")

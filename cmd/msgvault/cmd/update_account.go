@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -64,40 +65,38 @@ func runUpdateAccount(cmd *cobra.Command, args []string) error {
 		return usageErr(cmd, errors.New("account or source ID is required"))
 	}
 
-	st, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		st := call.client
 
-	var alias *string
-	if cmd.Flags().Changed("alias") {
-		value, _ := cmd.Flags().GetString("alias")
-		alias = &value
-	}
-	var historyOnly *bool
-	if cmd.Flags().Changed("history-only") {
-		value, _ := cmd.Flags().GetBool("history-only")
-		historyOnly = &value
-	}
-	result, err := st.UpdateCLIAccount(cmd.Context(), daemonclient.CLIAccountUpdateRequest{
-		Email:       account,
-		SourceID:    updateAccountSourceID,
-		SourceIDSet: sourceIDSet,
-		DisplayName: updateDisplayName,
-		Alias:       alias, HistoryOnly: historyOnly, AcceptReanchor: acceptReanchor,
-	})
-	if err != nil {
-		return err
-	}
+		var alias *string
+		if cmd.Flags().Changed("alias") {
+			value, _ := cmd.Flags().GetString("alias")
+			alias = &value
+		}
+		var historyOnly *bool
+		if cmd.Flags().Changed("history-only") {
+			value, _ := cmd.Flags().GetBool("history-only")
+			historyOnly = &value
+		}
+		result, err := st.UpdateCLIAccount(cmd.Context(), daemonclient.CLIAccountUpdateRequest{
+			Email:       account,
+			SourceID:    updateAccountSourceID,
+			SourceIDSet: sourceIDSet,
+			DisplayName: updateDisplayName,
+			Alias:       alias, HistoryOnly: historyOnly, AcceptReanchor: acceptReanchor,
+		})
+		if err != nil {
+			return err
+		}
 
-	if alias == nil && historyOnly == nil && !acceptReanchor {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated account %s: display name set to %q\n", result.Email, result.DisplayName)
+		if alias == nil && historyOnly == nil && !acceptReanchor {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated account %s: display name set to %q\n", result.Email, result.DisplayName)
+			return nil
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated account %s: display name %q, alias %q, history-only %t, re-anchor required %t\n",
+			result.Email, result.DisplayName, result.Alias, result.HistoryOnly, result.ReanchorRequired)
 		return nil
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Updated account %s: display name %q, alias %q, history-only %t, re-anchor required %t\n",
-		result.Email, result.DisplayName, result.Alias, result.HistoryOnly, result.ReanchorRequired)
-	return nil
+	})
 }
 
 func init() {

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -54,43 +55,41 @@ var personAttributesListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		resp, err := listCLIPersonAttributes(cmd, client, personID,
-			personAttributesHistory, personAttributesSlug)
-		if err != nil {
-			return err
-		}
-		if resp.JSON200 == nil {
-			return errors.New("person attributes response was empty")
-		}
-		if personAttributesJSONOutput {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SLUG\tORDINAL\tVALUE\tSOURCE\tACTIVE FROM\tACTIVE UNTIL\tMODE")
-		for _, group := range resp.JSON200.Attributes {
-			mode := attributeDefinitionMode(group.Definition)
-			if len(group.Current) == 0 && len(group.History) == 0 {
-				_, _ = fmt.Fprintf(w, "%s\t-\t-\t-\t-\t-\t%s\n", group.Definition.Slug, mode)
-				continue
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			resp, err := listCLIPersonAttributes(cmd, client, personID,
+				personAttributesHistory, personAttributesSlug)
+			if err != nil {
+				return err
 			}
-			rows := group.Current
-			if personAttributesHistory {
-				rows = group.History
+			if resp.JSON200 == nil {
+				return errors.New("person attributes response was empty")
 			}
-			for _, value := range rows {
-				_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
-					value.DefinitionSlug, value.Ordinal,
-					formatCLIAttributeValue(value.Value), value.Source,
-					value.ActiveFrom.Format(time.RFC3339),
-					formatCLIOptionalTime(value.ActiveUntil), mode)
+			if personAttributesJSONOutput {
+				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 			}
-		}
-		return w.Flush()
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "SLUG\tORDINAL\tVALUE\tSOURCE\tACTIVE FROM\tACTIVE UNTIL\tMODE")
+			for _, group := range resp.JSON200.Attributes {
+				mode := attributeDefinitionMode(group.Definition)
+				if len(group.Current) == 0 && len(group.History) == 0 {
+					_, _ = fmt.Fprintf(w, "%s\t-\t-\t-\t-\t-\t%s\n", group.Definition.Slug, mode)
+					continue
+				}
+				rows := group.Current
+				if personAttributesHistory {
+					rows = group.History
+				}
+				for _, value := range rows {
+					_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+						value.DefinitionSlug, value.Ordinal,
+						formatCLIAttributeValue(value.Value), value.Source,
+						value.ActiveFrom.Format(time.RFC3339),
+						formatCLIOptionalTime(value.ActiveUntil), mode)
+				}
+			}
+			return w.Flush()
+		})
 	},
 }
 
@@ -131,86 +130,84 @@ var personAttributesSetCmd = &cobra.Command{
 			return usageErr(cmd, errors.New("--expected-value-id must be a positive integer"))
 		}
 
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
 
-		body := generated.SetPersonAttributeBody{}
-		if hasList {
-			// The Directory reads the contact interval by its universal ID, so
-			// --list follows that identity rather than the archive-local slug.
-			definition, defErr := cliPersonAttributeDefinition(cmd, client, personID, slug)
-			if defErr != nil {
-				return defErr
+			body := generated.SetPersonAttributeBody{}
+			if hasList {
+				// The Directory reads the contact interval by its universal ID, so
+				// --list follows that identity rather than the archive-local slug.
+				definition, defErr := cliPersonAttributeDefinition(cmd, client, personID, slug)
+				if defErr != nil {
+					return defErr
+				}
+				if definition.UniversalID != store.AttributeUniversalIDContactFrequency {
+					return usageErr(cmd, fmt.Errorf("--list sets the contact interval attribute; %q is a different attribute", slug))
+				}
+				body.Value = generated.AttributeValue{Type: "integer", Integer: &listDays}
+			} else if hasJSON {
+				document, readErr := readCLIDocument(cmd, personAttributeValueJSON)
+				if readErr != nil {
+					return readErr
+				}
+				decoder := jsontext.NewDecoder(strings.NewReader(string(document)), json.RejectUnknownMembers(true))
+				if err := json.UnmarshalDecode(decoder, &body.Value); err != nil {
+					return usageErr(cmd, fmt.Errorf("invalid --value-json document: %w", err))
+				}
+			} else {
+				definition, defErr := cliPersonAttributeDefinition(cmd, client, personID, slug)
+				if defErr != nil {
+					return defErr
+				}
+				if err := applyCLIScalarAttributeValue(
+					cmd, &body.Value, definition.ValueType, personAttributeValue); err != nil {
+					return err
+				}
 			}
-			if definition.UniversalID != store.AttributeUniversalIDContactFrequency {
-				return usageErr(cmd, fmt.Errorf("--list sets the contact interval attribute; %q is a different attribute", slug))
+			source := strings.TrimSpace(personAttributeSource)
+			if source == "" {
+				source = "user"
 			}
-			body.Value = generated.AttributeValue{Type: "integer", Integer: &listDays}
-		} else if hasJSON {
-			document, readErr := readCLIDocument(cmd, personAttributeValueJSON)
-			if readErr != nil {
-				return readErr
+			typedSource := generated.SetPersonAttributeRequestSource(source)
+			body.Source = &typedSource
+			if sourceRef := strings.TrimSpace(personAttributeSourceRef); sourceRef != "" {
+				body.SourceRef = &sourceRef
 			}
-			decoder := jsontext.NewDecoder(strings.NewReader(string(document)), json.RejectUnknownMembers(true))
-			if err := json.UnmarshalDecode(decoder, &body.Value); err != nil {
-				return usageErr(cmd, fmt.Errorf("invalid --value-json document: %w", err))
+			if personAttributeConfidenceSet {
+				body.Confidence = &personAttributeConfidence
 			}
-		} else {
-			definition, defErr := cliPersonAttributeDefinition(cmd, client, personID, slug)
-			if defErr != nil {
-				return defErr
+			if actor := strings.TrimSpace(personAttributeActor); actor != "" {
+				body.Actor = &actor
 			}
-			if err := applyCLIScalarAttributeValue(
-				cmd, &body.Value, definition.ValueType, personAttributeValue); err != nil {
+			if personAttributeOrdinalSet {
+				body.Ordinal = &personAttributeOrdinal
+			}
+			if expectedValueIDSet {
+				body.ExpectedValueID = &personAttributeExpectedID
+			}
+			if err := body.Validate(); err != nil {
+				return usageErr(cmd, fmt.Errorf("invalid person attribute value: %w", err))
+			}
+
+			query := &generated.SetPersonAttributeQuery{}
+			if personAttributeDryRun {
+				dryRun := true
+				query.DryRun = &dryRun
+			}
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.SetPersonAttributeResp, error) {
+					return api.SetPersonAttributeWithResponse(cmd.Context(),
+						&generated.SetPersonAttributeRequestOptions{
+							PathParams: &generated.SetPersonAttributePath{ID: personID, Slug: slug},
+							Query:      query,
+							Body:       &body,
+						})
+				})
+			if err != nil {
 				return err
 			}
-		}
-		source := strings.TrimSpace(personAttributeSource)
-		if source == "" {
-			source = "user"
-		}
-		typedSource := generated.SetPersonAttributeRequestSource(source)
-		body.Source = &typedSource
-		if sourceRef := strings.TrimSpace(personAttributeSourceRef); sourceRef != "" {
-			body.SourceRef = &sourceRef
-		}
-		if personAttributeConfidenceSet {
-			body.Confidence = &personAttributeConfidence
-		}
-		if actor := strings.TrimSpace(personAttributeActor); actor != "" {
-			body.Actor = &actor
-		}
-		if personAttributeOrdinalSet {
-			body.Ordinal = &personAttributeOrdinal
-		}
-		if expectedValueIDSet {
-			body.ExpectedValueID = &personAttributeExpectedID
-		}
-		if err := body.Validate(); err != nil {
-			return usageErr(cmd, fmt.Errorf("invalid person attribute value: %w", err))
-		}
-
-		query := &generated.SetPersonAttributeQuery{}
-		if personAttributeDryRun {
-			dryRun := true
-			query.DryRun = &dryRun
-		}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.SetPersonAttributeResp, error) {
-				return api.SetPersonAttributeWithResponse(cmd.Context(),
-					&generated.SetPersonAttributeRequestOptions{
-						PathParams: &generated.SetPersonAttributePath{ID: personID, Slug: slug},
-						Query:      query,
-						Body:       &body,
-					})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIPersonAttributeWrite(cmd, resp.JSON200)
+			return writeCLIPersonAttributeWrite(cmd, resp.JSON200)
+		})
 	},
 }
 
@@ -234,35 +231,33 @@ var personAttributesClearCmd = &cobra.Command{
 		if expectedValueIDSet && personAttributeExpectedID < 1 {
 			return usageErr(cmd, errors.New("--expected-value-id must be a positive integer"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
 
-		query := &generated.ClearPersonAttributeQuery{}
-		if personAttributeOrdinalSet {
-			query.Ordinal = &personAttributeOrdinal
-		}
-		if expectedValueIDSet {
-			query.ExpectedValueID = &personAttributeExpectedID
-		}
-		if personAttributeDryRun {
-			dryRun := true
-			query.DryRun = &dryRun
-		}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.ClearPersonAttributeResp, error) {
-				return api.ClearPersonAttributeWithResponse(cmd.Context(),
-					&generated.ClearPersonAttributeRequestOptions{
-						PathParams: &generated.ClearPersonAttributePath{ID: personID, Slug: slug},
-						Query:      query,
-					})
-			})
-		if err != nil {
-			return err
-		}
-		return writeCLIPersonAttributeWrite(cmd, resp.JSON200)
+			query := &generated.ClearPersonAttributeQuery{}
+			if personAttributeOrdinalSet {
+				query.Ordinal = &personAttributeOrdinal
+			}
+			if expectedValueIDSet {
+				query.ExpectedValueID = &personAttributeExpectedID
+			}
+			if personAttributeDryRun {
+				dryRun := true
+				query.DryRun = &dryRun
+			}
+			resp, err := daemonclient.APIResponse(client,
+				func(api *apiclient.Client) (*generated.ClearPersonAttributeResp, error) {
+					return api.ClearPersonAttributeWithResponse(cmd.Context(),
+						&generated.ClearPersonAttributeRequestOptions{
+							PathParams: &generated.ClearPersonAttributePath{ID: personID, Slug: slug},
+							Query:      query,
+						})
+				})
+			if err != nil {
+				return err
+			}
+			return writeCLIPersonAttributeWrite(cmd, resp.JSON200)
+		})
 	},
 }
 

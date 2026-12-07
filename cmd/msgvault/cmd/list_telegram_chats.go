@@ -96,33 +96,37 @@ func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegra
 }
 
 func telegramSyncSources(ctx context.Context, state *invocation, args []string) ([]*store.Source, error) {
-	s, cleanup, err := openReadOnlyStoreForInvocation(ctx, state)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-	var candidates []*store.Source
-	if len(args) == 1 {
-		candidates, err = s.GetSourcesByIdentifierOrDisplayName(args[0])
-	} else {
-		candidates, err = s.ListSources(telegramsync.SourceType)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("look up Telegram accounts: %w", err)
-	}
-	var sources []*store.Source
-	for _, src := range candidates {
-		if src.SourceType == telegramsync.SourceType {
-			sources = append(sources, src)
-		}
-	}
-	if len(sources) == 0 {
+	var (
+		out []*store.Source
+	)
+	callErr := withArchive(ctx, state, func(_ context.Context, archive readOnlyStore) error {
+		s := archive.Store
+		var err error
+		var candidates []*store.Source
 		if len(args) == 1 {
-			return nil, fmt.Errorf("no Telegram account %q; run list-accounts", args[0])
+			candidates, err = s.GetSourcesByIdentifierOrDisplayName(args[0])
+		} else {
+			candidates, err = s.ListSources(telegramsync.SourceType)
 		}
-		return nil, errors.New("no Telegram accounts; run add-telegram first")
-	}
-	return sources, nil
+		if err != nil {
+			return fmt.Errorf("look up Telegram accounts: %w", err)
+		}
+		var sources []*store.Source
+		for _, src := range candidates {
+			if src.SourceType == telegramsync.SourceType {
+				sources = append(sources, src)
+			}
+		}
+		if len(sources) == 0 {
+			if len(args) == 1 {
+				return fmt.Errorf("no Telegram account %q; run list-accounts", args[0])
+			}
+			return errors.New("no Telegram accounts; run add-telegram first")
+		}
+		out = sources
+		return nil
+	})
+	return out, callErr
 }
 
 func init() { rootCmd.AddCommand(newListTelegramChatsCmd()) }

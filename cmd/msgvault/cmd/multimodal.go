@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -101,86 +102,82 @@ var multimodalSearchCmd = &cobra.Command{
 				return errors.New("query image exceeds 20 MiB")
 			}
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		if multimodalSearchCursor == "" {
-			defer reportSuccessfulCLIAction(cmd, client, "search_run", "search_type", "semantic", &result)
-		}
-		var after, before *time.Time
-		if multimodalSearchAfter != "" {
-			parsed, parseErr := time.Parse("2006-01-02", multimodalSearchAfter)
-			if parseErr != nil {
-				return usageErr(cmd, errors.New("--after must use YYYY-MM-DD"))
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) (result error) {
+			client := call.client
+			if multimodalSearchCursor == "" {
+				defer reportSuccessfulCLIAction(cmd, client, "search_run", "search_type", "semantic", &result)
 			}
-			after = &parsed
-		}
-		if multimodalSearchBefore != "" {
-			parsed, parseErr := time.Parse("2006-01-02", multimodalSearchBefore)
-			if parseErr != nil {
-				return usageErr(cmd, errors.New("--before must use YYYY-MM-DD"))
+			var after, before *time.Time
+			if multimodalSearchAfter != "" {
+				parsed, parseErr := time.Parse("2006-01-02", multimodalSearchAfter)
+				if parseErr != nil {
+					return usageErr(cmd, errors.New("--after must use YYYY-MM-DD"))
+				}
+				after = &parsed
 			}
-			before = &parsed
-		}
-		if after != nil && before != nil && !after.Before(*before) {
-			return usageErr(cmd, errors.New("--after must be before --before"))
-		}
-		response, err := client.SearchVisualAttachmentsFiltered(cmd.Context(), daemonclient.VisualSearchOptions{
-			Text: text, Image: image, Limit: multimodalSearchLimit, Cursor: multimodalSearchCursor,
-			SenderPersonID: multimodalSenderPersonID, SourceID: multimodalSearchSourceID,
-			PersonID: multimodalPersonID, ParticipantID: multimodalParticipantID, Directions: directions,
-			MessageID: multimodalSearchMessageID, Filename: multimodalSearchFilename,
-			MIMEPrefix: multimodalSearchMIME, After: after, Before: before,
-		})
-		if err != nil {
-			return err
-		}
+			if multimodalSearchBefore != "" {
+				parsed, parseErr := time.Parse("2006-01-02", multimodalSearchBefore)
+				if parseErr != nil {
+					return usageErr(cmd, errors.New("--before must use YYYY-MM-DD"))
+				}
+				before = &parsed
+			}
+			if after != nil && before != nil && !after.Before(*before) {
+				return usageErr(cmd, errors.New("--after must be before --before"))
+			}
+			response, err := client.SearchVisualAttachmentsFiltered(cmd.Context(), daemonclient.VisualSearchOptions{
+				Text: text, Image: image, Limit: multimodalSearchLimit, Cursor: multimodalSearchCursor,
+				SenderPersonID: multimodalSenderPersonID, SourceID: multimodalSearchSourceID,
+				PersonID: multimodalPersonID, ParticipantID: multimodalParticipantID, Directions: directions,
+				MessageID: multimodalSearchMessageID, Filename: multimodalSearchFilename,
+				MIMEPrefix: multimodalSearchMIME, After: after, Before: before,
+			})
+			if err != nil {
+				return err
+			}
 
-		if multimodalSearchCursor == "" && len(response.Results) == 0 {
-			defer reportSuccessfulCLIAction(cmd, client, "search_empty", "search_type", "semantic", &result)
-		}
-		if multimodalSearchJSON {
-			return printJSON(response)
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "RANK\tDATE\tFILE\tMESSAGE\tSCORE")
-		for _, result := range response.Results {
-			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%.4f\n", result.Rank,
-				result.SentAt.Format("2006-01-02"), result.Filename, result.MessageID, result.Score)
-		}
-		if response.NextCursor != "" {
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "next cursor:", response.NextCursor)
-		}
-		return w.Flush()
+			if multimodalSearchCursor == "" && len(response.Results) == 0 {
+				defer reportSuccessfulCLIAction(cmd, client, "search_empty", "search_type", "semantic", &result)
+			}
+			if multimodalSearchJSON {
+				return printJSON(response)
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "RANK\tDATE\tFILE\tMESSAGE\tSCORE")
+			for _, result := range response.Results {
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%.4f\n", result.Rank,
+					result.SentAt.Format("2006-01-02"), result.Filename, result.MessageID, result.Score)
+			}
+			if response.NextCursor != "" {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "next cursor:", response.NextCursor)
+			}
+			return w.Flush()
+		})
 	},
 }
 
 var multimodalStatusCmd = &cobra.Command{
 	Use: multimodalStatusSubcommand, Short: "Show visual attachment embedding status", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		// The operator status view includes per-format coverage; the daemon
-		// serializes the underlying archive scan.
-		status, err := client.VisualStatusWithCoverage(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if multimodalStatusJSON {
-			return printJSON(status)
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Generation #%d: %s\nCurrent: %d/%d  stale: %d  retryable: %d  journal lag: %d\n",
-			status.Generation.ID, status.Generation.State, status.Current, status.Eligible,
-			status.Stale, status.Retryable, status.JournalLag)
-		if err != nil {
-			return fmt.Errorf("write visual status: %w", err)
-		}
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			// The operator status view includes per-format coverage; the daemon
+			// serializes the underlying archive scan.
+			status, err := client.VisualStatusWithCoverage(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if multimodalStatusJSON {
+				return printJSON(status)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Generation #%d: %s\nCurrent: %d/%d  stale: %d  retryable: %d  journal lag: %d\n",
+				status.Generation.ID, status.Generation.State, status.Current, status.Eligible,
+				status.Stale, status.Retryable, status.JournalLag)
+			if err != nil {
+				return fmt.Errorf("write visual status: %w", err)
+			}
+			return nil
+		})
 	},
 }
 
@@ -200,38 +197,37 @@ var multimodalResumeCmd = &cobra.Command{
 }
 
 func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	first := true
-	for {
-		var status *visual.Status
-		if first && consent {
-			status, err = client.ConsentVisualBuildPass(cmd.Context())
-		} else {
-			status, err = client.RunVisualBuildPass(cmd.Context())
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		var err error
+		first := true
+		for {
+			var status *visual.Status
+			if first && consent {
+				status, err = client.ConsentVisualBuildPass(cmd.Context())
+			} else {
+				status, err = client.RunVisualBuildPass(cmd.Context())
+			}
+			first = false
+			if err != nil {
+				return err
+			}
+			if status.ReconciliationComplete {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "visual embeddings: %d/%d current, %d stale, journal lag %d\n",
+					status.Current, status.Eligible, status.Stale, status.JournalLag)
+			} else {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "visual embeddings: baseline scan in progress (journal cursor %d/%d)\n",
+					status.JournalCursor, status.JournalHighWater)
+			}
+			if status.Generation.State == "active" && status.ReconciliationComplete &&
+				status.JournalLag == 0 && status.Stale == 0 && status.Converged == status.ConvergenceTotal {
+				return nil
+			}
+			if status.Retryable > 0 {
+				return errors.New("visual build has retryable unavailable/provider work; fix the reported condition and retry or resume")
+			}
 		}
-		first = false
-		if err != nil {
-			return err
-		}
-		if status.ReconciliationComplete {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "visual embeddings: %d/%d current, %d stale, journal lag %d\n",
-				status.Current, status.Eligible, status.Stale, status.JournalLag)
-		} else {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "visual embeddings: baseline scan in progress (journal cursor %d/%d)\n",
-				status.JournalCursor, status.JournalHighWater)
-		}
-		if status.Generation.State == "active" && status.ReconciliationComplete &&
-			status.JournalLag == 0 && status.Stale == 0 && status.Converged == status.ConvergenceTotal {
-			return nil
-		}
-		if status.Retryable > 0 {
-			return errors.New("visual build has retryable unavailable/provider work; fix the reported condition and retry or resume")
-		}
-	}
+	})
 }
 
 var multimodalRetryCmd = &cobra.Command{
@@ -240,20 +236,18 @@ var multimodalRetryCmd = &cobra.Command{
 		if multimodalRetryMessageID <= 0 || strings.TrimSpace(multimodalRetryHash) == "" {
 			return usageErr(cmd, errors.New("--message and --hash are required"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		status, err := client.RetryVisualOwner(cmd.Context(), multimodalRetryMessageID, multimodalRetryHash)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Retried message %d in generation #%d\n", multimodalRetryMessageID, status.Generation.ID)
-		if err != nil {
-			return fmt.Errorf("write visual retry status: %w", err)
-		}
-		return nil
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			status, err := client.RetryVisualOwner(cmd.Context(), multimodalRetryMessageID, multimodalRetryHash)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Retried message %d in generation #%d\n", multimodalRetryMessageID, status.Generation.ID)
+			if err != nil {
+				return fmt.Errorf("write visual retry status: %w", err)
+			}
+			return nil
+		})
 	},
 }
 
@@ -267,12 +261,10 @@ var multimodalRetireCmd = &cobra.Command{
 		if err != nil || generationID <= 0 {
 			return usageErr(cmd, errors.New("generation-id must be positive"))
 		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		return client.RetireVisualGeneration(cmd.Context(), generationID)
+		return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+			client := call.client
+			return client.RetireVisualGeneration(cmd.Context(), generationID)
+		})
 	},
 }
 

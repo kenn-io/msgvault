@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -31,17 +32,15 @@ export-messages takes --source <type>:<email>.`,
 }
 
 func listHTTPAccounts(cmd *cobra.Command) error {
-	s, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer func() { _ = s.Close() }()
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		s := call.client
 
-	accounts, err := s.GetCLIAccounts(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("list accounts: %w", err)
-	}
-	return outputAccountStats(daemonAccountsToStats(accounts))
+		accounts, err := s.GetCLIAccounts(cmd.Context())
+		if err != nil {
+			return fmt.Errorf("list accounts: %w", err)
+		}
+		return outputAccountStats(daemonAccountsToStats(accounts))
+	}, openErrorf("open store: %w"))
 }
 
 func outputAccountStats(stats []accountStats) error {

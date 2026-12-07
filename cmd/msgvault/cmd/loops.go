@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -196,12 +197,10 @@ func loopActionError(id int64, err error) error {
 
 // withLoopsClient opens the daemon for one loops command.
 func withLoopsClient(cmd *cobra.Command, run func(*daemonclient.Client) error) error {
-	client, _, err := OpenHTTPStore(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-	return run(client)
+	return withDaemon(cmd.Context(), func(_ context.Context, call daemonCall) error {
+		client := call.client
+		return run(client)
+	})
 }
 
 type loopRow struct{ age, with, subject, id string }

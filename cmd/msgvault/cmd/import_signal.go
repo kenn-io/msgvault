@@ -100,93 +100,91 @@ func runSignalImport(cmd *cobra.Command, input string, flags importSignalFlags) 
 		return err
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	archiveDSN := cfg.DatabaseDSN()
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive ingestStore) error {
+		s := archive.Store
+		archiveDSN := cfg.DatabaseDSN()
 
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigChan)
-	go func() {
-		select {
-		case <-sigChan:
-			fmt.Println("\nInterrupted. Stopping...")
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-
-	opts := signalandroid.DefaultOptions()
-	opts.Phone = flags.phone
-	opts.TrustPhone = flags.trustPhone
-	opts.DisplayName = flags.displayName
-	opts.AttachmentFilesDir = filesDir
-	opts.AttachmentsDir = cfg.AttachmentsDir()
-	opts.Limit = flags.limit
-
-	fmt.Printf("Importing Signal messages from %s\n", dbPath)
-	fmt.Printf("Phone: %s\n", flags.phone)
-	if flags.limit > 0 {
-		fmt.Printf("Limit: %d messages\n", flags.limit)
-	}
-	fmt.Println()
-
-	progress := &signalCLIProgress{}
-	summary, err := signalandroid.NewImporter(s, progress).Import(ctx, dbPath, opts)
-	var postErr error
-	if summary != nil && summary.SourceID != 0 {
-		// Finish identity and migrations for the committed source after cancellation.
-		post := context.WithoutCancel(ctx)
-		if !flags.noDefaultIdentity {
-			source, sourceErr := s.GetSourceByIDContext(post, summary.SourceID)
-			if sourceErr != nil {
-				postErr = sourceErr
-			} else {
-				phone := source.Identifier
-				confirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, phone, phone, "phone-e164", state.logger)
+		ctx, cancel := context.WithCancel(cmd.Context())
+		defer cancel()
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(sigChan)
+		go func() {
+			select {
+			case <-sigChan:
+				fmt.Println("\nInterrupted. Stopping...")
+				cancel()
+			case <-ctx.Done():
 			}
+		}()
+
+		opts := signalandroid.DefaultOptions()
+		opts.Phone = flags.phone
+		opts.TrustPhone = flags.trustPhone
+		opts.DisplayName = flags.displayName
+		opts.AttachmentFilesDir = filesDir
+		opts.AttachmentsDir = cfg.AttachmentsDir()
+		opts.Limit = flags.limit
+
+		fmt.Printf("Importing Signal messages from %s\n", dbPath)
+		fmt.Printf("Phone: %s\n", flags.phone)
+		if flags.limit > 0 {
+			fmt.Printf("Limit: %d messages\n", flags.limit)
 		}
-		if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
-			postErr = errors.Join(postErr, fmt.Errorf("post-source-create migrations: %w", err))
-		}
-	}
-	if err != nil || postErr != nil {
-		if err != nil {
-			if ctx.Err() != nil {
-				fmt.Println("\nImport interrupted. Run again to continue.")
-			}
-			err = fmt.Errorf("import failed: %w", err)
-		}
-		var cacheErr error
+		fmt.Println()
+
+		progress := &signalCLIProgress{}
+		summary, err := signalandroid.NewImporter(s, progress).Import(ctx, dbPath, opts)
+		var postErr error
 		if summary != nil && summary.SourceID != 0 {
-			cacheErr = rebuildCacheAfterWrite(ctx, archiveDSN, state)
+			// Finish identity and migrations for the committed source after cancellation.
+			post := context.WithoutCancel(ctx)
+			if !flags.noDefaultIdentity {
+				source, sourceErr := s.GetSourceByIDContext(post, summary.SourceID)
+				if sourceErr != nil {
+					postErr = sourceErr
+				} else {
+					phone := source.Identifier
+					confirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, phone, phone, "phone-e164", state.logger)
+				}
+			}
+			if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
+				postErr = errors.Join(postErr, fmt.Errorf("post-source-create migrations: %w", err))
+			}
 		}
-		return errors.Join(err, postErr, cacheErr)
-	}
+		if err != nil || postErr != nil {
+			if err != nil {
+				if ctx.Err() != nil {
+					fmt.Println("\nImport interrupted. Run again to continue.")
+				}
+				err = fmt.Errorf("import failed: %w", err)
+			}
+			var cacheErr error
+			if summary != nil && summary.SourceID != 0 {
+				cacheErr = rebuildCacheAfterWrite(ctx, archiveDSN, state)
+			}
+			return errors.Join(err, postErr, cacheErr)
+		}
 
-	fmt.Println()
-	fmt.Println("Import complete!")
-	fmt.Printf("  Duration:       %s\n", summary.Duration.Round(time.Second))
-	fmt.Printf("  Chats:          %d imported, %d skipped\n", summary.ChatsProcessed, summary.ChatsSkipped)
-	fmt.Printf("  Messages:       %d processed, %d new, %d already archived, %d skipped\n",
-		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
-	if summary.MessagesEdited > 0 {
-		fmt.Printf("  Edited:         %d\n", summary.MessagesEdited)
-	}
-	fmt.Printf("  Participants:   %d\n", summary.Participants)
-	fmt.Printf("  Reactions:      %d\n", summary.ReactionsAdded)
-	fmt.Printf("  Replies:        %d linked, %d unresolved\n", summary.RepliesLinked, summary.RepliesUnresolved)
-	fmt.Printf("  Attachments:    %d found, %d stored, %d missing or skipped\n",
-		summary.AttachmentsFound, summary.AttachmentsStored, summary.AttachmentsMissing)
-	if summary.Errors > 0 {
-		fmt.Printf("  Errors:         %d\n", summary.Errors)
-	}
-	return rebuildCacheAfterWrite(ctx, archiveDSN, state)
+		fmt.Println()
+		fmt.Println("Import complete!")
+		fmt.Printf("  Duration:       %s\n", summary.Duration.Round(time.Second))
+		fmt.Printf("  Chats:          %d imported, %d skipped\n", summary.ChatsProcessed, summary.ChatsSkipped)
+		fmt.Printf("  Messages:       %d processed, %d new, %d already archived, %d skipped\n",
+			summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
+		if summary.MessagesEdited > 0 {
+			fmt.Printf("  Edited:         %d\n", summary.MessagesEdited)
+		}
+		fmt.Printf("  Participants:   %d\n", summary.Participants)
+		fmt.Printf("  Reactions:      %d\n", summary.ReactionsAdded)
+		fmt.Printf("  Replies:        %d linked, %d unresolved\n", summary.RepliesLinked, summary.RepliesUnresolved)
+		fmt.Printf("  Attachments:    %d found, %d stored, %d missing or skipped\n",
+			summary.AttachmentsFound, summary.AttachmentsStored, summary.AttachmentsMissing)
+		if summary.Errors > 0 {
+			fmt.Printf("  Errors:         %d\n", summary.Errors)
+		}
+		return rebuildCacheAfterWrite(ctx, archiveDSN, state)
+	})
 }
 
 // signalCLIProgress reuses the WhatsApp terminal progress line.

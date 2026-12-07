@@ -97,26 +97,24 @@ func runAddCalendarMicrosoftLocal(cmd *cobra.Command, email string) error {
 			return err
 		}
 	}
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	client, err := newMSCalendarClient(cmd.Context(), email, state)
-	if err != nil {
-		return err
-	}
-	_, cals, err := mscalendar.Register(cmd.Context(), st, client, email)
-	if err != nil {
-		return err
-	}
-	out := cmd.OutOrStdout()
-	_, _ = fmt.Fprintf(out, "Registered %d Microsoft calendar(s) for %s:\n", len(cals), email)
-	for _, cal := range cals {
-		_, _ = fmt.Fprintf(out, "  %s\n", cal.Name)
-	}
-	_, _ = fmt.Fprintf(out, "\nNext: msgvault sync-calendar %s\n", email)
-	return nil
+	return withArchive(cmd.Context(), state, func(_ context.Context, archive writableStore) error {
+		st := archive.Store
+		client, err := newMSCalendarClient(cmd.Context(), email, state)
+		if err != nil {
+			return err
+		}
+		_, cals, err := mscalendar.Register(cmd.Context(), st, client, email)
+		if err != nil {
+			return err
+		}
+		out := cmd.OutOrStdout()
+		_, _ = fmt.Fprintf(out, "Registered %d Microsoft calendar(s) for %s:\n", len(cals), email)
+		for _, cal := range cals {
+			_, _ = fmt.Fprintf(out, "  %s\n", cal.Name)
+		}
+		_, _ = fmt.Fprintf(out, "\nNext: msgvault sync-calendar %s\n", email)
+		return nil
+	})
 }
 
 func newMSCalendarClient(ctx context.Context, email string, state *invocation) (*mscalendar.Client, error) {

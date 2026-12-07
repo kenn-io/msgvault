@@ -65,78 +65,76 @@ func runRepairEncodingLocal(cmd *cobra.Command) (runErr error) {
 	cfg := state.cfg
 	logger := state.logger
 
-	s, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	return withArchive(ctx, state, func(_ context.Context, archive writableStore) (runErr error) {
+		s := archive.Store
 
-	dbPath := cfg.DatabaseDSN()
-	analyticsDir := cfg.AnalyticsDir()
-	usesAnalyticsCache := dateRepairUsesAnalyticsCache(dbPath)
-	unlockCache := func() error { return nil }
-	if usesAnalyticsCache {
-		releaseCacheLocks, err := lockCacheAndInvalidateSyncState(s, analyticsDir)
-		if err != nil {
-			return fmt.Errorf("protect analytics cache for encoding repair: %w", err)
-		}
-		released := false
-		unlockCache = func() error {
-			if released {
-				return nil
+		dbPath := cfg.DatabaseDSN()
+		analyticsDir := cfg.AnalyticsDir()
+		usesAnalyticsCache := dateRepairUsesAnalyticsCache(dbPath)
+		unlockCache := func() error { return nil }
+		if usesAnalyticsCache {
+			releaseCacheLocks, err := lockCacheAndInvalidateSyncState(s, analyticsDir)
+			if err != nil {
+				return fmt.Errorf("protect analytics cache for encoding repair: %w", err)
 			}
-			released = true
-			return wrapError(releaseCacheLocks(), "release analytics cache lock")
+			released := false
+			unlockCache = func() error {
+				if released {
+					return nil
+				}
+				released = true
+				return wrapError(releaseCacheLocks(), "release analytics cache lock")
+			}
+			defer func() {
+				runErr = errors.Join(runErr, unlockCache())
+			}()
 		}
-		defer func() {
-			runErr = errors.Join(runErr, unlockCache())
-		}()
-	}
 
-	reembedNeededIDs, err := repairEncoding(ctx, s, logger)
-	if err != nil {
+		reembedNeededIDs, err := repairEncoding(ctx, s, logger)
+		if err != nil {
+			if len(reembedNeededIDs) > 0 {
+				err = errors.Join(err, resetEmbeddingsAfterFailedRepair(ctx, s, reembedNeededIDs, cfg))
+			}
+			return err
+		}
+
+		// Reset embed_gen = NULL on repaired messages so the scan-and-fill
+		// embed worker re-embeds them with the corrected text on its next
+		// run (msgvault embeddings build / the serve daemon). This is the
+		// scan-and-fill replacement for the old re-enqueue step: clearing
+		// embed_gen makes the message read as "needs embedding" again.
+		// No-op when vector search is disabled — the column is harmless.
 		if len(reembedNeededIDs) > 0 {
-			err = errors.Join(err, resetEmbeddingsAfterFailedRepair(ctx, s, reembedNeededIDs, cfg))
+			if err := repairResetEmbeddings(ctx, s, reembedNeededIDs, cfg); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+			}
 		}
-		return err
-	}
 
-	// Reset embed_gen = NULL on repaired messages so the scan-and-fill
-	// embed worker re-embeds them with the corrected text on its next
-	// run (msgvault embeddings build / the serve daemon). This is the
-	// scan-and-fill replacement for the old re-enqueue step: clearing
-	// embed_gen makes the message read as "needs embedding" again.
-	// No-op when vector search is disabled — the column is harmless.
-	if len(reembedNeededIDs) > 0 {
-		if err := repairResetEmbeddings(ctx, s, reembedNeededIDs, cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+		var buildErr error
+		if usesAnalyticsCache {
+			_, buildErr = buildCacheLocked(
+				ctx,
+				dbPath,
+				analyticsDir,
+				true,
+				false,
+				analyticsBuilderOverrides(cfg.Analytics),
+			)
+		} else {
+			_, buildErr = buildCache(
+				ctx,
+				dbPath,
+				analyticsDir,
+				true,
+				analyticsBuilderOverrides(cfg.Analytics),
+			)
 		}
-	}
-
-	var buildErr error
-	if usesAnalyticsCache {
-		_, buildErr = buildCacheLocked(
-			ctx,
-			dbPath,
-			analyticsDir,
-			true,
-			false,
-			analyticsBuilderOverrides(cfg.Analytics),
-		)
-	} else {
-		_, buildErr = buildCache(
-			ctx,
-			dbPath,
-			analyticsDir,
-			true,
-			analyticsBuilderOverrides(cfg.Analytics),
-		)
-	}
-	if buildErr != nil {
-		return fmt.Errorf("encoding repair completed, but analytics cache refresh failed: %w", buildErr)
-	}
-	fmt.Println("\nAnalytics cache rebuilt.")
-	return nil
+		if buildErr != nil {
+			return fmt.Errorf("encoding repair completed, but analytics cache refresh failed: %w", buildErr)
+		}
+		fmt.Println("\nAnalytics cache rebuilt.")
+		return nil
+	})
 }
 
 // repairResetAfterFailureTimeout bounds the embedding reset that runs after a

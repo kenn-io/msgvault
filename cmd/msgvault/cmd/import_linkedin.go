@@ -52,35 +52,34 @@ func runImportLinkedIn(cmd *cobra.Command, archive string, opts linkedin.Options
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run to continue.")
-	defer stop()
-	summary, importErr := linkedin.Import(ctx, st, archive, opts)
-	if summary == nil || summary.SourceID == 0 {
-		return importErr
-	}
-	// The importer confirms the --me identity itself; the identifier is a
-	// nickname, not an address, so no default identity is added here.
-	migrationErr := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), st, state)
-	// Through the daemon, the daemon refreshes the cache once the import
-	// returns (see manualSyncCLICommand); a --local run refreshes it here.
-	cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-	if err := errors.Join(importErr, migrationErr, cacheErr); err != nil {
-		return err
-	}
-	if jsonOutput {
-		return printJSONTo(cmd.OutOrStdout(), summary)
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %d added, %d updated\nDrafts skipped: %d\nConnections: %d\n",
-		summary.MessagesAdded, summary.MessagesUpdated, summary.DraftsSkipped, summary.ConnectionsProcessed)
-	if err != nil {
-		return fmt.Errorf("write LinkedIn import summary: %w", err)
-	}
-	return nil
+	return withArchive(cmd.Context(), state, func(_ context.Context, opened ingestStore) error {
+		st := opened.Store
+		var err error
+		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run to continue.")
+		defer stop()
+		summary, importErr := linkedin.Import(ctx, st, archive, opts)
+		if summary == nil || summary.SourceID == 0 {
+			return importErr
+		}
+		// The importer confirms the --me identity itself; the identifier is a
+		// nickname, not an address, so no default identity is added here.
+		migrationErr := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), st, state)
+		// Through the daemon, the daemon refreshes the cache once the import
+		// returns (see manualSyncCLICommand); a --local run refreshes it here.
+		cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
+		if err := errors.Join(importErr, migrationErr, cacheErr); err != nil {
+			return err
+		}
+		if jsonOutput {
+			return printJSONTo(cmd.OutOrStdout(), summary)
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %d added, %d updated\nDrafts skipped: %d\nConnections: %d\n",
+			summary.MessagesAdded, summary.MessagesUpdated, summary.DraftsSkipped, summary.ConnectionsProcessed)
+		if err != nil {
+			return fmt.Errorf("write LinkedIn import summary: %w", err)
+		}
+		return nil
+	})
 }
 
 func init() { rootCmd.AddCommand(newImportLinkedInCmd()) }
