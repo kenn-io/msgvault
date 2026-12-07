@@ -19,7 +19,7 @@
       {:else}
         <Menu class="quick-action-menu">
           <MenuTrigger class="quick-action" ariaLabel={`${action.label} ${name}, choose ${action.choice}`}>{action.label}</MenuTrigger>
-          <MenuContent ariaLabel={`${action.label} ${name}`}>
+          <MenuContent class="quick-action-choices" ariaLabel={`${action.label} ${name}`}>
             {#each action.routes as route (route.href)}
               <MenuItem textValue={route.label} onselect={() => open(route.href)}>{route.label}</MenuItem>
             {/each}
@@ -34,5 +34,6 @@
   .quick-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-group); padding: var(--space-group) var(--space-pane); }
   .quick-actions :global(.quick-action) { width: 100%; min-width: 0; }
   .quick-actions :global(.kit-menu__trigger.quick-action:not([aria-expanded="true"])) { background: color-mix(in srgb, var(--text-muted) 8%, var(--bg-raised, var(--bg-inset))); }
+  .quick-actions :global(.quick-action-choices) { width: min(320px, calc(100vw - 16px)); }
   @media (max-width: 640px) { .quick-actions { padding-inline: var(--page-gutter); } }
 </style>
