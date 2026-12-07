@@ -4,12 +4,12 @@ import PersonQuickActions from './PersonQuickActions.svelte';
 
 it('opens a single route and a chosen phone number', async () => {
   const open = vi.fn();
-  render(PersonQuickActions, { name: 'Alice', routes: { call: [{ label: 'First', href: 'tel:111' }, { label: 'Second', href: 'tel:222' }], message: [{ label: 'First', href: 'sms:111' }], email: [] }, open });
+  render(PersonQuickActions, { name: 'Alice', routes: { call: [{ label: '111 ext. 1', href: 'tel:111;ext=1' }, { label: '111 ext. 2', href: 'tel:111;ext=2' }], message: [{ label: '111', href: 'sms:111' }], email: [] }, open });
   await fireEvent.click(screen.getByRole('button', { name: 'Message Alice' }));
   expect(open).toHaveBeenCalledWith('sms:111');
   await fireEvent.click(screen.getByRole('button', { name: 'Call Alice, choose a number' }));
-  await fireEvent.click(screen.getByRole('menuitem', { name: 'Second' }));
-  expect(open).toHaveBeenCalledWith('tel:222');
+  await fireEvent.click(screen.getByRole('menuitem', { name: '111 ext. 2' }));
+  expect(open).toHaveBeenCalledWith('tel:111;ext=2');
 });
 
 it('omits the group when no contact route is usable', () => {

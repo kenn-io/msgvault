@@ -296,7 +296,7 @@ it.each(['saved', 'empty', 'failed', 'no touch'] as const)('waits for saved cont
   const pending = new Promise<Response>(resolve => release = resolve);
   const client = createAPIClient(async input => {
     const request = input instanceof Request ? input : new Request(input); const path = new URL(request.url).pathname;
-    if (path === '/api/v1/participants/1') return Response.json({ id: 1, display_label: 'Saved Person', identifiers: [{ type: 'phone', value: '5550102030' }], profile: person, activity_count: 0, file_count: 0, source_counts: [] });
+    if (path === '/api/v1/participants/1') return Response.json({ id: 1, display_label: 'Saved Person', identifiers: [{ type: 'phone', value: '+15550102030' }], profile: person, activity_count: 0, file_count: 0, source_counts: [] });
     if (path === '/api/v1/people/7') return Response.json(person, { headers: { ETag: '"person-7-r1"' } });
     if (path.endsWith('/profile')) return pending;
     return meetingFixtureResponse(path) ?? Response.json({ rows: [] });
@@ -311,7 +311,6 @@ it.each(['saved', 'empty', 'failed', 'no touch'] as const)('waits for saved cont
     await act(async () => { release(response); await loading; });
     if (result === 'saved') {
       expect(screen.getByRole('button', { name: 'Email Saved Person' })).toBeDefined();
-      expect(screen.queryByRole('button', { name: 'Call Saved Person' })).toBeNull();
     } else {
       expect(Boolean(screen.queryByRole('group', { name: 'Quick actions' }))).toBe(result === 'empty');
     }

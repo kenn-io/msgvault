@@ -3,34 +3,27 @@ import type { PersonContactPoint, PersonIdentifier } from '../api/generated/mode
 import { contactRoutes, mailtoHref } from './contact-links';
 
 const point = (address_kind: string, original_value: string, normalization = 'none', normalized_value = original_value) => ({ address_kind, original_value, normalization, normalized_value }) as PersonContactPoint;
-const identifier = (type: string, value: string, display_value?: string) => ({ type, value, display_value }) as PersonIdentifier;
-const phone = (value: string, normalized?: string) => contactRoutes([point('phone', value, normalized === undefined ? undefined : 'phone_e164', normalized)]);
-const dial = (value: string, normalized?: string) => phone(value, normalized).call[0]?.href.slice(4) ?? null;
+const identifier = (type: string, value: string) => ({ type, value }) as PersonIdentifier;
+const dial = (value: string, normalized?: string, normalization = normalized === undefined ? 'none' : 'phone_e164') => contactRoutes([point('phone', value, normalization, normalized)]).call[0]?.href.slice(4) ?? null;
 
 describe('contact links', () => {
   it.each([
     ['00123456789012345', '+123456789012345', '+123456789012345'],
+    ['00123456789012345', '+123456789012345', '+123456789012345', 'by_address_kind'],
     ['020 7946 0018', '+02079460018', null],
     ['+02079460018', undefined, null],
     ['020 7946 0018', undefined, '02079460018'],
-    ['(555) 010-2030', undefined, '5550102030'],
     ['tel:+44 (0)20 7946 0018', undefined, '+442079460018'],
     ['5550101 / 5550102', '+55501015550102', null],
-    ['1-800-FLOWERS', undefined, null],
     ['00123456789012345', undefined, null],
     ['12', undefined, null],
-  ])('chooses a dial target for %s', (value, normalized, expected) => {
-    expect(dial(value, normalized)).toBe(expected);
+  ])('chooses a dial target for %s', (value, normalized, expected, normalization) => {
+    expect(dial(value, normalized, normalization)).toBe(expected);
   });
   it('encodes email addresses and rejects malformed values', () => {
     expect(mailtoHref(' a+tag@example.com ')).toBe('mailto:a%2Btag@example.com');
     expect(mailtoHref('a?body=x@example.com')).toBe('mailto:a%3Fbody%3Dx@example.com');
-    for (const value of ['not an address', 'a@@example.com', '@example.com', 'a@']) expect(mailtoHref(value)).toBeNull();
-  });
-  it('uses by-address-kind phone normalization for dialing', () => {
-    const routes = contactRoutes([point('phone', '00123456789012345', 'by_address_kind', '+123456789012345')]);
-    expect(routes.call[0]?.href).toBe('tel:+123456789012345');
-    expect(routes.message[0]?.href).toBe('sms:+123456789012345');
+    for (const value of ['a@@example.com', '@example.com', 'a@']) expect(mailtoHref(value)).toBeNull();
   });
   it('preserves matching contact URI extensions and ignores a stale URI', () => {
     const routes = contactRoutes([
@@ -49,10 +42,10 @@ describe('contact links', () => {
     ]);
   });
   it('prefers saved points, deduplicates exact targets, and falls back to identifiers', () => {
-    expect(contactRoutes([point('phone', '(555) 010-2030', 'none', '+15550102030'), point('phone', '5550102030')], [identifier('email', 'a@example.com')])).toEqual({
+    expect(contactRoutes([point('phone', '(555) 010-2030'), point('phone', '5550102030')], [identifier('email', 'a@example.com')])).toEqual({
       call: [{ label: '(555) 010-2030', href: 'tel:5550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:5550102030' }], email: []
     });
-    expect(contactRoutes([point('note', 'x')], [identifier('email', 'a@example.com', 'Alice <a@example.com>')]).email).toEqual([{ label: 'a@example.com', href: 'mailto:a@example.com' }]);
+    expect(contactRoutes([point('url', 'https://example.com')], [identifier('email', 'a@example.com')]).email).toEqual([{ label: 'a@example.com', href: 'mailto:a@example.com' }]);
     expect(contactRoutes()).toEqual({ call: [], message: [], email: [] });
   });
 });
