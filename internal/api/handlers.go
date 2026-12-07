@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -18,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/attachmentstore"
@@ -159,10 +157,10 @@ type SourceStatus struct {
 
 // UnresolvedSummary counts a mail source's unresolved messages by cause.
 type UnresolvedSummary struct {
-	Total  int64             `json:"total"`
-	Groups []UnresolvedGroup `json:"groups"`
-	// RetryCommand reruns the file import, for an imported source.
-	RetryCommand string `json:"retry_command,omitempty"`
+	Total           int64             `json:"total"`
+	Groups          []UnresolvedGroup `json:"groups"`
+	AttachmentsDir  string            `json:"attachments_dir,omitempty"`
+	RemoteImagesOff bool              `json:"remote_images_off,omitempty"`
 }
 
 // UnresolvedGroup counts unresolved messages with one cause, with up to three examples.
@@ -2346,17 +2344,13 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
-	if format, ok := mailSourceFormats[source.SourceType]; ok {
+	if mailSourceTypes[source.SourceType] {
 		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
 		if err != nil {
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
 		}
 		if len(summary.Groups) > 0 {
-			status.Unresolved = &UnresolvedSummary{Total: summary.Messages}
-			// Only the latest import's file holds every failure; otherwise the examples name the files.
-			if latest != nil && slices.Equal(summary.RunIDs, []int64{latest.ID}) {
-				status.Unresolved.RetryCommand = importRetryCommand(source, format, latest)
-			}
+			status.Unresolved = &UnresolvedSummary{Total: summary.Messages, AttachmentsDir: s.cfg.AttachmentsDir(), RemoteImagesOff: summary.PendingImages && !s.cfg.Sync.ArchiveRemoteImages}
 			for _, group := range summary.Groups {
 				status.Unresolved.Groups = append(status.Unresolved.Groups, UnresolvedGroup{Cause: group.Cause, Count: group.Count, Examples: group.Examples})
 			}
@@ -2365,44 +2359,9 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	return status, nil
 }
 
-// mailSourceFormats maps each mail source type to its import format, or "" for a synced account.
-var mailSourceFormats = map[string]string{
-	sourceTypeGmail: "", "imap": "", "msmail": "",
-	"mbox": "mbox", "hey": "mbox", "google-groups": "mbox", "eml": "eml", "maildir": "maildir",
-}
-
-// importRetryCommand reruns the import that the latest run's checkpoint names.
-func importRetryCommand(source *store.Source, format string, latest *store.SyncRun) string {
-	if format == "" || latest == nil {
-		return ""
-	}
-	var checkpoint struct {
-		File    string `json:"file"`
-		Export  string `json:"export"`
-		RootDir string `json:"root_dir"`
-	}
-	if json.Unmarshal([]byte(latest.CursorBefore.String), &checkpoint) != nil {
-		return ""
-	}
-	path := cmp.Or(checkpoint.Export, checkpoint.RootDir, checkpoint.File)
-	if path == "" {
-		return ""
-	}
-	args := []string{source.Identifier, path}
-	if format != "mbox" {
-		args = []string{path, "--identifier", source.Identifier}
-	}
-	if source.SourceType != format {
-		args = append(args, "--source-type", source.SourceType)
-	}
-	for i, arg := range args {
-		if strings.ContainsFunc(arg, func(r rune) bool {
-			return !strings.ContainsRune("@%+=:,./-_", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}) {
-			args[i] = oauth.ShellQuote(arg)
-		}
-	}
-	return "msgvault import-" + format + " " + strings.Join(args, " ")
+var mailSourceTypes = map[string]bool{
+	sourceTypeGmail: true, "imap": true, "msmail": true,
+	"mbox": true, "hey": true, "google-groups": true, "eml": true, "maildir": true,
 }
 
 // applyFailingSource marks status when its source is in the failing list.

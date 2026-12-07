@@ -4,8 +4,9 @@
 import type { UnresolvedGroup } from "./unresolvedGroup";
 
 export interface UnresolvedSummary {
+  attachments_dir?: string;
   groups: UnresolvedGroup[];
-  retry_command?: string;
+  remote_images_off?: boolean;
   total: number;
   [key: string]: unknown;
 }

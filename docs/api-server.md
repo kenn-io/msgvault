@@ -2954,8 +2954,9 @@ with a run-level error.
 Mail sources include `unresolved` while messages that a sync or import left
 out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 `too_large`, `download`, `save`, `attachments`, or `other`), each with a
-`count` and up to three `examples`. A file import whose latest run holds every
-failure adds `retry_command`, which reruns that import.
+`count` and up to three `examples`. `attachments_dir` names the attachment
+folder, and `remote_images_off` is true when linked images wait on the Archive
+remote images setting.
 
 ---
 

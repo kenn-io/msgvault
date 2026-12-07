@@ -17958,9 +17958,10 @@ func (u UnresolvedGroup) Validate() error {
 }
 
 type UnresolvedSummary struct {
-	Groups       []UnresolvedGroup `json:"groups" validate:"required"`
-	RetryCommand *string           `json:"retry_command,omitzero"`
-	Total        int64             `json:"total"`
+	AttachmentsDir  *string           `json:"attachments_dir,omitzero"`
+	Groups          []UnresolvedGroup `json:"groups" validate:"required"`
+	RemoteImagesOff *bool             `json:"remote_images_off,omitempty"`
+	Total           int64             `json:"total"`
 }
 
 func (u UnresolvedSummary) Validate() error {

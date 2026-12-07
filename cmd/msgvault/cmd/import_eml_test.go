@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -131,4 +133,31 @@ func TestRunEMLPostImportMigrationsSkipsDefaultIdentityForNonEmailSource(t *test
 	identities, err := st.ListAccountIdentities(src.ID)
 	require.NoError(err, "list account identities")
 	assert.Empty(t, identities, "non-email source must not gain an email identity")
+}
+
+func TestPrintNotImportedListsThreeFilesUnderRoot(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("eml", "me@example.com")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "import-eml")
+	require.NoError(t, err)
+	root := t.TempDir()
+	for _, item := range []struct{ path, kind string }{
+		{filepath.Join(root, "Inbox.mailbox", "a.eml"), "directory_read_error"},
+		{filepath.Join(root, "Inbox.mailbox", "b.eml"), "directory_too_large"},
+		{filepath.Join(root, "Sent.mailbox", "c.eml"), "directory_ingest_error"},
+		{filepath.Join(root, "Sent.mailbox", "d.eml"), "directory_read_error"},
+		{filepath.Join(t.TempDir(), "other.eml"), "directory_read_error"},
+	} {
+		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: item.path, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: item.kind}))
+	}
+	var out strings.Builder
+
+	require.NoError(t, printNotImported(t.Context(), &out, st, source.ID, root))
+
+	assert.Equal(t, "Not imported:\n"+
+		"  "+filepath.Join("Inbox.mailbox", "a.eml")+": couldn't read the file\n"+
+		"  "+filepath.Join("Inbox.mailbox", "b.eml")+": over the size limit\n"+
+		"  "+filepath.Join("Sent.mailbox", "c.eml")+": couldn't save it\n"+
+		"  and 1 more\n", out.String())
 }

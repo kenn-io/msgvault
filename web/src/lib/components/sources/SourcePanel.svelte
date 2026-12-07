@@ -85,12 +85,13 @@
     return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Some of its content couldn't be fetched this sync. The next sync will try again.${cause}`];
   }
   const messages = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'message' : 'messages'}`;
+  const storage = () => `Check disk space and permissions${unresolved?.attachments_dir ? ` for ${unresolved.attachments_dir}` : ''}`;
   const CAUSES: Record<string, (n: number) => string> = {
     unreadable: n => `Couldn't read ${messages(n)} from the file.`,
     too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.`,
     download: n => `Couldn't download ${messages(n)}. Sync again to retry.`,
-    save: n => `Couldn't save ${messages(n)}. Check disk space and permissions${mail ? ', then sync again' : ''}.`,
-    attachments: n => `Couldn't archive attachments or images from ${messages(n)}.${mail ? ' Sync again to retry.' : ''}`,
+    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? ', then sync again' : ''}.`,
+    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ' Turn on Archive remote images in Settings › Sources, then sync again.' : mail ? ' Sync again to retry.' : ''}`,
   };
   // Causes where the message is archived but some of its content is missing.
   const PARTIAL = ['attachments'];
@@ -116,7 +117,7 @@
             </li>
           {/each}
         </ul>
-        {#if unresolved.retry_command}<CommandLine command={unresolved.retry_command} />{/if}
+        {#if source.sync_unavailable_reason === 'source_not_schedulable'}<p>To retry, run the import again for {title}.</p>{/if}
       </section>
     {/if}
     {@render notice()}

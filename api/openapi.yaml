@@ -18035,12 +18035,14 @@ components:
     UnresolvedSummary:
       additionalProperties: true
       properties:
+        attachments_dir:
+          type: string
         groups:
           items:
             $ref: "#/components/schemas/UnresolvedGroup"
           type: array
-        retry_command:
-          type: string
+        remote_images_off:
+          type: boolean
         total:
           format: int64
           type: integer

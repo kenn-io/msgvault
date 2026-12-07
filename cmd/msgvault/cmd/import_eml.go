@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -96,6 +97,11 @@ duplicate messages receive every mailbox label where they appear.`,
 			if summary.WasResumed {
 				_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
 			}
+			if summary.SourceID != 0 {
+				if err := printNotImported(context.WithoutCancel(ctx), out, st, summary.SourceID, args[0]); err != nil {
+					logger.Warn("list files not imported", "error", err)
+				}
+			}
 
 			resultErr := ctx.Err()
 			if resultErr == nil && summary.HardErrors {
@@ -156,6 +162,43 @@ func runEMLPostImportMigrations(
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
+	}
+	return nil
+}
+
+// notImportedCauses explains each directory import failure.
+var notImportedCauses = map[string]string{
+	"directory_read_error":   "couldn't read the file",
+	"directory_too_large":    "over the size limit",
+	"directory_ingest_error": "couldn't save it",
+}
+
+// printNotImported lists up to three files under root that are still not imported.
+func printNotImported(ctx context.Context, out io.Writer, st *store.Store, sourceID int64, root string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	items, err := st.ListUnresolvedSyncItemErrors(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	var lines []string
+	for _, item := range items {
+		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
+		if cause, ok := notImportedCauses[item.ErrorKind]; ok && err == nil && filepath.IsLocal(rel) {
+			lines = append(lines, fmt.Sprintf("  %s: %s", rel, cause))
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	_, _ = fmt.Fprintln(out, "Not imported:")
+	for _, line := range lines[:min(3, len(lines))] {
+		_, _ = fmt.Fprintln(out, line)
+	}
+	if len(lines) > 3 {
+		_, _ = fmt.Fprintf(out, "  and %d more\n", len(lines)-3)
 	}
 	return nil
 }
