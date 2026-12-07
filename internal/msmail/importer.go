@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -492,6 +493,13 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			ids = append(ids, id)
 		}
 	}
+	// A failure whose retry marker was never saved is looked up too.
+	for id := range s.unresolved {
+		if _, marked := s.cursors[retryPrefix+id]; !marked {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
 	// A marker is removed only when its retry is done, so every error path
 	// leaves it in the checkpoint for the next sync.
 	for _, id := range ids {

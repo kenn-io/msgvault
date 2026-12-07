@@ -791,8 +791,10 @@ func TestImportStoredMessageSettlesFailureWithoutRetryMarker(t *testing.T) {
 	run, err := st.StartSync(sourceID, "incremental")
 	require.NoError(t, err)
 	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_attachment"}))
+	// m2 failed to download, then the server deleted it.
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m2", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download"}))
 	require.NoError(t, st.CompleteSync(run, ""))
-	require.Equal(t, int64(1), unresolvedTotal(t, st))
+	require.Equal(t, int64(2), unresolvedTotal(t, st))
 	f.put("m1", "inbox")
 	_, err = f.sync(t, st)
 	require.NoError(t, err)

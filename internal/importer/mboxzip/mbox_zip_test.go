@@ -66,7 +66,8 @@ func TestMboxMembersNameExtractedFiles(t *testing.T) {
 	f, err := os.Create(zipPath)
 	require.NoError(t, err)
 	zw := zip.NewWriter(f)
-	for _, name := range []string{"Inbox/mail.mbox", "Sent/mail.mbox"} {
+	// A repeated path is left out, so each copy keeps its own extracted name.
+	for _, name := range []string{"Inbox/mail.mbox", "Sent/mail.mbox", "Dup/mail.mbox", "Dup/mail.mbox"} {
 		w, err := zw.Create(name)
 		require.NoError(t, err)
 		_, err = w.Write([]byte(validMbox))
@@ -83,5 +84,5 @@ func TestMboxMembersNameExtractedFiles(t *testing.T) {
 	for _, file := range files {
 		got = append(got, members[filepath.Base(file)])
 	}
-	assert.ElementsMatch(t, []string{"Inbox/mail.mbox", "Sent/mail.mbox"}, got)
+	assert.ElementsMatch(t, []string{"Inbox/mail.mbox", "Sent/mail.mbox", "", ""}, got)
 }
