@@ -9,7 +9,9 @@ describe('contact links', () => {
   it.each([
     ['0044 20 7946 0018', '+442079460018', '+442079460018'],
     ['00123456789012345', '+123456789012345', '+123456789012345'],
-    ['020 7946 0018', '+02079460018', '02079460018'],
+    ['020 7946 0018', '+02079460018', null],
+    ['+02079460018', '+02079460018', null],
+    ['5550102030', '', null],
     ['(555) 010-2030', '+15550102030', '+15550102030'],
     ['(555) 010-2030', undefined, '5550102030'],
     ['tel:+44 (0)20 7946 0018', undefined, '+442079460018'],
@@ -30,7 +32,9 @@ describe('contact links', () => {
     });
     expect(contactRoutes([point('phone', '(555) 010-2030', 'phone_e164', '+15550102030')]).call[0].href).toBe('tel:+15550102030');
     expect(contactRoutes([point('phone', '(555) 010-2030', 'other', '+15550102030')]).call[0].href).toBe('tel:5550102030');
-    expect(contactRoutes([point('phone', '020 7946 0018', 'phone_e164', '+02079460018')]).call[0].href).toBe('tel:02079460018');
+    for (const value of ['020 7946 0018', '+02079460018']) {
+      expect(contactRoutes([point('phone', value, 'phone_e164', '+02079460018')])).toEqual({ call: [], message: [], email: [] });
+    }
   });
   it('validates the length of the normalized dial target', () => {
     const value = '00123456789012345';
