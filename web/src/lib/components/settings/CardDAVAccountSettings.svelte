@@ -440,4 +440,6 @@
     flex-wrap: wrap;
     gap: var(--space-tight);
   }
+  .device-code :global(.kit-copy-value-wrap) { vertical-align: -0.2em; }
+  .device-code :global(.kit-copy-value.kit-button.kit-button--soft) { gap: var(--space-2); }
 </style>
