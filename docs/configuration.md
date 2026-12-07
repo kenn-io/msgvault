@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-19"
+last_edited: "2026-12-07"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -3262,6 +3262,33 @@ pinned receiver can carry a forged one.
 Receivers that omit the `authserv-id`, such as Exchange Online and Outlook.com
 headers starting with `spf=...`, cannot verify. Quoted or spaced property
 values also return no result.
+
+### Sender class
+
+The same single-message reads include `sender_class`, `sender_class_basis`,
+and `sender_relationship`. They combine `sender_auth` with what the archive
+records about the exact `From` address:
+
+| `sender_class` | When |
+| --- | --- |
+| `contact` | `verified` is true and the address belongs to a saved person |
+| `known` | `verified` is true and your archive holds a message you sent directly to the address |
+| `verified` | `verified` is true and neither applies |
+| `unverified` | No verified sender authentication, including a failed check |
+| `self` | The source marks the message as yours |
+
+`sender_relationship` reports `contact`, `known`, or `none` on its own, so a
+saved contact whose message fails authentication shows
+`"sender_class": "unverified"`, `"sender_class_basis": "auth_failed"`, and
+`"sender_relationship": "contact"`. Display names, linked aliases, drafts,
+mailing lists, and message text never count. Delegated reads count only
+evidence in the token's sources.
+
+When msgvault cannot read the evidence, or the message has no single `From`
+address, the read returns `unverified` with `evidence_unavailable` and omits
+`sender_relationship`. The class is computed on every read, so saving a person
+changes it immediately. It does not establish who wrote the message or
+authorize an action.
 
 ### Relayed email senders
 

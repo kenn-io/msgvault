@@ -253,6 +253,13 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	if msg.SenderAuth != nil {
 		output["sender_auth"] = msg.SenderAuth
 	}
+	if msg.SenderClass != "" {
+		output["sender_class"] = msg.SenderClass
+		output["sender_class_basis"] = msg.SenderClassBasis
+	}
+	if msg.SenderRelationship != "" {
+		output["sender_relationship"] = msg.SenderRelationship
+	}
 	if msg.RelatedMessageID != nil {
 		output["related_message_id"] = *msg.RelatedMessageID
 	}

@@ -4,6 +4,9 @@
 import type { CalendarProjection } from "./calendarProjection";
 import type { CliMessageAddress } from "./cliMessageAddress";
 import type { CliMessageAttachment } from "./cliMessageAttachment";
+import type { CliMessageResponseSenderClass } from "./cliMessageResponseSenderClass";
+import type { CliMessageResponseSenderClassBasis } from "./cliMessageResponseSenderClassBasis";
+import type { CliMessageResponseSenderRelationship } from "./cliMessageResponseSenderRelationship";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface CliMessageResponse {
@@ -27,6 +30,12 @@ export interface CliMessageResponse {
   related_message_id?: number;
   rfc822_message_id?: string;
   sender_auth?: SenderAuthVerdict;
+  /** Authentication-gated sender identity class, derived at read time. */
+  sender_class?: CliMessageResponseSenderClass;
+  /** Why sender_class was returned. */
+  sender_class_basis?: CliMessageResponseSenderClassBasis;
+  /** Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable. */
+  sender_relationship?: CliMessageResponseSenderRelationship;
   sent_at: string;
   size_estimate: number;
   snippet: string;
