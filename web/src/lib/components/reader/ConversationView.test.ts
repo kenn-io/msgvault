@@ -698,7 +698,7 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('loads earlier messages without replacing fetched bodies or duplicating the edge', async () => {
+  it('pages through messages while preserving bodies and scroll position', async () => {
     const requests: Request[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input as Request;
@@ -708,55 +708,31 @@ describe('ConversationView', () => {
       if (url.searchParams.get('anchor') === '2' && url.searchParams.get('after') === '0') {
         return Response.json({ id: 7, anchor_id: 2, messages: [message(1), omittedMessage(2)], has_before: false, has_after: true, total: 3 });
       }
-      return Response.json({ id: 7, anchor_id: 2, messages: [omittedMessage(2), message(3)], has_before: true, has_after: true, total: 3 });
+      if (url.searchParams.get('before') === '0') return Response.json({ id: 7, anchor_id: 2, messages: [omittedMessage(2), message(3)], has_before: true, has_after: false, total: 3 });
+      return Response.json({ id: 7, anchor_id: 2, messages: [omittedMessage(2)], has_before: true, has_after: true, total: 3 });
     });
-    render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 } });
+    render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, start: '2026-01-01', end: '2026-01-05' } });
     await screen.findByText('Fetched body');
-    await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-    await screen.findByRole('button', { name: /Expand message 1/ });
-    expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
-    expect(screen.getAllByRole('article', { name: 'Message 2' })).toHaveLength(1);
-    expect(screen.getByText('Fetched body')).toBeTruthy();
-    const url = new URL(requests.at(-1)!.url);
-    expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after')]).toEqual(['2', '25', '0']);
-  });
-
-  it('keeps the first card in place when earlier messages are prepended', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const url = new URL((input as Request).url);
-      if (url.searchParams.get('after') === '0') return Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: false, total: 2 });
-      return Response.json({ id: 7, anchor_id: 2, messages: [message(2)], has_before: true, has_after: false, total: 2 });
-    });
-    render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 } });
-    await screen.findByRole('article', { name: 'Message 2' });
-    await tick();
     const scroller = screen.getByRole('region', { name: 'Conversation thread' });
     const card = scroller.querySelector<HTMLElement>('[data-message-id="2"]')!;
     Object.defineProperty(card, 'offsetTop', { configurable: true, get: () => scroller.querySelector('[data-message-id="1"]') ? 320 : 200 });
     scroller.scrollTop = 70;
     await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    await screen.findByRole('button', { name: /Expand message 1/ });
     await waitFor(() => expect(scroller.scrollTop).toBe(190));
-    expect(card.offsetTop - scroller.scrollTop).toBe(130);
-  });
-
-  it('loads later messages within the selected range', async () => {
-    const requests: Request[] = [];
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input as Request;
-      requests.push(request);
-      const url = new URL(request.url);
-      if (url.searchParams.get('before') === '0') return Response.json({ id: 7, anchor_id: 2, messages: [message(2), message(3)], has_before: false, has_after: false, total: 2 });
-      return Response.json({ id: 7, anchor_id: 2, messages: [message(2)], has_before: false, has_after: true, total: 2 });
-    });
-    render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, start: '2026-01-01', end: '2026-01-05' } });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Load later messages' }));
+    expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
+    expect(screen.getAllByRole('article', { name: 'Message 2' })).toHaveLength(1);
+    expect(screen.getByText('Fetched body')).toBeTruthy();
+    let url = new URL(requests.at(-1)!.url);
+    expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after')]).toEqual(['2', '25', '0']);
+    await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
     await screen.findByRole('button', { name: /Expand message 3/ });
     expect(screen.queryByRole('button', { name: 'Load later messages' })).toBeNull();
-    const url = new URL(requests.at(-1)!.url);
+    url = new URL(requests.at(-1)!.url);
     expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after'), url.searchParams.get('start'), url.searchParams.get('end')]).toEqual(['2', '0', '25', '2026-01-01', '2026-01-05']);
   });
 
-  it('keeps messages on failure, retries, and ignores concurrent page requests', async () => {
+  it('keeps messages on failure and disables page buttons while retrying', async () => {
     let resolvePage!: (response: Response) => void;
     let pages = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
@@ -797,7 +773,7 @@ describe('ConversationView', () => {
     await view.rerender({ client, conversationId: 8, anchorId: 3, titleAnchorId: 3 });
     await screen.findByRole('article', { name: 'Message 3' });
     resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: false, total: 2 }));
-    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByRole('button', { name: /Expand message 1/ })).toBeNull();
     expect(screen.getByRole('article', { name: 'Message 3' })).toBeTruthy();
   });
