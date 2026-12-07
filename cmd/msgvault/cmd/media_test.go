@@ -2,8 +2,8 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -108,18 +108,14 @@ func TestMediaSearchCLIDaemonRoundTrip(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(response)
 			}))
 			t.Cleanup(daemon.Close)
-			command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {
-				client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
-				return client, func() {
-					if client != nil {
-						_ = client.Close()
-					}
-				}, err
-			})
+			client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
+			require.NoError(err)
+			t.Cleanup(func() { assert.NoError(client.Close()) })
+			command := newMediaCmd()
 			var output bytes.Buffer
 			command.SetOut(&output)
 			command.SetArgs(test.args)
-			err := command.ExecuteContext(t.Context())
+			err = command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue(daemonCall{client: client})))
 			if test.status != 200 {
 				require.ErrorContains(err, test.want[0])
 				return
@@ -142,11 +138,13 @@ func TestMediaSearchCLIDaemonRoundTrip(t *testing.T) {
 func TestMediaSearchCLINumericGuards(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"search", "words", "--person", "-1"}, {"search", "words", "--limit", "0"}} {
-		command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {
-			require.FailNow(t, "numeric validation must precede opening the daemon")
-			return nil, nil, nil
-		})
+		connected := false
+		command := newMediaCmd()
 		command.SetArgs(args)
-		require.Error(t, command.ExecuteContext(t.Context()))
+		require.Error(t, command.ExecuteContext(replacingCLIGraph(t.Context(), graphBuild(func() (daemonCall, error) {
+			connected = true
+			return daemonCall{}, errors.New("connected to the daemon")
+		}))))
+		assert.False(t, connected, "numeric validation must precede opening the daemon")
 	}
 }

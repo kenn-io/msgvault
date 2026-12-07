@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -142,18 +141,14 @@ func TestDocbankAttachmentStatusCLI(t *testing.T) {
 				_, _ = io.WriteString(w, tc.response)
 			}))
 			defer daemon.Close()
-			command := newDocbankCmd(func(context.Context) (*daemonclient.Client, func(), error) {
-				client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
-				return client, func() {
-					if client != nil {
-						_ = client.Close()
-					}
-				}, err
-			})
+			client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
+			require.NoError(err)
+			defer func() { assert.NoError(client.Close()) }()
+			command := newDocbankCmd()
 			var output bytes.Buffer
 			command.SetOut(&output)
 			command.SetArgs(tc.args)
-			require.NoError(command.ExecuteContext(t.Context()))
+			require.NoError(command.ExecuteContext(replacingCLIGraph(t.Context(), graphValue(daemonCall{client: client}))))
 			assert.Contains(output.String(), tc.want)
 		})
 	}
