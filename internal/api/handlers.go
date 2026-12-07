@@ -3978,7 +3978,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	// One extra row decides has_more without a count == limit false positive.
 	readLimit := limit + 1
 	if filter.hasSelectors() {
-		readLimit = changesScanBudget + 1
+		readLimit = s.changeFeedScanBudget() + 1
 	}
 	page, err := lister.ListChangedMessages(r.Context(), since, readLimit)
 	if err != nil {
@@ -4029,7 +4029,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	hasMore := len(rows) > limit
 	var filteredNext store.ChangedMessagesCursor
 	if filter.hasSelectors() {
-		rows, filteredNext, hasMore = scanChanges(page, since, filter, limit)
+		rows, filteredNext, hasMore = scanChangesWithBudget(page, since, filter, limit, s.changeFeedScanBudget())
 	} else if hasMore {
 		rows = rows[:limit]
 	}

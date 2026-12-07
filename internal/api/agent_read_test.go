@@ -1158,10 +1158,11 @@ func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
 	requirements.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), b.ID, "outside", "Outside")
 	requirements.NoError(err)
+	const testScanBudget = 4
 	tx, err := st.DB().BeginTx(t.Context(), nil)
 	requirements.NoError(err)
 	defer func() { _ = tx.Rollback() }()
-	for i := 0; i <= changesScanBudget; i++ {
+	for i := 0; i <= testScanBudget; i++ {
 		_, err = tx.ExecContext(t.Context(), st.Rebind(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type) VALUES (?, ?, ?, ?)`), b.ID, conv, fmt.Sprintf("outside-%d", i), "email")
 		requirements.NoError(err)
 	}
@@ -1175,6 +1176,7 @@ func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
 	requirements.NoError(err)
 	wrapped := &changeFeedProbeStore{Store: st}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner-key", AgentAccess: true}}, Store: wrapped, Logger: testLogger()})
+	srv.changesScanBudget = testScanBudget
 	t.Cleanup(srv.agentGrants.Close)
 	relaxChangeFeedRateLimit(t, srv)
 	ref := func(s *store.Source) agentgrant.SourceRef {
