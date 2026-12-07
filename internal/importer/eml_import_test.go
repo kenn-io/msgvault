@@ -652,3 +652,32 @@ func TestImportEMLAndMaildirAttachmentRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestImportEmptiedRootSettlesMissingFailures(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		t.Run(format, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "export")
+			mailbox := filepath.Join(root, "Inbox.mailbox")
+			message := filepath.Join(mailbox, "1.eml")
+			importDir := ImportEMLDir
+			if format == "maildir" {
+				importDir = ImportMaildir
+				email.Maildir(t, mailbox)
+				message = filepath.Join(mailbox, "new", "one")
+			} else {
+				require.NoError(t, os.MkdirAll(mailbox, 0o700))
+			}
+			writeTestEML(t, message, "One")
+			opts := EMLImportOptions{Identifier: "me@example.test", NoResume: true, MaxMessageBytes: 1}
+			first, err := importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			require.NoError(t, os.RemoveAll(mailbox))
+			_, err = importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			unresolved, err := st.SummarizeUnresolved(t.Context(), first.SourceID)
+			require.NoError(t, err)
+			assert.Empty(t, unresolved.Groups)
+		})
+	}
+}

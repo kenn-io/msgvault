@@ -197,7 +197,21 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.WasResumed = true
 		}
 	}
-	if discoveryErr != nil && !summary.WasResumed {
+	// A file under this root that an earlier run failed stays unresolved
+	// until an import of this root stores it or finds it gone.
+	unresolved, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, source.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
+	}
+	pending := make(map[string]bool)
+	for _, item := range unresolved {
+		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
+		if err == nil && filepath.IsAbs(item.SourceMessageID) && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
+			pending[item.SourceMessageID] = true
+		}
+	}
+	// A root with no mail left can still settle its earlier failures.
+	if discoveryErr != nil && !summary.WasResumed && len(pending) == 0 {
 		return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
 	}
 	rederive.Heal(ctx, slog.Default(), st, source)
@@ -217,20 +231,6 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 
 	if saved.FailedFiles == nil {
 		saved.FailedFiles = make(map[string]bool)
-	}
-	// A file under this root that an earlier run failed stays unresolved
-	// until an import of this root stores it or finds it gone.
-	unresolved, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, source.ID)
-	if err != nil {
-		failSync(err.Error())
-		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
-	}
-	pending := make(map[string]bool)
-	for _, item := range unresolved {
-		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
-		if err == nil && filepath.IsAbs(item.SourceMessageID) && filepath.IsLocal(rel) && strings.HasPrefix(item.ErrorKind, "directory_") {
-			pending[item.SourceMessageID] = true
-		}
 	}
 	recordFile := func(filename, status, kind string) error {
 		delete(pending, filename)
