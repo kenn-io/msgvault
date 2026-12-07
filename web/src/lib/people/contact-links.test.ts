@@ -41,8 +41,12 @@ describe('contact links', () => {
       { label: '+15550102031', href: 'sms:+15550102031' },
     ]);
   });
-  it('keeps the extension on an imported phone with a numeric context', () => {
-    const routes = contactRoutes([{ ...point('phone', '+12025550102', 'phone_e164', '+12025550102'), uri: 'tel:5550102;phone-context=+1202;ext=42' }]);
+  it.each([
+    'tel:5550102;phone-context=+1202;ext=42',
+    'tel:5550102;ext=42;phone-context=+1202',
+    'tel:+12025550102;ext=42;isub=7',
+  ])('keeps the extension on an imported phone URI %s', uri => {
+    const routes = contactRoutes([{ ...point('phone', '+12025550102', 'phone_e164', '+12025550102'), uri }]);
     expect(routes.call).toEqual([{ label: '+12025550102 ext. 42', href: 'tel:+12025550102;ext=42' }]);
     expect(routes.message).toEqual([{ label: '+12025550102', href: 'sms:+12025550102' }]);
   });
