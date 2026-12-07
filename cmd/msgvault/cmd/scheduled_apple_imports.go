@@ -107,22 +107,15 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 	summary, err := importImessageRecorded(ctx, s, client, src.ID)
-	if err == nil && summary.Errors() == 0 {
-		next := imessage.SyncCursor{
+	if err == nil && summary.Errors() == 0 && summary.FirstROWID > 0 {
+		encoded, marshalErr := json.Marshal(imessage.SyncCursor{
 			Version:     imessage.CursorVersion,
 			FullReadDay: today,
 			ROWID:       summary.LastROWID,
 			GUID:        summary.LastGUID,
 			FirstROWID:  summary.FirstROWID,
 			FirstGUID:   summary.FirstGUID,
-		}
-		if next.FirstROWID == 0 && hasCursor {
-			next.FirstROWID, next.FirstGUID = cursor.FirstROWID, cursor.FirstGUID
-		}
-		if next.ROWID == 0 && next.FirstROWID > 0 && hasCursor && cursor.ROWID > 0 {
-			next.ROWID, next.GUID = cursor.ROWID, cursor.GUID
-		}
-		encoded, marshalErr := json.Marshal(next)
+		})
 		if marshalErr == nil {
 			marshalErr = s.UpdateSourceSyncState(context.WithoutCancel(ctx), src.ID, string(encoded))
 		}

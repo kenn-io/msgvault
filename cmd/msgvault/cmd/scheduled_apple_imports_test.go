@@ -698,3 +698,72 @@ func TestScheduledIMessageUpgradesVersion2CursorAndGuardsReplacedDB(t *testing.T
 	assert.Equal(int64(1), upgraded.FirstROWID)
 	assert.Equal("guid-a-1", upgraded.FirstGUID)
 }
+
+func TestScheduledIMessageEmptyChatDBPreservesCursorAndDailyFullRead(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+
+	pathA, chatA := testutil.NewIMessageChatDB(t)
+	_, err := chatA.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+		INSERT INTO message (guid, date, text) VALUES ('guid-a-1', 700000000, 'original text')`)
+	require.NoError(err)
+	cfg.IMessage.DBPath = pathA
+
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+
+	src, err := resolveImessageSource(st)
+	require.NoError(err)
+	// Simulate a new day where the daily full read has not run yet.
+	var priorCursor imessage.SyncCursor
+	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &priorCursor))
+	priorCursor.FullReadDay = "2000-01-01"
+	encodedPrior, err := json.Marshal(priorCursor)
+	require.NoError(err)
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encodedPrior)))
+
+	// First run of the day reads an empty chat.db; cursor must stay untouched so
+	// restoring the database still runs today's full read.
+	emptyPath, emptyChat := testutil.NewIMessageChatDB(t)
+	_, err = emptyChat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER)`)
+	require.NoError(err)
+	cfg.IMessage.DBPath = emptyPath
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+
+	afterEmpty, err := st.GetSourceByID(src.ID)
+	require.NoError(err)
+	assert.Equal(string(encodedPrior), afterEmpty.SyncCursor.String)
+
+	// Restore chatA with an edit on ROWID 1; the pending daily full read must pick it up.
+	_, err = chatA.ExecContext(t.Context(), `UPDATE message SET text = 'edited after restore' WHERE ROWID = 1`)
+	require.NoError(err)
+	cfg.IMessage.DBPath = pathA
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id = '1'`).Scan(&body))
+	assert.Equal("edited after restore", body)
+
+	afterRestore, err := st.GetSourceByID(src.ID)
+	require.NoError(err)
+	var restoredCursor imessage.SyncCursor
+	require.NoError(json.Unmarshal([]byte(afterRestore.SyncCursor.String), &restoredCursor))
+	assert.Equal(time.Now().Format(time.DateOnly), restoredCursor.FullReadDay)
+	assert.Equal(int64(1), restoredCursor.FirstROWID)
+	assert.Equal("guid-a-1", restoredCursor.FirstGUID)
+
+	// An empty chat.db also preserves an older v2 cursor without dropping ROWID/GUID.
+	v2Raw := `{"version":2,"full_read_day":"2000-01-01","rowid":1,"guid":"guid-a-1"}`
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, v2Raw))
+	cfg.IMessage.DBPath = emptyPath
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+	afterV2Empty, err := st.GetSourceByID(src.ID)
+	require.NoError(err)
+	assert.Equal(v2Raw, afterV2Empty.SyncCursor.String)
+}

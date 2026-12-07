@@ -210,15 +210,10 @@ func (c *Client) lookupMessageGUIDChunk(ctx context.Context, chunk []int64, resu
 }
 
 func (c *Client) fetchIdentityPage(ctx context.Context, afterROWID int64, limit int) ([]messageAnchor, error) {
-	sqlQuery := `SELECT ROWID, COALESCE(guid, '') FROM message WHERE ROWID > ?`
-	args := []any{afterROWID}
-	clause, filterArgs := c.dateFilter("date")
-	sqlQuery += clause
-	args = append(args, filterArgs...)
-	sqlQuery += ` ORDER BY ROWID ASC LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := c.db.QueryContext(ctx, sqlQuery, args...)
+	rows, err := c.db.QueryContext(ctx,
+		`SELECT ROWID, COALESCE(guid, '') FROM message WHERE ROWID > ? ORDER BY ROWID ASC LIMIT ?`,
+		afterROWID, limit,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("scan chat.db message identities: %w", err)
 	}
@@ -294,9 +289,12 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 		}
 	}
 
-	// 2. Verify every incoming row in this import's scan against the archive
-	// before writing anything, so an interior ROWID collision on a later page
-	// cannot overwrite archived messages on earlier pages.
+	// 2. Verify overlapping rows in chat.db against the archive before writing
+	// anything, ignoring --after/--before date filters so a conflict outside the
+	// date window still stops a diverged backup from overwriting archived rows.
+	// Same-day incremental runs (afterROWID > 0) start after the verified cursor
+	// ROWID because they never read or write rows <= afterROWID, preserving O(new)
+	// incremental runtime.
 	batchSize := c.pageSize
 	if batchSize <= 0 {
 		batchSize = defaultPageSize

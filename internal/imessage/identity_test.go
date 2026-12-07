@@ -382,6 +382,74 @@ func TestImportRefusesDifferentDatabaseBeforeAnyWrite(t *testing.T) {
 		require.NoError(err)
 		assert.Equal("original 8", body8)
 	})
+
+	t.Run("diverged backup with --after refuses conflict outside date filter", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		src, err := st.GetOrCreateSource("apple_messages", "fixture")
+		require.NoError(err)
+
+		oldDate := timeToAppleTimestamp(time.Date(2023, 6, 1, 0, 0, 0, 0, time.UTC), false)
+		newDate := timeToAppleTimestamp(time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC), false)
+
+		pathA, dbA := testutil.NewIMessageChatDB(t)
+		for i := 1; i <= 10; i++ {
+			date := oldDate
+			if i >= 6 {
+				date = newDate
+			}
+			_, err := dbA.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+				i, fmt.Sprintf("guid-%d", i), date, fmt.Sprintf("newer text %d", i))
+			require.NoError(err)
+		}
+		clientA, err := NewClient(t.Context(), pathA)
+		require.NoError(err)
+		t.Cleanup(func() { _ = clientA.Close() })
+		_, err = clientA.Import(t.Context(), st, src.ID)
+		require.NoError(err)
+
+		// Diverged backup keeps ROWID 1 (bound origin) and 6..10 matching in GUID,
+		// has older text on ROWID 7 inside the --after window, and reassigns ROWID 4
+		// outside the --after window.
+		pathB, dbB := testutil.NewIMessageChatDB(t)
+		for i := 1; i <= 10; i++ {
+			date := oldDate
+			guid := fmt.Sprintf("guid-%d", i)
+			text := fmt.Sprintf("newer text %d", i)
+			if i >= 6 {
+				date = newDate
+			}
+			if i == 4 {
+				guid = "guid-backup-4"
+				text = "unrelated old message"
+			}
+			if i == 7 {
+				text = "older text from backup"
+			}
+			_, err := dbB.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+				i, guid, date, text)
+			require.NoError(err)
+		}
+		clientB, err := NewClient(t.Context(), pathB, WithAfterDate(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)))
+		require.NoError(err)
+		t.Cleanup(func() { _ = clientB.Close() })
+
+		summary, err := clientB.Import(t.Context(), st, src.ID)
+		require.ErrorIs(err, ErrSourceIdentityMismatch)
+		mismatch, ok := errors.AsType[*MessageIdentityMismatchError](err)
+		require.True(ok)
+		assert.Equal(int64(4), mismatch.ROWID)
+		assert.Equal("guid-4", mismatch.ArchivedGUID)
+		assert.Equal("guid-backup-4", mismatch.IncomingGUID)
+		assert.Zero(summary.MessagesUpdated)
+
+		var row7ID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '7'`), src.ID).Scan(&row7ID))
+		body7, err := st.GetMessageBodyText(t.Context(), row7ID)
+		require.NoError(err)
+		assert.Equal("newer text 7", body7, "conflict outside --after window must stop before overwriting rows inside it")
+	})
 }
 
 func TestImportAfterFilterSurvivesBoundaryDeletions(t *testing.T) {
