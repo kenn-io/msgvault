@@ -721,6 +721,24 @@ describe('ConversationView', () => {
     expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after')]).toEqual(['2', '25', '0']);
   });
 
+  it('keeps the first card in place when earlier messages are prepended', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.searchParams.get('after') === '0') return Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: false, total: 2 });
+      return Response.json({ id: 7, anchor_id: 2, messages: [message(2)], has_before: true, has_after: false, total: 2 });
+    });
+    render(ConversationView, { props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 } });
+    await screen.findByRole('article', { name: 'Message 2' });
+    await tick();
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    const card = scroller.querySelector<HTMLElement>('[data-message-id="2"]')!;
+    Object.defineProperty(card, 'offsetTop', { configurable: true, get: () => scroller.querySelector('[data-message-id="1"]') ? 320 : 200 });
+    scroller.scrollTop = 70;
+    await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    await waitFor(() => expect(scroller.scrollTop).toBe(190));
+    expect(card.offsetTop - scroller.scrollTop).toBe(130);
+  });
+
   it('loads later messages within the selected range', async () => {
     const requests: Request[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {

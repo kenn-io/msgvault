@@ -161,7 +161,6 @@
   });
   let controller: AbortController | undefined;
   let generation = 0;
-  let loadedWindowKey = '';
   let loadedWindow: { conversation: number; start?: string; end?: string } | undefined;
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
@@ -175,8 +174,7 @@
     const requestedAnchor = anchorId;
     const requestedStart = start;
     const requestedEnd = end;
-    const windowKey = `${requestedConversation}\0${requestedStart ?? ''}\0${requestedEnd ?? ''}`;
-    if (windowKey === loadedWindowKey && untrack(() => messages.some((message) => message.id === requestedAnchor))) {
+    if (loadedWindow?.conversation === requestedConversation && loadedWindow.start === requestedStart && loadedWindow.end === requestedEnd && untrack(() => messages.some((message) => message.id === requestedAnchor))) {
       activeAnchor = requestedAnchor;
       untrack(() => {
         expanded.add(requestedAnchor);
@@ -191,7 +189,7 @@
     // stale — drop it now so the loading state shows instead of the previous
     // conversation lingering under the new title while the request pends.
     messages = [];
-    void loadConversation(windowKey, requestedConversation, requestedAnchor, requestedStart, requestedEnd);
+    void loadConversation(requestedConversation, requestedAnchor, requestedStart, requestedEnd);
   });
 
   onDestroy(() => {
@@ -204,7 +202,6 @@
   }
 
   async function loadConversation(
-    windowKey: string,
     requestedConversation: number,
     requestedAnchor: number,
     requestedStart: string | undefined,
@@ -239,7 +236,7 @@
       loading = false;
       if (!data) {
         messages = [];
-        loadedWindowKey = '';
+        loadedWindow = undefined;
         error = errorMessage(responseError, `Could not load conversation (${response.status})`);
         return;
       }
@@ -249,7 +246,6 @@
       hasBefore = data.has_before;
       hasAfter = data.has_after;
       total = data.total;
-      loadedWindowKey = windowKey;
       loadedWindow = { conversation: requestedConversation, start: requestedStart, end: requestedEnd };
       expanded.clear();
       expanded.add(data.anchor_id);
@@ -266,7 +262,7 @@
         return;
       loading = false;
       messages = [];
-      loadedWindowKey = '';
+      loadedWindow = undefined;
       const detail = requestError instanceof Error && requestError.message ? `: ${requestError.message}` : '';
       error = `Conversation network error${detail}`;
     }
