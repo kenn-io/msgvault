@@ -86,13 +86,8 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	if source.SourceType == "imap" {
 		mailboxes := make(map[string][]uint32)
 		for _, item := range items {
-			index := strings.LastIndexByte(item.SourceMessageID, '|')
-			if index < 0 || !messageErrorKinds[item.ErrorKind] {
-				continue
-			}
-			if n, err := strconv.ParseUint(item.SourceMessageID[index+1:], 10, 32); err == nil {
-				mailbox := item.SourceMessageID[:index]
-				mailboxes[mailbox] = append(mailboxes[mailbox], uint32(n))
+			if mailbox, uid, ok := imapMailboxUID(item.SourceMessageID); ok && messageErrorKinds[item.ErrorKind] {
+				mailboxes[mailbox] = append(mailboxes[mailbox], uid)
 			}
 		}
 		aliasesByID := make(map[string]string)
@@ -149,8 +144,10 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID
 			described[example] = true
+		case source.SourceType == "imap" && messageErrorKinds[item.ErrorKind]:
+			example, _, _ = imapMailboxUID(item.SourceMessageID)
 		}
-		if example != "" && len(group.Examples) < 3 {
+		if example != "" && len(group.Examples) < 3 && !slices.Contains(group.Examples, example) {
 			group.Examples = append(group.Examples, example)
 		}
 	}
@@ -171,6 +168,19 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		}
 	}
 	return summary, nil
+}
+
+// imapMailboxUID splits an IMAP source message ID into its mailbox and UID.
+func imapMailboxUID(id string) (string, uint32, bool) {
+	index := strings.LastIndexByte(id, '|')
+	if index < 0 {
+		return "", 0, false
+	}
+	n, err := strconv.ParseUint(id[index+1:], 10, 32)
+	if err != nil {
+		return "", 0, false
+	}
+	return id[:index], uint32(n), true
 }
 
 // describeMessages names stored messages by subject, sender, and date.
