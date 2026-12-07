@@ -2600,6 +2600,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			`); err != nil {
 					return err
 				}
+				// Attachment searches include both live and source-deleted messages.
+				if _, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_live_attachment_sent_at
+				    ON messages(has_attachments, COALESCE(sent_at, received_at, internal_date) DESC, id DESC)
+				    WHERE has_attachments = 1 AND deleted_at IS NULL
+			`); err != nil {
+					return err
+				}
 				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_sent_at_julianday
 				    ON messages(julianday(sent_at))
