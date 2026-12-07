@@ -111,13 +111,12 @@
       <section class="block" aria-labelledby="unresolved-heading">
         <h3 id="unresolved-heading">{messages(unresolved.total)} not {unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported</h3>
         <ul class="causes">
-          {#each unresolved.groups as group (group.cause)}
-            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}
+          {#each unresolved.groups as group, index (group.cause)}
+            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ` To retry, run the import again for ${title}.` : ''}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
           {/each}
         </ul>
-        {#if source.sync_unavailable_reason === 'source_not_schedulable'}<p>To retry, run the import again for {title}.</p>{/if}
       </section>
     {/if}
     {@render notice()}

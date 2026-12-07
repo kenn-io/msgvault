@@ -161,10 +161,9 @@ describe('SourcesWorkspace', () => {
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: '3 messages not imported' });
-    expect(within(summary).getByText("Couldn't read 2 messages from the file.")).toBeDefined();
-    expect(within(summary).getByText('mail.mbox, message 4')).toBeDefined();
+    const first = within(summary).getByText("Couldn't read 2 messages from the file. To retry, run the import again for Archive.");
+    expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
-    expect(within(summary).getByText('To retry, run the import again for Archive.')).toBeDefined();
     expect(screen.queryByText('bad header')).toBeNull();
   });
   it('says missing attachments leave messages not fully imported', async () => {
