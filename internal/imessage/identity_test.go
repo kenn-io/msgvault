@@ -341,7 +341,7 @@ func TestImportRefusesDifferentDatabaseBeforeAnyWrite(t *testing.T) {
 		require.NoError(err)
 
 		path, db := testutil.NewIMessageChatDB(t)
-		for i := 1; i <= 15; i++ {
+		for i := 1; i <= 20; i++ {
 			_, err := db.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
 				i, fmt.Sprintf("guid-%d", i), 700000000+i, fmt.Sprintf("original %d", i))
 			require.NoError(err)
@@ -354,24 +354,96 @@ func TestImportRefusesDifferentDatabaseBeforeAnyWrite(t *testing.T) {
 		_, err = client.Import(t.Context(), st, src.ID)
 		require.NoError(err)
 
-		// Oldest 5 (1..5) and newest 5 (11..15) still match; row 8 in the middle is reassigned.
-		_, err = db.ExecContext(t.Context(), `UPDATE message SET guid = 'reassigned-8', text = 'overwritten 8' WHERE ROWID = 8`)
+		// Boundary rows (1..5 and 16..20) still match, an earlier page (row 3) has
+		// older text, and an interior row (row 8) is reassigned to a different GUID.
+		// Preflight must stop before page 1 overwrites row 3.
+		_, err = db.ExecContext(t.Context(), `
+			UPDATE message SET text = 'older text from diverged db' WHERE ROWID = 3;
+			UPDATE message SET guid = 'reassigned-8', text = 'overwritten 8' WHERE ROWID = 8`)
 		require.NoError(err)
 
-		_, err = client.Import(t.Context(), st, src.ID)
+		summary, err := client.Import(t.Context(), st, src.ID)
 		require.ErrorIs(err, ErrSourceIdentityMismatch)
 		mismatch, ok := errors.AsType[*MessageIdentityMismatchError](err)
 		require.True(ok)
 		assert.Equal(int64(8), mismatch.ROWID)
 		assert.Equal("guid-8", mismatch.ArchivedGUID)
 		assert.Equal("reassigned-8", mismatch.IncomingGUID)
+		assert.Zero(summary.MessagesUpdated)
 
-		var row8ID int64
-		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '8'`), src.ID).Scan(&row8ID))
-		body, err := st.GetMessageBodyText(t.Context(), row8ID)
+		var row3ID, row8ID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '3'`), src.ID).Scan(&row3ID))
+		body3, err := st.GetMessageBodyText(t.Context(), row3ID)
 		require.NoError(err)
-		assert.Equal("original 8", body)
+		assert.Equal("original 3", body3, "earlier page must not be overwritten before a later-page mismatch")
+
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '8'`), src.ID).Scan(&row8ID))
+		body8, err := st.GetMessageBodyText(t.Context(), row8ID)
+		require.NoError(err)
+		assert.Equal("original 8", body8)
 	})
+}
+
+func TestImportAfterFilterSurvivesBoundaryDeletions(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(err)
+
+	oldDate := timeToAppleTimestamp(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), false)
+	midDate := timeToAppleTimestamp(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), false)
+	newDate := timeToAppleTimestamp(time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC), false)
+
+	path, db := testutil.NewIMessageChatDB(t)
+	for i := 1; i <= 9; i++ {
+		_, err := db.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+			i, fmt.Sprintf("guid-%d", i), oldDate, fmt.Sprintf("old %d", i))
+		require.NoError(err)
+	}
+	for i := 10; i <= 25; i++ {
+		_, err := db.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+			i, fmt.Sprintf("guid-%d", i), midDate, fmt.Sprintf("mid %d", i))
+		require.NoError(err)
+	}
+	for i := 26; i <= 30; i++ {
+		_, err := db.ExecContext(t.Context(), `INSERT INTO message (ROWID, guid, date, text) VALUES (?, ?, ?, ?)`,
+			i, fmt.Sprintf("guid-%d", i), newDate, fmt.Sprintf("new %d", i))
+		require.NoError(err)
+	}
+
+	// Import only the 2024 slice (rows 10..25); cursor binds origin ROWID 1.
+	firstClient, err := NewClient(t.Context(), path,
+		WithAfterDate(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)),
+		WithBeforeDate(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)),
+	)
+	require.NoError(err)
+	t.Cleanup(func() { _ = firstClient.Close() })
+	firstSum, err := firstClient.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+	assert.Equal(16, firstSum.MessagesAdded)
+
+	// Delete the saved origin (row 1) and both ends of the archived slice (rows 10..14
+	// and 21..25). Unarchived rows (2..9 and 26..30) now occupy both ends of chat.db,
+	// while archived rows 15..20 survive in the interior.
+	_, err = db.ExecContext(t.Context(), `DELETE FROM message WHERE ROWID = 1 OR ROWID BETWEEN 10 AND 14 OR ROWID BETWEEN 21 AND 25`)
+	require.NoError(err)
+
+	// A later --after import scans only unarchived rows 26..30, yet must recognize
+	// the original database through surviving interior archived rows 15..20.
+	nextClient, err := NewClient(t.Context(), path, WithAfterDate(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)))
+	require.NoError(err)
+	t.Cleanup(func() { _ = nextClient.Close() })
+	nextClient.pageSize = 4
+
+	nextSum, err := nextClient.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+	assert.Equal(5, nextSum.MessagesAdded)
+
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ?`), src.ID).Scan(&count))
+	assert.Equal(21, count)
 }
 
 func TestImportAllowsSameDatabaseAfterDeletions(t *testing.T) {

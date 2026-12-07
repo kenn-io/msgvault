@@ -23,7 +23,7 @@ const (
 	// 3: records bound chat.db origin message (first_rowid, first_guid).
 	CursorVersion = 3
 
-	identitySampleLimit = 5
+	sqliteBindChunkSize = 500
 )
 
 // ErrSourceIdentityMismatch reports that chat.db does not match the database
@@ -170,79 +170,77 @@ func (c *Client) firstMessage(ctx context.Context) (messageAnchor, bool, error) 
 }
 
 func (c *Client) lookupMessageGUIDs(ctx context.Context, rowIDs []int64) (map[int64]string, error) {
-	if len(rowIDs) == 0 {
-		return map[int64]string{}, nil
+	result := make(map[int64]string, len(rowIDs))
+	for start := 0; start < len(rowIDs); start += sqliteBindChunkSize {
+		end := min(start+sqliteBindChunkSize, len(rowIDs))
+		if err := c.lookupMessageGUIDChunk(ctx, rowIDs[start:end], result); err != nil {
+			return nil, err
+		}
 	}
-	placeholders := strings.Repeat("?,", len(rowIDs))
+	return result, nil
+}
+
+func (c *Client) lookupMessageGUIDChunk(ctx context.Context, chunk []int64, result map[int64]string) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	placeholders := strings.Repeat("?,", len(chunk))
 	placeholders = placeholders[:len(placeholders)-1]
-	args := make([]any, len(rowIDs))
-	for i, id := range rowIDs {
+	args := make([]any, len(chunk))
+	for i, id := range chunk {
 		args[i] = id
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT ROWID, COALESCE(guid, '') FROM message WHERE ROWID IN (`+placeholders+`)`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("lookup chat.db message GUIDs: %w", err)
+		return fmt.Errorf("lookup chat.db message GUIDs: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	result := make(map[int64]string, len(rowIDs))
 	for rows.Next() {
 		var rowID int64
 		var guid string
 		if err := rows.Scan(&rowID, &guid); err != nil {
-			return nil, fmt.Errorf("scan chat.db message GUID: %w", err)
+			return fmt.Errorf("scan chat.db message GUID: %w", err)
 		}
 		result[rowID] = guid
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate chat.db message GUIDs: %w", err)
-	}
-	return result, nil
-}
-
-func (c *Client) sampleChatDBMessages(ctx context.Context, perEndLimit int) ([]messageAnchor, error) {
-	if perEndLimit <= 0 {
-		return nil, nil
-	}
-	result := make([]messageAnchor, 0, perEndLimit*2)
-	seen := make(map[int64]struct{}, perEndLimit*2)
-	for _, dir := range []string{"ASC", "DESC"} {
-		if err := c.appendChatDBSample(ctx, dir, perEndLimit, seen, &result); err != nil {
-			return nil, err
-		}
-	}
-	slices.SortFunc(result, func(a, b messageAnchor) int {
-		return cmp.Compare(a.ROWID, b.ROWID)
-	})
-	return result, nil
-}
-
-func (c *Client) appendChatDBSample(
-	ctx context.Context, dir string, limit int, seen map[int64]struct{}, result *[]messageAnchor,
-) error {
-	rows, err := c.db.QueryContext(ctx, `SELECT ROWID, COALESCE(guid, '') FROM message ORDER BY ROWID `+dir+` LIMIT ?`, limit)
-	if err != nil {
-		return fmt.Errorf("sample chat.db messages (%s): %w", dir, err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var anchor messageAnchor
-		if err := rows.Scan(&anchor.ROWID, &anchor.GUID); err != nil {
-			return fmt.Errorf("scan chat.db sample: %w", err)
-		}
-		if _, ok := seen[anchor.ROWID]; ok {
-			continue
-		}
-		seen[anchor.ROWID] = struct{}{}
-		*result = append(*result, anchor)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate chat.db sample (%s): %w", dir, err)
+		return fmt.Errorf("iterate chat.db message GUIDs: %w", err)
 	}
 	return nil
 }
 
+func (c *Client) fetchIdentityPage(ctx context.Context, afterROWID int64, limit int) ([]messageAnchor, error) {
+	sqlQuery := `SELECT ROWID, COALESCE(guid, '') FROM message WHERE ROWID > ?`
+	args := []any{afterROWID}
+	clause, filterArgs := c.dateFilter("date")
+	sqlQuery += clause
+	args = append(args, filterArgs...)
+	sqlQuery += ` ORDER BY ROWID ASC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := c.db.QueryContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("scan chat.db message identities: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	result := make([]messageAnchor, 0, limit)
+	for rows.Next() {
+		var anchor messageAnchor
+		if err := rows.Scan(&anchor.ROWID, &anchor.GUID); err != nil {
+			return nil, fmt.Errorf("scan chat.db message identity: %w", err)
+		}
+		result = append(result, anchor)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chat.db message identities: %w", err)
+	}
+	return result, nil
+}
+
 // verifySourceIdentity confirms that c.db matches the database previously
-// archived into sourceID before any writes occur.
+// archived into sourceID and that no incoming row collides with an archived
+// message under a different GUID, before any writes occur.
 func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourceID int64) (sourceIdentityCheck, error) {
 	var check sourceIdentityCheck
 
@@ -268,91 +266,158 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 		return check, nil
 	}
 
-	anchors, err := collectSourceAnchors(ctx, s, sourceID, check.cursor, check.hasCursor)
-	if err != nil {
-		return check, err
-	}
-	if len(anchors) == 0 {
-		return check, nil
-	}
-
-	rowIDs := make([]int64, 0, len(anchors))
-	seenRowID := make(map[int64]struct{}, len(anchors))
-	for _, a := range anchors {
-		if _, ok := seenRowID[a.ROWID]; !ok {
-			seenRowID[a.ROWID] = struct{}{}
+	// 1. Check any saved cursor anchors against chat.db.
+	cursorAnchors := collectCursorAnchors(check.cursor, check.hasCursor)
+	matched := 0
+	if len(cursorAnchors) > 0 {
+		rowIDs := make([]int64, 0, len(cursorAnchors))
+		for _, a := range cursorAnchors {
 			rowIDs = append(rowIDs, a.ROWID)
 		}
-	}
-	dbGUIDs, err := c.lookupMessageGUIDs(ctx, rowIDs)
-	if err != nil {
-		return check, err
-	}
-	matched := 0
-	for _, anchor := range anchors {
-		incomingGUID, exists := dbGUIDs[anchor.ROWID]
-		if !exists {
-			continue
-		}
-		if incomingGUID != anchor.GUID {
-			return check, &MessageIdentityMismatchError{
-				ROWID:        anchor.ROWID,
-				ArchivedGUID: anchor.GUID,
-				IncomingGUID: incomingGUID,
-			}
-		}
-		matched++
-	}
-	// Always check chat.db's oldest and newest messages against the archive as
-	// well. This catches a restored older backup that shares the oldest messages
-	// with the archive but diverges before the archive's newest ROWIDs (stopping
-	// before earlier pages overwrite newer text), and also confirms identity when
-	// ordinary deletions removed messages at both ends of the same chat.db.
-	dbSamples, err := c.sampleChatDBMessages(ctx, identitySampleLimit)
-	if err != nil {
-		return check, err
-	}
-	sampleIDs := make([]string, 0, len(dbSamples))
-	for _, sample := range dbSamples {
-		if _, alreadyChecked := seenRowID[sample.ROWID]; alreadyChecked {
-			continue
-		}
-		sampleIDs = append(sampleIDs, strconv.FormatInt(sample.ROWID, 10))
-	}
-	if len(sampleIDs) > 0 {
-		stored, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, sampleIDs)
+		dbGUIDs, err := c.lookupMessageGUIDs(ctx, rowIDs)
 		if err != nil {
-			return check, fmt.Errorf("verify chat.db sample against archive: %w", err)
+			return check, err
 		}
-		for _, sample := range dbSamples {
-			existing, ok := stored[strconv.FormatInt(sample.ROWID, 10)]
+		for _, anchor := range cursorAnchors {
+			incomingGUID, exists := dbGUIDs[anchor.ROWID]
+			if !exists {
+				continue
+			}
+			if incomingGUID != anchor.GUID {
+				return check, &MessageIdentityMismatchError{
+					ROWID:        anchor.ROWID,
+					ArchivedGUID: anchor.GUID,
+					IncomingGUID: incomingGUID,
+				}
+			}
+			matched++
+		}
+	}
+
+	// 2. Verify every incoming row in this import's scan against the archive
+	// before writing anything, so an interior ROWID collision on a later page
+	// cannot overwrite archived messages on earlier pages.
+	batchSize := c.pageSize
+	if batchSize <= 0 {
+		batchSize = defaultPageSize
+	}
+	scanAfter := c.afterROWID
+	for {
+		if err := ctx.Err(); err != nil {
+			return check, err
+		}
+		page, err := c.fetchIdentityPage(ctx, scanAfter, batchSize)
+		if err != nil {
+			return check, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		ids := make([]string, 0, len(page))
+		for _, msg := range page {
+			ids = append(ids, strconv.FormatInt(msg.ROWID, 10))
+		}
+		stored, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, ids)
+		if err != nil {
+			return check, fmt.Errorf("verify incoming iMessage identities: %w", err)
+		}
+		for _, msg := range page {
+			existing, ok := stored[strconv.FormatInt(msg.ROWID, 10)]
 			if !ok {
 				continue
 			}
-			if err := checkArchivedMessageGUID(sample.ROWID, sample.GUID, existing.Raw); err != nil {
+			if err := checkArchivedMessageGUID(msg.ROWID, msg.GUID, existing.Raw); err != nil {
 				return check, err
 			}
 			if _, hasGUID := archivedMessageGUID(existing.Raw); hasGUID {
 				matched++
 			}
 		}
+		scanAfter = page[len(page)-1].ROWID
 	}
 	if matched > 0 {
 		return check, nil
 	}
 
+	// 3. Neither cursor anchors nor the incoming scan overlapped any archived
+	// row (for example, a fresh archive, a filtered --after import after
+	// deletions, or a disjoint database). Walk archived rows in batches to
+	// distinguish an empty archive or surviving interior matches from a
+	// different database.
+	var firstExpected *messageAnchor
+	if len(cursorAnchors) > 0 {
+		firstExpected = &cursorAnchors[0]
+	}
+	var afterMsgID int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return check, err
+		}
+		archivedPage, err := s.ListArchivedMessagesRawPageContext(ctx, sourceID, rawFormatIMessage, afterMsgID, batchSize)
+		if err != nil {
+			return check, fmt.Errorf("scan archived iMessages for identity check: %w", err)
+		}
+		if len(archivedPage) == 0 {
+			break
+		}
+		anchors := make([]messageAnchor, 0, len(archivedPage))
+		rowIDs := make([]int64, 0, len(archivedPage))
+		for _, item := range archivedPage {
+			afterMsgID = item.MessageID
+			rowID, err := strconv.ParseInt(item.SourceMessageID, 10, 64)
+			if err != nil || rowID <= 0 {
+				continue
+			}
+			guid, ok := archivedMessageGUID(item.Raw)
+			if !ok {
+				continue
+			}
+			anchor := messageAnchor{ROWID: rowID, GUID: guid}
+			if firstExpected == nil || anchor.ROWID < firstExpected.ROWID {
+				firstExpected = &anchor
+			}
+			anchors = append(anchors, anchor)
+			rowIDs = append(rowIDs, rowID)
+		}
+		if len(anchors) == 0 {
+			continue
+		}
+		dbGUIDs, err := c.lookupMessageGUIDs(ctx, rowIDs)
+		if err != nil {
+			return check, err
+		}
+		for _, anchor := range anchors {
+			incomingGUID, exists := dbGUIDs[anchor.ROWID]
+			if !exists {
+				continue
+			}
+			if incomingGUID != anchor.GUID {
+				return check, &MessageIdentityMismatchError{
+					ROWID:        anchor.ROWID,
+					ArchivedGUID: anchor.GUID,
+					IncomingGUID: incomingGUID,
+				}
+			}
+			matched++
+		}
+	}
+	if firstExpected == nil || matched > 0 {
+		return check, nil
+	}
+
 	return check, &SourceDatabaseMismatchError{
-		ExpectedROWID: anchors[0].ROWID,
-		ExpectedGUID:  anchors[0].GUID,
+		ExpectedROWID: firstExpected.ROWID,
+		ExpectedGUID:  firstExpected.GUID,
 		ActualROWID:   dbFirst.ROWID,
 		ActualGUID:    dbFirst.GUID,
 	}
 }
 
-func collectSourceAnchors(
-	ctx context.Context, s *store.Store, sourceID int64, cursor SyncCursor, hasCursor bool,
-) ([]messageAnchor, error) {
-	seen := make(map[messageAnchor]struct{})
+func collectCursorAnchors(cursor SyncCursor, hasCursor bool) []messageAnchor {
+	if !hasCursor {
+		return nil
+	}
+	seen := make(map[messageAnchor]struct{}, 2)
 	var anchors []messageAnchor
 	add := func(rowID int64, guid string) {
 		if rowID <= 0 || guid == "" {
@@ -365,31 +430,13 @@ func collectSourceAnchors(
 		seen[a] = struct{}{}
 		anchors = append(anchors, a)
 	}
-
-	if hasCursor {
-		add(cursor.FirstROWID, cursor.FirstGUID)
-		add(cursor.ROWID, cursor.GUID)
-	}
-
-	samples, err := s.SampleArchivedMessagesRawContext(ctx, sourceID, rawFormatIMessage, identitySampleLimit)
-	if err != nil {
-		return nil, fmt.Errorf("sample archived iMessages: %w", err)
-	}
-	for _, sample := range samples {
-		rowID, err := strconv.ParseInt(sample.SourceMessageID, 10, 64)
-		if err != nil || rowID <= 0 {
-			continue
-		}
-		if guid, ok := archivedMessageGUID(sample.Raw); ok {
-			add(rowID, guid)
-		}
-	}
-
+	add(cursor.FirstROWID, cursor.FirstGUID)
+	add(cursor.ROWID, cursor.GUID)
 	slices.SortFunc(anchors, func(a, b messageAnchor) int {
 		if c := cmp.Compare(a.ROWID, b.ROWID); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.GUID, b.GUID)
 	})
-	return anchors, nil
+	return anchors
 }

@@ -668,65 +668,54 @@ type ArchivedMessageRaw struct {
 	Raw             []byte
 }
 
-// SampleArchivedMessagesRawContext returns up to perEndLimit oldest and up to
-// perEndLimit newest archived messages for sourceID that carry rawFormat data,
-// excluding archive-only copies moved from merged sources. Results are
-// deduplicated by MessageID.
-func (s *Store) SampleArchivedMessagesRawContext(
-	ctx context.Context, sourceID int64, rawFormat string, perEndLimit int,
+// ListArchivedMessagesRawPageContext returns up to limit archived messages for
+// sourceID with m.id > afterMessageID that carry rawFormat data, ordered by
+// m.id ASC, excluding archive-only copies moved from merged sources.
+func (s *Store) ListArchivedMessagesRawPageContext(
+	ctx context.Context, sourceID int64, rawFormat string, afterMessageID int64, limit int,
 ) ([]ArchivedMessageRaw, error) {
-	if perEndLimit <= 0 {
+	if limit <= 0 {
 		return nil, nil
 	}
-	result := make([]ArchivedMessageRaw, 0, perEndLimit*2)
-	seen := make(map[int64]struct{}, perEndLimit*2)
-	for _, dir := range []string{"ASC", "DESC"} {
-		rows, err := s.db.QueryContext(ctx, `
-			SELECT m.id, m.source_message_id, r.raw_data, r.compression
-			FROM messages m
-			JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
-			WHERE m.source_id = ?
-			  AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id)
-			ORDER BY m.id `+dir+`
-			LIMIT ?`,
-			rawFormat, sourceID, perEndLimit,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("sample archived messages (%s): %w", dir, err)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, m.source_message_id, r.raw_data, r.compression
+		FROM messages m
+		JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
+		WHERE m.source_id = ?
+		  AND m.id > ?
+		  AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id)
+		ORDER BY m.id ASC
+		LIMIT ?`,
+		rawFormat, sourceID, afterMessageID, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list archived messages raw page: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	result := make([]ArchivedMessageRaw, 0, limit)
+	for rows.Next() {
+		var item ArchivedMessageRaw
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&item.MessageID, &item.SourceMessageID, &raw, &compression); err != nil {
+			return nil, fmt.Errorf("scan archived message raw: %w", err)
 		}
-		for rows.Next() {
-			var item ArchivedMessageRaw
-			var raw []byte
-			var compression sql.NullString
-			if err := rows.Scan(&item.MessageID, &item.SourceMessageID, &raw, &compression); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan archived message sample: %w", err)
+		if raw != nil {
+			decoded, err := decodeMessageRaw(raw, compression)
+			switch {
+			case errors.Is(err, ErrInvalidMessageRaw):
+				// Leave Raw nil so callers skip unreadable payloads.
+			case err != nil:
+				return nil, fmt.Errorf("decode raw for message %d: %w", item.MessageID, err)
+			default:
+				item.Raw = decoded
 			}
-			if _, ok := seen[item.MessageID]; ok {
-				continue
-			}
-			seen[item.MessageID] = struct{}{}
-			if raw != nil {
-				decoded, err := decodeMessageRaw(raw, compression)
-				switch {
-				case errors.Is(err, ErrInvalidMessageRaw):
-					// Leave Raw nil so callers skip unreadable payloads.
-				case err != nil:
-					_ = rows.Close()
-					return nil, fmt.Errorf("decode raw for message %d: %w", item.MessageID, err)
-				default:
-					item.Raw = decoded
-				}
-			}
-			result = append(result, item)
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("iterate archived message sample (%s): %w", dir, err)
-		}
-		if err := rows.Close(); err != nil {
-			return nil, fmt.Errorf("close archived message sample (%s): %w", dir, err)
-		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate archived messages raw page: %w", err)
 	}
 	return result, nil
 }

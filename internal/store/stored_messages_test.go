@@ -99,7 +99,7 @@ func TestStoredMessagesContext(t *testing.T) {
 	assert.Len(chunked, 1)
 }
 
-func TestSampleArchivedMessagesRawContext(t *testing.T) {
+func TestListArchivedMessagesRawPageContext(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	ctx := t.Context()
@@ -114,16 +114,16 @@ func TestSampleArchivedMessagesRawContext(t *testing.T) {
 	otherConvID, err := st.EnsureConversationWithType(other.ID, "chat-1", "direct_chat", "")
 	require.NoError(err)
 
-	empty, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 2)
+	empty, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", 0, 2)
 	require.NoError(err)
 	assert.Empty(empty)
 
-	zero, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 0)
+	zero, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", 0, 0)
 	require.NoError(err)
 	assert.Empty(zero)
 
-	// Persist 6 messages in source, 1 archive-only merged message, 1 other format, and 1 other source.
-	for i := 1; i <= 6; i++ {
+	// Persist 5 messages in source, 1 archive-only merged message, 1 other format, and 1 other source.
+	for i := 1; i <= 5; i++ {
 		raw := fmt.Appendf(nil, `{"rowid":%d,"guid":"guid-%d"}`, i, i)
 		persistStoredMessage(t, st, source.ID, convID, strconv.Itoa(i), raw, "imessage_json")
 	}
@@ -133,32 +133,38 @@ func TestSampleArchivedMessagesRawContext(t *testing.T) {
 	persistStoredMessage(t, st, source.ID, convID, "other-fmt", []byte(`{"guid":"other-fmt"}`), "other_json")
 	persistStoredMessage(t, st, other.ID, otherConvID, "1", []byte(`{"rowid":1,"guid":"guid-other-src"}`), "imessage_json")
 
-	// perEndLimit=2 must pick oldest 2 (1, 2) and newest 2 (6, 5), skipping middle (3, 4), merged, other format, and other source.
-	samples, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 2)
-	require.NoError(err)
-	gotIDs := make([]string, 0, len(samples))
-	rawByID := make(map[string]string, len(samples))
-	for _, s := range samples {
-		gotIDs = append(gotIDs, s.SourceMessageID)
-		rawByID[s.SourceMessageID] = string(s.Raw)
+	// Page through with limit=2: must visit 1..5 in ascending ID order and exclude merged, other format, and other source.
+	var gotIDs []string
+	var firstMsgID int64
+	rawByID := make(map[string]string)
+	var afterID int64
+	for {
+		page, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", afterID, 2)
+		require.NoError(err)
+		if len(page) == 0 {
+			break
+		}
+		for _, item := range page {
+			if firstMsgID == 0 {
+				firstMsgID = item.MessageID
+			}
+			gotIDs = append(gotIDs, item.SourceMessageID)
+			rawByID[item.SourceMessageID] = string(item.Raw)
+			afterID = item.MessageID
+		}
 	}
-	assert.Equal([]string{"1", "2", "6", "5"}, gotIDs)
+	assert.Equal([]string{"1", "2", "3", "4", "5"}, gotIDs)
 	assert.JSONEq(`{"rowid":1,"guid":"guid-1"}`, rawByID["1"])
-	assert.JSONEq(`{"rowid":6,"guid":"guid-6"}`, rawByID["6"])
+	assert.JSONEq(`{"rowid":5,"guid":"guid-5"}`, rawByID["5"])
 
-	// When perEndLimit exceeds total rows, results are deduplicated.
-	all, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 10)
+	// Corrupt raw payload leaves Raw nil without failing the page query.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE message_raw SET raw_data = ?, compression = 'zlib' WHERE message_id = ?`), []byte("not zlib"), firstMsgID)
 	require.NoError(err)
-	assert.Len(all, 6)
-
-	// Corrupt raw payload leaves Raw nil without failing the sample query.
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE message_raw SET raw_data = ?, compression = 'zlib' WHERE message_id = ?`), []byte("not zlib"), all[0].MessageID)
-	require.NoError(err)
-	withCorrupt, err := st.SampleArchivedMessagesRawContext(ctx, source.ID, "imessage_json", 1)
+	withCorrupt, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", 0, 2)
 	require.NoError(err)
 	require.Len(withCorrupt, 2)
 	assert.Nil(withCorrupt[0].Raw)
-	assert.JSONEq(`{"rowid":6,"guid":"guid-6"}`, string(withCorrupt[1].Raw))
+	assert.JSONEq(`{"rowid":2,"guid":"guid-2"}`, string(withCorrupt[1].Raw))
 }
 
 func TestMessageContentMatchesContext(t *testing.T) {
