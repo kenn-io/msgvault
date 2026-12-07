@@ -86,12 +86,14 @@
   }
   const messages = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'message' : 'messages'}`;
   const storage = () => `Check disk space and permissions${unresolved?.attachments_dir ? ` for ${unresolved.attachments_dir}` : ''}`;
+  // Without Sync now, a retry runs the command shown under Sync.
+  const again = $derived(source.can_sync || !syncCommand(source) ? 'sync again' : 'run the sync command below');
   const CAUSES: Record<string, (n: number) => string> = {
     unreadable: n => `Couldn't read ${messages(n)} from the file.`,
     too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.`,
-    download: n => `Couldn't download ${messages(n)}. Sync again to retry.`,
-    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? ', then sync again' : ''}.`,
-    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ' Turn on Archive remote images in Settings › Sources, then sync again.' : mail ? ' Sync again to retry.' : ''}`,
+    download: n => `Couldn't download ${messages(n)}. To retry, ${again}.`,
+    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? `, then ${again}` : ''}.`,
+    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` Turn on Archive remote images in Settings › Sources, then ${again}.` : mail ? ` To retry, ${again}.` : ''}`,
   };
   // Causes where the message is archived but some of its content is missing.
   const PARTIAL = ['attachments'];
@@ -112,7 +114,7 @@
         <h3 id="unresolved-heading">{messages(unresolved.total)} not {unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported</h3>
         <ul class="causes">
           {#each unresolved.groups as group, index (group.cause)}
-            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ` To retry, run the import again for ${title}.` : ''}
+            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ` Import ${title} again to retry.` : ''}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
           {/each}
@@ -242,6 +244,9 @@
   }
   .causes {
     font-size: var(--font-size-sm);
+  }
+  #unresolved-heading {
+    color: var(--status-warning-ink);
   }
   .examples {
     gap: var(--label-gap);

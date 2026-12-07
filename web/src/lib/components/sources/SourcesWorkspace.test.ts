@@ -161,10 +161,16 @@ describe('SourcesWorkspace', () => {
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: '3 messages not imported' });
-    const first = within(summary).getByText("Couldn't read 2 messages from the file. To retry, run the import again for Archive.");
+    const first = within(summary).getByText("Couldn't read 2 messages from the file. Import Archive again to retry.");
     expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
     expect(screen.queryByText('bad header')).toBeNull();
+  });
+  it('shows a skipped file import as partial', async () => {
+    const fetchFn = api([source({ source_type: 'eml', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('failed', 3, { errors_count: 1, error_message: 'completed with 1 errors' }),
+      unresolved: { total: 1, groups: [{ cause: 'unreadable', count: 1, examples: ['inbox/1.eml'] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
   });
   it('says missing attachments leave messages not fully imported', async () => {
     const fetchFn = api([source({ latest_sync: run('completed', 3), unresolved: { total: 2, attachments_dir: '/archive/attachments', remote_images_off: true, groups: [{ cause: 'attachments', count: 2, examples: [] }] } })]);
@@ -288,6 +294,7 @@ describe('SourcesWorkspace', () => {
     const sync = screen.getByRole('region', { name: 'Sync' });
     expect(within(sync).getByText(command).tagName).toBe('CODE');
     expect(within(sync).queryByRole('button', { name: /copy/i })).toBeNull();
+    if (unresolved) expect(screen.getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
   });
 
   it.each([

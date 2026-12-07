@@ -65,7 +65,8 @@ export function sourceRunState(source: StateSource): string | undefined {
   if (!latest) return undefined;
   if (latest.status === 'paused') return 'paused';
   if (latest.status === 'cancelled') return 'cancelled';
-  if (latest.status === 'failed') return 'failed';
+  // A file import that skipped items ends failed, yet the rest of the file imported.
+  if (latest.status === 'failed') return latest.errors_count > 0 && source.unresolved ? 'partial' : 'failed';
   if (latest.status === 'completed') return partial ? 'partial' : 'succeeded';
   return undefined;
 }
