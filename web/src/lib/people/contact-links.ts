@@ -8,7 +8,7 @@ function dialTarget(value: string, normalized?: string): string | null {
   if (!/^\+?[\d\s().-]+$/.test(raw)) return null;
   if (normalized && /^\+[1-9]\d{6,14}$/.test(normalized)) return normalized;
   const phone = raw.replace(/[\s().-]/g, '').replace(/^00(?=[1-9]\d{2,14}$)/, '+');
-  return /^(\+[1-9]\d{2,14}|(?:00)?\d{3,15})$/.test(phone) ? phone : null;
+  return /^(\+[1-9]\d{2,14}|\d{3,15})$/.test(phone) ? phone : null;
 }
 
 export function mailtoHref(value: string): string | null {

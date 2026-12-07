@@ -46,8 +46,6 @@ async function renderAddressPage(profileResponse: Response | Promise<Response>, 
 }
 
 it.each(['loaded', 'failed'])('gates linked addresses until the profile read settles, forwards values, and limits them to Details (%s)', async outcome => {
-  const original = window.matchMedia;
-  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === '(hover: none), (pointer: coarse)' && outcome !== 'no touch' }));
   const contactPoints = [{ person_id: 7, address_kind: 'email', original_value: 'alice@example.com', normalized_value: 'alice@example.com', normalization: 'email', normalization_version: 1, envelope: { id: 1, ordinal: 0, sensitive: false, source: 'user', created_at: when, updated_at: when, vcard: {} } }];
   let releaseProfile!: (response: Response) => void;
   const pendingProfile = new Promise<Response>(resolve => { releaseProfile = resolve; });
@@ -55,7 +53,7 @@ it.each(['loaded', 'failed'])('gates linked addresses until the profile read set
   try {
     await fireEvent.click(screen.getByRole('radio', { name: 'Details' }));
     expect(screen.queryByRole('heading', { name: 'Linked addresses' })).toBeNull();
-    await act(async () => { releaseProfile(outcome === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 503 }) : Response.json({ ...emptyProfile(addressPerson), contact_points: contactPoints }, { headers: { ETag: '"person-7-r1"' } })); await opening; });
+    await act(async () => { releaseProfile(outcome === 'loaded' ? Response.json({ ...emptyProfile(addressPerson), contact_points: contactPoints }, { headers: { ETag: '"person-7-r1"' } }) : Response.json({ message: 'Profile unavailable' }, { status: 503 })); await opening; });
     if (outcome === 'loaded') expect(vi.mocked(PersonAddresses).mock.calls.at(-1)![1].listedInDetails).toEqual(contactPoints);
     else expect(screen.getByLabelText('Identity alice@example.com')).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Linked addresses' }).closest('.details')).toHaveProperty('hidden', false);
