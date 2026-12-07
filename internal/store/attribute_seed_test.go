@@ -31,6 +31,7 @@ func TestInitSchemaSeedsTheSystemPersonCatalog(t *testing.T) {
 	}
 	assert.Equal([]string{
 		store.AttributeSlugPrimaryChannel,
+		store.AttributeSlugPronouns,
 		store.AttributeSlugContactFrequency,
 		store.AttributeSlugAskMeAbout,
 		store.AttributeSlugLastContacted,
@@ -130,6 +131,25 @@ func TestSeededAttributeDefinitionsIncludeHowWeMet(t *testing.T) {
 	assert.Nil(definition.DerivedSource)
 	require.NotNil(definition.Options)
 	assert.Equal(280, definition.Options.MaxLength)
+}
+
+func TestSeededAttributeDefinitionsIncludePronouns(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+
+	definition, err := st.GetAttributeDefinitionBySlugContext(
+		t.Context(), store.AttributeObjectPerson, store.AttributeSlugPronouns)
+	require.NoError(err)
+	assert.Equal("5260f45d-7647-4929-9f06-7ebd4d0bd654", definition.UniversalID)
+	assert.Equal("Pronouns", definition.Label)
+	require.NotNil(definition.Description)
+	assert.Equal("How this person refers to themselves, such as she/her", *definition.Description)
+	assert.Equal(int64(15), definition.DisplayOrder)
+	assert.False(definition.IsSearchable)
+	assert.False(definition.IsSensitive)
+	require.NotNil(definition.Options)
+	assert.Equal(64, definition.Options.MaxLength)
 }
 
 func TestSeededAttributeDefinitionsIncludeNotes(t *testing.T) {
@@ -330,6 +350,9 @@ func TestReSeedingWidensTextCapsOnExistingArchives(t *testing.T) {
 		if seed.ValueType != store.AttributeValueText || seed.Options == nil || seed.Options.MaxLength == 0 {
 			continue
 		}
+		if seed.Slug == store.AttributeSlugPronouns {
+			continue
+		}
 		assert.Equal(280, seed.Options.MaxLength, "seed %s text cap", seed.Slug)
 	}
 }
@@ -364,6 +387,58 @@ func TestReSeedingRefusesValueTypeRepairWhenValuesExist(t *testing.T) {
 		ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
 	require.NoError(getErr)
 	assert.Equal(t, store.AttributeValueRecordReference, drifted.ValueType)
+}
+
+func TestInitSchemaPreservesCustomPronounsOnUpgrade(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	_, err := st.DB().ExecContext(ctx, st.Rebind(`
+		DELETE FROM attribute_definitions WHERE universal_id = ?
+	`), store.AttributeUniversalIDPronouns)
+	require.NoError(err)
+	custom := definitionBySlug(t, store.SeededAttributeDefinitions(), store.AttributeSlugPronouns)
+	custom.UniversalID = "994e8d78-4711-42ec-9801-e3348e6fd133"
+	custom.Ownership = store.AttributeOwnershipUser
+	custom.IsDeletable = true
+	created, err := st.CreateAttributeDefinitionContext(ctx, custom)
+	require.NoError(err)
+	participantID, err := st.EnsureParticipantByIdentifier("email", "person@example.test", "Person")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipant(participantID)
+	require.NoError(err)
+	value := "they/them"
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: person.ID, DefinitionSlug: custom.Slug,
+		Value: store.AttributeValue{Type: store.AttributeValueText, Text: &value}, Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	require.NoError(st.InitSchema())
+	definitions, err := st.ListAttributeDefinitionsContext(ctx,
+		store.AttributeDefinitionFilter{ObjectType: store.AttributeObjectPerson})
+	require.NoError(err)
+	var system *store.AttributeDefinition
+	for i := range definitions {
+		if definitions[i].UniversalID == store.AttributeUniversalIDPronouns {
+			system = &definitions[i]
+		}
+	}
+	require.NotNil(system)
+	assert.Equal("Pronouns (system)", system.Label)
+	assert.NotEqual(custom.Slug, system.Slug)
+	preserved, err := st.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, custom.Slug)
+	require.NoError(err)
+	assert.Equal(created.ID, preserved.ID)
+	assert.Equal("Pronouns", preserved.Label)
+	values, err := st.ListPersonAttributeValuesContext(ctx, person.ID,
+		store.PersonAttributeQuery{DefinitionSlug: custom.Slug})
+	require.NoError(err)
+	require.Len(values, 1)
+	require.NotNil(values[0].Value.Text)
+	assert.Equal(value, *values[0].Value.Text)
 }
 
 func TestInitSchemaPreservesLegacySeedSlugCollision(t *testing.T) {

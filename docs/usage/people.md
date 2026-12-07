@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-07"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -670,13 +670,16 @@ definitions are system-owned and cannot be deleted, though you can edit their
 labels, descriptions, and display order. Sensitive fields are not searchable and
 stay out of provider inference unless a provider profile opts in. The seeded
 descriptive fields, including `ask_me_about` and `how_we_met`, accept up to 280
-characters per value, while the private `notes` field is a separate multiline
-text field. Older 120-character descriptive-field limits widen on the next store
-open.
+characters per value. Pronouns accepts up to 64 characters, while the private
+`notes` field is a separate multiline text field. Older 120-character
+descriptive-field limits widen on the next store open. If an archive already has
+a custom `pronouns` field, that field and its values stay intact, and the system
+field appears as `Pronouns (system)`.
 
 | Slug | Label | Type | Cardinality | Sensitive | Behavior |
 |---|---|---|---|---|---|
 | `primary_channel` | Primary channel | text choice | single | no | Writable: email, phone, SMS, chat, or in person |
+| `pronouns` | Pronouns | text | single | no | How this person refers to themselves |
 | `contact_frequency` | Contact frequency | integer days | single | no | Writable |
 | `ask_me_about` | Ask me about | text | multiple | no | Writable and searchable |
 | `last_contacted` | Last contacted | timestamp | single | no | Read-only derived field; it remains empty until its producer supplies a value |

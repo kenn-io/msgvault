@@ -1011,29 +1011,29 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 		resolvedAt     = "2026-08-22T12:00:00Z"
 		zeroScore      = `{"authority":0,"confidence":0,"corroboration":0,"directness":0,"freshness":0,"source_class":0,"total":0}`
 		appliedScore   = `{"authority":100,"confidence":100,"corroboration":0,"directness":400,"freshness":0,"source_class":300,"total":900}`
-		originalClaim  = "sha256:627d55ad9939c88f5ee37bd7335c045da79bf929cc4aface008dbbee29e67b39"
-		editedClaim    = "sha256:c5e012d7a85eb953a5deb28152f678b3aa30d38622d3a990435dbcb79ad39168"
+		originalClaim  = "sha256:822b625b6c090ddf73addd4dda3fe451dc8dcbcbb1fd67ee156229c7608babea"
+		editedClaim    = "sha256:c21f63ef5d68bab52c55beb24f4b18644eb3db3bdec4166962b858506a0b5bfb"
 	)
 	wantResolutions := []parityResolutionSnapshot{
 		{RunID: "run-parity-deleted", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:2ef17b9bd7f05e9e6bef2f414bfc95b436897cf13a45fee239ca61a84d455107",
+			InputFingerprint:          "sha256:accecc38a7225222f5f55616f0b129b7e69fed5e63298f5fead2b239f0ae5c37",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:3d12b9920f34964d24b3b16302a72b68d28c1dfe9f49a7d31497c23ee69b22a3",
+			DecisionKey: "sha256:0fde7ca925154639334049477256b52846096e5e28e738abbb465e2b459f5eb3",
 			ClaimKey:    originalClaim, Action: "retained", Reason: "evidence-unsupported",
 			ScoreJSON: zeroScore, ProjectionKind: "person_attribute", ProjectionRowID: 1},
 		{RunID: "run-parity-reimported", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:d28662c7747fd0513ee80628e1ecd0e9d6427366c1f53b2280344d53c886e8eb",
+			InputFingerprint:          "sha256:dcb5ed3dbc244857615559cdd66c46a48fef6573b38d5e785d14bf742e3e9a5b",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:6020af1bc587840b6b4a7e39668e0c1389548fb43be7bd6e9b183c0153d9fc50",
+			DecisionKey: "sha256:345fe851c423c8dcd703e1d4cb729f54dc8f92c8dd89ee74e9b0128edab20096",
 			ClaimKey:    originalClaim, Action: "applied", Reason: "applied-projection",
 			ScoreJSON: appliedScore, ProjectionKind: "person_attribute", ProjectionRowID: 2},
 		{RunID: "run-parity-success", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:06a125246aa3c69a5cf7303d2a0854c099a0b790ca50c33d7e03c287030c7ca4",
+			InputFingerprint:          "sha256:339c87642d5f795cc494cb11cbbdd9b3c24e953b07cd9048d1240d403af4755c",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:53457a110470f894bbc26b41bd57e8f5d13383c1a22601076f7b743e126888e6",
+			DecisionKey: "sha256:afeee96a134fc158dabbedc9944085adb8fffcdb70e8c6008ef2febe7ae1c01f",
 			ClaimKey:    originalClaim, Action: "applied", Reason: "applied-projection",
 			ScoreJSON: appliedScore, ProjectionKind: "person_attribute", ProjectionRowID: 1},
 	}
@@ -1070,12 +1070,12 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 	wantOldCursor := peoplesweep.Cursor{Key: peoplesweep.CursorKey{PersonID: f.personID,
 		SourceLane:         peoplesweep.SourceConversationText,
 		ProgramFingerprint: "c9f200223106e7ae9ec07d3407fecf3fcd094cf183273c187a0e75b9aebecb43",
-		CatalogFingerprint: "sha256:93e4933aff610e0977c18f7bde53f6496ecddf5de1cf9e3617ee32bdbb635ea1"},
+		CatalogFingerprint: "sha256:3b506f734c639cd4e76cb009793e0ee14a9b0aee8865e94af8d57b62c82981cf"},
 		OptimisticSequence: 5, ReconciliationComplete: true, LastBackstopAt: &backstopAt}
 	wantNewCursor := peoplesweep.Cursor{Key: peoplesweep.CursorKey{PersonID: f.personID,
 		SourceLane:         peoplesweep.SourceConversationText,
 		ProgramFingerprint: "c9f200223106e7ae9ec07d3407fecf3fcd094cf183273c187a0e75b9aebecb43",
-		CatalogFingerprint: "sha256:7d0afb5f7db6beaa6a78fa886cf1baa2a88013c7067c55bd0d05fdb69065c401"},
+		CatalogFingerprint: "sha256:4f43d23717cc4e470fad3f70dbe98492888d17439b50bfdf38c75013472bcbd4"},
 		OptimisticSequence: 6, ReconcileUpperKey: "00000000000000000001",
 		ReconcileAfterKey: "00000000000000000001", ReconciliationComplete: true,
 		LastBackstopAt: &backstopAt}
