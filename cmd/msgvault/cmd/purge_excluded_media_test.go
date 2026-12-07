@@ -108,10 +108,15 @@ func newPurgeMediaFixture(t *testing.T, provider string) purgeMediaFixture {
 
 func (f purgeMediaFixture) deps() purgeExcludedMediaDeps {
 	return purgeExcludedMediaDeps{
-		openStore:  func() (*store.Store, func(), error) { return f.store, func() {}, nil },
 		config:     func() *config.Config { return f.config },
 		removeFile: os.Remove,
 	}
+}
+
+// archive hands the purge command the fixture's store as its archive.
+func (f purgeMediaFixture) archive(t *testing.T) context.Context {
+	t.Helper()
+	return replacingCLIGraph(t.Context(), graphValue(initializedStore{f.store}))
 }
 
 func (f purgeMediaFixture) state(t *testing.T, attachmentID int64) attachmentpolicy.DownloadState {
@@ -132,6 +137,7 @@ func TestPurgeExcludedMediaDryRunAndApplyPreservesSharedBlob(t *testing.T) {
 			f := newPurgeMediaFixture(t, sourceType)
 
 			dryRun := newPurgeExcludedMediaLocalCmd(f.deps())
+			dryRun.SetContext(f.archive(t))
 			var dryOutput bytes.Buffer
 			dryRun.SetOut(&dryOutput)
 			dryRun.SetErr(&dryOutput)
@@ -143,6 +149,7 @@ func TestPurgeExcludedMediaDryRunAndApplyPreservesSharedBlob(t *testing.T) {
 			assert.FileExists(f.fullPath)
 
 			apply := newPurgeExcludedMediaLocalCmd(f.deps())
+			apply.SetContext(f.archive(t))
 			var applyOutput bytes.Buffer
 			apply.SetOut(&applyOutput)
 			apply.SetErr(&applyOutput)
@@ -156,6 +163,7 @@ func TestPurgeExcludedMediaDryRunAndApplyPreservesSharedBlob(t *testing.T) {
 			f.config.Beeper.MediaScope = string(attachmentpolicy.ScopeNone)
 			f.config.Inline.MediaScope = string(attachmentpolicy.ScopeNone)
 			removeLast := newPurgeExcludedMediaLocalCmd(f.deps())
+			removeLast.SetContext(f.archive(t))
 			removeLast.SetOut(&bytes.Buffer{})
 			removeLast.SetErr(&bytes.Buffer{})
 			removeLast.SetArgs([]string{"--yes"})
@@ -210,6 +218,7 @@ func TestPurgeExcludedMatrixMediaAfterAllToDirectScopeChange(t *testing.T) {
 	req.NoError(err)
 	run := func() {
 		command := newPurgeExcludedMediaLocalCmd(f.deps())
+		command.SetContext(f.archive(t))
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
 		command.SetArgs([]string{"--yes"})
@@ -240,6 +249,7 @@ func TestPurgeExcludedMediaPreservesBlobReferencedByThumbnail(t *testing.T) {
 	`), "thumbnail-only", f.contentHash, f.contentPath, f.retainedID).Scan(&f.retainedID))
 
 	command := newPurgeExcludedMediaLocalCmd(f.deps())
+	command.SetContext(f.archive(t))
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--yes"})
@@ -254,6 +264,7 @@ func TestPurgeExcludedMediaRefusalLeavesArchiveUnchanged(t *testing.T) {
 	assert := assert.New(t)
 	f := newPurgeMediaFixture(t, sourceTypeBeeper)
 	command := newPurgeExcludedMediaLocalCmd(f.deps())
+	command.SetContext(f.archive(t))
 	var output bytes.Buffer
 	command.SetIn(strings.NewReader("n\n"))
 	command.SetOut(&output)
@@ -284,6 +295,7 @@ func TestPurgeExcludedMediaRetriesAndContinuesLooseBlobCleanup(t *testing.T) {
 		return os.Remove(path)
 	}
 	first := newPurgeExcludedMediaLocalCmd(deps)
+	first.SetContext(f.archive(t))
 	first.SetOut(&bytes.Buffer{})
 	first.SetErr(&bytes.Buffer{})
 	first.SetArgs([]string{"--yes"})
@@ -294,6 +306,7 @@ func TestPurgeExcludedMediaRetriesAndContinuesLooseBlobCleanup(t *testing.T) {
 	assert.NoFileExists(orphanFullPath, "cleanup continues after an individual removal failure")
 
 	retry := newPurgeExcludedMediaLocalCmd(f.deps())
+	retry.SetContext(f.archive(t))
 	retry.SetOut(&bytes.Buffer{})
 	retry.SetErr(&bytes.Buffer{})
 	retry.SetArgs([]string{"--yes"})
@@ -421,12 +434,12 @@ func TestPurgeExcludedMediaRetainsUnresolvedRostersUnderParticipantLimit(t *test
 		ContentHash: legacyHash, Size: 100, State: attachmentpolicy.StateStored,
 	}}, false))
 	deps := purgeExcludedMediaDeps{
-		openStore:  func() (*store.Store, func(), error) { return st, func() {}, nil },
 		config:     func() *config.Config { return cfg },
 		removeFile: os.Remove,
 	}
 	dryRun := func() string {
 		cmd := newPurgeExcludedMediaLocalCmd(deps)
+		cmd.SetContext(replacingCLIGraph(t.Context(), graphValue(initializedStore{st})))
 		var output bytes.Buffer
 		cmd.SetOut(&output)
 		cmd.SetErr(&output)
@@ -499,12 +512,12 @@ func TestPurgeExcludedMediaAppliesIMessageParticipantLimit(t *testing.T) {
 			require.NoError(os.MkdirAll(filepath.Dir(fullPath), 0o755))
 			require.NoError(os.WriteFile(fullPath, []byte("attachment"), 0o600))
 			deps := purgeExcludedMediaDeps{
-				openStore:  func() (*store.Store, func(), error) { return st, func() {}, nil },
 				config:     func() *config.Config { return cfg },
 				removeFile: os.Remove,
 			}
 			run := func(arg string) string {
 				cmd := newPurgeExcludedMediaLocalCmd(deps)
+				cmd.SetContext(replacingCLIGraph(t.Context(), graphValue(initializedStore{st})))
 				var output bytes.Buffer
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
@@ -551,6 +564,7 @@ func TestChatwootPurgeResolvesAccountPolicyAndSharedMeetings(t *testing.T) {
 			}
 			run := func() {
 				command := newPurgeExcludedMediaLocalCmd(f.deps())
+				command.SetContext(f.archive(t))
 				command.SetOut(&bytes.Buffer{})
 				command.SetErr(&bytes.Buffer{})
 				command.SetArgs([]string{"--yes"})
@@ -559,6 +573,7 @@ func TestChatwootPurgeResolvesAccountPolicyAndSharedMeetings(t *testing.T) {
 			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE attachments SET attachment_state = ? WHERE id IN (?, ?)`), state, f.excludedID, f.retainedID)
 			require.NoError(err)
 			dryRun := newPurgeExcludedMediaLocalCmd(f.deps())
+			dryRun.SetContext(f.archive(t))
 			dryRun.SetOut(&bytes.Buffer{})
 			dryRun.SetErr(&bytes.Buffer{})
 			dryRun.SetArgs([]string{"--dry-run"})

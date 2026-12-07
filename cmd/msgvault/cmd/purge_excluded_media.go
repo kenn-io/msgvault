@@ -29,7 +29,6 @@ const (
 
 type purgeExcludedMediaDeps struct {
 	bind       func(context.Context) purgeExcludedMediaDeps
-	openStore  func() (*store.Store, func(), error)
 	config     func() *config.Config
 	removeFile func(string) error
 }
@@ -46,14 +45,8 @@ func defaultPurgeExcludedMediaDeps(contexts ...context.Context) purgeExcludedMed
 			deps := defaultPurgeExcludedMediaDeps()
 			if state := invocationFromContext(ctx); state != nil && state.cfg != nil {
 				deps.config = func() *config.Config { return state.cfg }
-				deps.openStore = func() (*store.Store, func(), error) {
-					return openInitializedStoreForInvocation(ctx, state)
-				}
 			}
 			return deps
-		},
-		openStore: func() (*store.Store, func(), error) {
-			return nil, nil, errors.New("configuration is unavailable")
 		},
 		config:     func() *config.Config { return nil },
 		removeFile: os.Remove,
@@ -274,49 +267,47 @@ func mediaPolicyForAttachment(cfg *config.Config, candidate store.AttachmentPoli
 }
 
 func runPurgeExcludedMedia(cmd *cobra.Command, deps purgeExcludedMediaDeps, dryRun, confirmed bool) error {
-	if deps.openStore == nil || deps.config == nil {
+	if deps.config == nil {
 		return errors.New("purge-excluded-media dependencies are unavailable")
 	}
-	st, cleanup, err := deps.openStore()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	candidates, err := st.ListAttachmentPolicyCandidates(cmd.Context())
-	if err != nil {
-		return err
-	}
-	currentConfig := deps.config()
-	plan := buildExcludedMediaPlan(candidates, currentConfig)
-	if dryRun {
-		writeExcludedMediaPlan(cmd.OutOrStdout(), plan, true)
-		return nil
-	}
-	if !confirmed {
-		accepted, err := confirmExcludedMediaPurge(cmd.InOrStdin(), cmd.OutOrStdout())
+	ctx := cmd.Context()
+	return withArchive(ctx, invocationFromContext(ctx), func(ctx context.Context, st initializedStore) error {
+		candidates, err := st.ListAttachmentPolicyCandidates(ctx)
 		if err != nil {
 			return err
 		}
-		if !accepted {
+		currentConfig := deps.config()
+		plan := buildExcludedMediaPlan(candidates, currentConfig)
+		if dryRun {
+			writeExcludedMediaPlan(cmd.OutOrStdout(), plan, true)
 			return nil
 		}
-	}
-	if len(plan.Exclusions) > 0 {
-		if err := st.ExcludeAttachmentOccurrences(cmd.Context(), plan.Exclusions); err != nil {
-			return err
+		if !confirmed {
+			accepted, err := confirmExcludedMediaPurge(cmd.InOrStdin(), cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			if !accepted {
+				return nil
+			}
 		}
-	}
-	writeExcludedMediaPlan(cmd.OutOrStdout(), plan, false)
-	removeFile := deps.removeFile
-	if removeFile == nil {
-		removeFile = os.Remove
-	}
-	removed, cleanupErr := sweepUnreferencedLooseMedia(
-		cmd.Context(), st, currentConfig.AttachmentsDir(), removeFile,
-	)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-		"Removed %d unreferenced loose blob file(s); packed dead bytes are eligible for attachment repack.\n", removed)
-	return cleanupErr
+		if len(plan.Exclusions) > 0 {
+			if err := st.ExcludeAttachmentOccurrences(ctx, plan.Exclusions); err != nil {
+				return err
+			}
+		}
+		writeExcludedMediaPlan(cmd.OutOrStdout(), plan, false)
+		removeFile := deps.removeFile
+		if removeFile == nil {
+			removeFile = os.Remove
+		}
+		removed, cleanupErr := sweepUnreferencedLooseMedia(
+			ctx, st.Store, currentConfig.AttachmentsDir(), removeFile,
+		)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+			"Removed %d unreferenced loose blob file(s); packed dead bytes are eligible for attachment repack.\n", removed)
+		return cleanupErr
+	})
 }
 
 func writeExcludedMediaPlan(out io.Writer, plan excludedMediaPlan, dryRun bool) {

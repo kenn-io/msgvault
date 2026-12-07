@@ -99,6 +99,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			fixture := purgeMediaFixture{store: st, config: cfg}
 			run := func(arg string) {
 				command := newPurgeExcludedMediaLocalCmd(fixture.deps())
+				command.SetContext(fixture.archive(t))
 				command.SetOut(io.Discard)
 				command.SetErr(io.Discard)
 				command.SetArgs([]string{arg})
