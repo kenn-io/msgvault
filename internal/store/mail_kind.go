@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mailkind"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
@@ -149,14 +150,17 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	var sourceMessageID string
 	var outbound bool
 
+	// A relayed From row keeps the address the mail arrived from, even when
+	// the message is linked to a known author with another address.
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	err := q.QueryRowContext(ctx, `SELECT m.source_id, COALESCE(m.source_message_id, ''),
 		COALESCE(m.message_type, ''), COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
 		COALESCE(m.list_id, ''), COALESCE(m.is_from_me, FALSE),
-		COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), `+outboundEvidenceExistsSQL("m", "src")+`
+		COALESCE(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), COALESCE(p.phone_number, ''), `+outboundEvidenceExistsSQL("m", "src")+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id,
-		(SELECT mr.participant_id FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' ORDER BY mr.id LIMIT 1))
+		LEFT JOIN message_recipients mr ON mr.id = (SELECT mr2.id FROM message_recipients mr2
+		WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from' ORDER BY mr2.id LIMIT 1)
+		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		WHERE m.id = ? AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL`+scope,
 		append([]any{id}, scopeArgs...)...).Scan(&sourceID, &sourceMessageID, &in.MessageType, &in.Subject, &in.Snippet,
 		&in.ListID, &in.IsFromMe, &in.SenderEmail, &in.SenderPhone, &outbound)

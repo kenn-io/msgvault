@@ -250,3 +250,26 @@ func TestMailKindScanOffersMailThatReusesARemovedID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{arrived}, ids)
 }
+
+func TestMailKindInputUsesRelayedFromAddress(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "relayed", "Build failed", "Body")
+	require.NoError(t, err)
+	author, err := st.EnsureParticipant("alice@example.test", "Alice", "example.test")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), author, id)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name, email_address, is_relayed)
+		VALUES (?, ?, 'from', 'Alice', 'notifications@relay.example', TRUE)`), id, author)
+	require.NoError(t, err)
+
+	in, token, err := st.MailKindInputContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "notifications@relay.example", in.SenderEmail)
+
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_recipients SET email_address = 'alerts@relay.example' WHERE message_id = ?`), id)
+	require.NoError(t, err)
+	_, changed, err := st.MailKindInputContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.NotEqual(t, token, changed, "a changed relay address must invalidate the evidence token")
+}
