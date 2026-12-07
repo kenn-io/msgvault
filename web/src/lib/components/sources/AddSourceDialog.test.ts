@@ -325,7 +325,7 @@ it.each([
   open(provider, fake);
   await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   await fireEvent.click(screen.getByRole('button', { name: provider === 'gmail' ? 'Sign in with Google' : 'Sign in with Microsoft' }));
-  expect(await screen.findByRole('button', { name: `Copy ${command}` })).toBeDefined();
+  expect(await screen.findByRole('button', { name: `Copy command: ${command}` })).toBeDefined();
   if (provider === 'microsoft' && redirectURI.startsWith('https:')) expect(screen.getByText(/self-signed certificate/)).toBeDefined();
 });
 

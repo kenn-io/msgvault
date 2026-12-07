@@ -8,11 +8,11 @@ it('clears copy feedback when the command changes', async () => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   try {
     const view = render(CommandLine, { command: 'msgvault add-account one@example.com' });
-    await fireEvent.click(screen.getByRole('button', { name: 'Copy msgvault add-account one@example.com' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Copied' }).textContent?.trim()).toBe('Copied'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy command: msgvault add-account one@example.com' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Copied'));
     await view.rerender({ command: 'msgvault add-account two@example.com' });
-    expect(screen.getByRole('button', { name: 'Copy msgvault add-account two@example.com' })).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Copy msgvault add-account two@example.com' }));
+    expect(screen.getByRole('button', { name: 'Copy command: msgvault add-account two@example.com' })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy command: msgvault add-account two@example.com' }));
     await waitFor(() => expect(writeText.mock.calls).toEqual([['msgvault add-account one@example.com'], ['msgvault add-account two@example.com']]));
   } finally {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard });
@@ -26,8 +26,8 @@ it('reports when the browser cannot copy the command', async () => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new DOMException('Clipboard permission denied', 'NotAllowedError'); }) } });
   try {
     render(CommandLine, { command: 'msgvault add-account one@example.com' });
-    await fireEvent.click(screen.getByRole('button', { name: 'Copy msgvault add-account one@example.com' }));
-    await screen.findByText("Couldn't copy");
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy command: msgvault add-account one@example.com' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe("Couldn't copy"));
   } finally {
     if (originalExecCommand) Object.defineProperty(document, 'execCommand', originalExecCommand);
     else Reflect.deleteProperty(document, 'execCommand');

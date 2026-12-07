@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Button, Disclosure, NumberInput, SegmentedControl, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
+  import { Button, CopyValue, Disclosure, NumberInput, SegmentedControl, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
   import type { MailSignInStatus } from '../../api/generated/models/mailSignInStatus';
@@ -185,7 +185,7 @@
               <li>In <a href="https://portal.azure.com/" target="_blank" rel="noreferrer">Microsoft Entra</a>, open App registrations → New registration. Choose accounts in any organizational directory and personal Microsoft accounts.</li>
               <li>Choose Mobile and desktop applications for the redirect URI and enter:</li>
             </ol>
-            <CommandLine command={status.microsoft_redirect_uri} />
+            <CopyValue value={status.microsoft_redirect_uri} label="redirect URI" />
             <ol start="3">
               <li>Add the delegated permission IMAP.AccessAsUser.All. Under Authentication, enable Allow public client flows.</li>
               <li>Copy the Application (client) ID from Overview and paste it here.</li>
