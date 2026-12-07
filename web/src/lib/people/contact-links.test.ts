@@ -16,12 +16,11 @@ describe('contact links', () => {
     expect(mailtoHref('a?body=x@example.com')).toBe('mailto:a%3Fbody%3Dx@example.com');
     for (const value of ['not an address', 'a@@example.com', '@example.com', 'a@']) expect(mailtoHref(value)).toBeNull();
   });
-  it('combines saved points with archived identifiers and deduplicates destinations', () => {
-    expect(contactRoutes([point('phone', '(555) 010-2030'), point('phone', '5550102030'), point('email', 'one@example.com')], [identifier('phone', '5550102030'), identifier('email', 'One@Example.com'), identifier('email', 'two@example.com')])).toEqual({
-      call: [{ label: '(555) 010-2030', href: 'tel:5550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:5550102030' }],
-      email: [{ label: 'one@example.com', href: 'mailto:one@example.com' }, { label: 'two@example.com', href: 'mailto:two@example.com' }]
+  it('prefers saved points, deduplicates exact targets, and falls back to identifiers', () => {
+    expect(contactRoutes([point('phone', '(555) 010-2030'), point('phone', '5550102030')], [identifier('email', 'a@example.com')])).toEqual({
+      call: [{ label: '(555) 010-2030', href: 'tel:5550102030' }], message: [{ label: '(555) 010-2030', href: 'sms:5550102030' }], email: []
     });
-    expect(contactRoutes([point('phone', '555 010 2030')], [identifier('email', 'a@example.com')]).email).toEqual([{ label: 'a@example.com', href: 'mailto:a@example.com' }]);
+    expect(contactRoutes([point('note', 'x')], [identifier('email', 'a@example.com')]).email).toEqual([{ label: 'a@example.com', href: 'mailto:a@example.com' }]);
     expect(contactRoutes()).toEqual({ call: [], message: [], email: [] });
   });
   it('labels each route with its number or address', () => {
