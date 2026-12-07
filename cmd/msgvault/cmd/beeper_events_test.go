@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -165,6 +167,9 @@ func TestBeeperWakeQueuedAndRunning(t *testing.T) {
 }
 func TestBeeperEventsStopWaits(t *testing.T) {
 	connected := make(chan struct{})
+	subscribed := make(chan struct{})
+	jobStarted := make(chan struct{})
+	releaseJob := make(chan struct{})
 	disconnected := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/info" {
@@ -177,6 +182,16 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 		}
 		defer func() { _ = conn.CloseNow() }()
 		close(connected)
+		require.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ready","version":1}`)))
+		_, command, err := conn.Read(r.Context())
+		require.NoError(t, err)
+		var request struct {
+			RequestID string `json:"requestID"`
+		}
+		require.NoError(t, json.Unmarshal(command, &request))
+		require.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"subscriptions.updated","requestID":%q,"chatIDs":["*"]}`, request.RequestID))))
+		close(subscribed)
+		require.NoError(t, conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"message.upserted","seq":1,"chatID":"chat-example","ids":["message-example"]}`)))
 		_, _, _ = conn.Read(r.Context())
 		close(disconnected)
 	}))
@@ -186,7 +201,7 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 	cfg.Data.DataDir = t.TempDir()
 	cfg.Beeper = config.BeeperConfig{Enabled: true, Events: true, Schedule: "* * * * *", URL: server.URL}
 	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
-	sched := scheduler.New(nil)
+	sched := &blockingBeeperScheduler{started: jobStarted, release: releaseJob}
 	stop := startBeeperEvents(t.Context(), cfg, sched, true, testDiscardLogger())
 	t.Cleanup(stop)
 	select {
@@ -194,13 +209,49 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "no connection")
 	}
-	stop()
+	select {
+	case <-subscribed:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "subscription not acknowledged")
+	}
+	select {
+	case <-jobStarted:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "event did not start the scheduled job")
+	}
+	stopDone := make(chan struct{})
+	go func() {
+		stop()
+		close(stopDone)
+	}()
+	select {
+	case <-stopDone:
+		require.FailNow(t, "stop returned while the scheduled job was still starting")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseJob)
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "stop did not wait for the scheduled job to start")
+	}
 	stop()
 	select {
 	case <-disconnected:
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "connection did not close")
 	}
+}
+
+type blockingBeeperScheduler struct {
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (s *blockingBeeperScheduler) StartJob(string, bool) (scheduler.JobDisposition, error) {
+	close(s.started)
+	<-s.release
+	return scheduler.JobStarted, nil
 }
 func FuzzBeeperWakeBurst(f *testing.F) {
 	for _, n := range []uint16{0, 1, 2, 1024, 65535} {
