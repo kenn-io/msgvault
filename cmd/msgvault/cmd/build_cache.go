@@ -1308,7 +1308,7 @@ func buildCacheLockedAttempt(
 		// Export their complete population alongside the new message shards.
 		relatedKinds.recipients = true
 	}
-	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments
+	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments || relatedKinds.mailboxState
 	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 && hasRelatedChangeJournal == 0 &&
 		syncCounters.additions != previousState.LastCacheAdditionCount &&
 		maxID <= previousState.LastMessageID && !repairRelated {
@@ -1398,6 +1398,9 @@ func buildCacheLockedAttempt(
 		return nil, fmt.Errorf("inspect recipient envelope schema: %w", err)
 	}
 	sourceSnapshot.hasRecipientEnvelope = recipientEnvelopeColumnCount > 0
+	if err := inspectRelatedSnapshotColumns(ctx, sourceSnapshot); err != nil {
+		return nil, err
+	}
 	publicationPlan := cachePublishPlanForMode(replaceAll)
 	for dataset, changed := range relatedKinds.datasets() {
 		if changed {
@@ -1406,7 +1409,7 @@ func buildCacheLockedAttempt(
 		}
 	}
 	afterMessageIDs := make(map[string]int64)
-	for _, dataset := range []string{"message_recipients", "message_labels", tableAttachments, tableLabels} {
+	for _, dataset := range []string{"mailbox_state", "message_recipients", "message_labels", tableAttachments, tableLabels} {
 		if publicationPlan.Append[dataset] {
 			afterMessageIDs[dataset] = lastMessageID
 		} else {
@@ -1934,6 +1937,7 @@ type cacheSourceSnapshot struct {
 	hasMessageSourceAttribution bool
 	hasAccountAttribution       bool
 	hasRecipientEnvelope        bool
+	hasMailboxObservations      bool
 	// csvSnapshot records that the sqlite_db tables are CSV views exported
 	// from SQLite, not the attached database itself. It is set once at
 	// construction: prepareTables closes the SQLite transaction before the
@@ -2253,6 +2257,8 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 			identityColumns("recipient_type", "email_address")},
 		{"message_labels", "SELECT message_id, label_id FROM message_labels" + childFilter("message_labels"),
 			"types={'message_id': 'BIGINT', 'label_id': 'BIGINT'}", nil},
+		{"mailbox_state", s.mailboxStateSelectSQL("", afterMessageIDs["mailbox_state"]),
+			"types={'message_id': 'BIGINT', 'inbox_state': 'VARCHAR', 'read_state': 'VARCHAR'}", nil},
 		{tableAttachments, attachmentQuery + childFilter(tableAttachments),
 			"types={'id': 'BIGINT', 'message_id': 'BIGINT', 'size': 'BIGINT', 'filename': 'VARCHAR', 'mime_type': 'VARCHAR', 'attachment_metadata': 'VARCHAR'}", nil},
 		{"persons", "SELECT id, display_name FROM persons", "types={'id': 'BIGINT', 'display_name': 'VARCHAR'}", nil},

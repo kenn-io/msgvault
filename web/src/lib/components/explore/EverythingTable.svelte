@@ -7,9 +7,11 @@
     EntryRow,
     ExploreCacheUnavailable,
     ExploreColumn,
+    ExploreFilter,
     ExploreScrollAnchor
   } from '../../explore/models';
   import { EXPLORE_COLUMNS } from '../../explore/labels';
+  import { providerMailboxStatus } from '../../explore/mailbox-state';
   import { DEFAULT_EXPLORE_COLUMNS, isEmailMessageType } from '../../explore/models';
   import type { ExploreSelectionState } from '../../explore/state.svelte';
   import { rebaseVirtualScroll, RowGeometry, scrollPositionAnchor, tableViewportHeight } from '../../theme/preferences.svelte';
@@ -21,6 +23,7 @@
   interface Props {
     rows: EntryRow[];
     selection?: ExploreSelectionState;
+    filters?: ExploreFilter[];
     columns?: ExploreColumn[];
     columnWidths?: Partial<Record<ExploreColumn, number>>;
     loading?: boolean;
@@ -48,6 +51,7 @@
   let {
     rows,
     selection,
+    filters = [],
     columns: providedColumns = DEFAULT_EXPLORE_COLUMNS,
     columnWidths = {},
     loading = false,
@@ -557,6 +561,8 @@
                       {/if}
                     {:else if column === 'title'}
                       <strong>{row.title || '(untitled)'}</strong>
+                      {@const mailboxStatus = providerMailboxStatus(row, filters)}
+                      {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
                     {:else if column === 'excerpt'}
                       {row.match.strongest_excerpt || row.preview}
                       {#if row.match.lexical_match_count !== undefined}
@@ -768,6 +774,8 @@
     background: var(--selected-list-bg);
     box-shadow: inset 2px 0 0 var(--accent-blue);
   }
+
+  .mailbox-status { display: block; color: var(--text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 
   .cell--title strong {
     color: var(--text-primary);

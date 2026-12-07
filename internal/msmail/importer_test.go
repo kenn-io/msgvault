@@ -2,7 +2,9 @@ package msmail
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -39,6 +41,10 @@ type fakeGraph struct {
 	gone       map[string]bool     // folder IDs whose every delta answers 410
 	version    map[string]int      // message ID -> content version
 	categories map[string][]string // present entries are authoritative category snapshots
+	read       map[string]bool     // present entries are the message's isRead
+	// omitReadInDelta answers delta pages without isRead, as cursors created
+	// before isRead was selected do.
+	omitReadInDelta bool
 
 	withAttachment map[string]bool   // message IDs whose MIME carries a file
 	shifted        map[string]bool   // message IDs whose file moves to another part
@@ -195,8 +201,14 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		if f.categories != nil {
 			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "categories")
 		}
+		if f.read != nil {
+			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "isRead")
+		}
 		if categories, ok := f.categories[id]; ok {
 			item["categories"] = categories
+		}
+		if read, ok := f.read[id]; ok {
+			item["isRead"] = read
 		}
 		f.writeJSON(w, item)
 	default:
@@ -245,6 +257,10 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	if f.categories != nil && get("token") == "" && get("skip") == "" {
 		assert.Contains(f.t, strings.Split(get("$select"), ","), "categories")
 	}
+	// Rounds follow opaque links, which carry the fields their walk selected.
+	if f.read != nil && get("token") == "" && get("skip") == "" {
+		assert.Contains(f.t, strings.Split(get("$select"), ","), "isRead")
+	}
 	if id := f.changeOnWalk; id != "" && get("token") == "" && get("skip") == "" {
 		f.changeOnWalk = ""
 		f.version[id]++
@@ -288,6 +304,9 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 				if categories, ok := f.categories[id]; ok {
 					item["categories"] = categories
 				}
+				if read, ok := f.read[id]; ok && !f.omitReadInDelta {
+					item["isRead"] = read
+				}
 				out = append(out, item)
 			} else {
 				out = append(out, map[string]any{"id": id, "@removed": map[string]any{"reason": "deleted"}})
@@ -320,6 +339,9 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 		item := map[string]any{"id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
 		if categories, ok := f.categories[id]; ok {
 			item["categories"] = categories
+		}
+		if read, ok := f.read[id]; ok {
+			item["isRead"] = read
 		}
 		out = append(out, item)
 	}
@@ -1033,4 +1055,207 @@ func TestImportRetryDeletionErrorKeepsMarker(t *testing.T) {
 	var cursors map[string]string
 	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
 	assert.Equal(t, "inbox", cursors["retry:m1"])
+}
+
+func TestImportObservesProviderMailboxState(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.read = map[string]bool{"mail-unread": false, "mail-read": true}
+	f.put("mail-unread", "inbox")
+	f.put("mail-read", "archive")
+	f.put("mail-unknown", "inbox")
+	_, err := f.sync(t, st)
+	requirements.NoError(err)
+	var sourceID int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM sources WHERE source_type='msmail'").Scan(&sourceID))
+	ids, err := st.MessageExistsBatch(sourceID, []string{"mail-unread", "mail-read", "mail-unknown"})
+	requirements.NoError(err)
+	for _, tc := range []struct{ id, inbox, read string }{{"mail-unread", "inbox", "unread"}, {"mail-read", "outside", "read"}, {"mail-unknown", "inbox", "unknown"}} {
+		gotInbox, gotRead := providerMailboxState(t, st, ids[tc.id])
+		assertions.Equal(tc.inbox, gotInbox)
+		assertions.Equal(tc.read, gotRead)
+	}
+	f.read["mail-unread"] = true
+	f.put("mail-unread", "inbox")
+	_, err = f.sync(t, st)
+	requirements.NoError(err)
+	_, gotRead := providerMailboxState(t, st, ids["mail-unread"])
+	assertions.Equal("read", gotRead)
+}
+
+func TestProviderMailboxUpgradeCategoryCursors(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.read = map[string]bool{"old-mail": false}
+	f.put("old-mail", "inbox")
+	initial, err := f.sync(t, st)
+	requirements.NoError(err)
+	run, err := st.GetLastSuccessfulSync(initial.SourceID)
+	requirements.NoError(err)
+	legacy := strings.ReplaceAll(run.CursorAfter.String, categoryDeltaPrefix, "categories-v1:")
+	syncID, err := st.StartSync(initial.SourceID, SourceType)
+	requirements.NoError(err)
+	requirements.NoError(st.ScopedToSync(initial.SourceID, syncID).CompleteSyncAndPreserveSourceCursorContext(t.Context(), syncID, initial.SourceID, legacy))
+	_, err = st.DB().ExecContext(t.Context(), "DELETE FROM provider_mailbox_observations")
+	requirements.NoError(err)
+	f.read["old-mail"] = true
+	f.put("old-mail", "inbox") // pending on the legacy cursor after the replacement walk
+	f.omitReadInDelta = true
+	downloads := f.mimeCalls.Load()
+	_, err = f.sync(t, st)
+	requirements.NoError(err)
+	assertions.Equal(downloads+1, f.mimeCalls.Load(), "only the pending legacy delta refreshes MIME")
+	ids, err := st.MessageExistsBatch(initial.SourceID, []string{"old-mail"})
+	requirements.NoError(err)
+	gotInbox, gotRead := providerMailboxState(t, st, ids["old-mail"])
+	assertions.Equal("inbox", gotInbox)
+	assertions.Equal("read", gotRead, "the legacy response must not erase isRead from the replacement walk")
+}
+
+// providerMailboxState reads a message's provider state the way the Explore
+// cache projects it, reporting a missing row as unknown.
+func providerMailboxState(t *testing.T, st *store.Store, id int64) (inbox, read string) {
+	t.Helper()
+	err := st.DB().QueryRowContext(t.Context(), st.Rebind(
+		"SELECT inbox_state, read_state FROM ("+store.MailboxStateSelectSQL("")+") state WHERE message_id = ?"), id,
+	).Scan(&inbox, &read)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "unknown", "unknown"
+	}
+	require.NoError(t, err)
+	return inbox, read
+}
+
+func TestImportSavesObservationsFromTheLastWalkEnd(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.read = map[string]bool{"moved-mail": false}
+	f.put("moved-mail", "archive")
+	initial, err := f.sync(t, st)
+	require.NoError(err)
+	ids, err := st.MessageExistsBatchContext(t.Context(), initial.SourceID, []string{"moved-mail"})
+	require.NoError(err)
+	_, read := providerMailboxState(t, st, ids["moved-mail"])
+	require.Equal("unread", read)
+
+	// Only the walk-end lookup of the last folder sees this move: the message
+	// leaves for a folder the sync does not list.
+	f.read["moved-mail"] = true
+	f.put("moved-mail", "elsewhere")
+	f.expired["archive"] = true
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	inbox, read := providerMailboxState(t, st, ids["moved-mail"])
+	assert.Equal("outside", inbox)
+	assert.Equal("read", read)
+}
+
+// A retried message's marker stays until its observation is saved, so a sync
+// that fails after the retry stores it still replays the retry.
+func TestImportRetryKeepsMarkerUntilObservationSaved(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = append(f.folders, "old")
+	f.read = map[string]bool{"retried": false, "stale": true}
+	f.put("stale", "old")
+	initial, err := f.sync(t, st)
+	require.NoError(err)
+
+	// The marker exists only in this interrupted run's checkpoint. The Inbox
+	// cursor moves past the message before the archive round fails.
+	f.badValue["retried"] = true
+	f.put("retried", "inbox")
+	f.put("a", "archive")
+	f.put("b", "archive")
+	f.put("c", "archive")
+	f.stopAt, f.stopInDelta = 2, true
+	_, err = f.sync(t, st)
+	require.Error(err)
+
+	// The retry stores the message, then retiring "old" fails.
+	f.badValue["retried"] = false
+	f.folders = []string{"inbox", "archive"}
+	f.badLookup = map[string]bool{"stale": true}
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "retire removed folder")
+	run, err := st.GetLatestCheckpointedSync(initial.SourceID)
+	require.NoError(err)
+	require.NotNil(run)
+	var cursors map[string]string
+	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
+	assert.Equal("inbox", cursors["retry:retried"])
+
+	f.badLookup = nil
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	ids, err := st.MessageExistsBatchContext(t.Context(), initial.SourceID, []string{"retried"})
+	require.NoError(err)
+	require.NotZero(ids["retried"])
+	inbox, read := providerMailboxState(t, st, ids["retried"])
+	assert.Equal("inbox", inbox)
+	assert.Equal("unread", read)
+}
+
+// A removed folder's cursor stays until the observations its retirement
+// queued are saved. Otherwise a failed save loses the only replay of where
+// its messages went.
+func TestImportRetiredFolderKeepsCursorUntilObservationSaved(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail an observation write")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	initial, err := f.sync(t, st)
+	require.NoError(err)
+
+	// The "old" cursor exists only in this interrupted run's checkpoint.
+	f.read = map[string]bool{"moved": false}
+	f.folders = append(f.folders, "old", "later")
+	f.put("moved", "old")
+	for _, id := range []string{"l1", "l2", "l3"} {
+		f.put(id, "later")
+	}
+	f.stopAt = 2
+	_, err = f.sync(t, st)
+	require.Error(err)
+	ids, err := st.MessageExistsBatchContext(t.Context(), initial.SourceID, []string{"moved"})
+	require.NoError(err)
+	require.NotZero(ids["moved"])
+	_, read := providerMailboxState(t, st, ids["moved"])
+	require.Equal("unread", read)
+
+	// "old" is removed; its message was read and moved to an unlisted folder.
+	// Saving that observation fails once.
+	f.folders = []string{"inbox", "archive", "later"}
+	f.read["moved"] = true
+	f.folder["moved"] = "elsewhere"
+	_, err = st.DB().ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER reject_observation BEFORE UPDATE ON provider_mailbox_observations
+ WHEN NEW.message_id = %d BEGIN SELECT RAISE(ABORT, 'observation failed'); END`, ids["moved"]))
+	require.NoError(err)
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "observation failed")
+	run, err := st.GetLatestCheckpointedSync(initial.SourceID)
+	require.NoError(err)
+	require.NotNil(run)
+	var cursors map[string]string
+	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
+	assert.Contains(cursors, "old")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_observation`)
+	require.NoError(err)
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	inbox, read := providerMailboxState(t, st, ids["moved"])
+	assert.Equal("outside", inbox)
+	assert.Equal("read", read)
 }

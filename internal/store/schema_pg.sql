@@ -4056,3 +4056,13 @@ CREATE TABLE IF NOT EXISTS meeting_copy_survivors (
     survivor_message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_meeting_copy_survivors_survivor ON meeting_copy_survivors(survivor_message_id);
+
+-- Provider Inbox and read state that Microsoft sync last observed, separate
+-- from msgvault's local read state. NULL is a field no observation reported.
+-- Gmail state comes from its system labels and IMAP state from
+-- imap_message_memberships.
+CREATE TABLE IF NOT EXISTS provider_mailbox_observations (
+    message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    is_inbox BOOLEAN,
+    provider_read BOOLEAN
+);

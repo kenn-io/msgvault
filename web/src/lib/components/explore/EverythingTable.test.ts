@@ -50,6 +50,30 @@ describe('EverythingTable', () => {
     }
   });
 
+  it('shows provider status unless single-value filters already state it', async () => {
+    const email = row(1, { kind: 'email', inbox_state: 'inbox', read_state: 'unread' });
+    const selection = new ExploreSelectionState();
+    const rendered = render(EverythingTable, { rows: [email, row(2, { kind: 'email', source_type: 'mbox' })], selection });
+    expect(screen.getByText('In Inbox · Unread at provider')).toBeDefined();
+    expect(screen.queryByText('Inbox unknown · Read status unknown')).toBeNull();
+
+    await rendered.rerender({ rows: [email], selection, filters: [{ dimension: 'inbox_state', values: ['inbox'] }] });
+    expect(screen.getByText('Unread at provider')).toBeDefined();
+
+    await rendered.rerender({
+      rows: [email], selection,
+      filters: [{ dimension: 'inbox_state', values: ['inbox'] }, { dimension: 'read_state', values: ['unread'] }]
+    });
+    expect(screen.queryByText('In Inbox · Unread at provider')).toBeNull();
+    expect(screen.queryByText('Unread at provider')).toBeNull();
+
+    await rendered.rerender({
+      rows: [email], selection,
+      filters: [{ dimension: 'inbox_state', values: ['inbox', 'unknown'] }, { dimension: 'read_state', values: ['unread', 'read'] }]
+    });
+    expect(screen.getByText('In Inbox · Unread at provider')).toBeDefined();
+  });
+
   it('owns headers, virtual rows, and named states in one focusable grid', () => {
     const { rerender } = render(EverythingTable, {
       rows: [row(1)], selection: new ExploreSelectionState()

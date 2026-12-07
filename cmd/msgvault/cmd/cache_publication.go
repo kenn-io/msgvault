@@ -125,6 +125,7 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 	}
 	for _, dataset := range []string{
 		tableMessages,
+		"mailbox_state",
 		"message_recipients",
 		"message_labels",
 		tableAttachments,

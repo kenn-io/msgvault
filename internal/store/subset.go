@@ -1059,6 +1059,14 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 			return nil, fmt.Errorf("copy IMAP memberships: %w", err)
 		}
 	}
+	if present, err := sourceTableExists(ctx, tx, "provider_mailbox_observations"); err != nil {
+		return nil, fmt.Errorf("inspect provider mailbox observations: %w", err)
+	} else if present {
+		if _, err := copyByName(ctx, tx, "provider_mailbox_observations",
+			`message_id IN (SELECT id FROM selected_messages)`); err != nil {
+			return nil, fmt.Errorf("copy provider mailbox observations: %w", err)
+		}
+	}
 
 	preservedLabels, err := preserveSubsetDraftEvidence(ctx, tx)
 	if err != nil {

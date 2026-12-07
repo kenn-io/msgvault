@@ -849,7 +849,8 @@ func TestScheduledCacheRefreshHandlesUnsentDrift(t *testing.T) {
 		require.NoError(err)
 		indexed, err := cacheNeedsBuildForServing(t.Context(), f.dbPath, f.analytics)
 		require.NoError(err)
-		require.False(indexed.NeedsBuild, "%+v", indexed)
+		require.True(indexed.NeedsBuild, "%+v", indexed)
+		require.True(indexed.HasRelatedRowDrift, "%+v", indexed)
 		var indexedReads atomic.Int64
 		observeCacheSQLiteReads(t, f.store, f.dbPath, func(table, column string) {
 			if table == "sync_runs" && column == "messages_added" {

@@ -290,6 +290,10 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
 	}
 	appendIntAnyOf(request.Context.SourceIDs, "source_id = ?")
+	mailboxConditions, mailboxArgs := mailboxStateConditions(request.Context, "")
+	conditions = append(conditions, mailboxConditions...)
+	args = append(args, mailboxArgs...)
+
 	if scopeConditions, scopeArgs := search.AccountScopeConditions(request.Context.AccountScopes, "account_m"); len(scopeConditions) > 0 {
 		conditions = append(conditions, "message_id IN (SELECT account_m.id FROM messages account_m WHERE "+strings.Join(scopeConditions, " AND ")+")")
 		args = append(args, scopeArgs...)
@@ -586,6 +590,8 @@ SELECT
     has_attachments,
     attachment_count,
     attachment_size,
+    COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
+    COALESCE(mailbox.read_state, 'unknown') AS read_state,
     deleted_from_source,
     total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
@@ -602,6 +608,7 @@ SELECT
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page
 LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id AND page.entry_kind <> 'conversation'
+LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
 LEFT JOIN message_owner_canon message_owner
   ON message_owner.message_id = page.anchor_message_id
 ORDER BY occurred_at DESC, source_id ASC, entry_key ASC`,
@@ -774,6 +781,8 @@ SELECT
     p.has_attachments,
     p.attachment_count,
     p.attachment_size,
+    COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
+    COALESCE(mailbox.read_state, 'unknown') AS read_state,
     p.deleted_from_source,
     (SELECT total_count FROM total) AS total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
@@ -790,6 +799,7 @@ SELECT
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page p
 LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id AND p.entry_kind <> 'conversation'
+LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
 LEFT JOIN message_owner_canon message_owner ON message_owner.message_id = p.anchor_message_id
 ORDER BY p.occurred_at DESC, p.source_id ASC, p.entry_key ASC`,
@@ -1035,7 +1045,7 @@ func scanExploreRows(rows *sql.Rows, response *ExploreResponse) error {
 			&row.MessageType, &row.ConversationType, &row.Title, &row.Preview,
 			&participantIDsJSON, &participantLabelsJSON, &strongestMatchedMessageID, &row.MessageCount,
 			&row.HasAttachments, &row.AttachmentCount, &row.AttachmentSize,
-			&row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
+			&row.InboxState, &row.ReadState, &row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
 		); err != nil {
 			return fmt.Errorf("scan analytical entry: %w", err)
 		}

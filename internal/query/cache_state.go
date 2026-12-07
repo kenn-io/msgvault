@@ -57,7 +57,8 @@ import (
 // Version 41 normalizes offset-bearing SQLite sent_at timestamps (such as
 // legacy Google Calendar events) to UTC during cache export, so older
 // publications must be rebuilt to correct offset-shifted event times and buckets.
-const CacheSchemaVersion = 41
+// Version 42 adds the mailbox_state dataset for provider Inbox and read filters.
+const CacheSchemaVersion = 42
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only
