@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { overlayScrollbars } from '@kenn-io/kit-ui';
+  import { Button, overlayScrollbars } from '@kenn-io/kit-ui';
   import { onDestroy, setContext, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
@@ -19,6 +19,8 @@
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
   type APIMessageDetail = GeneratedMessageDetail;
+  type PageDirection = 'before' | 'after';
+  const PAGE_SIZE = 25;
 
   let {
     client,
@@ -137,6 +139,8 @@
   let hasBefore = $state(false);
   let hasAfter = $state(false);
   let total = $state(0);
+  let paging = $state<PageDirection | ''>('');
+  let pageError = $state<{ direction: PageDirection; message: string }>();
   let viewModes = $state<Record<number, MessageViewMode>>({});
   const expanded = new SvelteSet<number>();
   const taskSetupMessageID = $derived(messages.find(message => expanded.has(message.id) && isEmailMessageType(message.message_type ?? ''))?.id);
@@ -158,6 +162,7 @@
   let controller: AbortController | undefined;
   let generation = 0;
   let loadedWindowKey = '';
+  let loadedWindow: { conversation: number; start?: string; end?: string } | undefined;
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
   $effect(() => { if (error) return reportError(() => apiClient, () => 'message'); });
@@ -212,6 +217,8 @@
     controller = requestController;
     loading = true;
     error = '';
+    paging = '';
+    pageError = undefined;
     try {
       const {
         data,
@@ -221,8 +228,8 @@
         { id: requestedConversation },
         {
           anchor: requestedAnchor,
-          before: 25,
-          after: 25,
+          before: PAGE_SIZE,
+          after: PAGE_SIZE,
           ...(requestedStart ? { start: requestedStart } : {}),
           ...(requestedEnd ? { end: requestedEnd } : {}),
         },
@@ -243,6 +250,7 @@
       hasAfter = data.has_after;
       total = data.total;
       loadedWindowKey = windowKey;
+      loadedWindow = { conversation: requestedConversation, start: requestedStart, end: requestedEnd };
       expanded.clear();
       expanded.add(data.anchor_id);
       loadingBodies.clear();
@@ -264,9 +272,74 @@
     }
   }
 
+  // Pages extend the loaded window from its first or last message. The
+  // anchor, expanded cards and fetched bodies stay as they are; a page that
+  // lands after the conversation changed is dropped.
+  async function loadPage(direction: PageDirection): Promise<void> {
+    const edge = direction === 'before' ? messages[0] : messages.at(-1);
+    if (paging || !edge || !loadedWindow) return;
+    const requestGeneration = generation;
+    const requestSignal = controller?.signal;
+    const bounds = loadedWindow;
+    const side = direction === 'before' ? 'earlier' : 'later';
+    paging = direction;
+    pageError = undefined;
+    try {
+      const { data, error: responseError, response } = await generatedGetConversation(
+        { id: bounds.conversation },
+        {
+          anchor: edge.id,
+          before: direction === 'before' ? PAGE_SIZE : 0,
+          after: direction === 'after' ? PAGE_SIZE : 0,
+          ...(bounds.start ? { start: bounds.start } : {}),
+          ...(bounds.end ? { end: bounds.end } : {}),
+        },
+        { ...apiClient, signal: requestSignal },
+      );
+      if (requestGeneration !== generation || requestSignal?.aborted) return;
+      if (!data) {
+        pageError = { direction, message: errorMessage(responseError, `Could not load ${side} messages (${response.status})`) };
+        return;
+      }
+      const known = new Set(messages.map((message) => message.id));
+      const added = (data.messages ?? []).filter((message) => !known.has(message.id));
+      // Prepending pushes the cards down; keep the first one where the reader
+      // sees it, whether or not the browser already anchored the scroll.
+      const firstCard = direction === 'before' ? cardFor(edge.id) : undefined;
+      const offset = firstCard && scroller ? firstCard.offsetTop - scroller.scrollTop : undefined;
+      const focused = document.activeElement;
+      const focusedControl = focused instanceof HTMLElement && focused.closest('.page-edge') ? focused : undefined;
+      messages = direction === 'before' ? [...added, ...messages] : [...messages, ...added];
+      if (direction === 'before') hasBefore = data.has_before;
+      else hasAfter = data.has_after;
+      total = data.total;
+      await tick();
+      if (requestGeneration !== generation || !scroller) return;
+      const movedCard = offset === undefined ? undefined : cardFor(edge.id);
+      if (movedCard && offset !== undefined) scroller.scrollTop = movedCard.offsetTop - offset;
+      // The clicked button is gone once its end is reached; keep focus in the thread.
+      if (focusedControl && !focusedControl.isConnected) scroller.focus({ preventScroll: true });
+    } catch (requestError) {
+      if (
+        requestGeneration !== generation ||
+        requestSignal?.aborted ||
+        (requestError instanceof DOMException && requestError.name === 'AbortError')
+      )
+        return;
+      const detail = requestError instanceof Error && requestError.message ? `: ${requestError.message}` : '';
+      pageError = { direction, message: `Could not load ${side} messages${detail}` };
+    } finally {
+      if (requestGeneration === generation) paging = '';
+    }
+  }
+
+  function cardFor(id: number): HTMLElement | undefined {
+    return scroller?.querySelector<HTMLElement>(`[data-message-id="${id}"]`) ?? undefined;
+  }
+
   async function revealAnchor(id: number): Promise<void> {
     await tick();
-    const card = scroller?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+    const card = cardFor(id);
     if (!card || !scroller) return;
     scroller.scrollTop = Math.max(0, card.offsetTop - 8);
   }
@@ -352,6 +425,23 @@
   }
 </script>
 
+{#snippet pageControl(direction: PageDirection)}
+  {@const side = direction === 'before' ? 'earlier' : 'later'}
+  <div class="page-edge">
+    {#if direction === 'before' && total > 0}
+      <span role="status">Showing {messages.length.toLocaleString()} of {total.toLocaleString()} messages</span>
+    {/if}
+    {#if pageError?.direction === direction}<span role="alert">{pageError.message}</span>{/if}
+    <Button
+      label={pageError?.direction === direction ? `Retry ${side} messages` : `Load ${side} messages`}
+      size="sm"
+      surface="outline"
+      busy={paging === direction}
+      onclick={() => void loadPage(direction)}
+    />
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -- the thread scroller is
      a keyboard-scrollable reading surface and the focus target Escape
      returns to from inside an archived content frame. -->
@@ -361,11 +451,7 @@
   {:else if error}
     <p role="alert">{error}</p>
   {:else}
-    {#if hasBefore}
-      <p class="bounded" role="status">
-        Earlier messages are outside this view{total > 0 ? ` — showing ${messages.length} of ${total}` : ''}.
-      </p>
-    {/if}
+    {#if hasBefore}{@render pageControl('before')}{/if}
     <div class="message-thread">
       {#each messages as message (message.id)}
         <MessageCard
@@ -389,7 +475,7 @@
         />
       {/each}
     </div>
-    {#if hasAfter}<p class="bounded" role="status">Later messages are outside this view.</p>{/if}
+    {#if hasAfter}{@render pageControl('after')}{/if}
     {#if !anchorLoaded}
       <p role="alert">The selected message is not available in this conversation window.</p>
     {/if}
@@ -421,7 +507,16 @@
     border-bottom: 0;
   }
 
-  .bounded,
+  .page-edge {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--pane-pad-y) var(--pane-pad-x);
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+  }
+
   .conversation-view > [role='status'],
   .conversation-view > [role='alert'] {
     margin: 0;
