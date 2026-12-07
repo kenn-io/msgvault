@@ -20,7 +20,8 @@ function routeValues(points?: PersonContactPoint[], identifiers?: PersonIdentifi
   const saved = points?.filter(p => p.address_kind === 'phone' || p.address_kind === 'email') ?? [];
   if (saved.length) {
     return saved.map(p => {
-      const [head = '', ...params] = (p.uri ?? '').split(';');
+      const [head = '', ...params] = (p.uri ?? '').split(';')
+        .map(part => part.replace(/%([0-7][0-9a-f])/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
       const param = (name: string) => params.find(x => x.toLowerCase().startsWith(`${name}=`))?.slice(name.length + 1);
       const subscriber = head.slice(4);
       const number = subscriber.startsWith('+') ? subscriber : `${param('phone-context') ?? ''}${subscriber}`;

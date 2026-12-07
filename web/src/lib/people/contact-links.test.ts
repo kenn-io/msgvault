@@ -25,7 +25,7 @@ describe('contact links', () => {
     expect(mailtoHref('a?body=x@example.com')).toBe('mailto:a%3Fbody%3Dx@example.com');
     for (const value of ['a@@example.com', '@example.com', 'a@']) expect(mailtoHref(value)).toBeNull();
   });
-  it.each(['tel:5550102;phone-context=+1202;ext=42', 'tel:5550102;ext=42;phone-context=+1202'])('preserves matching extensions and ignores a stale URI: %s', uri => {
+  it.each(['tel:5550102;phone-context=+1202;ext=42', 'tel:5550102;ext=42;phone-context=+1202', 'tel:%2B12025550102;ext=42'])('preserves matching extensions and ignores a stale URI: %s', uri => {
     const routes = contactRoutes([
       { ...point('phone', '+15550102030', 'phone_e164', '+15550102030'), uri: 'tel:+15550102030;ext=42' },
       { ...point('phone', '+15550102030', 'phone_e164', '+15550102030'), uri: 'tel:+15550102030;ext=43' },
