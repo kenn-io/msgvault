@@ -295,7 +295,10 @@ func TestPersonBriefEnrollmentsPagesAndBounds(t *testing.T) {
 	assert.Contains(t, out, `"future":true`)
 	out, err = runPersonBriefCommand(daemon.ctx, t, "enrollments", "--limit", "2")
 	require.NoError(t, err)
-	assert.Less(t, strings.Index(out, "Person 7"), strings.Index(out, "Person 9"))
+	first, second := strings.Index(out, "Person 7"), strings.Index(out, "Person 9")
+	require.GreaterOrEqual(t, first, 0, out)
+	require.GreaterOrEqual(t, second, 0, out)
+	assert.Less(t, first, second)
 	daemon.response = `{"enrollments":[]}`
 	out, err = runPersonBriefCommand(daemon.ctx, t, "enrollments", "--after-id", "9", "--limit", "2", "--json")
 	require.NoError(t, err)

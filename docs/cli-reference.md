@@ -5030,8 +5030,10 @@ msgvault person appreciations dismiss <person-id> <key> [--json]
 ```
 
 List reads supported, undismissed suggestions and exact citations without inference.
-Pass a returned opaque key unchanged to dismiss it durably. JSON retains the daemon
-response, including dismissal audit fields. A missing current brief or retired key
+Pass a returned opaque key unchanged to dismiss it durably. The key names the cited
+message, so a dismissal hides every current and future suggestion from that message,
+and no command undoes it. JSON retains the daemon response, including dismissal
+audit fields. A missing current brief or retired key
 returns 404; unavailable policy returns 503. Other operational failures are errors.
 See [person briefs](usage/people-briefs.md#review-reasons-to-say-thanks) and the
 [API reference](api-server.md#person-appreciation-suggestions) for details.

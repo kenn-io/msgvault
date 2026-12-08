@@ -91,9 +91,15 @@ func writePersonAppreciations(w io.Writer, items []generated.PersonAppreciation)
 	return nil
 }
 
+const personAppreciationsDismissLong = `Durably dismiss a suggestion by its returned key.
+
+The key names the cited message, so dismissing it hides every current and
+future appreciation suggestion from that message, whatever its reason or
+quote. There is no command to undo a dismissal.`
+
 func newPersonAppreciationsDismissCommand() *cobra.Command {
 	var jsonOutput bool
-	command := &cobra.Command{Use: "dismiss <person-id> <key>", Short: "Durably dismiss a suggestion", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+	command := &cobra.Command{Use: "dismiss <person-id> <key>", Short: "Durably dismiss a suggestion", Long: personAppreciationsDismissLong, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		if args[1] == "" {
 			return usageErr(cmd, errors.New("key must not be empty"))
 		}
