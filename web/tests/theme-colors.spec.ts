@@ -122,12 +122,19 @@ for (const hosted of [false, true]) {
     const filter = page.getByRole('button', { name: 'Filter' });
     await expect(body).toHaveCSS('background-color', await backgroundColor(body, 'var(--bg-primary)'));
     await expect(sidebar).toHaveCSS('background-color', await backgroundColor(sidebar, 'var(--bg-sidebar, var(--bg-surface))'));
-    await expect(page.getByRole('button', { name: 'Messages', current: 'page' })).toHaveCSS('background-color', hosted ? 'rgb(38, 40, 43)' : 'rgb(29, 31, 40)');
+    const current = page.getByRole('button', { name: 'Messages', current: 'page' });
+    if (hosted) {
+      const strongFill = await backgroundColor(current, 'var(--selected-strong-bg)');
+      expect(strongFill).not.toBe(await backgroundColor(current, 'var(--bg-surface-hover)'));
+      await expect(current).toHaveCSS('background-color', strongFill);
+    } else {
+      await expect(current).toHaveCSS('background-color', 'rgb(29, 31, 40)');
+    }
     await expect(table).toHaveCSS('background-color', await backgroundColor(table, 'var(--bg-surface)'));
     await expect(filter).toHaveCSS('background-color', await backgroundColor(filter, 'var(--bg-raised, var(--bg-inset))'));
     if (hosted) {
       await page.emulateMedia({ colorScheme: 'light' });
-      await expect(page.getByRole('button', { name: 'Messages', current: 'page' })).toHaveCSS('background-color', 'rgb(242, 244, 247)');
+      await expect(current).toHaveCSS('background-color', 'rgb(242, 244, 247)');
     }
   });
 }
@@ -228,5 +235,6 @@ test('host theme overrides kit.app tokens in light and dark modes while high con
   });
   await expect(root).toHaveAttribute('data-kit-theme', 'slate');
   await expect(page.locator('body')).toHaveCSS('background-color', await backgroundColor(page.locator('body'), 'var(--bg-primary)'));
-  await expect(page.getByRole('button', { name: 'Messages', current: 'page' })).toHaveCSS('background-color', 'rgb(50, 58, 72)');
+  const current = page.getByRole('button', { name: 'Messages', current: 'page' });
+  await expect(current).toHaveCSS('background-color', await backgroundColor(current, 'var(--selected-strong-bg)'));
 });

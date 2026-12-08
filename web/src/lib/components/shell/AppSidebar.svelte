@@ -308,6 +308,12 @@
     background: var(--selected-list-bg, var(--bg-surface-hover));
   }
 
+  /* Hosted dark themes leave the list fill unset, and the hover fill alone
+   * matches every hovered row. */
+  :global(html.dark[data-kit-theme]) .sidebar__item[aria-current='page'] {
+    background: var(--selected-list-bg, var(--selected-strong-bg));
+  }
+
   .sidebar__item :global(.kit-kbd-badge) {
     margin-left: auto;
   }
