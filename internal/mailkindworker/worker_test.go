@@ -250,11 +250,16 @@ func TestMailKindWorkerDurableUndecidedAndExplicitProgress(t *testing.T) {
 }
 
 func TestMailKindWorkerKeepsSentMailAndDraftsLocal(t *testing.T) {
-	for _, tc := range []struct{ name, role string }{
-		{"incoming", ""},
-		{"sent from an unrecognized alias", store.LabelSystemRoleSent},
-		{"draft without a sender", store.LabelSystemRoleDrafts},
+	for _, tc := range []struct {
+		name, role    string
+		movedFromSent bool
+	}{
+		{"incoming", "", false},
+		{"sent from an unrecognized alias", store.LabelSystemRoleSent, false},
+		{"draft without a sender", store.LabelSystemRoleDrafts, false},
+		{"moved out of Sent from an unrecognized alias", "", true},
 	} {
+		outbound := tc.role != "" || tc.movedFromSent
 		for _, run := range []string{"automatic", "explicit"} {
 			t.Run(tc.name+" "+run, func(t *testing.T) {
 				st, cfg, sourceID, id := mailKindFixture(t, true)
@@ -265,8 +270,13 @@ func TestMailKindWorkerKeepsSentMailAndDraftsLocal(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, st.AddMessageLabels(t.Context(), id, []int64{labels["folder"]}))
 				}
+				if tc.movedFromSent {
+					// IMAP keeps the Sent origin after the message is moved to another folder.
+					_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET metadata = '{"imap_content_origin":"sent"}' WHERE id = ?`), id)
+					require.NoError(t, err)
+				}
 				_, _, err := st.MailKindInputContext(t.Context(), id)
-				if tc.role != "" {
+				if outbound {
 					require.ErrorIs(t, err, store.ErrMailKindIneligible)
 				} else {
 					require.NoError(t, err)
@@ -283,7 +293,7 @@ func TestMailKindWorkerKeepsSentMailAndDraftsLocal(t *testing.T) {
 				}
 				_, err = (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, ids)
 				require.NoError(t, err)
-				if tc.role != "" {
+				if outbound {
 					assert.Zero(t, requests.Load())
 					assert.Zero(t, labelCount(t, st, id))
 				} else {

@@ -382,7 +382,7 @@ func sourceHasSentFolderSQL(src string) string {
 // it carries a Sent or Drafts label of its own source, the IMAP \Draft flag,
 // or messages.draft_authored, which keeps a draft snapshot written after its
 // draft evidence is gone. src must be m's source row.
-func outboundEvidenceExistsSQL(m, src string) string { //nolint:unparam // m and src name the caller's aliases, as draftEvidenceSQL does
+func outboundEvidenceExistsSQL(m, src string) string {
 	return `(` + m + `.draft_authored
 		OR EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id

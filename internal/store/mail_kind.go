@@ -21,17 +21,25 @@ var (
 
 const mailKindLabelPrefix = "mv:kind/"
 
-// mailKindCandidatesSQL leaves out mail the account wrote, sent or drafted,
-// even when its sender is not recognized as the owner, and untyped messages
-// that belong to a chat conversation.
-var mailKindCandidatesSQL = `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
+// mailKindOutboundSQL is true for mail the account wrote, sent or drafted,
+// including IMAP mail moved out of Sent, even when its sender is not
+// recognized as the owner.
+func mailKindOutboundSQL(dialect Dialect) string {
+	return `(` + outboundEvidenceExistsSQL("m", "src") + ` OR ` + sentConfirmedSQL(dialect, "", "m", "src") + `)`
+}
+
+// mailKindCandidatesSQL leaves out outbound mail and untyped messages that
+// belong to a chat conversation.
+func mailKindCandidatesSQL(dialect Dialect) string {
+	return `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
 		AND COALESCE(m.message_type, '') IN ('', 'email') AND COALESCE(m.is_from_me, FALSE) = FALSE
 		AND NOT (` + identityindex.IsChatSQL("COALESCE(m.message_type, '')", "COALESCE(c.conversation_type, '')") + `)
-		AND NOT ` + outboundEvidenceExistsSQL("m", "src") + `
+		AND NOT ` + mailKindOutboundSQL(dialect) + `
 		AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = m.id AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')`
+}
 
 // BeginMailKindBatchContext keeps overlapping batches from sending the same
 // mail twice. This is separate from archive admission: provider I/O must not
@@ -114,7 +122,7 @@ func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprin
 // clause and then the trailing LIMIT.
 func (s *Store) mailKindCandidatePageContext(ctx context.Context, clause, order string, args ...any) ([]int64, error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
-	rows, err := s.db.QueryContext(ctx, mailKindCandidatesSQL+scope+` AND `+clause+` ORDER BY m.id `+order+` LIMIT ?`, append(scopeArgs, args...)...)
+	rows, err := s.db.QueryContext(ctx, mailKindCandidatesSQL(s.dialect)+scope+` AND `+clause+` ORDER BY m.id `+order+` LIMIT ?`, append(scopeArgs, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +167,7 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	err := q.QueryRowContext(ctx, `SELECT m.source_id, COALESCE(m.source_message_id, ''),
 		COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''), COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
 		COALESCE(m.list_id, ''), COALESCE(m.is_from_me, FALSE),
-		COALESCE(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), COALESCE(p.phone_number, ''), `+outboundEvidenceExistsSQL("m", "src")+`
+		COALESCE(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), COALESCE(p.phone_number, ''), `+mailKindOutboundSQL(s.dialect)+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		LEFT JOIN message_recipients mr ON mr.id = (SELECT mr2.id FROM message_recipients mr2
 		WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from' ORDER BY mr2.id LIMIT 1)
