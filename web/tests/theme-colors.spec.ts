@@ -33,6 +33,10 @@ for (const hosted of [false, true]) {
     await expect(page.getByRole('button', { name: 'Messages', current: 'page' })).toHaveCSS('background-color', hosted ? 'rgb(38, 40, 43)' : 'rgb(29, 31, 40)');
     await expect(table).toHaveCSS('background-color', await backgroundColor(table, 'var(--bg-surface)'));
     await expect(filter).toHaveCSS('background-color', await backgroundColor(filter, 'var(--bg-raised, var(--bg-inset))'));
+    if (hosted) {
+      await page.emulateMedia({ colorScheme: 'light' });
+      await expect(page.getByRole('button', { name: 'Messages', current: 'page' })).toHaveCSS('background-color', 'rgb(242, 244, 247)');
+    }
   });
 }
 

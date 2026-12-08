@@ -304,7 +304,7 @@
     font-weight: 600;
   }
 
-  :global(html.dark) .sidebar__item[aria-current='page'] {
+  :global(html[data-kit-theme]) .sidebar__item[aria-current='page'] {
     background: var(--selected-list-bg, var(--bg-surface-hover));
   }
 
