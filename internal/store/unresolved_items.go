@@ -30,7 +30,12 @@ const (
 
 var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseFolders, UnresolvedCauseTooLarge, UnresolvedCauseAttachmentsTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther, UnresolvedCauseDiscordSkipped}
 
+// Old imports wrote no resolution item. A later first archive proves recovery;
+// equal timestamps do not establish which event came first.
 const discordSkipUnresolved = `r.sync_type = 'import-discord-package' AND i.status = 'skipped'
+ AND NOT EXISTS (SELECT 1 FROM messages m JOIN message_raw raw ON raw.message_id = m.id
+  WHERE TRIM(i.source_message_id) <> '' AND m.source_id = r.source_id AND m.source_message_id = i.source_message_id
+  AND raw.raw_format IN ('discord_package_json', 'discord_package_csv') AND m.archived_at > i.created_at)
  AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id
   WHERE lr.source_id = r.source_id AND lr.sync_type = r.sync_type AND later.source_message_id = i.source_message_id AND later.id > i.id
   AND ((later.status = 'resolved' AND TRIM(i.source_message_id) <> '')

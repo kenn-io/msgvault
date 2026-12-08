@@ -115,6 +115,54 @@ func TestSummarizeDiscordSkippedRows(t *testing.T) {
 	assert.Contains(t, summary.Groups[0].Examples, path+" · record 2: missing id")
 }
 
+func TestDiscordSkipsSettledByFirstArchive(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	conversation, err := f.Store.EnsureConversation(t.Context(), source.ID, "channel", "Channel")
+	require.NoError(t, err)
+	for _, tc := range []struct{ id, archived, format string }{
+		{"recovered", "2002-01-01 00:00:00", "discord_package_json"},
+		{"earlier", "2000-01-01 00:00:00", "discord_package_json"},
+		{"skipped-again", "2002-01-01 00:00:00", "discord_package_json"},
+		{"same-time", "2001-01-01 00:00:00", "discord_package_json"},
+		{"other-format", "2002-01-01 00:00:00", "mime"},
+	} {
+		_, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: tc.id, MessageType: "discord"},
+			RawMIME: []byte("synthetic"), RawFormat: tc.format,
+		})
+		require.NoError(t, err)
+		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET archived_at = ? WHERE source_id = ? AND source_message_id = ?`), tc.archived, source.ID, tc.id)
+		require.NoError(t, err)
+	}
+	otherID := f.CreateMessage("other-source")
+	require.NoError(t, f.Store.UpsertMessageRawWithFormat(otherID, []byte("synthetic"), "discord_package_json"))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET archived_at = ? WHERE id = ?`), "2002-01-01 00:00:00", otherID)
+	require.NoError(t, err)
+	oldRun, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	for _, id := range []string{"recovered", "earlier", "skipped-again", "same-time", "other-format", "other-source", ""} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: oldRun, SourceMessageID: id, Phase: "messages.json", Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"}))
+	}
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), oldRun, ""))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE sync_run_id = ?`), "2001-01-01 00:00:00", oldRun)
+	require.NoError(t, err)
+	laterRun, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: laterRun, SourceMessageID: "skipped-again", Phase: "messages.json", Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"}))
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), laterRun, ""))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE sync_run_id = ?`), "2003-01-01 00:00:00", laterRun)
+	require.NoError(t, err)
+
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 6, summary.Messages)
+	ids, err := f.Store.UnresolvedDiscordSkipIDs(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"earlier": true, "skipped-again": true, "same-time": true, "other-format": true, "other-source": true}, ids)
+}
+
 func TestDiscordLegacySaveAndUnrelatedUpdateHaveSameTimestampEvidence(t *testing.T) {
 	f := storetest.New(t)
 	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
