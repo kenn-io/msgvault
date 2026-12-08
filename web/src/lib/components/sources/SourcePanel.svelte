@@ -89,20 +89,22 @@
   // Without Sync now, a retry runs the command shown under Sync.
   const again = $derived(source.can_sync || !syncCommand(source) ? 'sync again' : 'run the sync command below');
   // Only a re-import retries a file import's failures; a sync leaves them.
-  // A PST import settles them only when it starts over and skips no folders.
+  // A PST import settles them only when it starts over and skips no folders,
+  // so its steps show once below the causes, whatever the scheduling or causes,
+  // and the causes keep only the sync advice.
   const pst = $derived(Boolean(unresolved?.from_pst));
-  const reimport = $derived(pst ? 'import the PST again with --no-resume and no --skip-folder' : 'import the file again');
-  const retry = $derived(unresolved?.from_imports ? unresolved.from_syncs ? `${reimport} and ${again}` : reimport : again);
+  const reimport = $derived(pst ? '' : 'import the file again');
+  const retry = $derived(unresolved?.from_imports ? [reimport, unresolved.from_syncs ? again : ''].filter(Boolean).join(' and ') : again);
   // A file import's first cause already says to import the file again.
-  const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail ? `, then ${retry}` : ''}.`);
+  const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail && retry ? `, then ${retry}` : ''}.`);
   const CAUSES: Record<string, (n: number) => string> = {
-    unreadable: n => `Couldn't read ${messages(n)} from the file.${mail ? ` To retry, ${reimport}.` : ''}`,
-    too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.${mail ? ` To retry, ${reimport}.` : ''}`,
+    unreadable: n => `Couldn't read ${messages(n)} from the file.${mail && reimport ? ` To retry, ${reimport}.` : ''}`,
+    too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.${mail && reimport ? ` To retry, ${reimport}.` : ''}`,
     attachments_too_large: n => `Left out attachments from ${messages(n)} because they're over the size limit.`,
     folders: n => `Couldn't read ${n.toLocaleString()} ${n === 1 ? 'folder' : 'folders'}.`,
     download: n => `Couldn't download ${messages(n)}. To retry, ${again}.`,
-    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? `, then ${retry}` : ''}.`,
-    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` ${imagesHint}` : mail ? ` To retry, ${retry}.` : ''}`,
+    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail && retry ? `, then ${retry}` : ''}.`,
+    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` ${imagesHint}` : mail && retry ? ` To retry, ${retry}.` : ''}`,
   };
   // Causes where the message is archived but some of its content is missing.
   const PARTIAL = ['attachments', 'attachments_too_large'];
@@ -126,11 +128,12 @@
         <h3 id="unresolved-heading">{unresolved.total ? `${messages(unresolved.total)} not ${unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported` : 'Not imported'}</h3>
         <ul class="causes">
           {#each unresolved.groups as group, index (group.cause)}
-            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? pst ? ` To retry, ${reimport}.` : ' Import this file again to retry.' : ''}
+            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' && !pst ? ' Import this file again to retry.' : ''}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
           {/each}
         </ul>
+        {#if pst}<p class="causes">To retry what the PST import left out, import the PST again with --no-resume and no --skip-folder.</p>{/if}
         {#if unresolved.remote_images_off && !unresolved.groups.some(group => group.cause === 'attachments')}<p class="causes">{imagesHint}</p>{/if}
       </section>
     {/if}

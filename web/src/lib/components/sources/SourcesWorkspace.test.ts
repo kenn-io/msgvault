@@ -195,15 +195,27 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: '2 messages not fully imported' });
     expect(within(summary).getByText("Left out attachments from 2 messages because they're over the size limit.")).toBeDefined();
-    expect(within(summary).getByText("Couldn't read 1 folder. To retry, import the PST again with --no-resume and no --skip-folder.")).toBeDefined();
+    expect(within(summary).getByText("Couldn't read 1 folder.")).toBeDefined();
   });
-  it('tells PST imports to start over to retry, whatever the source type', async () => {
-    const fetchFn = api([source({ source_type: 'imap', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
-      unresolved: { total: 1, from_imports: true, from_pst: true, groups: [{ cause: 'save', count: 1, examples: ['a.pst › "Plans" in Sent Messages'] }] } })]);
+  const pstSteps = 'To retry what the PST import left out, import the PST again with --no-resume and no --skip-folder.';
+  const scheduledImap = { source_type: 'imap', can_sync: true, scheduled: true, sync_unavailable_reason: undefined };
+  const unschedulablePst = { source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable' };
+  it.each([
+    ['PST source, folders and oversized attachments', unschedulablePst, false, [['folders', 1], ['attachments_too_large', 2]]],
+    ['scheduled IMAP-typed PST, folders only', scheduledImap, false, [['folders', 1]]],
+    ['scheduled IMAP-typed PST, oversized attachments only', scheduledImap, false, [['attachments_too_large', 1]]],
+    ['scheduled IMAP-typed PST, unsaved message', scheduledImap, false, [['save', 1]]],
+    ['IMAP-typed PST and sync, oversized message and download', scheduledImap, true, [['too_large', 1], ['download', 1]]],
+    ['IMAP-typed PST and sync, missing attachments', scheduledImap, true, [['attachments', 1]]],
+  ] as const)('gives PST re-import steps once, and sync advice only for syncs: %s', async (_, kind, fromSyncs, causes) => {
+    const fetchFn = api([source({ ...kind, latest_sync: run('completed', 3), unresolved: { total: 2, from_imports: true, from_pst: true, from_syncs: fromSyncs,
+      groups: causes.map(([cause, count]) => ({ cause, count, examples: [] })) } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByRole('region', { name: '1 message not imported' });
-    expect(within(summary).getByText(/To retry, import the PST again with --no-resume and no --skip-folder\.$/)).toBeDefined();
+    const text = (await screen.findByRole('region', { name: /imported/ })).textContent ?? '';
+    expect(text.split(pstSteps)).toHaveLength(2);
+    expect(text).not.toMatch(/import (this|the) file again/i);
+    expect(text.includes('sync again')).toBe(fromSyncs);
   });
   it('names folder-only omissions without a message count', async () => {
     const fetchFn = api([source({ source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
