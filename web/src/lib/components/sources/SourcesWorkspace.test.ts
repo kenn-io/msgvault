@@ -272,12 +272,26 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText('Import this file again to retry.')).toBeDefined();
     expect(within(summary).getAllByText(path)).toHaveLength(1);
     expect(within(summary).getByText('record 1: empty record')).toBeDefined();
-    expect(within(summary).getByText('record 2: Attachments field: expected text, got a list (malformed record)')).toBeDefined();
+    expect(within(summary).getByText('record 2: malformed — Attachments field: expected text, got a list')).toBeDefined();
     expect(within(summary).getByText('Messages/other/messages.json')).toBeDefined();
-    expect(within(screen.getByRole('dialog', { name: 'Discord archive' })).getByText('Partial')).toBeDefined();
+    expect(within(screen.getByRole('dialog', { name: 'Discord archive' })).getAllByText('Partial')).toHaveLength(2);
     const runs = within(await screen.findByRole('region', { name: 'Runs' }));
+    expect(runs.getByText('Partial')).toBeDefined();
     expect(runs.getByText('4 skipped').classList.contains('warning')).toBe(true);
     expect(runs.getByText('4 skipped').parentElement?.textContent).toBe('4 processed · 4 added · 4 skipped');
+  });
+
+  it('keeps other Discord package run states', async () => {
+    const fetchFn = api([source({ display_name: 'Discord archive', source_type: 'discord_package',
+      latest_sync: run('failed', 5, { id: 10, skipped_count: 2 }),
+      last_successful_sync: run('completed', 4, { id: 9, skipped_count: 1 })
+    })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Discord archive' }));
+    const runs = within(await screen.findByRole('region', { name: 'Runs' }));
+    expect(runs.getByText('Failed')).toBeDefined();
+    expect(runs.getByText('Succeeded')).toBeDefined();
+    expect(runs.queryByText('Partial')).toBeNull();
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
