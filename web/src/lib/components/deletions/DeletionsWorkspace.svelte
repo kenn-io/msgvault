@@ -19,7 +19,7 @@
 
 <script lang="ts">
   import { messageCount } from '../../util/format';
-  import { Button, Checkbox, Chip, CopyButton, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
+  import { Button, Checkbox, Chip, CopyValue, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
   import { onDestroy, onMount } from 'svelte';
   import { getDeletion } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
@@ -206,10 +206,7 @@
       {/if}
       <div class="id">
         <span class="muted">Batch ID</span>
-        <span class="id__value">
-          <code>{selectedBatch.id}</code>
-          <CopyButton text={selectedBatch.id} ariaLabel="Copy batch ID" />
-        </span>
+        <CopyValue value={selectedBatch.id} label="batch ID" ariaLabel="Copy batch ID" wrap />
       </div>
     </div>
   </SidePanel>
@@ -323,12 +320,6 @@
   .id {
     display: grid;
     gap: var(--label-gap);
-  }
-  .id__value {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--control-gap);
-    min-width: 0;
   }
   code {
     min-width: 0;
