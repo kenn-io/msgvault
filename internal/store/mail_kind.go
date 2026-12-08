@@ -150,9 +150,15 @@ func mailKindScanKey(ctx context.Context, fingerprint string) (string, error) {
 }
 
 // MailKindInputContext returns local evidence plus an opaque snapshot token.
-// The token is checked again under the message write lock before labeling.
-func (s *Store) MailKindInputContext(ctx context.Context, id int64) (mailkind.Input, string, error) {
-	return s.mailKindInputWith(ctx, s.db, id)
+// Every evidence read shares one read snapshot, released before the caller
+// contacts a provider; the token is checked again under the message write
+// lock before labeling.
+func (s *Store) MailKindInputContext(ctx context.Context, id int64) (in mailkind.Input, token string, err error) {
+	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		in, token, err = s.mailKindInputWith(ctx, tx, id)
+		return err
+	})
+	return in, token, err
 }
 
 func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuerier, id int64) (mailkind.Input, string, error) {
