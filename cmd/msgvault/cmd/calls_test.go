@@ -75,13 +75,16 @@ func TestCallsCommandThroughDaemon(t *testing.T) {
 	assertions.Equal([]store.CallQuery{{PersonID: 23, Limit: 1, AfterID: 42, After: &after, Before: &before}}, client.lists)
 	assertions.JSONEq(`{"items":[]}`, output)
 	for _, name := range []string{"list", "summary"} {
-		for _, args := range [][]string{{"--person-id", "0"}, {"--limit", "0"}} {
-			_, err = run("", append([]string{name}, args...)...)
-			requirements.Error(err)
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{{[]string{"--person-id", "0"}, "person-id must be positive"}, {[]string{"--limit", "0"}, "limit must be between 1 and 100"}} {
+			_, err = run("", append([]string{name}, tc.args...)...)
+			requirements.ErrorContains(err, tc.want)
 		}
 	}
 	_, err = run("", "summary", "--after", "invalid")
-	requirements.Error(err)
+	requirements.ErrorContains(err, "parse call time bound")
 	assertions.Len(client.summaries, 1)
 	assertions.Equal(3, cleanups, "invalid --after must fail before opening the daemon client")
 }

@@ -66,14 +66,6 @@ func TestSignalNativeStatuses(t *testing.T) {
 		})
 	}
 
-	for _, raw := range []string{
-		`{"callId":"x","mode":"Direct","timestamp":1790841600000}`,
-		`{"callId":"x","status":"Accepted","timestamp":1790841600000}`,
-	} {
-		_, err := (ImportRequest{Format: "signal_desktop", Account: "example", Record: []byte(raw)}).Observation()
-		require.ErrorIs(t, err, ErrInvalid)
-	}
-
 	t.Run("outgoing", func(t *testing.T) {
 		got, err := (ImportRequest{
 			Format: "signal_desktop", Account: "example",
@@ -139,6 +131,8 @@ func TestImportMissingAndUnsupportedFields(t *testing.T) {
 		format, raw string
 	}{
 		{"signal_desktop", `{"callId":"x","timestamp":0}`},
+		{"signal_desktop", `{"callId":"x","mode":"Direct","timestamp":1790841600000}`},
+		{"signal_desktop", `{"callId":"x","status":"Accepted","timestamp":1790841600000}`},
 		{"signal_desktop", `{"callId":"x","timestamp":null}`},
 		{"signal_desktop", `{"callId":"x"}`},
 		{"signal_desktop", `{"callId":"x","timestamp":"1790841600000"}`},
@@ -151,7 +145,10 @@ func TestImportMissingAndUnsupportedFields(t *testing.T) {
 
 func TestImportRequestBoundsAccountMismatchAndTimestampNormalization(t *testing.T) {
 	requirements := require.New(t)
-	_, err := DecodeImport(strings.NewReader(strings.Repeat(" ", MaxRequestBytes+1)))
+	_, err := DecodeImport(strings.NewReader(`{"unexpected_field":true}`))
+	requirements.ErrorIs(err, ErrMalformedImport)
+	assert.ErrorContains(t, err, "unexpected_field")
+	_, err = DecodeImport(strings.NewReader(strings.Repeat(" ", MaxRequestBytes+1)))
 	requirements.ErrorIs(err, ErrImportTooLarge)
 	o := exampleObservation()
 	o.OccurredAt = time.Date(2026, 10, 1, 9, 0, 0, 123456789, time.FixedZone("", -7*3600))
