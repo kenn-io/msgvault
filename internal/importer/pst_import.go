@@ -372,9 +372,9 @@ func importPstWithBatchSize(
 		return nil
 	}, func(entry pstreader.FolderEntry, row int, err error) {
 		if row < 0 {
-			omit(folderPrefix+pstFolderKey(entry.Path)+"#subfolders", "pst_subfolders_unreadable", folderWhere(entry.Path))
+			omit(pstFolderItemID(folderPrefix, entry, "#subfolders"), "pst_subfolders_unreadable", folderWhere(entry.Path))
 		} else {
-			omit(fmt.Sprintf("%s%s#subfolder-%d", folderPrefix, pstFolderKey(entry.Path), row), "pst_subfolder_unreadable",
+			omit(pstFolderItemID(folderPrefix, entry, fmt.Sprintf("#subfolder-%d", row)), "pst_subfolder_unreadable",
 				fmt.Sprintf("%s › subfolder %d", folderWhere(entry.Path), row+1))
 		}
 		log.Warn("read subfolders failed", "path", entry.Path, "row", row, "error", err)
@@ -668,7 +668,7 @@ func importPstWithBatchSize(
 
 		msgIter, err := folder.GetMessageIterator()
 		if err != nil {
-			omit(folderPrefix+pstFolderKey(entry.Path), "pst_folder_unreadable", folderWhere(entry.Path))
+			omit(pstFolderItemID(folderPrefix, entry, ""), "pst_folder_unreadable", folderWhere(entry.Path))
 			log.Warn("get message iterator failed", "path", entry.Path, "error", err)
 			continue
 		}
@@ -784,7 +784,7 @@ func importPstWithBatchSize(
 		}
 
 		if err := msgIter.Err(); err != nil {
-			omit(folderPrefix+pstFolderKey(fr.Entry.Path), "pst_folder_unreadable", folderWhere(fr.Entry.Path))
+			omit(pstFolderItemID(folderPrefix, fr.Entry, ""), "pst_folder_unreadable", folderWhere(fr.Entry.Path))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
 		}
 	}
@@ -890,11 +890,10 @@ var pstOmissionReasons = map[string]string{
 	"pst_subfolder_unreadable":    "couldn't read the folder",
 }
 
-// pstFolderKey escapes "#" in a folder path, which omission IDs use to
-// name what failed, so a folder named "Archive#subfolders" can't share an ID
-// with Archive's subfolders.
-func pstFolderKey(path string) string {
-	return strings.NewReplacer("%", "%25", "#", "%23").Replace(path)
+// pstFolderItemID names a folder's omission by its node ID, since two
+// folders can share a path, and "#" in a name could pass for a suffix.
+func pstFolderItemID(prefix string, folder pstreader.FolderEntry, suffix string) string {
+	return fmt.Sprintf("%s%d%s", prefix, folder.ID, suffix)
 }
 
 // pstFolderName drops the root folder and top-of-store levels every PST mail folder path starts with.

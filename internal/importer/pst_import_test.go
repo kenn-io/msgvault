@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	pstreader "go.kenn.io/msgvault/internal/pst"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -152,11 +153,17 @@ func TestPstArchiveFingerprint(t *testing.T) {
 	assert.Equal(fpA, fpC, "same bytes should fingerprint the same")
 }
 
-func TestPstFolderKeysKeepFolderOmissionsApart(t *testing.T) {
-	// Messages unreadable in "Archive#subfolders" and subfolders unreadable in "Archive".
-	messages := pstFolderKey("Top/Archive#subfolders")
-	subfolders := pstFolderKey("Top/Archive") + "#subfolders"
-	if messages == subfolders {
-		t.Fatalf("both omissions use ID %q", messages)
+func TestPstFolderItemIDsKeepFolderOmissionsApart(t *testing.T) {
+	// A folder named "A/B" and a folder "B" inside "A" share a path.
+	named := pstreader.FolderEntry{Path: "Top/A/B", ID: 8354}
+	nested := pstreader.FolderEntry{Path: "Top/A/B", ID: 8386}
+	if pstFolderItemID("pst-folder-x-", named, "") == pstFolderItemID("pst-folder-x-", nested, "") {
+		t.Fatal("both folders' omissions use one ID")
+	}
+	// A "#" in a name can't pass for a suffix.
+	hashed := pstreader.FolderEntry{Path: "Top/A#subfolders", ID: 8418}
+	parent := pstreader.FolderEntry{Path: "Top/A", ID: 8450}
+	if pstFolderItemID("pst-folder-x-", hashed, "") == pstFolderItemID("pst-folder-x-", parent, "#subfolders") {
+		t.Fatal("a folder's messages and another's subfolders use one ID")
 	}
 }

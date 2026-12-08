@@ -69,6 +69,9 @@ type FolderEntry struct {
 	Name     string
 	Path     string // Full slash-separated path, e.g. "Personal Folders/Inbox/Archive"
 	MsgCount int32
+	// ID is the folder's node ID, unique within the PST even when two
+	// folders share a path, such as "A/B" and "B" inside "A".
+	ID int64
 }
 
 // MessageEntry holds the extracted email properties from a PST message.
@@ -164,6 +167,7 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 		Name:     folder.Name,
 		Path:     path,
 		MsgCount: folder.MessageCount,
+		ID:       int64(folder.Identifier),
 	}
 
 	if err := fn(entry, folder); err != nil {
