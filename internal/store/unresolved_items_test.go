@@ -113,6 +113,18 @@ func TestSummarizeDiscordSkippedRows(t *testing.T) {
 	require.Len(t, summary.Groups, 1)
 	assert.EqualValues(t, 3, summary.Groups[0].Count)
 	assert.Contains(t, summary.Groups[0].Examples, path+" · record 2: missing id")
+	later := start("import-discord-package")
+	record(later, skips[0])
+	record(later, store.SyncRunItem{SourceMessageID: "1", Phase: "fetch", Status: "ignored", ErrorKind: "other"})
+	record(later, store.SyncRunItem{Phase: "other.json", Status: "skipped", ErrorKind: "missing_id", ErrorMessage: "record 2"})
+	record(later, store.SyncRunItem{Phase: path, Status: "resolved"})
+	complete(later)
+	summary, err = f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, summary.Messages)
+	ids, err := f.Store.UnresolvedDiscordSkipIDs(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"1": true, "2": true, "3": true}, ids)
 }
 
 func TestDiscordSkipsSettledByFirstArchive(t *testing.T) {

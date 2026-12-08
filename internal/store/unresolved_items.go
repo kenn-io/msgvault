@@ -30,21 +30,28 @@ const (
 
 var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseFolders, UnresolvedCauseTooLarge, UnresolvedCauseAttachmentsTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther, UnresolvedCauseDiscordSkipped}
 
-// Old imports wrote no resolution item. A later first archive proves recovery;
-// equal timestamps do not establish which event came first.
-const discordSkipUnresolved = `r.sync_type = 'import-discord-package' AND i.status = 'skipped'
- AND NOT EXISTS (SELECT 1 FROM messages m JOIN message_raw raw ON raw.message_id = m.id
-  WHERE TRIM(i.source_message_id) <> '' AND m.source_id = r.source_id AND m.source_message_id = i.source_message_id
-  AND raw.raw_format IN ('discord_package_json', 'discord_package_csv') AND m.archived_at > i.created_at)
- AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id
-  WHERE lr.source_id = r.source_id AND lr.sync_type = r.sync_type AND later.source_message_id = i.source_message_id AND later.id > i.id
-  AND ((later.status = 'resolved' AND TRIM(i.source_message_id) <> '')
-   OR (later.status = 'skipped' AND (TRIM(i.source_message_id) <> ''
-    OR (later.phase = i.phase AND COALESCE(later.error_kind, '') = COALESCE(i.error_kind, '') AND COALESCE(later.error_message, '') = COALESCE(i.error_message, ''))))))`
+// Package outcomes with IDs share an identity; ID-less skips also need their
+// path, kind, and diagnostic. A later first archive settles an older skip,
+// while equal timestamps do not establish which event came first.
+const discordUnresolvedRows = `WITH ranked AS (
+ SELECT i.*, r.source_id, ROW_NUMBER() OVER (PARTITION BY i.source_message_id,
+  CASE WHEN TRIM(i.source_message_id) = '' THEN i.phase ELSE '' END,
+  CASE WHEN TRIM(i.source_message_id) = '' THEN COALESCE(i.error_kind, '') ELSE '' END,
+  CASE WHEN TRIM(i.source_message_id) = '' THEN COALESCE(i.error_message, '') ELSE '' END
+  ORDER BY i.id DESC) AS rank
+ FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id
+ WHERE r.source_id = ? AND r.sync_type = 'import-discord-package'
+  AND (i.status = 'skipped' OR (i.status = 'resolved' AND TRIM(i.source_message_id) <> ''))
+), unresolved AS (
+ SELECT i.* FROM ranked i WHERE i.rank = 1 AND i.status = 'skipped'
+  AND NOT EXISTS (SELECT 1 FROM messages m JOIN message_raw raw ON raw.message_id = m.id
+   WHERE TRIM(i.source_message_id) <> '' AND m.source_id = i.source_id AND m.source_message_id = i.source_message_id
+   AND raw.raw_format IN ('discord_package_json', 'discord_package_csv') AND m.archived_at > i.created_at)
+) `
 
 // UnresolvedDiscordSkipIDs returns skipped message IDs a package import can resolve.
 func (s *Store) UnresolvedDiscordSkipIDs(ctx context.Context, sourceID int64) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.source_message_id FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id WHERE r.source_id = ? AND TRIM(i.source_message_id) <> '' AND `+discordSkipUnresolved, sourceID)
+	rows, err := s.db.QueryContext(ctx, discordUnresolvedRows+`SELECT source_message_id FROM unresolved WHERE TRIM(source_message_id) <> ''`, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("load unresolved Discord skips: %w", err)
 	}
@@ -252,7 +259,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	}
 	summary.Messages = int64(len(messages))
 	if source.SourceType == "discord_package" {
-		rows, err := s.db.QueryContext(ctx, `SELECT i.phase, COALESCE(i.error_message, ''), COALESCE(i.error_kind, '') FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id WHERE r.source_id = ? AND `+discordSkipUnresolved+` ORDER BY i.phase, i.id`, sourceID)
+		rows, err := s.db.QueryContext(ctx, discordUnresolvedRows+`SELECT phase, COALESCE(error_message, ''), COALESCE(error_kind, '') FROM unresolved ORDER BY phase, id`, sourceID)
 		if err != nil {
 			return summary, fmt.Errorf("load Discord skips: %w", err)
 		}

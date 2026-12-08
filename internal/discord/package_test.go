@@ -462,5 +462,5 @@ func TestPackageLoadsUnresolvedIDsOnce(t *testing.T) {
 	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}); slog.SetDefault(previous) })
 	_, err := ImportPackage(t.Context(), st, root)
 	require.NoError(t, err)
-	assert.Equal(t, 1, strings.Count(logs.String(), "SELECT i.source_message_id FROM sync_runs r JOIN sync_run_items"))
+	assert.Equal(t, 1, strings.Count(logs.String(), "SELECT source_message_id FROM unresolved WHERE"))
 }
