@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Button, Disclosure, NumberInput, SegmentedControl, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
+  import { Button, CopyCommand, CopyValue, Disclosure, NumberInput, SegmentedControl, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
   import type { MailSignInStatus } from '../../api/generated/models/mailSignInStatus';
   import { importStatus, registerAccount, signIn, signInStatus, startImport } from '../../sources/mail-account';
   import { IMAP_PRESETS, type CommandSourceKind } from '../../sources/add-source';
   import InlineNotice from '../common/InlineNotice.svelte';
-  import CommandLine from './CommandLine.svelte';
 
   let { kind, client, ondone, onregistering = () => {}, onadded = () => {}, onpartial = () => {}, autofocus = true, adding = $bindable(false), primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
     kind: CommandSourceKind; client: APIClient; ondone: () => void;
@@ -185,7 +184,7 @@
               <li>In <a href="https://portal.azure.com/" target="_blank" rel="noreferrer">Microsoft Entra</a>, open App registrations → New registration. Choose accounts in any organizational directory and personal Microsoft accounts.</li>
               <li>Choose Mobile and desktop applications for the redirect URI and enter:</li>
             </ol>
-            <CommandLine command={status.microsoft_redirect_uri} />
+            <div class="wrap-value"><CopyValue value={status.microsoft_redirect_uri} label="redirect URI" wrap /></div>
             <ol start="3">
               <li>Add the delegated permission IMAP.AccessAsUser.All. Under Authentication, enable Allow public client flows.</li>
               <li>Copy the Application (client) ID from Overview and paste it here.</li>
@@ -203,7 +202,7 @@
     {/if}
     <div class="forward">
       <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>
-      <CommandLine command={`ssh -L "${signInForward}" user@server`} />
+      <CopyCommand command={`ssh -L "${signInForward}" user@server`} width="fill" />
     </div>
     {#if urls.length}<a href={urls[urls.length - 1]} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
     <div><Button label="Start over" onclick={startOver} /></div>
@@ -234,6 +233,8 @@
   .waiting { display: flex; align-items: center; gap: var(--space-tight); }
   /* The command sits 4 under its lead-in, like a field under its label. */
   .forward { display: grid; gap: var(--space-tight); min-width: 0; }
+  /* A long redirect URI wraps inside its copy control so all of it stays readable. */
+  .wrap-value { min-width: 0; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
   p { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }

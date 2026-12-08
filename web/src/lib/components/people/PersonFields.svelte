@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, copyToClipboard } from '@kenn-io/kit-ui';
+  import { Button, CopyValue, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@kenn-io/kit-ui';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Plus from '@lucide/svelte/icons/plus';
   import X from '@lucide/svelte/icons/x';
-  import Copy from '@lucide/svelte/icons/copy';
 
   import type {
     AttributeDefinition,
@@ -21,19 +20,13 @@
 
   interface Props {
     controller: DirectoryProfileController;
-    onAnnounce?: (text: string) => void;
     /** Shown beside the contact frequency when the person is overdue. */
     overdue?: boolean;
     /** Rows shown after the values, before the add line. */
     summary?: import('svelte').Snippet;
   }
 
-  let { controller, onAnnounce, overdue = false, summary = undefined }: Props = $props();
-
-  async function copyValue(value: string): Promise<void> {
-    const copied = await copyToClipboard(value);
-    onAnnounce?.(copied ? 'Copied' : "Couldn't copy.");
-  }
+  let { controller, overdue = false, summary = undefined }: Props = $props();
 
   type Editing =
     | { kind: 'profile'; section: FieldSection; current?: FieldRecord; contactKind?: string; nameKind?: string }
@@ -238,15 +231,13 @@
       {@const valueLabel = `${row.label}: ${sensitive(row) && row.kind === 'attribute' ? `value ${row.current.ordinal + 1}` : row.value}${scope ? ` · ${scope}` : ''}`}
       <!-- Like a contact card, a run of the same kind shows its label once. -->
       <!-- The row is the edit control; a separate pencil would be a second path to the same editor. -->
+      <!-- Clicking a copyable value copies it, so its row says Edit; that cue sits in the value, which passes clicks to the row. -->
       <DetailRow label={rows[index - 1]?.label === row.label ? '' : row.label}
         actionLabel={`Edit ${valueLabel}`} onclick={canEdit(row) && !sensitive(row) ? () => startEdit(row) : undefined}>
-        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else}{row.value}{/if}
+        {#if sensitive(row)}<span class="hidden-value">Hidden</span>{:else if point && (point.address_kind === 'email' || point.address_kind === 'phone')}<span class="contact-value"><CopyValue value={point.original_value} label={row.label} ariaLabel={`Copy ${point.original_value}`} wrap /></span>{#if canEdit(row)}<span class="edit-hint" aria-hidden="true">Edit</span>{/if}{:else}{row.value}{/if}
         {#if scope}<small>{scope}</small>{/if}
         {#if overdue && row.kind === 'attribute' && row.definition.slug === 'contact_frequency'}<span class="overdue">Overdue</span>{/if}
         {#snippet actions()}
-          {#if point && (point.address_kind === 'email' || point.address_kind === 'phone')}
-            <IconButton size="sm" ariaLabel={`Copy ${point.original_value}`} onclick={() => void copyValue(point.original_value)}><Copy size={14} aria-hidden="true" /></IconButton>
-          {/if}
           {#if row.kind === 'attribute' && row.definition.is_sensitive}
             <IconButton
               size="sm"
@@ -324,6 +315,23 @@
   /* An inline editor sits 8 below the row it opens from, and 8 above what follows. */
   .fields > :global(form) {
     margin: var(--space-group) 0;
+  }
+
+  /* A long address wraps inside its copy control at narrow widths, so all of it stays readable. */
+  .contact-value {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+    min-width: 0;
+    margin-left: calc(-1 * (var(--space-2) + 1px));
+    margin-right: var(--space-group);
+    pointer-events: auto;
+  }
+
+  .edit-hint {
+    color: var(--text-muted);
+    font-size: var(--type-meta-size);
+    line-height: var(--type-meta-line);
   }
 
   .hidden-value {

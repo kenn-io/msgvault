@@ -1,6 +1,6 @@
 <script lang="ts">
   import XIcon from '@lucide/svelte/icons/x';
-  import { Disclosure, Button, IconButton, copyToClipboard } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, CopyValue, IconButton, copyToClipboard } from '@kenn-io/kit-ui';
 
   import type { DomainSummary, PersonSummary } from '../../explore/models';
   import type { LinkOutcome } from '../../relationships/controller.svelte';
@@ -17,6 +17,7 @@
       listedInDetails?: Pick<import('../../api/generated/models').PersonContactPoint, 'address_kind' | 'normalized_value'>[];
     } = $props();
   let confirmingParticipantID = $state<number | null>(null);
+  let expanded = $state<Record<string, boolean>>({});
   let unlinking = $state(false);
   let unlinkError = $state<string | null>(null);
 
@@ -89,6 +90,7 @@
     lastPersonID = currentID;
     confirmingParticipantID = null;
     unlinkError = null;
+    expanded = {};
   });
 
   function startUnlink(participantID: number): void {
@@ -163,12 +165,22 @@
           {@const chipName = opaque
             ? `${text.title} identifier for ${memberName ? `${memberName} (profile ${identifier.participant_id})` : `profile ${identifier.participant_id}`}`
             : identifier.display_value?.trim() || identifier.value}
+          {@const identityKey = JSON.stringify([identifier.participant_id, identifier.type, identifier.value])}
+          {@const distinct = !opaque && text.title !== identifier.value}
+          {@const scopeDetail = distinct ? text.detail.slice(identifier.value.length).replace(/^ · /, '') : text.detail}
           {@const relation = isOtherMember ? (edges.some((edge) => edge.link_origin) ? '' : 'linked') : 'this profile'}
           {@const label = identifier.service_label || (identifier.type === 'email' ? 'Email' : identifier.type === 'phone' ? 'Phone' : 'Address')}
           <DetailRow label={label === text.title ? undefined : label}>
-            <div role="group" aria-label={`Identity ${chipName}`}><Disclosure variant="plain">{#snippet summary()}{text.title}{/snippet}<p>{[text.subtitle, relation, text.detail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p></Disclosure></div>
+            <div class="identity" role="group" aria-label={`Identity ${chipName}`}>
+              {#if !opaque && !distinct}<div class="visible-address"><CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} wrap /></div>{/if}
+              <Disclosure variant="plain" open={!!expanded[identityKey]} ontoggle={(open) => { expanded[identityKey] = open; }}>
+                {#snippet summary()}{!opaque && !distinct ? 'Details' : text.title}{/snippet}
+                {#if distinct && expanded[identityKey]}<div class="revealed"><CopyValue value={identifier.value} label={label} ariaLabel={`Copy ${identifier.value}`} wrap /></div>{/if}
+                <p>{[text.subtitle, relation, scopeDetail, identifierTooltip(identifier)].filter(Boolean).join(' · ')}</p>
+              </Disclosure>
+            </div>
             {#snippet actions()}
-              <Button label="Copy" ariaLabel={`Copy ${opaque ? chipName : identifier.value}`} size="sm" onclick={() => void copyIdentifier(identifier.value)} />
+              {#if opaque || (distinct && !expanded[identityKey])}<Button label="Copy" ariaLabel={`Copy ${opaque ? chipName : identifier.value}`} size="sm" onclick={() => void copyIdentifier(identifier.value)} />{/if}
               {#if isOtherMember && confirmingParticipantID !== identifier.participant_id}<Button label="Unlink" ariaLabel={`Unlink ${chipName}`} size="sm" onclick={() => startUnlink(identifier.participant_id)} />{/if}
             {/snippet}
             {#if isOtherMember && confirmingParticipantID === identifier.participant_id}
@@ -224,8 +236,21 @@
 <style>
   .addresses { display: grid; gap: var(--field-gap); }
   p { margin: 0; }
+  .identities, .identifiers, .identity { min-width: 0; }
   .identifiers { display: grid; }
+  .visible-address { max-width: calc(100% - 14px - var(--space-3) + var(--space-2) + 1px); margin-left: calc(14px + var(--space-3) - var(--space-2) - 1px); }
+  .revealed { max-width: calc(100% + var(--space-2) + 1px); margin-left: calc(-1 * (var(--space-2) + 1px)); }
+  /* The row's own bottom padding ends an open disclosure; its content adds none. */
+  .identity :global(.kit-disclosure--plain > .kit-disclosure__content) { padding-bottom: 0; }
+  /* A visible address's chip is the row's first line: 20 of text, 2 of padding and 1 of border on each side. Center the actions on it. */
+  .identifiers :global(.detail-row:has(> .value > .identity > .visible-address) > .actions) { margin-top: calc((var(--type-body-line) + 6px - var(--control-h)) / 2); }
   .chip-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
   .unlink-error { color: var(--text-danger); }
+  /* On a phone the label goes above, so a long address gets the label column's width. */
+  @media (max-width: 640px) {
+    .identifiers :global(.detail-row:has(> .label)) { flex-wrap: wrap; }
+    /* The chevron icon draws its glyph 4 inside its box; start the label at the glyph. */
+    .identifiers :global(.detail-row > .label) { width: 100%; padding-left: var(--space-2); }
+  }
   .addresses :global(.kit-disclosure p), small { color: var(--text-muted); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 </style>
