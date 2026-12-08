@@ -775,6 +775,10 @@
     box-shadow: inset 2px 0 0 var(--accent-blue);
   }
 
+  :global(:where(:root.dark)) .data-row--inspected {
+    background: var(--selected-list-bg, var(--selected-bg));
+  }
+
   .mailbox-status { display: block; color: var(--text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 
   .cell--title strong {

@@ -256,6 +256,7 @@
   a:hover strong { text-decoration: underline; }
   a:focus-visible { outline: 2px solid var(--text-primary); outline-offset: -2px; }
   a[aria-current='true'] { background: var(--selected-list-bg); border-start-start-radius: 0; border-end-start-radius: 0; box-shadow: inset 2px 0 0 var(--accent-blue); }
+  :global(:where(:root.dark)) a[aria-current='true'] { background: var(--selected-list-bg, var(--selected-bg)); }
   strong { align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
   .recording-icon { display: grid; width: 28px; height: 28px; place-items: center; border-radius: var(--radius-md); background: var(--bg-inset); color: var(--text-secondary); }
   .date { align-self: center; white-space: nowrap; }

@@ -396,6 +396,10 @@
     box-shadow: inset 2px 0 0 var(--accent-blue);
   }
 
+  :global(:where(:root.dark)) .row.open {
+    background: var(--selected-list-bg, var(--selected-bg));
+  }
+
   .avatar-slot {
     position: relative;
     display: grid;

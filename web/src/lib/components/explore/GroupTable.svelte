@@ -525,6 +525,10 @@
     box-shadow: inset 2px 0 0 var(--accent-blue);
   }
 
+  :global(:where(:root.dark)) .group-row--inspected {
+    background: var(--selected-list-bg, var(--selected-bg));
+  }
+
   .group-state {
     display: grid;
     min-height: 200px;
