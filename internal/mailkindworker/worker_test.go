@@ -219,7 +219,7 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 
 func TestMailKindWorkerDurableUndecidedAndExplicitProgress(t *testing.T) {
 	st, cfg, sourceID, first := mailKindFixture(t, true)
-	_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Notice B", "Second notice")
+	_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Receipt B", "Second receipt")
 	require.NoError(t, err)
 	_, outside, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "outside@example.test", "outside", "Notice C", "Outside scope")
 	require.NoError(t, err)
