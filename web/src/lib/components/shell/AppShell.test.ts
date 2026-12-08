@@ -3627,30 +3627,75 @@ function settingsWithLeaveGuard(client: ReturnType<typeof createAPIClient>) {
   });
 }
 
-it.each([1024, 480])('asks before logging out with a Settings draft at width %i', async (width) => {
+it.each([
+  { width: 1024, late: false },
+  { width: 480, late: false },
+  { width: 480, late: true },
+])('asks before logging out with a Settings draft at width $width (edited during logout: $late)', async ({ width, late }) => {
   const previousWidth = window.innerWidth;
   window.innerWidth = width;
-  window.history.replaceState(null, '', '/?workspace=settings');
+  window.history.replaceState(null, '', late ? '/' : '/?workspace=settings');
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const deletions: number[] = [];
+  const settingsClient = settingsLeaveClient();
+  const client = createAPIClient((input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && /\/saved-views\/(3|4)$/.test(path)) {
+      const id = Number(path.split('/').at(-1));
+      deletions.push(id);
+      return new Promise<Response>(resolve => { if (id === 3) finishFirst = resolve; else finishSecond = resolve; });
+    }
+    if (path.endsWith('/settings')) return settingsClient.fetch(input, init);
+    if (path.endsWith('/saved-views')) return Promise.resolve(Response.json({ saved_views: [view(3, 'Project notes'), view(4, 'Budget threads')] }));
+    if (path.endsWith('/operations/status')) return Promise.resolve(Response.json({ lanes: lanes() }));
+    if (path.endsWith('/sources/status')) return Promise.resolve(Response.json({ sources: [] }));
+    return Promise.resolve(Response.json(exploreResponse()));
+  });
   const state = new ExploreState(window);
-  const client = settingsLeaveClient();
   const onLogout = vi.fn();
   const rendered = render(AppShell, { client, state, settings: settingsWithLeaveGuard(client), onLogout });
   try {
-    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
     const logOut = async () => {
       if (width === 480) await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
       await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
     };
-    await logOut();
-    await fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
-    expect(onLogout).not.toHaveBeenCalled();
-    await logOut();
+    if (late) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      await logOut();
+      await waitFor(() => expect(deletions).toEqual([3]));
+      await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    }
+    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+    if (late) {
+      finishFirst(new Response(null, { status: 204 }));
+      await screen.findByRole('button', { name: 'Discard and leave' });
+      await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Budget threads actions' }));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      await screen.findByText('Deleted Budget threads');
+    } else {
+      await logOut();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
+      expect(onLogout).not.toHaveBeenCalled();
+      await logOut();
+    }
     expect(onLogout).not.toHaveBeenCalled();
     await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
+    if (late) {
+      await waitFor(() => expect(deletions).toEqual([3, 4]));
+      expect(onLogout).not.toHaveBeenCalled();
+      finishSecond(new Response(null, { status: 204 }));
+    }
     await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
   } finally {
-    rendered.unmount(); state.destroy();
-    window.innerWidth = previousWidth;
+    finishFirst?.(new Response(null, { status: 204 }));
+    finishSecond?.(new Response(null, { status: 204 }));
+    rendered.unmount(); state.destroy(); window.innerWidth = previousWidth;
   }
 });
 
@@ -3923,58 +3968,6 @@ it.each([
     finishFirst?.(new Response(null, { status: 204 }));
     finishSecond?.(new Response(null, { status: 204 }));
     rendered.unmount(); state.destroy();
-  }
-});
-
-it('settles a deletion staged during the second Settings prompt before logout', async () => {
-  const width = window.innerWidth;
-  window.innerWidth = 480;
-  let finishFirst!: (response: Response) => void;
-  let finishSecond!: (response: Response) => void;
-  const deletions: number[] = [];
-  const settingsClient = settingsLeaveClient();
-  const client = createAPIClient((input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (request.method === 'DELETE' && /\/saved-views\/(3|4)$/.test(path)) {
-      const id = Number(path.split('/').at(-1));
-      deletions.push(id);
-      return new Promise<Response>(resolve => { if (id === 3) finishFirst = resolve; else finishSecond = resolve; });
-    }
-    if (path.endsWith('/settings')) return settingsClient.fetch(input, init);
-    if (path.endsWith('/saved-views')) return Promise.resolve(Response.json({ saved_views: [view(3, 'Project notes'), view(4, 'Budget threads')] }));
-    if (path.endsWith('/operations/status')) return Promise.resolve(Response.json({ lanes: lanes() }));
-    if (path.endsWith('/sources/status')) return Promise.resolve(Response.json({ sources: [] }));
-    return Promise.resolve(Response.json(exploreResponse()));
-  });
-  const state = new ExploreState(null);
-  const onLogout = vi.fn();
-  const rendered = render(AppShell, { client, state, settings: settingsWithLeaveGuard(client), onLogout });
-  try {
-    await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Open navigation' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
-    await waitFor(() => expect(deletions).toEqual([3]));
-    await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
-    finishFirst(new Response(null, { status: 204 }));
-    await screen.findByRole('button', { name: 'Discard and leave' });
-    await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Budget threads actions' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    await screen.findByText('Deleted Budget threads');
-    await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
-    await waitFor(() => expect(deletions).toEqual([3, 4]));
-    expect(onLogout).not.toHaveBeenCalled();
-    finishSecond(new Response(null, { status: 204 }));
-    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
-  } finally {
-    finishFirst?.(new Response(null, { status: 204 }));
-    finishSecond?.(new Response(null, { status: 204 }));
-    rendered.unmount(); state.destroy(); window.innerWidth = width;
   }
 });
 
