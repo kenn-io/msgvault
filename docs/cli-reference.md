@@ -17,7 +17,7 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-reddit](#import-reddit), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-line](#import-line), [import-imazing-csv](#import-imazing-csv), [import-messages](#import-messages), [text imports](usage/text-messages.md) |
+| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-reddit](#import-reddit), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-line](#import-line), [import-weechat](#import-weechat), [import-imazing-csv](#import-imazing-csv), [import-messages](#import-messages), [text imports](usage/text-messages.md) |
 | Search and browse | [search](#search), [find-chat](#find-chat), [tui](#tui), [show-message](#show-message), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
@@ -7286,6 +7286,24 @@ Re-imports skip already stored messages and retry missing media. The source
 files must sit on the daemon host; if you use a remote daemon, run the import on
 that host with `--local`. See [X DM imports](usage/text-messages.md#import-x)
 for supported layouts, evidence, limits, and replay behavior.
+
+## import-weechat
+
+Import IRC channels and private messages from a WeeChat logger directory.
+
+```bash
+msgvault import-weechat <log-dir> --me <nick>
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--me` | Required | Your IRC nick; repeat for each nick you have used |
+| `--timezone` | Local zone on Unix | IANA timezone the logs were written in; required on Windows |
+
+Re-imports add only the lines the archive lacks. The log directory must sit on
+the daemon host; if you use a remote daemon, run the import on that host with
+`--local`. See [WeeChat IRC logs](usage/text-messages.md#import-weechat) for
+the log format, what is skipped, and rerun behavior.
 
 ## address
 

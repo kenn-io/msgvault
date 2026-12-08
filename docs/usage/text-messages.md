@@ -24,6 +24,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup (unreleased on `main`) |
 | [X DMs](#import-x) | Extracted X account archive |
+| [IRC](#import-weechat) | WeeChat logger directory |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
 | [Slackdump](/docs/usage/slack/#import-a-slackdump-export) | Export directory or ZIP |
@@ -800,3 +801,43 @@ conversation entries (which can repeat across numbered parts), added and
 duplicate messages, skipped events, invalid records, and media outcomes. To
 skip recording the source account as a default identity, pass
 `--no-default-identity`.
+
+## import-weechat
+
+Use `import-weechat` to import IRC channels and private messages from the logs
+that [WeeChat](https://weechat.org/)'s logger plugin writes:
+
+```bash
+msgvault import-weechat ~/.local/share/weechat/logs --me alex
+msgvault import-weechat ./logs --me alex --me alex_ --timezone Europe/Berlin
+```
+
+Point the command at the directory that holds the
+`irc.<network>.<buffer>.weechatlog` files. The importer reads WeeChat's default
+log format, where each line is a timestamp, a prefix, and the message,
+separated by tabs. Logs in subdirectories, rotated or compressed logs, and logs
+with a customized time format or customized join, quit, network, error, or
+action prefixes are not read. Logs of other plugins and IRC server buffers are
+ignored.
+
+Each network becomes its own account, each channel or private-message buffer a
+conversation, and each chat line or `/me` action one message. An action keeps
+WeeChat's form, `* nick does something`. Joins, parts, quits, nick, mode and
+topic changes, notices, and errors are counted in the summary and not
+imported. A line without a timestamp continues the message before it. Nicks
+are identified per network without their case or channel-status prefix (`@`,
+`+`, and so on), so the same nick on two networks stays two participants.
+
+IRC logs do not say which nick is yours. Pass `--me` once for every nick you
+have used; messages from those nicks are marked as sent by you on every
+imported network. Naming another nick on a later run also marks its messages
+that are already archived.
+
+Log times carry no UTC offset. `--timezone` names the zone WeeChat ran in; on
+Unix, msgvault uses the local zone when you omit it. A time that occurs twice
+when clocks go back is read as its first occurrence.
+
+You can import a growing log directory again and again: each run adds only
+the lines the archive lacks, and identical lines logged in the same second all
+stay. Archived messages keep the text, sender, and time of their first import,
+including when you later pass a different `--timezone`.

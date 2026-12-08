@@ -1,0 +1,191 @@
+package weechat
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+const channelLog = "2024-01-02 03:04:05\t-->\talex (alex@host.example) has joined #chat\n" +
+	"2024-01-02 03:04:06\t@Alex\thello\n" +
+	"2024-01-02 03:04:07\t+blake\thi alex\n" +
+	"2024-01-02 03:04:08\t *\talex_ waves\n" +
+	"2024-01-02 03:04:09\tblake\tsame\n" +
+	"2024-01-02 03:04:09\tblake\tsame\n" +
+	"2024-01-02 03:04:10\t<--\tblake (blake@host.example) has quit (Quit: bye)\n"
+
+const queryLog = "2024-01-02 04:00:00\talex\tare you there?\n" +
+	"2024-01-02 04:00:05\tCasey\tyes\n"
+
+func writeLogs(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte(channelLog))
+	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte(queryLog))
+	testutil.WriteFile(t, dir, "irc.other.#chat.weechatlog", []byte("2024-01-02 03:04:06\tdana\thello\n"))
+	testutil.WriteFile(t, dir, "irc.server.example.weechatlog", []byte("2024-01-02 03:04:00\t--\tWelcome\n"))
+	testutil.WriteFile(t, dir, "core.weechat.weechatlog", []byte("2024-01-02 03:04:00\t\tnot IRC\n"))
+	return dir
+}
+
+func count(t *testing.T, st *store.Store, query string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(query), args...).Scan(&n))
+	return n
+}
+
+func TestImportNetworksChannelsAndQueries(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := ImportOptions{LogDir: writeLogs(t), Me: []string{"Alex"}, Location: time.UTC}
+
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(ImportSummary{Networks: 2, Files: 3, MessagesAdded: 8, EventsSkipped: 2}, *summary)
+
+	sources, err := st.ListSourcesContext(t.Context(), SourceType)
+	require.NoError(err)
+	require.Len(sources, 2)
+	assert.ElementsMatch([]string{"example", "other"}, []string{sources[0].Identifier, sources[1].Identifier})
+	assert.Equal(8, count(t, st, "SELECT count(*) FROM messages WHERE message_type = 'irc'"))
+	assert.Equal(2, count(t, st, "SELECT count(*) FROM sync_runs WHERE status = 'completed'"))
+
+	var kind, title string
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT conversation_type, title FROM conversations WHERE source_conversation_id = 'irc:example/#chat'").Scan(&kind, &title))
+	assert.Equal("channel", kind)
+	assert.Equal("#chat", title)
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT conversation_type, title FROM conversations WHERE source_conversation_id = 'irc:example/casey'").Scan(&kind, &title))
+	assert.Equal("direct_chat", kind)
+	assert.Equal("casey", title)
+	// The same channel name on another network is another conversation.
+	assert.Equal(3, count(t, st, "SELECT count(*) FROM conversations"))
+
+	// Identical lines in one second are both kept.
+	assert.Equal(2, count(t, st, "SELECT count(*) FROM messages WHERE snippet = 'same'"))
+	// Only the nick named by --me is the owner; alex_ is not yet.
+	assert.Equal(2, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+
+	// Nicks are scoped to their network, whatever their case or mode prefix.
+	var slug, scopeKind, scopeValue, name string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT cs.slug, pi.scope_kind, pi.scope_value, p.display_name
+		FROM participant_identifiers pi
+		JOIN communication_services cs ON cs.id = pi.service_id
+		JOIN participants p ON p.id = pi.participant_id
+		WHERE pi.identifier_type = 'irc' AND pi.identifier_value = 'example:alex'`).Scan(&slug, &scopeKind, &scopeValue, &name))
+	assert.Equal("irc", slug)
+	assert.Equal("network", scopeKind)
+	assert.Equal("example", scopeValue)
+	assert.Equal("Alex", name)
+	assert.Equal(5, count(t, st, "SELECT count(*) FROM participant_identifiers WHERE identifier_type = 'irc'"))
+
+	// A private message the owner sent is addressed to the query's nick.
+	assert.Equal(1, count(t, st, `SELECT count(*) FROM message_recipients mr
+		JOIN participant_identifiers pi ON pi.participant_id = mr.participant_id
+		WHERE mr.recipient_type = 'to' AND pi.identifier_value = 'example:casey'`))
+	assert.Equal(2, count(t, st, `SELECT count(*) FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id WHERE c.source_conversation_id = 'irc:example/casey'`))
+
+	results, total, err := st.SearchMessages("waves", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, total)
+	require.Len(results, 1)
+
+	// A second run finds nothing new.
+	summary, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(ImportSummary{Networks: 2, Files: 3, MessagesSkipped: 8, EventsSkipped: 2}, *summary)
+	assert.Equal(8, count(t, st, "SELECT count(*) FROM messages"))
+
+	// Lines appended to a log are the only ones added, and a nick named
+	// later also claims the messages archived before it was named.
+	f, err := os.OpenFile(filepath.Join(opts.LogDir, "irc.example.#chat.weechatlog"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(err)
+	_, err = f.WriteString("2024-01-03 09:00:00\tblake\tsame\n2024-01-03 09:00:01\talex_\tback\n")
+	require.NoError(err)
+	require.NoError(f.Close())
+	opts.Me = []string{"alex", "alex_"}
+	summary, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(2, summary.MessagesAdded)
+	assert.EqualValues(8, summary.MessagesSkipped)
+	assert.Equal(10, count(t, st, "SELECT count(*) FROM messages"))
+	assert.Equal(4, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+}
+
+func TestImportRejectsUnusableInput(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	empty := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		opts ImportOptions
+		want string
+	}{
+		{"no nick", ImportOptions{LogDir: empty, Location: time.UTC}, "--me is required"},
+		{"mode prefix only", ImportOptions{LogDir: empty, Me: []string{"@"}, Location: time.UTC}, "--me must name an IRC nick"},
+		{"no time zone", ImportOptions{LogDir: empty, Me: []string{"alex"}}, "time zone is required"},
+		{"no logs", ImportOptions{LogDir: empty, Me: []string{"alex"}, Location: time.UTC}, "no irc.<network>.<buffer>.weechatlog files"},
+		{"no directory", ImportOptions{LogDir: filepath.Join(empty, "missing"), Me: []string{"alex"}, Location: time.UTC}, "read log directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Import(t.Context(), st, tc.opts)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+	assert.Zero(t, count(t, st, "SELECT count(*) FROM sources WHERE source_type = 'weechat'"))
+}
+
+// A cancel between logs keeps the messages already committed, records the
+// run as failed, and leaves the rest for the next run.
+// Not parallel: it replaces the process-wide slog default and SQL log options.
+func TestImportCanceledKeepsCommittedMessages(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	opts := ImportOptions{LogDir: writeLogs(t), Me: []string{"alex"}, Location: time.UTC}
+	queryCtx := context.WithoutCancel(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		var saved int
+		require.NoError(st.DB().QueryRowContext(queryCtx, "SELECT count(*) FROM messages").Scan(&saved))
+		return saved > 0
+	})
+
+	summary, err := Import(ctx, st, opts)
+	require.ErrorIs(err, context.Canceled)
+	require.True(canceled())
+	assert.EqualValues(5, summary.MessagesAdded)
+	assert.Equal(5, count(t, st, "SELECT count(*) FROM messages"))
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM sync_runs WHERE status = 'failed'"))
+	assert.Zero(count(t, st, "SELECT count(*) FROM sync_runs WHERE status = 'running'"))
+	assert.Equal(5, count(t, st, "SELECT message_count FROM conversations WHERE source_conversation_id = 'irc:example/#chat'"))
+
+	summary, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(3, summary.MessagesAdded)
+	assert.EqualValues(5, summary.MessagesSkipped)
+}
+
+func TestImportStoresTimesInUTC(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	losAngeles, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(err)
+
+	_, err = Import(t.Context(), st, ImportOptions{LogDir: writeLogs(t), Me: []string{"Alex"}, Location: losAngeles})
+	require.NoError(err)
+
+	// 03:04 to 04:00 in Los Angeles is 11:04 to 12:00 UTC. The archive
+	// compares stored times as written, so a range in UTC must find them.
+	from := time.Date(2024, 1, 2, 11, 0, 0, 0, time.UTC)
+	assert.Equal(t, 8, count(t, st, "SELECT count(*) FROM messages WHERE sent_at >= ? AND sent_at < ?",
+		from, from.Add(70*time.Minute)))
+}

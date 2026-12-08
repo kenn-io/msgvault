@@ -32,6 +32,7 @@ var (
 		"tiktok_export",
 		"linkedin",
 		"signal",
+		"irc",
 	}
 	ChatFallbackMessageTypes = []string{"", "chat", "text"}
 	ChatConversationTypes    = []string{"direct_chat", "group_chat", "channel", "chat"}

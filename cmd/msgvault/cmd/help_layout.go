@@ -128,6 +128,7 @@ var topLevelCommandGroups = map[string]string{
 	"import-reddit":            helpGroupImport,
 	"import-telegram":          helpGroupImport,
 	"import-tiktok":            helpGroupImport,
+	"import-weechat":           helpGroupImport,
 	"import-x":                 helpGroupImport,
 	"import-synctech-sms":      helpGroupImport,
 	"import-whatsapp":          helpGroupImport,

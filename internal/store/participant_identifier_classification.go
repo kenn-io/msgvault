@@ -61,6 +61,14 @@ func classifyParticipantIdentifier(
 		} else {
 			return participantIdentifierClassification{}, false
 		}
+	case kind == "irc":
+		classification.ServiceSlug = "irc"
+		if separator := strings.Index(value, ":"); separator > 0 {
+			classification.ScopeKind = new("network")
+			classification.ScopeValue = new(value[:separator])
+		} else {
+			return participantIdentifierClassification{}, false
+		}
 	default:
 		return participantIdentifierClassification{}, false
 	}

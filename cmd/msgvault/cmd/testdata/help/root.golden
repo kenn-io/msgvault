@@ -144,6 +144,7 @@ Import local exports:
   import-synctech-sms    Import SMS Backup & Restore exports
   import-telegram        Import a Telegram export
   import-tiktok          Import TikTok DMs and your own comments from a data export
+  import-weechat         Import WeeChat IRC logs
   import-whatsapp        Import WhatsApp messages from an Android or Apple database
   import-x               Import X direct-message archives
 

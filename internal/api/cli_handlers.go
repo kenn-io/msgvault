@@ -1834,6 +1834,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-telegram",
 		"import-reddit",
 		"import-tiktok",
+		"import-weechat",
 		"import-discord-package",
 		"import-linkedin",
 		"import-line",
