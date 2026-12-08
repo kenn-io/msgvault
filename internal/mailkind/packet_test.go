@@ -91,7 +91,11 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 }
 
 func TestPacketMasksBeforeTruncation(t *testing.T) {
-	masked := func(value string, limit int) string { return boundedMasked(outboundNormalize(value), limit) }
+	masked := func(value string, limit int) string {
+		out, clean := boundedMasked(outboundNormalize(value), limit)
+		require.True(t, clean, value)
+		return out
+	}
 	assert.Equal(t, "[local]@example.com [local]@example.org [digits]", masked(`"Example Person"@example.com 例子@example.org １２３４５`, 100))
 	assert.Equal(t, "[local]@ex", masked("longprivatepart@example.com", 10))
 	assert.Equal(t, "[local]@例子.example.test [local]@[address]", masked("recipient@例子.example.test admin@[IPv6:2001:db8::1]", 100))
@@ -251,6 +255,7 @@ func TestOutboundCleanInvariant(t *testing.T) {
 		{Excerpt: "open [url] tail_part"},
 		{Excerpt: "open [url] [url] tail_part"},
 		{Excerpt: "open /aBcDeFgHiJkL"},
+		{Excerpt: "track r?t=AbCdEf"},
 		{SenderDomain: "shop.example/path"},
 		{Attachments: map[string]int{"application/x-private-name": 1}},
 	} {
@@ -273,6 +278,12 @@ func TestBuildPacketOutboundRoundTwo(t *testing.T) {
 		{"confirmation code with hyphen", "", "confirmation code: QXR-TWM", "", ineligible},
 		{"hyphen-split code", "", "Your code is X7K-2QP", "", ineligible},
 		{"lowercase letters code", "", "Your code is qxrtwm", "", ineligible},
+		{"spaced letters code", "", "Your code is Q X R T W M", "", ineligible},
+		{"cue in subject, code in body", "Your code", "qxrtwm", "", ineligible},
+		{"long hyphenated code", "", "Your code: qxrt-wmpl-zkab", "", ineligible},
+		{"code that is not a secret", "", "Your code is ready", "", ineligible},
+		{"en-dash digits after a cue", "", "Your code is 48\u201329\u201313", "", ineligible},
+		{"spaced five-letter code", "", "Your code: Q X R T W", "", ineligible},
 		{"mixed-case letters code", "", "Your code: QxRtWm", "", ineligible},
 		{"short code after colon", "", "code: K7XQ", "", ineligible},
 		{"em-dash gap", "", "code — K7X3Q2P", "", ineligible},
@@ -309,7 +320,12 @@ func TestBuildPacketOutboundRoundTwo(t *testing.T) {
 		{"adjacent links before a letters-only tail", "", "Open https://shop.example/a\nhttps://shop.example/b?t=part\nPrivateTail now", "", "Open [url] now"},
 		{"wrapped tail after a link on the line before", "", "Track https://shop.example/a\nhttps://shop.example/b?ref=AbCd\nEfGhIjKlMnOpQrSt", "", "Track [url]"},
 		{"wrapped tail after two links on one line", "", "Track https://shop.example/a https://shop.example/r?t=abc\nprivate_tail", "", "Track [url]"},
-		{"many wrapped tails", "", "Track https://shop.example/a" + strings.Repeat("\nabcdefgh", 1000) + "\nThanks", "", "Track [url] Thanks"},
+		{"many wrapped tails", "", "Track https://shop.example/a" + strings.Repeat("\nabcdefgh", 1000) + " today", "", "Track [url] today"},
+		{"query parameter without a leading slash", "", "Track r?t=AbCdEfGhIj", "", "Track [url]"},
+		{"query parameter after an ampersand", "", "Use x&ref=AbCd now", "", "Use [url] now"},
+		{"short wrapped tail", "", "Track https://shop.example/r?t=AbCd\nEfGhIj", "", "Track [url]"},
+		{"en-dash digits", "", "Ref 48\u201329\u201313", "", "Ref [digits]"},
+		{"em-dash digits", "", "Ref 48\u201429\u201413", "", "Ref [digits]"},
 		{"single-segment path", "", "Open /aBcDeFgHiJkL now", "", "Open [url] now"},
 		{"single-segment path in a link", "", "", `<p>Open <a href="/aBcDeFgHiJkL">/aBcDeFgHiJkL</a> now</p>`, "Open [url] now"},
 		{"single-segment path after a colon", "", "Link:/aBcDeF now", "", "Link:[url] now"},
@@ -322,6 +338,9 @@ func TestBuildPacketOutboundRoundTwo(t *testing.T) {
 		{"plaintext element", "", "", "<p>Thanks</p><plaintext>alice@example.test", "Thanks"},
 		{"noframes element", "", "", "<p>Thanks</p><noframes>Private</noframes>", "Thanks"},
 		// Coverage: these still send.
+		{"promo code", "", "Use promo code SAVE10 at checkout", "", "Use promo code [code] at checkout"},
+		{"zip code", "", "Enter your zip code to see delivery times", "", "Enter your zip code to see delivery times"},
+		{"word starting with code", "", "Codex shipped your order", "", "Codex shipped your order"},
 		{"social handle", "", "Follow @shop for updates", "", "Follow @[handle] for updates"},
 		{"lone at sign", "", "Price @ $5", "", "Price at $5"},
 		{"time after at", "", "Arriving at 10.30", "", "Arriving at [digits]"},

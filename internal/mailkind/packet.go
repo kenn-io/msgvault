@@ -150,9 +150,13 @@ func BuildPacket(in Input) (Packet, bool) {
 	}
 	// The outbound stages run in order; see outbound.go.
 	subject, excerpt := outboundNormalize(in.Subject), outboundNormalize(authored.String())
+	maskedSubject, subjectClean := boundedMasked(subject, 256)
+	maskedExcerpt, excerptClean := boundedMasked(excerpt, 1500)
+	if !subjectClean || !excerptClean {
+		return Packet{}, false
+	}
 	packet := Packet{SchemaVersion: PacketSchema, SenderDomain: registrableDomain(senderDomain(in.SenderEmail)),
-		Subject: boundedMasked(subject, 256), Excerpt: boundedMasked(excerpt, 1500),
-		Attachments: map[string]int{}}
+		Subject: maskedSubject, Excerpt: maskedExcerpt, Attachments: map[string]int{}}
 	for _, value := range in.AttachmentMIMETypes {
 		packet.Attachments[packetMIMEType(value)]++
 	}

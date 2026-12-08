@@ -571,6 +571,19 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET subject = 'Keep your backup codes safe' WHERE id = ?`, id)
 		}, "", ""},
+		{"spaced letters code", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your code is Q X R T W M", Valid: true}, sql.NullString{}))
+		}, "", ""},
+		{"cue in subject, code in body", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `UPDATE messages SET subject = 'Your code' WHERE id = ?`, id)
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "qxrtwm", Valid: true}, sql.NullString{}))
+		}, "", ""},
+		{"long hyphenated code", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your code: qxrt-wmpl-zkab", Valid: true}, sql.NullString{}))
+		}, "", ""},
 		{"mixed-case letters code", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your code is qxrTwm", Valid: true}, sql.NullString{}))

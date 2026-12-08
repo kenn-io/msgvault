@@ -47,6 +47,8 @@ func outboundNormalize(value string) string {
 			b.WriteByte('\n')
 		case unicode.IsSpace(r):
 			b.WriteByte(' ')
+		case unicode.Is(unicode.Pd, r):
+			b.WriteByte('-')
 		case invisible(r):
 		case unicode.IsDigit(r):
 			b.WriteRune('0' + digitValue(r))
@@ -100,23 +102,21 @@ var secretCue = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` +
 	`codice` + cueGap + `di` + cueGap + `(?:verifica|sicurezza|accesso)|` +
 	`(?:best[aä]tigungs|sicherheits|verifizierungs|einmal|anmelde)codes?)(?:$|[^\pL\pN])`)
 
-// bareCode finds "code" or "codes" followed, across punctuation, quotes and a
-// linking word, by the start of a possible code. Any following token of 4 to
-// 12 letters or digits, in any case, makes the message ineligible.
-var bareCode = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])codes?` + cueGap + `(?:(?:is|are|est|ist|es|lautet|:)(?:[^\pL\pN]|$)` + cueGap + `)?`)
+// bareCode finds "code" or "codes" as a word, with the word before it when
+// that word makes it an ordinary code: a promo, discount, coupon, zip,
+// postal, dress, source, QR or bar code.
+var bareCode = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:(promo|discount|coupon|zip|postal|dress|source|qr|bar)` + cueGap + `)?codes?`)
 
-var codeToken = regexp.MustCompile(`^[\pL\pN](?:[-]?[\pL\pN])*`)
-
+// hasSecretCue reports a word that announces a secret, anywhere in value:
+// one of secretCue's, or a bare "code" or "codes" that is not an ordinary
+// code. What follows the cue does not matter.
 func hasSecretCue(value string) bool {
 	if secretCue.MatchString(value) {
 		return true
 	}
-	for _, bounds := range bareCode.FindAllStringIndex(value, -1) {
-		rest := value[bounds[1]:]
-		if span := digitSpan.FindStringIndex(rest); span != nil && span[0] == 0 && digitCount(rest[:span[1]]) >= 4 {
-			return true
-		}
-		if n := utf8.RuneCountInString(codeToken.FindString(rest)); n >= 4 && n <= 12 {
+	for _, m := range bareCode.FindAllStringSubmatchIndex(value, -1) {
+		next, _ := utf8.DecodeRuneInString(value[m[1]:])
+		if m[2] < 0 && (m[1] == len(value) || !unicode.In(next, unicode.L, unicode.N)) {
 			return true
 		}
 	}
@@ -192,6 +192,8 @@ var (
 	// relativeLink is a path or query without a host: "/a/b", "/r?t=x",
 	// "?t=x", or "/" and six or more characters, after anything but a letter
 	// or digit.
+	// queryToken is any token carrying a query parameter: "r?t=x", "a&b=c".
+	queryToken   = regexp.MustCompile(`\S*[?&][^\s=?&]+=\S*`)
 	relativeLink = regexp.MustCompile(`(?:^|[^\pL\pN\pM_])(/\S*[/?#=&%]\S*|/\S{6,}|\?\S*=\S*)`)
 	// linkChars mark a token as part of a link.
 	linkChars  = "/?=&%#_~"
@@ -227,6 +229,7 @@ func maskOutbound(value string) string {
 	value = relativeLink.ReplaceAllStringFunc(value, func(match string) string {
 		return strings.Replace(match, relativeLink.FindStringSubmatch(match)[1], "[url]", 1)
 	})
+	value = queryToken.ReplaceAllString(value, "[url]")
 	value = maskLinkTails(value)
 	value = handle.ReplaceAllString(value, "$1@[handle]")
 	value = loneAt.ReplaceAllString(value, "${1}at$2")
@@ -248,8 +251,9 @@ func maskOutbound(value string) string {
 }
 
 // maskLinkTails folds a link's tails into its "[url]" in one forward pass: a
-// token after "[url]" with link characters or digits, or eight or more
-// characters on a following line, as when a link wraps over several lines.
+// token after "[url]" with link characters or digits, or the first token of
+// the next line after a "[url]" that ends a line, as when a link wraps over
+// several lines.
 // Adjacent placeholders merge, so a tail is checked after the last of them.
 func maskLinkTails(value string) string {
 	var b strings.Builder
@@ -257,8 +261,7 @@ func maskLinkTails(value string) string {
 	for _, bounds := range spaceToken.FindAllStringIndex(value, -1) {
 		sep, token := value[last:bounds[0]], value[bounds[0]:bounds[1]]
 		last = bounds[1]
-		tail := token == "[url]" || strings.ContainsAny(token, "0123456789"+linkChars) ||
-			strings.Contains(sep, "\n") && utf8.RuneCountInString(token) >= 8
+		tail := token == "[url]" || strings.ContainsAny(token, "0123456789"+linkChars) || strings.Contains(sep, "\n")
 		if afterURL && tail {
 			continue
 		}
@@ -271,15 +274,25 @@ func maskLinkTails(value string) string {
 }
 
 // boundedMasked masks normalized text, joins its lines and spaces, then
-// shortens it to limit runes. Joining only merges whitespace; outboundClean
+// shortens it to limit runes. It reports false when a link tail is left on
+// the line after a "[url]". Joining only merges whitespace; outboundClean
 // checks the result.
-func boundedMasked(value string, limit int) string {
-	value = strings.Join(strings.Fields(maskOutbound(value)), " ")
+func boundedMasked(value string, limit int) (string, bool) {
+	value = maskOutbound(value)
+	// Lines are joined below, so a link tail left on the next line is
+	// caught here: a mask miss makes the message ineligible.
+	if lineTail.MatchString(value) {
+		return "", false
+	}
+	value = strings.Join(strings.Fields(value), " ")
 	if utf8.RuneCountInString(value) > limit {
 		value = string([]rune(value)[:limit])
 	}
-	return value
+	return value, true
 }
+
+// lineTail is a token on the line after a "[url]" that ends a line.
+var lineTail = regexp.MustCompile(`\[url\][ \t]*\n[ \t]*\S`)
 
 // codeLike reports a token that may be a code: four or more letters and
 // digits mixing both, or five or more whose letters are all uppercase.
@@ -331,7 +344,7 @@ func outboundClean(packet Packet) bool {
 				return false
 			}
 		}
-		if slices.ContainsFunc(spaceToken.FindAllString(value, -1), codeLike) || relativeLink.MatchString(value) {
+		if slices.ContainsFunc(spaceToken.FindAllString(value, -1), codeLike) || relativeLink.MatchString(value) || queryToken.MatchString(value) {
 			return false
 		}
 		tokens := strings.Fields(value)
