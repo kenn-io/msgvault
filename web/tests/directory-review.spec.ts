@@ -234,12 +234,18 @@ test('copy feedback keeps contact rows in place across lengths and viewports', a
     await copy.hover();
     expect(await layout(), 'hover leaves the row in place').toEqual(resting);
     await copy.click();
-    const feedback = copy.getByText('Copied', { exact: true });
+    const feedback = copy.locator('.kit-copy-value__icon.ok');
     await expect(feedback).toBeVisible();
+    await expect(row.getByRole('status')).toHaveText('Copied');
     expect(await layout(), 'Copied leaves the row in place').toEqual(resting);
     if (length === 'long' && width === 390) {
-      const lines = await feedback.evaluate(element => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight));
-      expect(lines, 'Copied stays on one line').toBeLessThan(1.5);
+      const icon = (await feedback.boundingBox())!;
+      const firstLine = await copy.locator('.kit-copy-value__value').evaluate(element => {
+        const box = element.getBoundingClientRect();
+        return { top: box.top, bottom: box.top + parseFloat(getComputedStyle(element).lineHeight) };
+      });
+      expect(icon.y, 'success icon starts beside the first line').toBeGreaterThanOrEqual(firstLine.top - 2);
+      expect(icon.y + icon.height, 'success icon fits beside the first line').toBeLessThanOrEqual(firstLine.bottom + 2);
       const chip = (await copy.boundingBox())!;
       expect(chip.x + chip.width).toBeLessThanOrEqual(width);
       const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
