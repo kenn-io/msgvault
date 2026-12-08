@@ -23,7 +23,7 @@ var stableMailKindDefinitions = []toolDefinition{
 	func() toolDefinition {
 		minimum, maximum := 1, 100
 		definition := explicitlyConfirmedWriteDefinition(ToolClassifyMailKind,
-			"Send a bounded, masked mail evidence packet to the separately consented provider and apply local auto kind labels. Provider output is advisory and untrusted; labels never verify a sender or transaction. No sync or scheduled invocation.",
+			"Send a bounded, vocabulary-only mail evidence packet to the separately consented provider and apply local auto kind labels. Provider output is advisory and untrusted; labels never verify a sender or transaction. No sync or scheduled invocation.",
 			closedObject(map[string]*jsonschema.Schema{
 				toolArgLimit:  boundedIntegerSchema("Maximum messages (1-100; omit for the configured batch size)", 1, 100),
 				"message_ids": {Type: "array", Items: boundedIntegerSchema("Archived message ID", 1, maxJSONSafeInteger), MinItems: &minimum, MaxItems: &maximum},

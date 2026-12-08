@@ -20,7 +20,7 @@ const (
 	PacketSchema    = "mail-kind-packet-v2"
 	PolicyVersion   = "mail-kind-policy-v2"
 	QuestionVersion = "mail-kind-questions-v1"
-	DataFields      = "sender domain; subject (256 characters); authored text excerpt (1500 characters), with URLs, long digit runs and email local parts masked; attachment counts by MIME type. No recipients, attachment bytes, or raw HTML."
+	DataFields      = "registrable sender domain; subject (256 characters) and authored text excerpt (1500 characters) as words from a built-in vocabulary of kind words, each run of other words sent as [other] and digits and punctuation dropped; attachment counts by MIME type from a fixed list, other types as other. Mail with no vocabulary word is not sent. No recipients, attachment names or bytes, or raw HTML."
 )
 
 // Config is disabled by default. Credentials are read only by the daemon.

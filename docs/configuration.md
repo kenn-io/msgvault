@@ -88,14 +88,13 @@ provider keys alone never turns on processing.
 ## Mail kind classification
 
 Not in the latest release yet. Classification is disabled by default and runs
-only when you explicitly request a batch. The daemon sends the sender's
-registrable domain, a subject of at most 256 characters, an authored text
-excerpt of at most 1500 characters, and attachment counts by common MIME type
-(other types count as `other`) to the fixed Jev endpoint. Text is normalized
-first, then URLs, email addresses, social handles, IP addresses, code-like
-tokens, and four or more digits, even across spaces or punctuation, are masked
-before truncation. Recipients, attachment names and bytes, and raw HTML are
-excluded. Sent mail and drafts, including mail from addresses not recognized as
+only when you explicitly request a batch. The daemon sends only the sender's
+registrable domain, attachment counts by MIME type from a fixed list (other
+types count as `other`), and the words of the subject (at most 256 characters)
+and authored text excerpt (at most 1500 characters) that are in a built-in
+vocabulary of kind words, with each run of other words replaced by `[other]`,
+to the fixed Jev endpoint; mail with no vocabulary word is not sent.
+Recipients, attachment names and bytes, and raw HTML are excluded. Sent mail and drafts, including mail from addresses not recognized as
 yours, chat messages, and deterministic transactional records are skipped. So
 is mail that mentions a code, password, PIN, or key in any field, and mail
 with a credential in any field, including fields that are never sent:
