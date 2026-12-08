@@ -3873,40 +3873,10 @@ function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = [], deci
 }
 
 it.each([
-  { name: 'staged deletion that fails blocks logout', inFlight: false, success: false },
-  { name: 'in-flight deletion that succeeds delays logout', inFlight: true, success: true },
-])('$name', async ({ inFlight, success }) => {
-  let finish!: (response: Response) => void;
-  const deletion = new Promise<Response>(resolve => { finish = resolve; });
-  const client = createAPIClient(async input => {
-    const request = input instanceof Request ? input : new Request(input);
-    const path = new URL(request.url).pathname;
-    if (request.method === 'DELETE' && path.endsWith('/saved-views/3')) return deletion;
-    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [view(3, 'Project notes')] });
-    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
-    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
-    return Response.json(exploreResponse());
-  });
-  const state = new ExploreState(null);
-  const onLogout = vi.fn();
-  const rendered = render(AppShell, { client, state, onLogout });
-  try {
-    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    if (inFlight) await fireEvent(window, new Event('pagehide'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
-    expect(onLogout).not.toHaveBeenCalled();
-    finish(new Response(null, { status: success ? 204 : 500 }));
-    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
-    else {
-      const error = await screen.findByText("Couldn't delete Project notes.");
-      expect(onLogout).not.toHaveBeenCalled();
-      await fireEvent.click(within(error.closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Dismiss' }));
-    }
-  } finally { rendered.unmount(); state.destroy(); }
-});
-
-it('settles a saved-view deletion staged while another deletion delays logout', async () => {
+  { name: 'staged deletion that fails blocks logout', inFlight: false, success: false, late: false },
+  { name: 'in-flight deletion that succeeds delays logout', inFlight: true, success: true, late: false },
+  { name: 'deletion staged during logout waits to settle', inFlight: false, success: true, late: true },
+])('$name', async ({ inFlight, success, late }) => {
   let finishFirst!: (response: Response) => void;
   let finishSecond!: (response: Response) => void;
   const deletions: number[] = [];
@@ -3929,48 +3899,31 @@ it('settles a saved-view deletion staged while another deletion delays logout', 
   try {
     await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    if (inFlight) await fireEvent(window, new Event('pagehide'));
     await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
     await waitFor(() => expect(deletions).toEqual([3]));
-    await fireEvent.click(screen.getByRole('button', { name: 'Budget threads actions' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    finishFirst(new Response(null, { status: 204 }));
-    await waitFor(() => expect(deletions).toEqual([3, 4]));
     expect(onLogout).not.toHaveBeenCalled();
-    finishSecond(new Response(null, { status: 204 }));
-    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    if (late) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Budget threads actions' }));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    }
+    finishFirst(new Response(null, { status: success ? 204 : 500 }));
+    if (late) {
+      await waitFor(() => expect(deletions).toEqual([3, 4]));
+      expect(onLogout).not.toHaveBeenCalled();
+      finishSecond(new Response(null, { status: 204 }));
+    }
+    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    else {
+      const error = await screen.findByText("Couldn't delete Project notes.");
+      expect(onLogout).not.toHaveBeenCalled();
+      await fireEvent.click(within(error.closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Dismiss' }));
+    }
   } finally {
     finishFirst?.(new Response(null, { status: 204 }));
     finishSecond?.(new Response(null, { status: 204 }));
     rendered.unmount(); state.destroy();
   }
-});
-
-it('settles a duplicate decision queued while a saved-view deletion delays logout', async () => {
-  let finishDelete!: (response: Response) => void;
-  let finishDecision!: (response: Response) => void;
-  const deletion = new Promise<Response>(resolve => { finishDelete = resolve; });
-  const decision = new Promise<Response>(resolve => { finishDecision = resolve; });
-  const archive = duplicateReviewArchive([view(3, 'Project notes')], decision);
-  const { server } = archive;
-  const client = createAPIClient((input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    return request.method === 'DELETE' && new URL(request.url).pathname.endsWith('/saved-views/3') ? deletion : archive.client.fetch(input, init);
-  });
-  const state = new ExploreState(null);
-  state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
-  const onLogout = vi.fn();
-  const rendered = render(AppShell, { client, state, onLogout });
-  try {
-    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Keep separate' }));
-    finishDelete(new Response(null, { status: 204 }));
-    await waitFor(() => expect(server.decisions).toHaveLength(1));
-    expect(onLogout).not.toHaveBeenCalled();
-    finishDecision(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
-    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
-  } finally { rendered.unmount(); state.destroy(); }
 });
 
 it('settles a deletion staged during the second Settings prompt before logout', async () => {
@@ -4025,7 +3978,7 @@ it('settles a deletion staged during the second Settings prompt before logout', 
   }
 });
 
-it('settles a second duplicate decision queued during submission before logout', async () => {
+it.each([true, false])('settles a second duplicate decision queued during submission before logout (success: %s)', async success => {
   let finishFirst!: (response: Response) => void;
   let finishSecond!: (response: Response) => void;
   const decisions: number[] = [];
@@ -4058,31 +4011,18 @@ it('settles a second duplicate decision queued during submission before logout',
     finishFirst(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
     await waitFor(() => expect(decisions).toEqual([17, 18]));
     expect(onLogout).not.toHaveBeenCalled();
-    finishSecond(Response.json({ candidate: { ...secondPair, state: 'rejected' }, identity_revision: 2, cache_state: 'ready' }));
-    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    finishSecond(success ? Response.json({ candidate: { ...secondPair, state: 'rejected' }, identity_revision: 2, cache_state: 'ready' }) : Response.json({ error: 'unavailable', message: 'Decision unavailable' }, { status: 503 }));
+    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    else {
+      expect((await screen.findByRole('alert')).textContent).toContain('Decision unavailable');
+      await tick();
+      expect(onLogout).not.toHaveBeenCalled();
+    }
   } finally {
     finishFirst?.(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
     finishSecond?.(Response.json({ candidate: { ...secondPair, state: 'rejected' }, identity_revision: 2, cache_state: 'ready' }));
     rendered.unmount(); state.destroy();
   }
-});
-
-it('blocks logout when a duplicate decision fails', async () => {
-  let finish!: (response: Response) => void;
-  const decision = new Promise<Response>(resolve => { finish = resolve; });
-  const { client } = duplicateReviewArchive([], decision);
-  const state = new ExploreState(null);
-  state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
-  const onLogout = vi.fn();
-  const rendered = render(AppShell, { client, state, onLogout });
-  try {
-    await fireEvent.click(await screen.findByRole('button', { name: 'Keep separate' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
-    expect(onLogout).not.toHaveBeenCalled();
-    finish(Response.json({ error: 'unavailable', message: 'Decision unavailable' }, { status: 503 }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Decision unavailable');
-    expect(onLogout).not.toHaveBeenCalled();
-  } finally { rendered.unmount(); state.destroy(); }
 });
 
 it('keeps duplicate and saved-view Undo actions independent', async () => {

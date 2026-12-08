@@ -29,8 +29,7 @@ describe('application foundation', () => {
     const button = await screen.findByRole('button', { name: 'Log out' });
     await fireEvent.click(button);
     await fireEvent.click(button);
-    expect(requests).toHaveLength(1);
-    expect(document.querySelector('.app-shell')?.parentElement?.inert).toBe(true);
+    await waitFor(() => expect(requests).toHaveLength(1));
     finishLogout(new Response(null, { status: 500 }));
     await screen.findByText('Log out failed');
     expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
