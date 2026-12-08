@@ -509,8 +509,12 @@ analytics/
 └── _last_sync.json
 ```
 
-Messages are partitioned by year for efficient time-range queries, and Parquet
-views exclude conversations classified as `cold` in `conversation_policy`.
+Messages are partitioned by year for efficient time-range queries. The
+`messages` view and analytical views built from it (`v_messages`, `v_senders`,
+`v_domains`, `v_labels`, `v_threads`, `message_records`) exclude conversations
+classified as `cold` in `conversation_policy`; other base views such as
+`conversations`, `attachments`, and `message_recipients` retain cold-room rows
+unless joined against `messages`.
 `message_records/` holds schema.org JSON-LD transactional records extracted
 from archived email. The cache omits full message bodies. Its size depends on message count,
 participants, attachments, and the derived datasets included in the build.

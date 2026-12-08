@@ -37,8 +37,9 @@ reports four checks:
 
 This command does not compare Gmail and archive message IDs, inspect
 attachments for completeness, or confirm that every archived message has an
-entry in the full-text search index. Use these read-only diagnostics for those
-checks:
+entry in the full-text search index. Attachment completeness is not verified by
+a separate diagnostic yet; for message-ID comparison and FTS-document checks,
+use these read-only commands:
 
 - [`msgvault diagnose-gmail-inventory --source-id <id>`](../cli-reference.md#diagnose-gmail-inventory)
   compares live Gmail message IDs against one archived Gmail source without

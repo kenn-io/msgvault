@@ -104,12 +104,16 @@ and [CLI usage](cli-reference.md#typo-tolerant-filenames).
 Lists expanded archived calendar occurrences across synced Google and Microsoft
 365/Outlook.com calendars, imported `.ics` files, and email invitations without
 contacting upstream providers. Accepts required RFC3339 `from` and `to` bounds
-(`to` must be after `from`; returns `400 query_too_broad` if expansion exceeds
-the series or step limits). Requires owner authentication or a delegated agent
-token with `calendar.event.read`, which limits results to the grant's calendar
-sources (with optional delegated `account`, `collection`, `source_id`, or
-`source_ids` narrowing) and masks verification codes in subjects and attendees
-unless `verification.read` is also granted.
+(`to` must be after `from`). Hard query caps (such as too many recurring series
+or exceptions overlapping the window) return `400 query_too_broad`. When
+recurrence expansion hits its per-series or request step limits, the endpoint
+returns HTTP `200` with completed occurrences and lists incomplete series under
+`unexpandable`; inspect `unexpandable` to confirm completeness. Requires owner
+authentication or a delegated agent token with `calendar.event.read`, which
+limits results to the grant's calendar sources (with optional delegated
+`account`, `collection`, `source_id`, or `source_ids` narrowing) and masks
+verification codes in subjects and attendees unless `verification.read` is also
+granted.
 
 ### Calendar control
 
