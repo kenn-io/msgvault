@@ -433,19 +433,6 @@ func TestPackageRecordsSkippedRowsAndResolvesImportedIDs(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	assert.ElementsMatch(t, []string{"1", "", "2"}, skippedIDs)
-	summary, err := st.SummarizeUnresolved(t.Context(), first.SourceID)
-	require.NoError(t, err)
-	require.Len(t, summary.Groups, 1)
-	assert.EqualValues(t, 3, summary.Groups[0].Count)
-	assert.Len(t, summary.Groups[0].Examples, 3)
-	_, err = ImportPackage(t.Context(), st, root)
-	require.NoError(t, err)
-	summary, err = st.SummarizeUnresolved(t.Context(), first.SourceID)
-	require.NoError(t, err)
-	assert.EqualValues(t, 3, summary.Messages)
-	assert.Contains(t, summary.Groups[0].Examples[0], "record 1")
-	assert.Contains(t, summary.Groups[0].Examples[1], "record 2")
-	assert.Contains(t, summary.Groups[0].Examples[2], "record 3")
 
 	testutil.WriteFile(t, root, "Messages/c200000000000000001/messages.json", []byte(`[{"ID":"1","Contents":"recovered"},{"ID":"2","Contents":"recovered"}]`))
 	_, err = ImportPackage(t.Context(), st, root)
@@ -463,9 +450,6 @@ func TestPackageRecordsSkippedRowsAndResolvesImportedIDs(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	assert.ElementsMatch(t, []string{"1", "2"}, resolvedIDs)
-	summary, err = st.SummarizeUnresolved(t.Context(), first.SourceID)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, summary.Messages)
 }
 
 func TestPackageLoadsUnresolvedIDsOnce(t *testing.T) {

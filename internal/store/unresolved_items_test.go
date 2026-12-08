@@ -59,6 +59,62 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	})
 }
 
+func TestSummarizeDiscordSkippedRows(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	start := func(kind string) int64 {
+		t.Helper()
+		id, err := f.Store.StartSyncContext(t.Context(), source.ID, kind)
+		require.NoError(t, err)
+		return id
+	}
+	record := func(run int64, item store.SyncRunItem) {
+		t.Helper()
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	complete := func(run int64) {
+		t.Helper()
+		require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
+	}
+	path := "Messages/c200000000000000001/messages.json"
+	skips := []store.SyncRunItem{
+		{SourceMessageID: "1", Phase: path, Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"},
+		{Phase: path, Status: "skipped", ErrorKind: "missing_id", ErrorMessage: "record 2"},
+		{SourceMessageID: "2", Phase: path, Status: "skipped", ErrorKind: "malformed_record", ErrorMessage: "record 3"},
+		{SourceMessageID: "3", Phase: path, Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 4"},
+	}
+	first := start("import-discord-package")
+	for _, item := range skips {
+		record(first, item)
+	}
+	complete(first)
+	replay := start("import-discord-package")
+	record(replay, skips[0])
+	record(replay, skips[1])
+	complete(replay)
+	other := start("import-other")
+	record(other, store.SyncRunItem{SourceMessageID: "1", Phase: "ingest", Status: "resolved"})
+	complete(other)
+
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, summary.Messages)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseDiscordSkipped, Count: 4, Examples: []string{
+		path + " · record 1: empty record", path + " · record 2: missing id", path + " · record 3: malformed record",
+	}}}, summary.Groups)
+	resolved := start("import-discord-package")
+	record(resolved, store.SyncRunItem{SourceMessageID: "1", Phase: "ingest", Status: "resolved"})
+	complete(resolved)
+	summary, err = f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, summary.Messages)
+	require.Len(t, summary.Groups, 1)
+	assert.EqualValues(t, 3, summary.Groups[0].Count)
+	assert.Contains(t, summary.Groups[0].Examples, path+" · record 2: missing id")
+}
+
 func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	f := newIMAPMembershipFixture(t)
 	archived := f.createMessage(t, "Archive|1", "")
