@@ -2,7 +2,7 @@
   import { recordingSelection } from './lib/archive/recording-selection';
   import { defaultExploreURLState, serializeExploreURLState } from './lib/explore/state.svelte';
   import { getSettings as generatedGetSettings } from './lib/api/generated/api/api';
-  import { Button } from '@kenn-io/kit-ui';
+  import { Button, showFlash } from '@kenn-io/kit-ui';
   import { startTelemetryReporting, stopTelemetryReporting } from './lib/telemetry/actions';
   import { onMount } from 'svelte';
   import { receiveGoogleContactsCallback } from './lib/settings/google-authorization';
@@ -124,6 +124,12 @@
     // in their link read this browser's remembered mode first.
     if (mode) rememberSearchMode(mode, availableSearchModeStorage());
   }
+  async function logout(): Promise<void> {
+    if (session.loading) return;
+    if (!await session.logout()) {
+      showFlash('Log out failed', { tone: 'danger', durationMs: 8000 });
+    }
+  }
   function settingString(
     setting:
       | {
@@ -147,7 +153,8 @@
 {:else if session.authMode === 'required'}
   <Login {session} />
 {:else if shellMounted}
-  <AppShell client={session.client} {appearanceDefaults} {searchModeDefault}>
+  <div inert={session.loading} style="display: contents">
+  <AppShell client={session.client} {appearanceDefaults} {searchModeDefault} onLogout={session.authMode === 'session' ? logout : undefined}>
     {#snippet settings(cardDAVRequest, onCardDAVRequestConsumed, navigationTarget, category, onCategoryChange, onSources, onOpenStatus, onStatusChange, operationsController, onDirectoryChange, onOpenPerson)}
       <SettingsWorkspace
         client={session.client}
@@ -167,6 +174,7 @@
       />
     {/snippet}
   </AppShell>
+  </div>
 {:else if session.error !== undefined}
   <main class="boot-screen" aria-label="Connection error">
     <p class="boot-screen__brand">msgvault</p>

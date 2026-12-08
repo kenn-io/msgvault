@@ -43,6 +43,8 @@ export class ShellData {
   #timer: ReturnType<typeof setInterval> | undefined;
   #controller: AbortController | undefined;
   #duplicateRequest = 0;
+  #deleteRequests = new Set<Promise<string | undefined>>();
+  get hasPendingDeletes(): boolean { return !!this.pending || this.#deleteRequests.size > 0; }
 
   constructor(client: APIClient, operations = new OperationsController(client)) {
     this.#client = client;
@@ -136,7 +138,7 @@ export class ShellData {
   async deleteView(view: SavedView): Promise<string | undefined> {
     const previous = this.pending;
     this.pending = view;
-    if (previous) return this.commitDelete(previous);
+    if (previous) return this.trackDelete(previous);
   }
 
   async undoDelete(): Promise<void> {
@@ -148,7 +150,19 @@ export class ShellData {
   async expireDelete(): Promise<string | undefined> {
     const view = this.pending;
     this.pending = undefined;
-    if (view) return this.commitDelete(view);
+    if (view) return this.trackDelete(view);
+  }
+
+  async settleDeletes(): Promise<string | undefined> {
+    void this.expireDelete();
+    return (await Promise.all(this.#deleteRequests)).find(error => error !== undefined);
+  }
+
+  private trackDelete(view: SavedView): Promise<string | undefined> {
+    const request = this.commitDelete(view);
+    this.#deleteRequests.add(request);
+    void request.then(() => this.#deleteRequests.delete(request));
+    return request;
   }
 
   private async restoreView(view: SavedView): Promise<void> {

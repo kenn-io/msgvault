@@ -123,6 +123,7 @@
     ]>;
     appearanceDefaults?: AppearanceDefaults;
     searchModeDefault?: ExploreSearchMode;
+    onLogout?: () => void;
   }
   let {
     client,
@@ -131,9 +132,28 @@
     settings = undefined,
     appearanceDefaults = { theme: 'system', density: 'compact' },
     searchModeDefault = undefined,
+    onLogout = undefined,
   }: Props = $props();
   const ownsState = untrack(() => providedState === undefined);
   const exploreState = untrack(() => providedState ?? new ExploreState());
+  let destroyed = false;
+  function logOut(): void {
+    if (!onLogout) return;
+    const leave = async () => {
+      if (destroyed) return;
+      do {
+        const viewError = await shellData.settleDeletes();
+        if (destroyed) return;
+        const decision = await directoryReviewController.settleDecision();
+        if (destroyed) return;
+        if (viewError) showFlash(viewError, { tone: 'danger', durationMs: 8000 });
+        if (decision && !decision.ok && decision.kind === 'merge_required') flashDecisionError('Resolve the possible duplicate before logging out.');
+        if (viewError || (decision && !decision.ok)) return;
+      } while (shellData.hasPendingDeletes || directoryReviewController.pending);
+      if (!exploreState.holdNavigation({ workspace: 'everything' }, () => void leave())) onLogout();
+    };
+    if (!exploreState.holdNavigation({ workspace: 'everything' }, () => void leave())) void leave();
+  }
   const reportedWorkspace = $derived(exploreState.current.workspace);
   $effect(() => {
     if (!enabled) return;
@@ -1283,6 +1303,7 @@
     };
   });
   onDestroy(() => {
+    destroyed = true;
     debouncedSearchPatch.cancel();
     loader.destroy();
     archivedMeeting.cancel();
@@ -1327,6 +1348,7 @@
       onNavigate={openWorkspaceTab}
       onToggleCollapsed={toggleSidebar}
       onOpenHelp={openKeyboardHelp}
+      onLogout={onLogout ? logOut : undefined}
     />
   {/if}
   <div class="app-column" inert={drawerOpen}>
@@ -1648,6 +1670,7 @@
         active={exploreState.current.workspace}
         collapsed={false}
         onCloseNavigation={() => void closeDrawer()}
+        onLogout={onLogout ? () => { void closeDrawer().then(logOut); } : undefined}
         showCollapseToggle={false}
         jobs={shellData.jobs}
         duplicateCount={shellData.duplicateCount}

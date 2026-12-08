@@ -3627,6 +3627,78 @@ function settingsWithLeaveGuard(client: ReturnType<typeof createAPIClient>) {
   });
 }
 
+it.each([
+  { width: 1024, late: false },
+  { width: 480, late: false },
+  { width: 480, late: true },
+])('asks before logging out with a Settings draft at width $width (edited during logout: $late)', async ({ width, late }) => {
+  const previousWidth = window.innerWidth;
+  window.innerWidth = width;
+  window.history.replaceState(null, '', late ? '/' : '/?workspace=settings');
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const deletions: number[] = [];
+  const settingsClient = settingsLeaveClient();
+  const client = createAPIClient((input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && /\/saved-views\/(3|4)$/.test(path)) {
+      const id = Number(path.split('/').at(-1));
+      deletions.push(id);
+      return new Promise<Response>(resolve => { if (id === 3) finishFirst = resolve; else finishSecond = resolve; });
+    }
+    if (path.endsWith('/settings')) return settingsClient.fetch(input, init);
+    if (path.endsWith('/saved-views')) return Promise.resolve(Response.json({ saved_views: [view(3, 'Project notes'), view(4, 'Budget threads')] }));
+    if (path.endsWith('/operations/status')) return Promise.resolve(Response.json({ lanes: lanes() }));
+    if (path.endsWith('/sources/status')) return Promise.resolve(Response.json({ sources: [] }));
+    return Promise.resolve(Response.json(exploreResponse()));
+  });
+  const state = new ExploreState(window);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, settings: settingsWithLeaveGuard(client), onLogout });
+  try {
+    const logOut = async () => {
+      if (width === 480) await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    };
+    if (late) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      await logOut();
+      await waitFor(() => expect(deletions).toEqual([3]));
+      await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    }
+    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+    if (late) {
+      finishFirst(new Response(null, { status: 204 }));
+      await screen.findByRole('button', { name: 'Discard and leave' });
+      await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Budget threads actions' }));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      await screen.findByText('Deleted Budget threads');
+    } else {
+      await logOut();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
+      expect(onLogout).not.toHaveBeenCalled();
+      await logOut();
+    }
+    expect(onLogout).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
+    if (late) {
+      await waitFor(() => expect(deletions).toEqual([3, 4]));
+      expect(onLogout).not.toHaveBeenCalled();
+      finishSecond(new Response(null, { status: 204 }));
+    }
+    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+  } finally {
+    finishFirst?.(new Response(null, { status: 204 }));
+    finishSecond?.(new Response(null, { status: 204 }));
+    rendered.unmount(); state.destroy(); window.innerWidth = previousWidth;
+  }
+});
+
 it.each(['Stay', 'Discard and leave'])('restores held Back before a saved view replaces the Settings leave choice, then %s', async (choice) => {
   window.history.replaceState(null, '', '/?workspace=files');
   window.history.pushState({ exploreIndex: 3 }, '', '/?workspace=settings');
@@ -3827,12 +3899,12 @@ it('opens the survivor and refreshes the duplicate pair after merging saved peop
   } finally { view.unmount(); state.destroy(); }
 });
 
-function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = []) {
+function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = [], decisionResponse?: Promise<Response>) {
   const server = { changed: false, deleted: false, decisions: [] as unknown[] };
   const client = createAPIClient(async input => {
     const request = input instanceof Request ? input : new Request(input);
     const url = new URL(request.url), path = url.pathname;
-    if (path.endsWith('/17/review/reject')) { server.decisions.push(await request.json()); return Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }); }
+    if (path.endsWith('/17/review/reject')) { server.decisions.push(await request.json()); return decisionResponse ?? Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }); }
     if (path.endsWith('/saved-views/3') && request.method === 'DELETE') { server.deleted = true; return new Response(null, { status: 204 }); }
     if (path.endsWith('/saved-views')) return Response.json({ saved_views: server.deleted ? [] : savedViews });
     if (path.endsWith('/identity/match-candidates')) return Response.json({ candidates: [{ ...pair, review_token: server.changed ? 'fresh-17' : pair.review_token }], limit: Number(url.searchParams.get('limit')), offset: 0 });
@@ -3844,6 +3916,142 @@ function duplicateReviewArchive(savedViews: ReturnType<typeof view>[] = []) {
   });
   return { client, server };
 }
+
+it.each([
+  { name: 'staged deletion that fails blocks logout', inFlight: false, success: false, late: false },
+  { name: 'in-flight deletion that succeeds delays logout', inFlight: true, success: true, late: false },
+  { name: 'deletion staged during logout waits to settle', inFlight: false, success: true, late: true },
+])('$name', async ({ inFlight, success, late }) => {
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const deletions: number[] = [];
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && /\/saved-views\/(3|4)$/.test(path)) {
+      const id = Number(path.split('/').at(-1));
+      deletions.push(id);
+      return new Promise<Response>(resolve => { if (id === 3) finishFirst = resolve; else finishSecond = resolve; });
+    }
+    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [view(3, 'Project notes'), view(4, 'Budget threads')] });
+    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
+    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(null);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    if (inFlight) await fireEvent(window, new Event('pagehide'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(deletions).toEqual([3]));
+    expect(onLogout).not.toHaveBeenCalled();
+    if (late) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Budget threads actions' }));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    }
+    finishFirst(new Response(null, { status: success ? 204 : 500 }));
+    if (late) {
+      await waitFor(() => expect(deletions).toEqual([3, 4]));
+      expect(onLogout).not.toHaveBeenCalled();
+      finishSecond(new Response(null, { status: 204 }));
+    }
+    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    else {
+      const error = await screen.findByText("Couldn't delete Project notes.");
+      expect(onLogout).not.toHaveBeenCalled();
+      await fireEvent.click(within(error.closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Dismiss' }));
+    }
+  } finally {
+    finishFirst?.(new Response(null, { status: 204 }));
+    finishSecond?.(new Response(null, { status: 204 }));
+    rendered.unmount(); state.destroy();
+  }
+});
+
+it('does not log out after the shell is destroyed during a deletion', async () => {
+  let finishDelete!: (response: Response) => void;
+  const settleDeletes = vi.spyOn(ShellData.prototype, 'settleDeletes');
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && path.endsWith('/saved-views/3')) return new Promise<Response>(resolve => { finishDelete = resolve; });
+    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [view(3, 'Project notes')] });
+    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
+    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(null);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  let mounted = true;
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(finishDelete).toBeDefined());
+    rendered.unmount();
+    mounted = false;
+    finishDelete(new Response(null, { status: 204 }));
+    await settleDeletes.mock.results[0].value;
+    await tick();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(onLogout).not.toHaveBeenCalled();
+  } finally {
+    finishDelete?.(new Response(null, { status: 204 }));
+    if (mounted) rendered.unmount();
+    state.destroy(); settleDeletes.mockRestore();
+  }
+});
+
+it.each([true, false])('settles a second duplicate decision queued during submission before logout (success: %s)', async success => {
+  let finishFirst!: (response: Response) => void;
+  let finishSecond!: (response: Response) => void;
+  const decisions: number[] = [];
+  const secondPair = { ...pair, id: 18, review_token: 'review-18' };
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const url = new URL(request.url), path = url.pathname;
+    if (/\/(17|18)\/review\/reject$/.test(path)) {
+      const id = Number(path.split('/').at(-3));
+      decisions.push(id);
+      return new Promise<Response>(resolve => { if (id === 17) finishFirst = resolve; else finishSecond = resolve; });
+    }
+    if (path.endsWith('/identity/match-candidates')) return Response.json({ candidates: [pair, secondPair], limit: Number(url.searchParams.get('limit')), offset: 0 });
+    if (/\/participants\/(1|2)$/.test(path)) return Response.json({ id: Number(path.split('/').at(-1)), display_label: 'Synthetic person', identifiers: [], activity_count: 3 });
+    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [] });
+    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
+    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(null);
+  state.commitNavigation({ workspace: 'relationships', peopleDuplicates: true });
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  try {
+    await screen.findAllByRole('button', { name: 'Keep separate' });
+    await fireEvent.click(within(document.getElementById('duplicate-17')!).getByRole('button', { name: 'Keep separate' }));
+    await fireEvent.click(within(document.getElementById('duplicate-18')!).getByRole('button', { name: 'Keep separate' }));
+    await waitFor(() => expect(decisions).toEqual([17]));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    finishFirst(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
+    await waitFor(() => expect(decisions).toEqual([17, 18]));
+    expect(onLogout).not.toHaveBeenCalled();
+    finishSecond(success ? Response.json({ candidate: { ...secondPair, state: 'rejected' }, identity_revision: 2, cache_state: 'ready' }) : Response.json({ error: 'unavailable', message: 'Decision unavailable' }, { status: 503 }));
+    if (success) await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    else {
+      expect((await screen.findByRole('alert')).textContent).toContain('Decision unavailable');
+      await tick();
+      expect(onLogout).not.toHaveBeenCalled();
+    }
+  } finally {
+    finishFirst?.(Response.json({ candidate: { ...pair, state: 'rejected' }, identity_revision: 1, cache_state: 'ready' }));
+    finishSecond?.(Response.json({ candidate: { ...secondPair, state: 'rejected' }, identity_revision: 2, cache_state: 'ready' }));
+    rendered.unmount(); state.destroy();
+  }
+});
 
 it('keeps duplicate and saved-view Undo actions independent', async () => {
   const { client, server } = duplicateReviewArchive([view(3, 'Project notes')]);

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Chip, IconButton, KbdBadge, overlayScrollbars, Tooltip } from '@kenn-io/kit-ui';
   import CircleHelp from '@lucide/svelte/icons/circle-help';
+  import LogOut from '@lucide/svelte/icons/log-out';
   import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
   import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
   import X from '@lucide/svelte/icons/x';
@@ -30,6 +31,7 @@
     onToggleCollapsed: () => void;
     onOpenHelp: () => void;
     onCloseNavigation?: () => void;
+    onLogout?: () => void;
     onOpenView?: (view: SavedView) => void;
     onRenameView?: (view: SavedView, name: string) => Promise<string | undefined>;
     onDescribeView?: (view: SavedView, description: string) => Promise<string | undefined>;
@@ -52,6 +54,7 @@
     onToggleCollapsed,
     onOpenHelp,
     onCloseNavigation = undefined,
+    onLogout = undefined,
     onOpenView = () => undefined,
     onRenameView = async () => undefined,
     onDescribeView = undefined,
@@ -135,6 +138,14 @@
         {#if !collapsed}<span class="sidebar__label">Help</span><KbdBadge keys={['?']} />{/if}
       </button>
     </Tooltip>
+    {#if onLogout}
+      <Tooltip text="Log out" side={collapsed ? 'right' : 'bottom'}>
+        <button type="button" class="sidebar__item sidebar__item--footer" aria-label="Log out" onclick={onLogout}>
+          <LogOut size={18} aria-hidden="true" />
+          {#if !collapsed}<span class="sidebar__label">Log out</span>{/if}
+        </button>
+      </Tooltip>
+    {/if}
     <SyncStatusMenu {onPastRuns} store={jobs} {collapsed} onOpen={onOpenJob} />
     {#if showCollapseToggle}
       <Tooltip text={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} side={collapsed ? 'right' : 'bottom'}>

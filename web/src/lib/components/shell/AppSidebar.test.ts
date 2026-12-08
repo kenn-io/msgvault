@@ -30,6 +30,13 @@ function renderSidebar(overrides: Record<string, unknown> = {}) {
 const primary = () => within(screen.getByRole('navigation', { name: 'Primary' }));
 
 describe('AppSidebar', () => {
+  it('calls log out', async () => {
+    const onLogout = vi.fn();
+    renderSidebar({ onLogout });
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(onLogout).toHaveBeenCalledOnce();
+  });
+
   it.each([4, 500])('shows a waiting badge of %s', duplicateCount => {
     renderSidebar({ duplicateCount });
     expect(primary().getByRole('button', { name: duplicateCount === 500 ? 'People 500+' : 'People 4' }).textContent).toContain(duplicateCount === 500 ? '500+' : '4');

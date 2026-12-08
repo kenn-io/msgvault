@@ -9,6 +9,47 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
+  it('ignores repeated logout clicks and allows retry after failure', async () => {
+    window.history.replaceState(null, '', '/');
+    let finishLogout!: (response: Response) => void;
+    const requests: Request[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/session' && request.method === 'DELETE') {
+        requests.push(request);
+        return new Promise<Response>(resolve => { finishLogout = resolve; });
+      }
+      if (path === '/api/session') return Response.json({ auth_mode: 'session', csrf_token: 'csrf-token', https: true });
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
+      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
+      return Response.json({}, { status: 404 });
+    });
+    render(App, { session: createSessionController(fetchFn) });
+    const button = await screen.findByRole('button', { name: 'Log out' });
+    await fireEvent.click(button);
+    await fireEvent.click(button);
+    await waitFor(() => expect(requests).toHaveLength(1));
+    finishLogout(new Response(null, { status: 500 }));
+    await screen.findByText('Log out failed');
+    expect(screen.queryByRole('form', { name: 'Log in' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    finishLogout(new Response(null, { status: 204 }));
+    await screen.findByRole('form', { name: 'Log in' });
+  });
+
+  it.each(['loopback', 'api_key', 'delegated', 'caller'])('hides log out in %s mode', async auth_mode => {
+    const session = createSessionController(async input =>
+      new URL((input as Request).url).pathname === '/api/session'
+        ? Response.json({ auth_mode, https: false })
+        : Response.json({}, { status: 404 }),
+    );
+    render(App, { session });
+    await screen.findByRole('main', { name: 'Messages' });
+    expect(screen.queryByRole('button', { name: 'Log out' })).toBeNull();
+  });
+
   it('updates Overview when the shell refreshes a finished job', async () => {
     let running = true;
     const session = createSessionController(async input => {

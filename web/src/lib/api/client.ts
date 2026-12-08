@@ -57,7 +57,7 @@ export function createSessionAwareAPIClient(
     }
 
     const response = await fetchFn(request);
-    if (response.status === 401 && (await isSessionUnauthorized(response))) onUnauthorized();
+    if (response.status === 401 && (await isSessionUnauthorized(response)) && csrfToken() === token) onUnauthorized();
     return response;
   };
 
