@@ -122,7 +122,7 @@ func BuildPacket(in Input) (Packet, bool) {
 		len(in.Subject) > 16<<10 {
 		return Packet{}, false
 	}
-	if content, bounded := in.credentialContent(); !bounded || verification.Is(content) {
+	if content, bounded := in.credentialContent(); !bounded || verification.Is(content) || evidenceHasCue(content) {
 		return Packet{}, false
 	}
 

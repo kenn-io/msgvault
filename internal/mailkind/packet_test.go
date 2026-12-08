@@ -1,6 +1,7 @@
 package mailkind
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"reflect"
 	"strings"
@@ -245,9 +246,99 @@ func TestOutboundCleanInvariant(t *testing.T) {
 		{Excerpt: "ref 1 2 3 4"},
 		{Excerpt: "ref 12-34"},
 		{Excerpt: "code ab12"},
+		{Excerpt: "track /r?t=abcdef"},
+		{Excerpt: "track ?t=abcdef"},
 		{SenderDomain: "shop.example/path"},
 		{Attachments: map[string]int{"application/x-private-name": 1}},
 	} {
 		assert.False(t, outboundClean(packet), "%+v", packet)
+	}
+}
+
+// Round two of the adversarial review: one row per input it traced through the
+// first fix.
+func TestBuildPacketOutboundRoundTwo(t *testing.T) {
+	const ineligible = "<ineligible>"
+	for _, tc := range []struct{ name, subject, body, html, excerpt string }{
+		// Codes after a bare "code".
+		{"letters-only code", "", "Your code is QXRTWM", "", ineligible},
+		{"Steam Guard letters", "", "Your Steam Guard code: FKQRT", "", ineligible},
+		{"Steam Guard mixed", "", "Steam Guard code: F7K2Q", "", ineligible},
+		{"French verification code", "", "Votre code de vérification est « QXRTWM »", "", ineligible},
+		{"French quoted mixed code", "", "Votre code « K7X3Q2P »", "", ineligible},
+		{"French quoted letters code", "", "Votre code est « QXRTWM »", "", ineligible},
+		{"confirmation code with hyphen", "", "confirmation code: QXR-TWM", "", ineligible},
+		{"hyphen-split code", "", "Your code is X7K-2QP", "", ineligible},
+		{"short code after colon", "", "code: K7XQ", "", ineligible},
+		{"em-dash gap", "", "code — K7X3Q2P", "", ineligible},
+		{"bidi isolates around digits", "", "Your code is \u2068482 913\u2069", "", ineligible},
+		{"bidi isolates around mixed code", "", "Your code is \u2068K7X3Q2P\u2069", "", ineligible},
+		{"marks inside digits", "", "Your code is 48\u200e29\u200e13", "", ineligible},
+		{"subject cue with code in body", "Your verification code", "K7X3Q2P", "", ineligible},
+		// Secrets named by other words.
+		{"temporary password", "", "Your temporary password is Xq7mPz2Lk9Wb", "", ineligible},
+		{"API token", "", "API token ghp_aB1cD2eF3gH4iJ5kL6", "", ineligible},
+		{"CVV", "", "CVV 123", "", ineligible},
+		{"cue only in title", "Account update", "", "<title>Your recovery codes</title><p>qxrt-wmpl-zkab</p>", ineligible},
+		{"cue only in quoted text", "", "Thanks for your order.\n> Your recovery codes: qxrt-wmpl", "", ineligible},
+		{"comment in address", "", "Write to alice(comment)@example.test", "", ineligible},
+		// Masks.
+		{"code without a cue", "", "Use Tr4#bQ9z today", "", "Use [code] today"},
+		{"all-caps code", "", "Shipped by FKQRTX", "", "Shipped by [code]"},
+		{"hyphen-split token", "", "Ref K7-XQ2 and X7K-2QP", "", "Ref [code] and [code]"},
+		{"bidi isolates around a reference", "", "Ref \u2068482 913\u2069", "", "Ref [digits]"},
+		{"colon digits", "", "Ref 48:29:13", "", "Ref [digits]"},
+		{"pipe digits", "", "Ref 48|29|13", "", "Ref [digits]"},
+		{"underscore digits", "", "Ref 48_29_13", "", "Ref [digits]"},
+		{"comma digits", "", "Ref 4, 8, 2, 9", "", "Ref [digits]"},
+		{"superscript digits", "", "Ref ⁴⁸²⁹¹³", "", "Ref [digits]"},
+		{"keycap digits", "", "Ref 4\ufe0f\u20e38\ufe0f\u20e32\ufe0f\u20e39\ufe0f\u20e3", "", "Ref [digits]"},
+		{"fullwidth code", "", "Ref ＡＢ１２ＣＤ", "", "Ref [code]"},
+		{"numeric entities", "", "Ref &#52;&#56;&#50;&#57;&#49;&#51;", "", "Ref [digits]"},
+		{"fullwidth at sign", "", "Write to alice＠example.test", "", "Write to [local]@example.test"},
+		{"no-break space after at sign", "", "Write to alice@\u00a0example.test", "", "Write to [local]@example.test"},
+		{"zero-width space before path", "", "Open login.example.test\u200b/reset?t=AbCdEf now", "", "Open [url] now"},
+		{"letters-only wrapped tail", "", "Open https://x.test/reset?t=AbCdEf\nGhIjKlMn now", "", "Open [url] now"},
+		{"quote inside a link", "", "Open https://shop.example/r?ref=abc\"SecretPart now", "", "Open [url] now"},
+		{"short path-only link", "", "Open /r/AbCdEfGhIj now", "", "Open [url] now"},
+		{"one-segment link with a query", "", "Track /r?t=abcdef now", "", "Track [url] now"},
+		{"query without a path", "", "Track ?t=abcdef now", "", "Track [url] now"},
+		{"bracketed relative link", "", "Track (/r?t=abcdef) now", "", "Track ([url] now"},
+		{"plaintext element", "", "", "<p>Thanks</p><plaintext>alice@example.test", "Thanks"},
+		{"noframes element", "", "", "<p>Thanks</p><noframes>Private</noframes>", "Thanks"},
+		// Coverage: these still send.
+		{"social handle", "", "Follow @shop for updates", "", "Follow @[handle] for updates"},
+		{"lone at sign", "", "Price @ $5", "", "Price at $5"},
+		{"time after at", "", "Arriving at 10.30", "", "Arriving at [digits]"},
+		{"domain after at", "", "Look at example.test", "", "Look at example.test"},
+		{"text in a script without case", "", "ご注文の商品を発送しました", "", "ご注文の商品を発送しました"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subject := cmp.Or(tc.subject, "Account notice")
+			packet, ok := BuildPacket(Input{Subject: subject, BodyText: tc.body, BodyHTML: tc.html})
+			if tc.excerpt == ineligible {
+				assert.False(t, ok, packet.Excerpt)
+				return
+			}
+			require.True(t, ok)
+			assert.Equal(t, tc.excerpt, packet.Excerpt)
+		})
+	}
+	for _, cue := range []string{"Your api token rotated", "The client secret changed", "Store the secret key", "Write down your recovery phrase",
+		"Keep the seed phrase", "new pwd attached", "passwd reset", "Ihr Kennwort", "Ihr Passwort", "Tu contraseña", "Votre mot de passe",
+		"Tu código de verificación", "Votre code de vérification", "Ihr Bestätigungscode", "Ihr Sicherheitscode"} {
+		_, ok := BuildPacket(Input{Subject: "Account notice", BodyText: cue})
+		assert.False(t, ok, cue)
+	}
+}
+
+// Privately run public suffixes such as github.io would disclose a tenant
+// name, so the packet keeps the ICANN registrable domain.
+func TestRegistrableDomain(t *testing.T) {
+	for host, want := range map[string]string{
+		"mail.shop.example": "shop.example", "shop.example": "shop.example", "alice.github.io": "github.io",
+		"alice.blogspot.com": "blogspot.com", "mail.shop.co.uk": "shop.co.uk", "co.uk": "", "example": "", "": "",
+	} {
+		assert.Equal(t, want, registrableDomain(host), host)
 	}
 }
