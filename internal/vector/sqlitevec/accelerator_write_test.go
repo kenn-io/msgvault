@@ -120,6 +120,37 @@ func TestReadyAcceleratorTracksDocumentScopePublications(t *testing.T) {
 	assert.Equal(t, int64(3), rows)
 }
 
+// A trained Vec1 table buffers index writes until the next savepoint. With
+// SQLite 3.54.1, the flush statement opens a statement savepoint on the same
+// table, which re-entered the flush with the same buffer and overflowed the C
+// stack. The second chunk of one upsert reaches that flush.
+func TestTrainedAcceleratorTracksMultiChunkUpsert(t *testing.T) {
+	backend := openOptimizeBackend(t, 32)
+	generationID := seedOptimizeVectors(t, backend, 512, 32)
+	plan, err := backend.PrepareAccelerator(t.Context(), generationID, OptimizeOptions{Threads: 1})
+	require.NoError(t, err)
+	require.True(t, plan.Applicable)
+	require.NoError(t, RunAcceleratorWorker(t.Context(), backend.path, generationID, 1))
+	_, err = backend.PublishAccelerator(t.Context(), generationID)
+	require.NoError(t, err)
+
+	require.NoError(t, backend.Upsert(t.Context(), generationID, []vector.Chunk{
+		{MessageID: 1001, Vector: unitVec(32, 1)},
+		{MessageID: 1002, Vector: unitVec(32, 2)},
+		{MessageID: 1003, Vector: unitVec(32, 3)},
+	}))
+
+	ready, ok, err := backend.readyAccelerator(t.Context(), generationID, 32)
+	require.NoError(t, err)
+	require.True(t, ok, "a transactionally maintained accelerator must remain ready")
+	assert.Equal(t, int64(515), ready.IndexedCount)
+	var acceleratorRows int64
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+plan.TableName+`
+		WHERE rowid IN (SELECT embedding_id FROM embeddings
+			WHERE generation_id = ? AND message_id > 1000)`, int64(generationID)).Scan(&acceleratorRows))
+	assert.Equal(t, int64(3), acceleratorRows)
+}
+
 func TestBuildingAcceleratorIsNotMaintainedByWrites(t *testing.T) {
 	backend := openOptimizeBackend(t, 4)
 	generationID := seedOptimizeVectors(t, backend, 1, 4)

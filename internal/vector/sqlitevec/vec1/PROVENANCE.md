@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-09-15
+last_edited: 2026-12-08
 ---
 
 # SQLite Vec1 provenance
@@ -9,11 +9,12 @@ last_edited: 2026-09-15
 - Upstream check-in: `1965bb9e53c83a85c36fe9f911c832183a11cf50845c1dbf9f2270d5a2d38668`
 - Source: `https://sqlite.org/vec1/raw/vec1.c?ci=1965bb9e53c83a85c36fe9f911c832183a11cf50845c1dbf9f2270d5a2d38668`
 - Retrieved: 2026-09-15
-- `vec1.c` SHA-256: `b4bc039d0b5ecb5d7749f95b9fdc2a8224228aacf59518bb3e37afa6535d7662`
+- Upstream `vec1.c` SHA-256: `b4bc039d0b5ecb5d7749f95b9fdc2a8224228aacf59518bb3e37afa6535d7662`
+- Vendored `vec1.c` SHA-256: `50fba9084aaacbdd19a6d64de7a7aee5a70ed9655d1a05274c50aa8d9582b9c5`
 
-The upstream source dedicates itself to the public domain. It is vendored
-unchanged so tagged msgvault builds do not require a separately installed Vec1
-shared library.
+The upstream source dedicates itself to the public domain. It is vendored so
+tagged msgvault builds do not require a separately installed Vec1 shared
+library.
 
 `sqlite3.h` is copied unchanged from `github.com/mattn/go-sqlite3` v1.14.50,
 the version pinned by this module. It declares SQLite 3.53.4 and has SHA-256
@@ -21,3 +22,25 @@ the version pinned by this module. It declares SQLite 3.53.4 and has SHA-256
 Keeping the matching header beside Vec1 lets cgo compile against the SQLite
 amalgamation already linked by go-sqlite3 instead of introducing a second
 system SQLite library.
+
+## Local changes
+
+The vendored `vec1.c` is the upstream file plus one backport:
+
+- SQLite check-in
+  [`b7defd99b3b4438b250ee9489036f1048e698ef9`](https://github.com/sqlite/sqlite/commit/b7defd99b3b4438b250ee9489036f1048e698ef9)
+  (Fossil `e2af533c281989c751fa4a15e8a5ebafa9cad5efadfd37a2407c89e397b3ddf2`,
+  2026-10-19), "Fix a vec1 problem with querying a table within the same
+  transaction as writing it in some configurations". It applies all of the
+  `ext/vec1/vec1.c` changes of that check-in: `vec1FinishWriter` clears
+  `pWriter` before it flushes the writer, and a KNN query flushes pending
+  writes before it runs. `vec1FilterMethod` moves below `vec1FinishWriter` so
+  that it can call it.
+
+Without the backport, SQLite 3.54.1 overflows the C stack on a write to a
+trained table. The flush steps a `REPLACE INTO %_idx` statement. That
+statement opens a statement savepoint, and SQLite calls the table's
+`xSavepoint` again, which flushes the same writer again without end.
+
+Drop this section when the vendored file is updated to an upstream Vec1
+check-in that contains the fix.
