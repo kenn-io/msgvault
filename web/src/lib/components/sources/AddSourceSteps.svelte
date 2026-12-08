@@ -232,7 +232,7 @@
   /* The spinner is 4 from the line it marks, centered on it. */
   .waiting { display: flex; align-items: center; gap: var(--space-tight); }
   /* The command sits 4 under its lead-in, like a field under its label. */
-  .forward { display: grid; gap: var(--space-tight); min-width: 0; }
+  .forward { display: grid; gap: var(--space-tight); min-width: 0; font-size: var(--type-meta-size); }
   /* A long redirect URI wraps inside its copy control so all of it stays readable. */
   .wrap-value { min-width: 0; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }

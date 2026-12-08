@@ -168,7 +168,7 @@
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if source.sync_unavailable_reason !== 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && (!syncing || needsReanchor(source))}
       {@const command = syncCommand(source)}
-      <section class="block" aria-label="Sync">
+      <section class="block sync-command" aria-label="Sync">
         <span class="muted">{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
 {#if command}{#if mail}<span>Run <code>{command}</code> to sync.</span>{:else}<CopyCommand {command} />{/if}{/if}
       </section>
@@ -244,6 +244,7 @@
   .block {
     justify-items: start;
   }
+  .sync-command { font-size: var(--font-size-sm); }
   .status {
     display: flex;
     flex-wrap: wrap;
