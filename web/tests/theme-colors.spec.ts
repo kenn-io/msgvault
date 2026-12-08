@@ -77,6 +77,7 @@ test('host theme overrides kit.app tokens in light and dark modes while high con
         },
         dark: {
           '--bg-primary': '#1a2128',
+          '--bg-surface-hover': '#303840',
           '--text-primary': '#eef1f4',
           '--radius-md': '10px',
           '--font-size-md': '0.9375rem',
@@ -120,6 +121,11 @@ test('host theme overrides kit.app tokens in light and dark modes while high con
   await expect(root).toHaveClass(/\bdark\b/);
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(26, 33, 40)');
   await expect(page.locator('body')).toHaveCSS('color', 'rgb(238, 241, 244)');
+  const current = page.getByRole('button', { name: 'Messages' }).and(page.locator('[aria-current="page"]'));
+  await expect(current).toHaveCSS('background-color', 'rgb(48, 56, 64)');
+  await page.getByText('Synthetic archive subject', { exact: true }).click();
+  await page.mouse.move(0, 0);
+  await expect(page.locator('.data-row--inspected')).toHaveCSS('background-color', 'rgb(48, 56, 64)');
 
   // High contrast still wins over kit.host in dark mode.
   await root.evaluate((el) => el.classList.add('high-contrast'));
@@ -132,4 +138,6 @@ test('host theme overrides kit.app tokens in light and dark modes while high con
   });
   await expect(root).toHaveAttribute('data-kit-theme', 'slate');
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(29, 34, 43)');
+  await expect(current).toHaveCSS('background-color', 'rgb(50, 58, 72)');
+  await expect(page.locator('.data-row--inspected')).toHaveCSS('background-color', 'rgb(50, 58, 72)');
 });
