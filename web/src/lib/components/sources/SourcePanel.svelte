@@ -90,7 +90,7 @@
   const again = $derived(source.can_sync || !syncCommand(source) ? 'sync again' : 'run the sync command below');
   // Only a re-import retries a file import's failures; a sync leaves them.
   // A PST import settles them only when it starts over and skips no folders.
-  const pst = $derived(source.source_type === 'pst');
+  const pst = $derived(Boolean(unresolved?.from_pst));
   const reimport = $derived(pst ? 'import the PST again with --no-resume and no --skip-folder' : 'import the file again');
   const retry = $derived(unresolved?.from_imports ? unresolved.from_syncs ? `${reimport} and ${again}` : reimport : again);
   // A file import's first cause already says to import the file again.

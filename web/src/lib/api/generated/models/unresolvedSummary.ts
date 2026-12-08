@@ -6,6 +6,7 @@ import type { UnresolvedGroup } from "./unresolvedGroup";
 export interface UnresolvedSummary {
   attachments_dir?: string;
   from_imports?: boolean;
+  from_pst?: boolean;
   from_syncs?: boolean;
   groups: UnresolvedGroup[];
   remote_images_off?: boolean;

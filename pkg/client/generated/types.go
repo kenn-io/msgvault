@@ -17960,6 +17960,7 @@ func (u UnresolvedGroup) Validate() error {
 type UnresolvedSummary struct {
 	AttachmentsDir  *string           `json:"attachments_dir,omitzero"`
 	FromImports     *bool             `json:"from_imports,omitempty"`
+	FromPst         *bool             `json:"from_pst,omitempty"`
 	FromSyncs       *bool             `json:"from_syncs,omitempty"`
 	Groups          []UnresolvedGroup `json:"groups" validate:"required"`
 	RemoteImagesOff *bool             `json:"remote_images_off,omitempty"`

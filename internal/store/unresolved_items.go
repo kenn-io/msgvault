@@ -84,6 +84,9 @@ type UnresolvedSummary struct {
 	// syncs.
 	FromImports bool
 	FromSyncs   bool
+	// FromPst says some came from PST imports, which a re-import settles only
+	// when it starts over and skips no folders.
+	FromPst bool
 }
 
 // SummarizeUnresolved groups a source's unresolved fetch and ingest errors
@@ -179,6 +182,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		}
 		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") || strings.HasPrefix(base, "pst_") {
 			summary.FromImports = true
+			summary.FromPst = summary.FromPst || strings.HasPrefix(base, "pst_")
 		} else {
 			summary.FromSyncs = true
 		}

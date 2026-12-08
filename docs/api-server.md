@@ -181,7 +181,7 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.61.0**.
 
-Schema 5.61.0 adds PST import omissions to source status: the `folders` and `attachments_too_large` causes, and a `total` of 0 when only folders are left out.
+Schema 5.61.0 adds PST import omissions to source status: the `folders` and `attachments_too_large` causes, a `total` of 0 when only folders are left out, and `from_pst`.
 
 Schema 5.60.0 adds unresolved mail by cause to source status.
 
@@ -2961,7 +2961,8 @@ out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 folder, and `remote_images_off` is true when linked images wait on the Archive
 remote images setting. `from_imports` and `from_syncs` say whether the remaining
 messages came from MBOX, EML, Maildir, or PST imports, which only importing the same
-file again retries, or from syncs.
+file again retries, or from syncs. `from_pst` is true when some came from a PST
+import, which settles them only when it starts over and skips no folders.
 
 ---
 

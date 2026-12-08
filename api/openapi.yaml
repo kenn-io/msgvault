@@ -18039,6 +18039,8 @@ components:
           type: string
         from_imports:
           type: boolean
+        from_pst:
+          type: boolean
         from_syncs:
           type: boolean
         groups:

@@ -34,6 +34,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), summary.Messages)
 	assert.True(t, summary.FromImports, "file import failures remain")
+	assert.False(t, summary.FromPst, "no PST import failures")
 	assert.True(t, summary.FromSyncs, "sync failures remain")
 	assert.Equal(t, []store.UnresolvedItemGroup{
 		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"/mail/a.eml", "/mail/c.eml"}},
@@ -136,6 +137,7 @@ func TestSummarizeUnresolvedSeparatesPstOmissions(t *testing.T) {
 	assert.Equal(t, int64(4), summary.Messages, "a message in two groups counts once, and folders are not messages")
 	assert.True(t, summary.FromImports)
 	assert.False(t, summary.FromSyncs)
+	assert.True(t, summary.FromPst)
 }
 
 func TestSummarizeUnresolvedKeepsOtherImportersSuffixedNames(t *testing.T) {
