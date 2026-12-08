@@ -130,6 +130,39 @@ func TestMCPRelationshipRecordPresenceAndDirection(t *testing.T) {
 	assert.NotContains(t, disclosure, "source_resource_uid")
 }
 
+func TestMCPRelationshipCreateConfirmationMatchesStoredInverse(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	first, err := st.EnsureParticipant("first@example.com", "First Example", "example.com")
+	require.NoError(t, err)
+	second, err := st.EnsureParticipant("second@example.com", "Second Example", "example.com")
+	require.NoError(t, err)
+	child, _, err := st.CreatePersonFromParticipant(first)
+	require.NoError(t, err)
+	guardian, _, err := st.CreatePersonFromParticipant(second)
+	require.NoError(t, err)
+	parent, err := st.GetRelationshipTypeBySlugContext(t.Context(), "parent")
+	require.NoError(t, err)
+	forward, reverse := "guardian", "ward"
+	_, err = st.UpdateRelationshipTypeContext(t.Context(), parent.ID, parent.Revision, store.RelationshipTypeUpdate{ForwardLabel: &forward, ReverseLabel: &reverse})
+	require.NoError(t, err)
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler)}))
+	args := map[string]any{"source_person_id": child.ID, "target_person_id": guardian.ID, "relationship_type_slug": "child"}
+	disclosure, err := backend.OperationDisclosure(t.Context(), "create_person_relationship", args)
+	require.NoError(t, err)
+	var disclosed struct {
+		Relationship relationshipParties `json:"relationship"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(disclosure), &disclosed))
+	assert.Equal(t, fmt.Sprintf("Second Example (person %d) is the guardian of First Example (person %d)", guardian.ID, child.ID), disclosed.Relationship.Statement)
+	result, err := backend.ExecuteOperation(t.Context(), "create_person_relationship", args)
+	require.NoError(t, err)
+	created := operationOutput[mcpserver.PersonRelationshipRecord](t, result)
+	assert.Equal(t, disclosed.Relationship.Source.PersonID, created.Relationship.SourcePersonID)
+	assert.Equal(t, disclosed.Relationship.Target.PersonID, created.Relationship.TargetPersonID)
+	assert.Equal(t, disclosed.Relationship.Source.Role, created.Relationship.ForwardLabel)
+	assert.Equal(t, disclosed.Relationship.Target.Role, created.Relationship.ReverseLabel)
+}
+
 func TestMCPRelationshipSDKConfirmationAndNativeGuard(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler)}))

@@ -390,7 +390,18 @@ func (b *daemonMCPOperations) relationshipParties(ctx context.Context, input rel
 		if index < 0 {
 			return nil, &mcpserver.OperationRefusalError{Code: "relationship_type_not_found"}
 		}
-		forward, reverse = types.RelationshipTypes[index].ForwardLabel, types.RelationshipTypes[index].ReverseLabel
+		relationshipType := types.RelationshipTypes[index]
+		// Storage records a non-canonical type as its inverse with the people
+		// swapped, so confirm the relationship that will be stored.
+		if !relationshipType.IsCanonical && relationshipType.InverseTypeID != nil {
+			inverse := slices.IndexFunc(types.RelationshipTypes, func(t generated.RelationshipType) bool { return t.ID == *relationshipType.InverseTypeID })
+			if inverse < 0 {
+				return nil, relationshipContextRefusal(nil)
+			}
+			relationshipType = types.RelationshipTypes[inverse]
+			sourceID, targetID = targetID, sourceID
+		}
+		forward, reverse = relationshipType.ForwardLabel, relationshipType.ReverseLabel
 	}
 	source, err := b.relationshipParty(ctx, sourceID, forward)
 	if err != nil {
