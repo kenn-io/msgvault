@@ -449,8 +449,10 @@
         {#if column === 'time' && onTimeSort && !compact.current}
           <!-- kit-ui-check-ignore: the virtualized div grid owns focus and deep restoration; kit TableHeaderCell renders a <th> and needs kit Table. -->
           <span role="columnheader" class={['header-cell', 'header-cell--time']} aria-sort={timeSort === 'asc' ? 'ascending' : 'descending'}>
+            <!-- The grid keeps one Tab stop; keyboard users sort with r or the Sort menu. -->
             <button
               type="button"
+              tabindex="-1"
               class="header-sort"
               aria-label={timeSort === 'asc' ? 'Time, oldest first. Show newest first' : 'Time, newest first. Show oldest first'}
               onclick={onTimeSort}
