@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,58 +170,59 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 		if IsChannel(file.buffer) {
 			conversation.ConversationType = "channel"
 		}
-		pending := make([]Line, 0, batchSize)
+		direct := conversation.ConversationType == "direct_chat"
+		var peer int64
+		if direct {
+			if peer, err = resolve(file.buffer, ""); err != nil {
+				return fmt.Errorf("weechat: %s: %w", filepath.Base(file.path), err)
+			}
+		}
+		// A private chat has two sides, so a line not from the buffer's nick
+		// is the owner's, named by --me yet or not: it is addressed to the
+		// peer, and the peer's lines to the nick the owner last used there.
+		// Recipients therefore depend on the log alone and never go stale.
+		type entry struct {
+			line   Line
+			sender int64
+			fromMe bool
+			to     int64
+			toName string
+		}
+		speakers := map[int64]bool{}
+		confirmed := false
+		var lastOwn int64
+		var lastOwnName string
+		pending := make([]entry, 0, batchSize)
 		flush := func() error {
 			ids := make([]string, len(pending))
-			for i, line := range pending {
-				ids[i] = line.ID
+			for i, item := range pending {
+				ids[i] = item.line.ID
 			}
 			existing, err := st.MessageExistsBatchContext(ctx, source.ID, ids)
 			if err != nil {
 				return err
 			}
 			batch := make([]*store.MessagePersistData, 0, len(pending))
-			for _, line := range pending {
+			for _, item := range pending {
+				line := item.line
 				if _, ok := existing[line.ID]; ok {
 					continue
 				}
-				sender, err := resolve(line.Nick, line.Nick)
-				if err != nil {
-					return err
-				}
-				fromMe := me[nickKey(line.Nick)]
 				chat := conversation
-				chat.Participants = []store.ConversationParticipantRef{{ParticipantID: sender, Role: "member"}}
-				recipients := []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, DisplayNames: []string{line.Nick}}}
-				// A private chat has two sides, so a line not from the buffer's
-				// nick is the owner's, confirmed by --me yet or not.
-				other, otherName := ownerID, owner
-				if fromMe {
-					other = sender // the owner is already there, under this nick
-				}
-				if chat.ConversationType == "direct_chat" {
-					peer, err := resolve(file.buffer, "")
-					if err != nil {
-						return err
-					}
-					if peer != sender {
-						other, otherName = peer, file.buffer
-					} else if fromMe {
-						otherName = line.Nick // a query with one of the owner's own nicks
-					}
-					recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{other}, DisplayNames: []string{otherName}})
-				}
-				if other != sender {
-					chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: other, Role: "member"})
+				chat.Participants = []store.ConversationParticipantRef{{ParticipantID: item.sender, Role: "member"}}
+				recipients := []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{item.sender}, DisplayNames: []string{line.Nick}}}
+				if item.to != 0 {
+					chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: item.to, Role: "member"})
+					recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{item.to}, DisplayNames: []string{item.toName}})
 				}
 				snippet := textutil.PrefixRunes(line.Text, 200)
 				batch = append(batch, &store.MessagePersistData{
 					Message: &store.Message{
 						SourceID: source.ID, SourceMessageID: line.ID, MessageType: MessageType,
 						SentAt:   sql.NullTime{Time: line.SentAt, Valid: true},
-						SenderID: sql.NullInt64{Int64: sender, Valid: true}, IsFromMe: fromMe,
+						SenderID: sql.NullInt64{Int64: item.sender, Valid: true}, IsFromMe: item.fromMe,
 						// The log does not say who the owner is; --me does.
-						IdentityDerivedIsFromMe: fromMe,
+						IdentityDerivedIsFromMe: item.fromMe,
 						Snippet:                 sql.NullString{String: snippet, Valid: true}, SizeEstimate: int64(len(line.Text)),
 					},
 					Conversation: &chat,
@@ -239,7 +242,20 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 			return nil
 		}
 		stats, err := readFile(ctx, file, network, opts.Location, func(line Line) error {
-			pending = append(pending, line)
+			sender, err := resolve(line.Nick, line.Nick)
+			if err != nil {
+				return err
+			}
+			item := entry{line: line, sender: sender, fromMe: me[nickKey(line.Nick)]}
+			speakers[sender] = true
+			confirmed = confirmed || item.fromMe
+			if direct && sender != peer {
+				item.to, item.toName = peer, file.buffer
+				lastOwn, lastOwnName = sender, line.Nick
+			} else if direct && lastOwn != 0 {
+				item.to, item.toName = lastOwn, lastOwnName
+			}
+			pending = append(pending, item)
 			if len(pending) == batchSize {
 				return flush()
 			}
@@ -250,19 +266,56 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 		if err == nil {
 			err = flush()
 		}
+		if err == nil && len(speakers) > 0 {
+			// The members follow from the whole log and from --me, so they are
+			// set again on every run: everyone who spoke, the peer of a private
+			// chat, and the owner, under the first --me nick where none of the
+			// owner's named nicks spoke.
+			if direct {
+				speakers[peer] = true
+				// A peer who never spoke is known by the buffer's name alone.
+				if !participants[nickKey(file.buffer)].named {
+					_, err = resolve(file.buffer, file.buffer)
+				}
+			}
+			if !confirmed {
+				speakers[ownerID] = true
+			}
+			if err == nil {
+				err = setMembers(ctx, st, source.ID, conversation, speakers)
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("weechat: %s: %w", filepath.Base(file.path), err)
-		}
-		// A peer who never spoke is known by the buffer's name alone.
-		if peer, ok := participants[nickKey(file.buffer)]; ok && !peer.named && conversation.ConversationType == "direct_chat" {
-			if _, err := resolve(file.buffer, file.buffer); err != nil {
-				return fmt.Errorf("weechat: %s: %w", filepath.Base(file.path), err)
-			}
 		}
 		summary.Files++
 		opts.Logger.Info("weechat: log imported", "network", network, "buffer", file.buffer)
 	}
 	return nil
+}
+
+// setMembers makes ids the conversation's members, unless they already are.
+func setMembers(ctx context.Context, st *store.Store, sourceID int64, conversation store.ConversationPersistData, ids map[int64]bool) error {
+	id, err := st.EnsureConversationWithTypeContext(ctx, sourceID, conversation.SourceConversationID, conversation.ConversationType, conversation.Title)
+	if err != nil {
+		return err
+	}
+	current, err := st.ConversationParticipantsContext(ctx, id)
+	if err != nil {
+		return err
+	}
+	same := len(current) == len(ids)
+	for _, member := range current {
+		same = same && ids[member.ParticipantID]
+	}
+	if same {
+		return nil
+	}
+	members := make([]store.ConversationParticipantRef, 0, len(ids))
+	for _, member := range slices.Sorted(maps.Keys(ids)) {
+		members = append(members, store.ConversationParticipantRef{ParticipantID: member, Role: "member"})
+	}
+	return st.ReplaceConversationParticipantsContext(ctx, id, members)
 }
 
 func readFile(ctx context.Context, file logFile, network string, loc *time.Location, yield func(Line) error) (stats Stats, retErr error) {

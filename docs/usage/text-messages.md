@@ -834,7 +834,10 @@ IRC logs do not say which nick is yours. Pass `--me` once for every nick you
 have used, one nick per `--me`; messages from those nicks are marked as sent by you on every
 imported network. Naming another nick on a later run also marks its messages
 that are already archived. You are a member of every imported conversation;
-where none of your nicks spoke, the first `--me` nick stands for you.
+where none of your named nicks spoke, the first `--me` nick stands for you.
+Members are set again on every run, so they follow a change to `--me`. In a
+private chat, your lines are addressed to the other person and theirs to the
+nick you last used there.
 
 Log times carry no UTC offset. `--timezone` names the zone WeeChat ran in; on
 Unix, msgvault uses the local zone when you omit it. A time that occurs twice

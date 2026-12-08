@@ -122,21 +122,80 @@ func TestImportNetworksChannelsAndQueries(t *testing.T) {
 	assert.Equal(4, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
 }
 
+// queryMembers lists the identifiers of the casey query's members, sorted.
+func queryMembers(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT pi.identifier_value FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id
+		JOIN participant_identifiers pi ON pi.participant_id = cp.participant_id
+		WHERE c.source_conversation_id = 'irc:example/casey' ORDER BY pi.identifier_value`))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var out []string
+	for rows.Next() {
+		var value string
+		require.NoError(t, rows.Scan(&value))
+		out = append(out, value)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
 func TestImportIncomingOnlyQueryIncludesTheOwner(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte("2024-01-02 04:00:05\tCasey\tping\n"))
+	opts := ImportOptions{LogDir: dir, Me: []string{"Alex", "alex_"}, Location: time.UTC}
 
-	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"Alex", "alex_"}, Location: time.UTC})
+	_, err := Import(t.Context(), st, opts)
 	require.NoError(err)
-	assert.Equal(2, count(t, st, "SELECT count(*) FROM conversation_participants"))
-	// The message is addressed to the first --me nick.
-	assert.Equal(1, count(t, st, `SELECT count(*) FROM message_recipients mr
-		JOIN participant_identifiers pi ON pi.participant_id = mr.participant_id
-		WHERE mr.recipient_type = 'to' AND pi.identifier_value = 'example:alex'`))
+	assert.Equal([]string{"example:alex", "example:casey"}, queryMembers(t, st))
+	// The log does not say which of the owner's nicks received it.
+	assert.Equal(0, count(t, st, "SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'"))
 	assert.Equal(0, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+
+	// The owner drops a nick and names another: the members follow, though
+	// every message is already archived.
+	sources, err := st.ListSourcesContext(t.Context(), SourceType)
+	require.NoError(err)
+	require.Len(sources, 1)
+	_, err = st.RemoveAccountIdentityContext(t.Context(), sources[0].ID, "example:alex")
+	require.NoError(err)
+	opts.Me = []string{"alex_"}
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(0, summary.MessagesAdded)
+	assert.Equal([]string{"example:alex_", "example:casey"}, queryMembers(t, st))
+}
+
+func TestImportAddressesAPeersLinesToTheOwnersLastNick(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte(
+		"2024-01-02 04:00:00\tcasey\tearly\n"+
+			"2024-01-02 04:00:01\talex\thi\n"+
+			"2024-01-02 04:00:02\tcasey\thello\n"+
+			"2024-01-02 04:00:03\talex_\tback\n"+
+			"2024-01-02 04:00:04\tcasey\tagain\n"))
+
+	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC})
+	require.NoError(t, err)
+	to := func(snippet string) string {
+		var value string
+		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(max(pi.identifier_value), '') FROM messages m
+			LEFT JOIN message_recipients mr ON mr.message_id = m.id AND mr.recipient_type = 'to'
+			LEFT JOIN participant_identifiers pi ON pi.participant_id = mr.participant_id
+			WHERE m.snippet = ?`), snippet).Scan(&value)
+		require.NoError(t, err)
+		return value
+	}
+	assert.Empty(t, to("early"))
+	assert.Equal(t, "example:casey", to("hi"))
+	assert.Equal(t, "example:alex", to("hello"))
+	assert.Equal(t, "example:casey", to("back"))
+	assert.Equal(t, "example:alex_", to("again"))
 }
 
 func TestImportAddressesTheOwnersQueryLinesBeforeTheNickIsNamed(t *testing.T) {
@@ -153,7 +212,8 @@ func TestImportAddressesTheOwnersQueryLinesBeforeTheNickIsNamed(t *testing.T) {
 	_, err := Import(t.Context(), st, opts)
 	require.NoError(err)
 	assert.Equal(1, count(t, st, toCasey))
-	assert.Equal(2, count(t, st, "SELECT count(*) FROM conversation_participants"))
+	// alex_ is not named yet, so the owner is also there under alex.
+	assert.Equal([]string{"example:alex", "example:alex_", "example:casey"}, queryMembers(t, st))
 	assert.Equal(0, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
 
 	// Naming the nick later claims the message; it was already addressed.
@@ -163,6 +223,7 @@ func TestImportAddressesTheOwnersQueryLinesBeforeTheNickIsNamed(t *testing.T) {
 	assert.Equal(1, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
 	assert.Equal(1, count(t, st, toCasey))
 	assert.Equal(1, count(t, st, "SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'"))
+	assert.Equal([]string{"example:alex_", "example:casey"}, queryMembers(t, st))
 }
 
 func TestImportOwnershipFollowsConfirmedNicks(t *testing.T) {
