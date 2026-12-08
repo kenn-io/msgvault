@@ -59,6 +59,165 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	})
 }
 
+func TestSummarizeDiscordSkippedRows(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	start := func(kind string) int64 {
+		t.Helper()
+		id, err := f.Store.StartSyncContext(t.Context(), source.ID, kind)
+		require.NoError(t, err)
+		return id
+	}
+	record := func(run int64, item store.SyncRunItem) {
+		t.Helper()
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	complete := func(run int64) {
+		t.Helper()
+		require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
+	}
+	path := "Messages/c200000000000000001/messages.json"
+	skips := []store.SyncRunItem{
+		{SourceMessageID: "1", Phase: path, Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"},
+		{Phase: path, Status: "skipped", ErrorKind: "missing_id", ErrorMessage: "record 2"},
+		{SourceMessageID: "2", Phase: path, Status: "skipped", ErrorKind: "malformed_record", ErrorMessage: "record 3"},
+		{SourceMessageID: "3", Phase: path, Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 4"},
+	}
+	first := start("import-discord-package")
+	for _, item := range skips {
+		record(first, item)
+	}
+	complete(first)
+	replay := start("import-discord-package")
+	record(replay, skips[0])
+	record(replay, skips[1])
+	complete(replay)
+	other := start("import-other")
+	record(other, store.SyncRunItem{SourceMessageID: "1", Phase: "ingest", Status: "resolved"})
+	complete(other)
+
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, summary.Messages)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseDiscordSkipped, Count: 4, Examples: []string{
+		path + " · record 1: empty record", path + " · record 2: missing id", path + " · record 3: malformed record",
+	}}}, summary.Groups)
+	resolved := start("import-discord-package")
+	record(resolved, store.SyncRunItem{SourceMessageID: "1", Phase: "ingest", Status: "resolved"})
+	complete(resolved)
+	summary, err = f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, summary.Messages)
+	require.Len(t, summary.Groups, 1)
+	assert.EqualValues(t, 3, summary.Groups[0].Count)
+	assert.Contains(t, summary.Groups[0].Examples, path+" · record 2: missing id")
+	later := start("import-discord-package")
+	record(later, skips[0])
+	record(later, store.SyncRunItem{SourceMessageID: "1", Phase: "fetch", Status: "ignored", ErrorKind: "other"})
+	record(later, store.SyncRunItem{Phase: "other.json", Status: "skipped", ErrorKind: "missing_id", ErrorMessage: "record 2"})
+	record(later, store.SyncRunItem{Phase: path, Status: "resolved"})
+	complete(later)
+	summary, err = f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, summary.Messages)
+	ids, err := f.Store.UnresolvedDiscordSkipIDs(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"1": true, "2": true, "3": true}, ids)
+}
+
+func TestDiscordSkipsSettledByFirstArchive(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	conversation, err := f.Store.EnsureConversation(t.Context(), source.ID, "channel", "Channel")
+	require.NoError(t, err)
+	for _, tc := range []struct{ id, archived, format string }{
+		{"recovered", "2002-01-01 00:00:00", "discord_package_json"},
+		{"earlier", "2000-01-01 00:00:00", "discord_package_json"},
+		{"skipped-again", "2002-01-01 00:00:00", "discord_package_json"},
+		{"same-time", "2001-01-01 00:00:00", "discord_package_json"},
+		{"other-format", "2002-01-01 00:00:00", "mime"},
+	} {
+		_, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: tc.id, MessageType: "discord"},
+			RawMIME: []byte("synthetic"), RawFormat: tc.format,
+		})
+		require.NoError(t, err)
+		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET archived_at = ? WHERE source_id = ? AND source_message_id = ?`), tc.archived, source.ID, tc.id)
+		require.NoError(t, err)
+	}
+	otherID := f.CreateMessage("other-source")
+	require.NoError(t, f.Store.UpsertMessageRawWithFormat(otherID, []byte("synthetic"), "discord_package_json"))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET archived_at = ? WHERE id = ?`), "2002-01-01 00:00:00", otherID)
+	require.NoError(t, err)
+	oldRun, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	for _, id := range []string{"recovered", "earlier", "skipped-again", "same-time", "other-format", "other-source", ""} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: oldRun, SourceMessageID: id, Phase: "messages.json", Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"}))
+	}
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), oldRun, ""))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE sync_run_id = ?`), "2001-01-01 00:00:00", oldRun)
+	require.NoError(t, err)
+	laterRun, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: laterRun, SourceMessageID: "skipped-again", Phase: "messages.json", Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"}))
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), laterRun, ""))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE sync_run_id = ?`), "2003-01-01 00:00:00", laterRun)
+	require.NoError(t, err)
+
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 6, summary.Messages)
+	ids, err := f.Store.UnresolvedDiscordSkipIDs(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"earlier": true, "skipped-again": true, "same-time": true, "other-format": true, "other-source": true}, ids)
+}
+
+func TestDiscordLegacySaveAndUnrelatedUpdateHaveSameTimestampEvidence(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	conversation, err := f.Store.EnsureConversation(t.Context(), source.ID, "channel", "Channel")
+	require.NoError(t, err)
+	persist := func(id string) {
+		t.Helper()
+		_, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: id, MessageType: "discord"},
+			RawMIME: []byte(`{"ID":"` + id + `"}`), RawFormat: "discord_package_json",
+		})
+		require.NoError(t, err)
+	}
+	for _, id := range []string{"reimported", "edited"} {
+		persist(id)
+	}
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET archived_at = ? WHERE source_id = ?`), "2000-01-01 00:00:00", source.ID)
+	require.NoError(t, err)
+	run, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	for _, id := range []string{"reimported", "edited"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "messages.json", Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"}))
+	}
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE sync_run_id = ?`), "2001-01-01 00:00:00", run)
+	require.NoError(t, err)
+	// Old package imports saved a message without recording a resolved item.
+	persist("reimported")
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET indexing_version = ? WHERE source_id = ? AND source_message_id = ?`), 2, source.ID, "edited")
+	require.NoError(t, err)
+	for _, id := range []string{"reimported", "edited"} {
+		var archivedBefore, modifiedAfter bool
+		err := f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT m.archived_at < i.created_at, m.last_modified > i.created_at FROM messages m JOIN sync_run_items i ON i.source_message_id = m.source_message_id WHERE m.source_id = ? AND i.sync_run_id = ? AND m.source_message_id = ?`), source.ID, run, id).Scan(&archivedBefore, &modifiedAfter)
+		require.NoError(t, err)
+		assert.True(t, archivedBefore, id)
+		assert.True(t, modifiedAfter, id)
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.Messages)
+}
+
 func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	f := newIMAPMembershipFixture(t)
 	archived := f.createMessage(t, "Archive|1", "")

@@ -257,6 +257,42 @@ describe('SourcesWorkspace', () => {
     expect(await screen.findByRole('region', { name: '1 message not fully imported' })).toBeDefined();
     expect(screen.getByText('1 item failed')).toBeDefined();
   });
+
+  it('shows a Discord package skip cause and its recorded example', async () => {
+    const path = 'Messages/c200000000000000001/messages.json';
+    const examples = [`${path} · record 1: empty record`, `${path} · record 2: field /Attachments: JSON [ cannot decode as string: malformed record`, 'Messages/other/messages.json · record 1: missing id'];
+    const fetchFn = api([source({ display_name: 'Discord archive', source_type: 'discord_package',
+      latest_sync: run('completed', 4, { id: 9, skipped_count: 4 }), last_successful_sync: run('completed', 4, { id: 9, skipped_count: 4 }),
+      unresolved: { total: 4, groups: [{ cause: 'discord_skipped_rows', count: 4, examples }] }
+    })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Discord archive' }));
+    const summary = await screen.findByRole('region', { name: '4 messages not imported' });
+    expect(within(summary).getByRole('heading', { name: '4 messages not imported' })).toBeDefined();
+    expect(within(summary).getByText('Import this file again to retry.')).toBeDefined();
+    expect(within(summary).getAllByText(path)).toHaveLength(1);
+    expect(within(summary).getByText('record 1: empty record')).toBeDefined();
+    expect(within(summary).getByText('record 2: malformed — Attachments field: expected text, got a list')).toBeDefined();
+    expect(within(summary).getByText('Messages/other/messages.json')).toBeDefined();
+    expect(within(screen.getByRole('dialog', { name: 'Discord archive' })).getAllByText('Partial')).toHaveLength(2);
+    const runs = within(await screen.findByRole('region', { name: 'Runs' }));
+    expect(runs.getByText('Partial')).toBeDefined();
+    expect(runs.getByText('4 skipped').classList.contains('warning')).toBe(true);
+    expect(runs.getByText('4 skipped').parentElement?.textContent).toBe('4 processed · 4 added · 4 skipped');
+  });
+
+  it('keeps a skipped Discord package run partial after a later failure', async () => {
+    const fetchFn = api([source({ display_name: 'Discord archive', source_type: 'discord_package',
+      latest_sync: run('failed', 5, { id: 10, skipped_count: 2 }),
+      last_successful_sync: run('completed', 4, { id: 9, skipped_count: 1 })
+    })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Discord archive' }));
+    const runs = within(await screen.findByRole('region', { name: 'Runs' }));
+    expect(runs.getByText('Failed')).toBeDefined();
+    expect(runs.getByText('Partial')).toBeDefined();
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
@@ -417,13 +453,15 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByRole('button', { name: `Sync now ${title}` })).toBeNull();
   });
 
-  it('names Slackdump conversations without a folder in both run summaries', async () => {
+  it('names Slackdump and Discord skips in run summaries', async () => {
     const fetchFn = api([source({
       source_type: 'slackdump',
       latest_sync: run('failed', 4, { skipped_count: 1, errors_count: 1 }),
       last_successful_sync: run('completed', 4, { id: 8, skipped_count: 2 })
     }), source({ id: 2, display_name: 'Mail', source_type: 'imap',
       latest_sync: run('failed', 4, { skipped_count: 1 })
+    }), source({ id: 3, display_name: 'Discord archive', source_type: 'discord_package',
+      latest_sync: run('completed', 5, { skipped_count: 4 })
     })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
@@ -435,6 +473,10 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Mail' }));
     const mailPanel = screen.getByRole('dialog', { name: 'Mail' });
     expect(within(mailPanel).getByText('4 processed · 4 added')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Discord archive' }));
+    const discordPanel = screen.getByRole('dialog', { name: 'Discord archive' });
+    expect(within(discordPanel).getByText(/4 skipped/)).toBeDefined();
   });
 
   it('shows authoritative schedule, fresh result, and bounded item error details', async () => {

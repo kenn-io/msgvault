@@ -84,6 +84,25 @@
     const cause = code ? ` Discord error code ${code}.` : status ? ` Discord returned HTTP ${status}.` : '';
     return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Some of its content couldn't be fetched this sync. The next sync will try again.${cause}`];
   }
+  function discordExamples(examples: string[]): { path: string; records: string[] }[] {
+    const groups: { path: string; records: string[] }[] = [];
+    for (const example of examples) {
+      const separator = example.indexOf(' · ');
+      const path = separator < 0 ? '' : example.slice(0, separator);
+      let record = separator < 0 ? example : example.slice(separator + 3);
+      record = record.replace(/^(record \d+): field \/([^:]+): JSON (\[|\{|number|true|false|null) cannot decode as string: malformed record$/, (_match, ordinal: string, field: string, kind: string) => {
+        const actual: Record<string, string> = { '[': 'a list', '{': 'an object', number: 'a number', true: 'a boolean', false: 'a boolean', null: 'null' };
+        return `${ordinal}: malformed — ${field} field: expected text, got ${actual[kind]}`;
+      });
+      let group = groups.at(-1);
+      if (!group || group.path !== path) {
+        group = { path, records: [] };
+        groups.push(group);
+      }
+      group.records.push(record);
+    }
+    return groups;
+  }
   const messages = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'message' : 'messages'}`;
   const storage = () => `Check disk space and permissions${unresolved?.attachments_dir ? ` for ${unresolved.attachments_dir}` : ''}`;
   // Without Sync now, a retry runs the command shown under Sync.
@@ -132,8 +151,12 @@
         <h3 id="unresolved-heading">{unresolved.total ? `${messages(unresolved.total)} not ${unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported` : 'Not imported'}</h3>
         <ul class="causes">
           {#each unresolved.groups as group, index (group.cause)}
-            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' && (files || !pst) ? ' Import this file again to retry.' : ''}
-              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
+            <li>{#if group.cause === 'discord_skipped_rows'}<span class="muted">Import this file again to retry.</span>{:else}{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' && (files || !pst) ? ' Import this file again to retry.' : ''}{/if}
+              {#if group.examples.length > 0}
+                {#if group.cause === 'discord_skipped_rows'}
+                  <ul class="examples discord-examples">{#each discordExamples(group.examples) as file, index (index)}<li>{#if file.path}<div>{file.path}</div>{/if}<ul>{#each file.records as record, index (index)}<li>{record}</li>{/each}</ul></li>{/each}</ul>
+                {:else}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
+              {/if}
             </li>
           {/each}
         </ul>
@@ -175,8 +198,8 @@
         <h3>Runs</h3>
         <ul class="runs">
           {#each runs as run (run.id)}
-            {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
-            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}</span>
+            {@const runChip = operationStateChip(source.source_type === 'discord_package' && run.status === 'completed' && (run.skipped_count ?? 0) > 0 ? 'partial' : sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
+            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}{#if source.source_type === 'discord_package' && run.skipped_count}{' · '}<span class="warning">{run.skipped_count.toLocaleString()} skipped</span>{/if}</span>
               {#if run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}
                 <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
@@ -263,6 +286,9 @@
     padding: 0;
     list-style: none;
   }
+  .discord-examples { margin-top: var(--space-2); }
+  .discord-examples ul { margin: 0; padding-left: var(--space-4); list-style: none; }
+  .warning { color: var(--status-warning-ink); }
   .causes,
   .retry {
     font-size: var(--font-size-sm);
