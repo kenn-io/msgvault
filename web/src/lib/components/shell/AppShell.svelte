@@ -689,17 +689,23 @@
       }
     });
   });
-  // Announce every Messages order change: the Sort menu, the Time header, r, and Back or Forward.
-  // Grouped and relevance-ranked views do not show time order, so they clear the notice instead.
-  let previousTimeSort = untrack(() => exploreState.current.sort[0]?.direction ?? 'desc');
+  // Announce every change in the order Messages shows: the Sort menu, the Time header, r, Back or
+  // Forward, and entering or leaving a grouped or relevance-ranked view, which have no time order.
+  // Leaving time order clears only a notice written here, so other sort notices survive.
+  const TIME_ORDER_NOTICES = { asc: 'Showing oldest first.', desc: 'Showing newest first.' } as const;
+  function shownTimeOrder(current: ExploreURLState): 'asc' | 'desc' | null {
+    if (current.workspace !== 'everything' || current.groupingChain.length > 0 || ranksByRelevance(current)) return null;
+    return current.sort[0]?.direction ?? 'desc';
+  }
+  let previousTimeOrder = untrack(() => shownTimeOrder(exploreState.current));
   $effect(() => {
-    const current = exploreState.current;
-    const direction = current.sort[0]?.direction ?? 'desc';
-    const timeOrdered = current.workspace === 'everything' && current.groupingChain.length === 0 && !ranksByRelevance(current);
+    const order = shownTimeOrder(exploreState.current);
     untrack(() => {
-      if (direction === previousTimeSort) return;
-      previousTimeSort = direction;
-      sortNotice = !timeOrdered ? '' : direction === 'asc' ? 'Showing oldest first.' : 'Showing newest first.';
+      if (order === previousTimeOrder) return;
+      const enteredTimeOrder = previousTimeOrder === null;
+      previousTimeOrder = order;
+      if (order !== null && !enteredTimeOrder) sortNotice = TIME_ORDER_NOTICES[order];
+      else if (Object.values(TIME_ORDER_NOTICES).includes(sortNotice as never)) sortNotice = '';
     });
   });
   const selectedAttachmentID = $derived(parseAttachmentSelection(exploreState.current.selectedRow));

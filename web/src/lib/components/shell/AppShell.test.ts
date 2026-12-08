@@ -3044,10 +3044,17 @@ describe('AppShell', () => {
 
       state.commitNavigation({ sort: [{ field: 'occurred_at', direction: 'asc' }] });
       await waitFor(() => expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('Showing oldest first.'));
-      state.commitNavigation({ query: 'invoice', searchMode: 'semantic', sort: [{ field: 'occurred_at', direction: 'desc' }] });
+      // A semantic search keeps the stored direction but ranks by relevance, so the time-order notice goes.
+      state.commitNavigation({ query: 'invoice', searchMode: 'semantic' });
       await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'desc' }]));
       expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
-      state.commitNavigation({ query: '', searchMode: 'full_text', sort: [{ field: 'occurred_at', direction: 'desc' }] });
+      // So does a saved semantic view that also resets the direction.
+      state.commitNavigation({ query: '', searchMode: 'full_text' });
+      await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'asc' }]));
+      expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
+      state.commitNavigation({ query: 'invoice', searchMode: 'hybrid', sort: [{ field: 'occurred_at', direction: 'desc' }] });
+      expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
+      state.commitNavigation({ query: '', searchMode: 'full_text' });
 
       state.commitNavigation({ presentation: 'timeline' });
       const timeline = await screen.findByRole('region', { name: 'Canonical activity timeline' });
