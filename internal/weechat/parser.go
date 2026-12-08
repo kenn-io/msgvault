@@ -115,8 +115,10 @@ type lineKey struct {
 }
 
 // ReadLog calls yield for each chat line of one buffer's log, in file order.
-// A line without a timestamp continues the message before it.
-func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time.Location, yield func(Line) error) (Stats, error) {
+// A line without a timestamp continues the message before it. growing says
+// WeeChat may still be writing the log: its last message can gain lines, and
+// with them another ID, so it is left for a later run.
+func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time.Location, growing bool, yield func(Line) error) (Stats, error) {
 	var stats Stats
 	var stamp, prefix, text string
 	open := false
@@ -183,6 +185,9 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 			}
 		}
 		if readErr != nil {
+			if growing {
+				return stats, nil
+			}
 			return stats, emit()
 		}
 	}

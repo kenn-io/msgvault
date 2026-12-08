@@ -25,6 +25,10 @@ const (
 	// participantType names a nick as "<network>:<lowercase nick>".
 	participantType = "irc"
 	batchSize       = 200
+	// settleTime is how long a log must have gone unwritten before its last
+	// message is taken as complete: WeeChat flushes a log within two minutes
+	// (logger.file.flush_delay) of writing to it.
+	settleTime = 3 * time.Minute
 )
 
 type ImportOptions struct {
@@ -34,7 +38,10 @@ type ImportOptions struct {
 	Me []string
 	// Location is the time zone WeeChat ran in.
 	Location *time.Location
-	Logger   *slog.Logger
+	// Settled says WeeChat is not writing the logs, so the last message of a
+	// log changed within settleTime is imported too.
+	Settled bool
+	Logger  *slog.Logger
 }
 
 type ImportSummary struct {
@@ -241,7 +248,7 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 			pending = pending[:0]
 			return nil
 		}
-		stats, err := readFile(ctx, file, network, opts.Location, func(line Line) error {
+		stats, err := readFile(ctx, file, network, opts, func(line Line) error {
 			sender, err := resolve(line.Nick, line.Nick)
 			if err != nil {
 				return err
@@ -318,11 +325,16 @@ func setMembers(ctx context.Context, st *store.Store, sourceID int64, conversati
 	return st.ReplaceConversationParticipantsContext(ctx, id, members)
 }
 
-func readFile(ctx context.Context, file logFile, network string, loc *time.Location, yield func(Line) error) (stats Stats, retErr error) {
+func readFile(ctx context.Context, file logFile, network string, opts ImportOptions, yield func(Line) error) (stats Stats, retErr error) {
 	f, err := os.Open(file.path)
 	if err != nil {
 		return stats, err
 	}
 	defer func() { retErr = errors.Join(retErr, f.Close()) }()
-	return ReadLog(ctx, f, network, file.buffer, loc, yield)
+	info, err := f.Stat()
+	if err != nil {
+		return stats, err
+	}
+	growing := !opts.Settled && time.Since(info.ModTime()) < settleTime
+	return ReadLog(ctx, f, network, file.buffer, opts.Location, growing, yield)
 }

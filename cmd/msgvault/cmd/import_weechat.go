@@ -13,6 +13,7 @@ import (
 func newImportWeechatCmd() *cobra.Command {
 	var me []string
 	var timezone string
+	var settled bool
 	cmd := &cobra.Command{
 		Use:   "import-weechat <log-dir>",
 		Short: "Import WeeChat IRC logs",
@@ -29,6 +30,9 @@ has no dependable local IANA zone, so --timezone is required there.
 
 Re-running adds only the lines the archive lacks, so a growing log directory
 can be imported again and again. Archived messages stay as first imported.
+WeeChat may still be writing a log changed in the last three minutes, so that
+log's last message waits for a later run unless --settled says the logs are
+copies or WeeChat has stopped.
 
 Examples:
   msgvault import-weechat ~/.local/share/weechat/logs --me alex
@@ -53,11 +57,12 @@ Examples:
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
-			return runImportWeechat(cmd, weechat.ImportOptions{LogDir: args[0], Me: me, Location: location})
+			return runImportWeechat(cmd, weechat.ImportOptions{LogDir: args[0], Me: me, Location: location, Settled: settled})
 		},
 	}
 	cmd.Flags().StringArrayVar(&me, "me", nil, "your IRC nick; repeat for each nick you have used (required)")
 	cmd.Flags().StringVar(&timezone, "timezone", "", "IANA timezone the logs were written in (required on Windows)")
+	cmd.Flags().BoolVar(&settled, "settled", false, "WeeChat is not writing the logs: also import the last message of a log changed in the last three minutes")
 	_ = cmd.MarkFlagRequired("me")
 	return cmd
 }

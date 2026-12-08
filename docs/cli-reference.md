@@ -7299,6 +7299,7 @@ msgvault import-weechat <log-dir> --me <nick>
 |------|---------|-------------|
 | `--me` | Required | Your IRC nick; repeat for each nick you have used |
 | `--timezone` | Local zone on Unix | IANA timezone the logs were written in; required on Windows |
+| `--settled` | `false` | WeeChat is not writing the logs: also import the last message of a log changed in the last three minutes |
 
 Re-imports add only the lines the archive lacks. The log directory must sit on
 the daemon host; if you use a remote daemon, run the import on that host with

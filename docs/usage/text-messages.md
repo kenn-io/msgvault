@@ -845,5 +845,8 @@ when clocks go back is read as its first occurrence.
 
 You can import a growing log directory again and again: each run adds only
 the lines the archive lacks, and identical lines logged in the same second all
-stay. A last line WeeChat is still writing waits for the next run. Archived messages keep the text, sender, and time of their first import,
+stay. A last line WeeChat is still writing waits for the next run. So does
+the last message of a log changed in the last three minutes, since WeeChat
+may still add lines to it; pass `--settled` when the logs are copies or
+WeeChat has stopped. Archived messages keep the text, sender, and time of their first import,
 including when you later pass a different `--timezone`.

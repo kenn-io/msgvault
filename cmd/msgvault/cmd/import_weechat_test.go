@@ -80,7 +80,7 @@ func TestImportWeechatEndToEnd(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(&stderr)
-	rootCmd.SetArgs([]string{"--home", home, "import-weechat", logs, "--me", "alex", "--timezone", "Europe/Berlin"})
+	rootCmd.SetArgs([]string{"--home", home, "import-weechat", logs, "--me", "alex", "--timezone", "Europe/Berlin", "--settled"})
 	require.NoError(rootCmd.ExecuteContext(t.Context()), stderr.String())
 	assert.Contains(stdout.String(), "WeeChat IRC import: 1 logs on 1 networks")
 	assert.Contains(stdout.String(), "Messages: 2 added, 0 already archived")

@@ -46,7 +46,7 @@ func TestImportNetworksChannelsAndQueries(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	opts := ImportOptions{LogDir: writeLogs(t), Me: []string{"Alex"}, Location: time.UTC}
+	opts := ImportOptions{LogDir: writeLogs(t), Me: []string{"Alex"}, Location: time.UTC, Settled: true}
 
 	summary, err := Import(t.Context(), st, opts)
 	require.NoError(err)
@@ -147,7 +147,7 @@ func TestImportIncomingOnlyQueryIncludesTheOwner(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte("2024-01-02 04:00:05\tCasey\tping\n"))
-	opts := ImportOptions{LogDir: dir, Me: []string{"Alex", "alex_"}, Location: time.UTC}
+	opts := ImportOptions{LogDir: dir, Me: []string{"Alex", "alex_"}, Location: time.UTC, Settled: true}
 
 	_, err := Import(t.Context(), st, opts)
 	require.NoError(err)
@@ -180,7 +180,7 @@ func TestImportAddressesAPeersLinesToTheOwnersLastNick(t *testing.T) {
 			"2024-01-02 04:00:03\talex_\tback\n"+
 			"2024-01-02 04:00:04\tcasey\tagain\n"))
 
-	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC})
+	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC, Settled: true})
 	require.NoError(t, err)
 	to := func(snippet string) string {
 		var value string
@@ -207,7 +207,7 @@ func TestImportAddressesTheOwnersQueryLinesBeforeTheNickIsNamed(t *testing.T) {
 	toCasey := `SELECT count(*) FROM message_recipients mr
 		JOIN participant_identifiers pi ON pi.participant_id = mr.participant_id
 		WHERE mr.recipient_type = 'to' AND pi.identifier_value = 'example:casey'`
-	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC}
+	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC, Settled: true}
 
 	_, err := Import(t.Context(), st, opts)
 	require.NoError(err)
@@ -233,7 +233,7 @@ func TestImportOwnershipFollowsConfirmedNicks(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n"))
 
-	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC})
+	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC, Settled: true})
 	require.NoError(err)
 	require.Equal(1, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
 
@@ -252,7 +252,7 @@ func TestImportWaitsForAnUnfinishedLine(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	dir := t.TempDir()
-	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC}
+	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC, Settled: true}
 
 	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\thi al"))
 	summary, err := Import(t.Context(), st, opts)
@@ -276,7 +276,7 @@ func TestImportReadsNetworkNamesWithDots(t *testing.T) {
 	testutil.WriteFile(t, dir, "irc.irc.example.org.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n"))
 	testutil.WriteFile(t, dir, "irc.irc.example.org.casey.weechatlog", []byte("2024-01-02 04:00:05\tCasey\tping\n"))
 
-	summary, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC})
+	summary, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC, Settled: true})
 	require.NoError(err)
 	assert.Equal(1, summary.Networks)
 	sources, err := st.ListSourcesContext(t.Context(), SourceType)
@@ -295,11 +295,36 @@ func TestImportNamesTheOwnerAndASilentPeer(t *testing.T) {
 	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\tblake\thello\n"))
 	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte("2024-01-02 04:00:00\tAlex\tare you there?\n"))
 
-	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"Alex"}, Location: time.UTC})
+	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"Alex"}, Location: time.UTC, Settled: true})
 	require.NoError(err)
 	assert.Equal(0, count(t, st, "SELECT count(*) FROM participants WHERE COALESCE(display_name, '') = ''"))
 	assert.Equal(1, count(t, st, "SELECT count(*) FROM participants WHERE display_name = 'Alex'"))
 	assert.Equal(1, count(t, st, "SELECT count(*) FROM participants WHERE display_name = 'casey'"))
+}
+
+func TestImportKeepsBackTheLastMessageOfALogStillWritten(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "irc.example.#chat.weechatlog")
+	// WeeChat has flushed the first line of a two-line message.
+	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\tone\n"))
+	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC}
+
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, summary.MessagesAdded)
+
+	// The rest arrives and the log goes quiet.
+	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\tone\ntwo\n"))
+	old := time.Now().Add(-time.Hour)
+	require.NoError(os.Chtimes(path, old, old))
+	summary, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, summary.MessagesAdded)
+	assert.Equal(2, count(t, st, "SELECT count(*) FROM messages"))
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM messages WHERE snippet LIKE 'one%'"))
 }
 
 func TestImportRejectsUnusableInput(t *testing.T) {
@@ -310,12 +335,12 @@ func TestImportRejectsUnusableInput(t *testing.T) {
 		opts ImportOptions
 		want string
 	}{
-		{"no nick", ImportOptions{LogDir: empty, Location: time.UTC}, "--me is required"},
-		{"mode prefix only", ImportOptions{LogDir: empty, Me: []string{"@"}, Location: time.UTC}, "--me must name one IRC nick"},
-		{"two nicks in one", ImportOptions{LogDir: empty, Me: []string{"alex,alex_"}, Location: time.UTC}, "--me must name one IRC nick"},
+		{"no nick", ImportOptions{LogDir: empty, Location: time.UTC, Settled: true}, "--me is required"},
+		{"mode prefix only", ImportOptions{LogDir: empty, Me: []string{"@"}, Location: time.UTC, Settled: true}, "--me must name one IRC nick"},
+		{"two nicks in one", ImportOptions{LogDir: empty, Me: []string{"alex,alex_"}, Location: time.UTC, Settled: true}, "--me must name one IRC nick"},
 		{"no time zone", ImportOptions{LogDir: empty, Me: []string{"alex"}}, "time zone is required"},
-		{"no logs", ImportOptions{LogDir: empty, Me: []string{"alex"}, Location: time.UTC}, "no irc.<network>.<buffer>.weechatlog files"},
-		{"no directory", ImportOptions{LogDir: filepath.Join(empty, "missing"), Me: []string{"alex"}, Location: time.UTC}, "read log directory"},
+		{"no logs", ImportOptions{LogDir: empty, Me: []string{"alex"}, Location: time.UTC, Settled: true}, "no irc.<network>.<buffer>.weechatlog files"},
+		{"no directory", ImportOptions{LogDir: filepath.Join(empty, "missing"), Me: []string{"alex"}, Location: time.UTC, Settled: true}, "read log directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Import(t.Context(), st, tc.opts)
@@ -331,7 +356,7 @@ func TestImportRejectsUnusableInput(t *testing.T) {
 func TestImportCanceledKeepsCommittedMessages(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewSQLiteTestStore(t)
-	opts := ImportOptions{LogDir: writeLogs(t), Me: []string{"alex"}, Location: time.UTC}
+	opts := ImportOptions{LogDir: writeLogs(t), Me: []string{"alex"}, Location: time.UTC, Settled: true}
 	queryCtx := context.WithoutCancel(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -362,7 +387,7 @@ func TestImportStoresTimesInUTC(t *testing.T) {
 	losAngeles, err := time.LoadLocation("America/Los_Angeles")
 	require.NoError(err)
 
-	_, err = Import(t.Context(), st, ImportOptions{LogDir: writeLogs(t), Me: []string{"Alex"}, Location: losAngeles})
+	_, err = Import(t.Context(), st, ImportOptions{LogDir: writeLogs(t), Me: []string{"Alex"}, Location: losAngeles, Settled: true})
 	require.NoError(err)
 
 	// 03:04 to 04:00 in Los Angeles is 11:04 to 12:00 UTC. The archive

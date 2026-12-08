@@ -51,7 +51,7 @@ func readAll(t *testing.T, log, zone string) ([]Line, Stats) {
 	loc, err := time.LoadLocation(zone)
 	require.NoError(t, err)
 	var lines []Line
-	stats, err := ReadLog(t.Context(), strings.NewReader(log), "example", "#chat", loc, func(line Line) error {
+	stats, err := ReadLog(t.Context(), strings.NewReader(log), "example", "#chat", loc, false, func(line Line) error {
 		lines = append(lines, line)
 		return nil
 	})
@@ -141,6 +141,17 @@ func TestReadLogLeavesAnUnfinishedLastLine(t *testing.T) {
 	assert.Equal("hello", lines[1].Text)
 }
 
+func TestReadLogKeepsBackTheLastMessageOfAGrowingLog(t *testing.T) {
+	var texts []string
+	_, err := ReadLog(t.Context(), strings.NewReader("2024-01-02 03:04:05\talex\tfirst\n2024-01-02 03:04:06\tblake\tone\n"),
+		"example", "#chat", time.UTC, true, func(line Line) error {
+			texts = append(texts, line.Text)
+			return nil
+		})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first"}, texts)
+}
+
 func TestReadLogCountsIdenticalLinesAcrossARepeatedHour(t *testing.T) {
 	// Clocks go back: 01:30 is logged twice, an hour apart.
 	log := "2024-11-03 01:30:00\talex\tsame\n" +
@@ -189,6 +200,6 @@ func TestReadLogReadsWallClockInZone(t *testing.T) {
 func TestReadLogStopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := ReadLog(ctx, strings.NewReader("2024-01-02 03:04:05\talex\thi\n"), "example", "#chat", time.UTC, func(Line) error { return nil })
+	_, err := ReadLog(ctx, strings.NewReader("2024-01-02 03:04:05\talex\thi\n"), "example", "#chat", time.UTC, false, func(Line) error { return nil })
 	require.ErrorIs(t, err, context.Canceled)
 }
