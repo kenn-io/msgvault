@@ -115,6 +115,49 @@ func TestSummarizeDiscordSkippedRows(t *testing.T) {
 	assert.Contains(t, summary.Groups[0].Examples, path+" · record 2: missing id")
 }
 
+func TestDiscordLegacySaveAndUnrelatedUpdateHaveSameTimestampEvidence(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	conversation, err := f.Store.EnsureConversation(t.Context(), source.ID, "channel", "Channel")
+	require.NoError(t, err)
+	persist := func(id string) {
+		t.Helper()
+		_, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: id, MessageType: "discord"},
+			RawMIME: []byte(`{"ID":"` + id + `"}`), RawFormat: "discord_package_json",
+		})
+		require.NoError(t, err)
+	}
+	for _, id := range []string{"reimported", "edited"} {
+		persist(id)
+	}
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET archived_at = ? WHERE source_id = ?`), "2000-01-01 00:00:00", source.ID)
+	require.NoError(t, err)
+	run, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	for _, id := range []string{"reimported", "edited"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "messages.json", Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"}))
+	}
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE sync_run_id = ?`), "2001-01-01 00:00:00", run)
+	require.NoError(t, err)
+	// Old package imports saved a message without recording a resolved item.
+	persist("reimported")
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET indexing_version = ? WHERE source_id = ? AND source_message_id = ?`), 2, source.ID, "edited")
+	require.NoError(t, err)
+	for _, id := range []string{"reimported", "edited"} {
+		var archivedBefore, modifiedAfter bool
+		err := f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT m.archived_at < i.created_at, m.last_modified > i.created_at FROM messages m JOIN sync_run_items i ON i.source_message_id = m.source_message_id WHERE m.source_id = ? AND i.sync_run_id = ? AND m.source_message_id = ?`), source.ID, run, id).Scan(&archivedBefore, &modifiedAfter)
+		require.NoError(t, err)
+		assert.True(t, archivedBefore, id)
+		assert.True(t, modifiedAfter, id)
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.Messages)
+}
+
 func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
 	f := newIMAPMembershipFixture(t)
 	archived := f.createMessage(t, "Archive|1", "")

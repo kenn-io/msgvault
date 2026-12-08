@@ -198,7 +198,7 @@
         <h3>Runs</h3>
         <ul class="runs">
           {#each runs as run (run.id)}
-            {@const runChip = operationStateChip(source.source_type === 'discord_package' && run.id === latest?.id && run.status === 'completed' && (run.skipped_count ?? 0) > 0 ? 'partial' : sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
+            {@const runChip = operationStateChip(source.source_type === 'discord_package' && run.status === 'completed' && (run.skipped_count ?? 0) > 0 ? 'partial' : sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}{#if source.source_type === 'discord_package' && run.skipped_count}{' · '}<span class="warning">{run.skipped_count.toLocaleString()} skipped</span>{/if}</span>
               {#if run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}

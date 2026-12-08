@@ -281,7 +281,7 @@ describe('SourcesWorkspace', () => {
     expect(runs.getByText('4 skipped').parentElement?.textContent).toBe('4 processed · 4 added · 4 skipped');
   });
 
-  it('keeps other Discord package run states', async () => {
+  it('keeps a skipped Discord package run partial after a later failure', async () => {
     const fetchFn = api([source({ display_name: 'Discord archive', source_type: 'discord_package',
       latest_sync: run('failed', 5, { id: 10, skipped_count: 2 }),
       last_successful_sync: run('completed', 4, { id: 9, skipped_count: 1 })
@@ -290,8 +290,7 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Discord archive' }));
     const runs = within(await screen.findByRole('region', { name: 'Runs' }));
     expect(runs.getByText('Failed')).toBeDefined();
-    expect(runs.getByText('Succeeded')).toBeDefined();
-    expect(runs.queryByText('Partial')).toBeNull();
+    expect(runs.getByText('Partial')).toBeDefined();
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
