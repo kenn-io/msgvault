@@ -27,14 +27,10 @@ func (c *Client) ImportCallObservation(ctx context.Context, data []byte) (*gener
 }
 
 func (c *Client) ListCallObservations(ctx context.Context, q store.CallQuery) (*generated.CallEvidenceResponse, error) {
-	var personID *int64
-	if q.PersonID != 0 {
-		personID = &q.PersonID
-	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.ListCallObservationsResp, error) {
 		return client.ListCallObservationsWithResponse(ctx, &generated.ListCallObservationsRequestOptions{
 			Query: &generated.ListCallObservationsQuery{
-				PersonID: personID, Limit: new(int64(q.Limit)), AfterID: &q.AfterID,
+				PersonID: optionalPositiveInt64Value(q.PersonID), Limit: new(int64(q.Limit)), AfterID: &q.AfterID,
 				After: q.After, Before: q.Before,
 			},
 		})
@@ -46,14 +42,10 @@ func (c *Client) ListCallObservations(ctx context.Context, q store.CallQuery) (*
 }
 
 func (c *Client) SummarizeCalls(ctx context.Context, q store.CallQuery) (*generated.CallSummaryResponse, error) {
-	var personID *int64
-	if q.PersonID != 0 {
-		personID = &q.PersonID
-	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SummarizeCallsResp, error) {
 		return client.SummarizeCallsWithResponse(ctx, &generated.SummarizeCallsRequestOptions{
 			Query: &generated.SummarizeCallsQuery{
-				PersonID: personID, Limit: new(int64(q.Limit)), Offset: new(int64(q.Offset)),
+				PersonID: optionalPositiveInt64Value(q.PersonID), Limit: new(int64(q.Limit)), Offset: new(int64(q.Offset)),
 				After: q.After, Before: q.Before,
 			},
 		})
