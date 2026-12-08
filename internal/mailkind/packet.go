@@ -162,8 +162,35 @@ func BuildPacket(in Input) (Packet, bool) {
 		}
 		packet.Attachments[strings.ToLower(mediaType)]++
 	}
+	if outboundHasCredential(packet, in.Subject, excerpt) {
+		return Packet{}, false
+	}
 
 	return packet, packet.Subject != "" || packet.Excerpt != ""
+}
+
+// outboundHasCredential repeats the credential check on what the request
+// carries. HTML layout, quote and signature trimming, and whitespace joining
+// can bring a cue and a code together that the raw inputs kept apart, so the
+// check reads the outbound text before masking and shortening, and the final
+// packet strings.
+func outboundHasCredential(packet Packet, subject, excerpt string) bool {
+	values := []string{packet.SenderDomain, packet.Subject, packet.Excerpt}
+	for mediaType := range packet.Attachments {
+		values = append(values, mediaType)
+	}
+	return verification.Is(verification.Content{Subject: outboundText(subject), Text: outboundText(excerpt), Filenames: values})
+}
+
+// outboundText is value as the packet carries it before masking and shortening.
+func outboundText(value string) string {
+	var b strings.Builder
+	for _, r := range strings.ToValidUTF8(value, "") {
+		if !unicode.IsControl(r) || unicode.IsSpace(r) {
+			b.WriteRune(r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 func senderDomain(value string) string {

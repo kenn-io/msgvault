@@ -553,6 +553,16 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET subject = 'Order 48291377 for alice@example.test' WHERE id = ?`, id)
 		}, "Order [digits] for [local]@example.test", "Your purchase has been paid."},
+		{"credential split across HTML blocks", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
+				sql.NullString{String: `<div>Your verification</div><div>code is AB12CD</div>`, Valid: true}))
+		}, "", ""},
+		{"harmless split across HTML blocks", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
+				sql.NullString{String: `<div>Your order</div><div>ships today</div>`, Valid: true}))
+		}, "Purchase summary", "Your order ships today"},
 		{"body trimming", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{}, sql.NullString{String: `<div>Paid, thanks.</div><div>-- <br>Alice Example</div>` +

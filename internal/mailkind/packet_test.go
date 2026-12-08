@@ -173,3 +173,13 @@ func TestBuildPacketChecksEveryEvidenceField(t *testing.T) {
 	assert.Equal(t, Packet{SchemaVersion: PacketSchema, SenderDomain: "shop.example", Subject: "Order [digits] for [local]@example.test",
 		Excerpt: "Paid at [url]", Attachments: map[string]int{"application/pdf": 1, "application/octet-stream": 1}}, packet)
 }
+
+// HTML layout can join a credential cue and its code that the raw markup
+// keeps in separate blocks; the outbound text is checked as well.
+func TestBuildPacketChecksOutboundText(t *testing.T) {
+	_, ok := BuildPacket(Input{Subject: "Account notice", BodyHTML: "<div>Your verification</div><div>code is AB12CD</div>"})
+	assert.False(t, ok)
+	packet, ok := BuildPacket(Input{Subject: "Account notice", BodyHTML: "<div>Your order</div><div>ships today</div>"})
+	require.True(t, ok)
+	assert.Equal(t, "Your order ships today", packet.Excerpt)
+}
