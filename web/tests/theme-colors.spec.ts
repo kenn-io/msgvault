@@ -68,9 +68,11 @@ test('selected rows keep a visible fill in hosted Quiet dark mode', async ({ pag
   const messages = page.getByRole('grid', { name: 'Messages results' });
   await expect(messages.locator('.data-row')).toHaveCount(3);
   await messages.getByText('Synthetic archive subject', { exact: true }).click();
+  await page.mouse.move(0, 0);
   await expect(messages.locator('.data-row--inspected')).toHaveCount(1);
   await expect(messages.locator('.data-row--inspected')).toHaveCSS('background-color', hoverFill);
   await messages.getByRole('checkbox', { name: 'Select Synthetic archive subject' }).check();
+  await page.mouse.move(0, 0);
   const selectedMessage = messages.locator('.data-row--selected');
   await expect(selectedMessage).toHaveCount(1);
   await expect.poll(() => selectedMessage.evaluate(row => getComputedStyle(row).backgroundImage)).toContain(hoverFill);
@@ -78,17 +80,20 @@ test('selected rows keep a visible fill in hosted Quiet dark mode', async ({ pag
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState({ groupingChain: ['source'] })))}`);
   const groups = page.getByRole('grid', { name: 'Messages grouped by source' });
   await groups.getByText('archive@example.com', { exact: true }).click();
+  await page.mouse.move(0, 0);
   await expect(groups.locator('.group-row--inspected')).toHaveCSS('background-color', hoverFill);
 
   await page.goto('/?workspace=relationships');
   const people = page.getByRole('grid', { name: 'People results' });
   await people.getByText('Example Person', { exact: true }).click();
+  await page.mouse.move(0, 0);
   await expect(people.locator('.row.open')).toHaveCSS('background-color', hoverFill);
 
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState({ query: 'quarterly' })))}`);
   const recording = page.getByRole('region', { name: 'Media search' });
   const hit = recording.getByRole('link', { name: 'Synthetic archive subject' });
   await hit.click();
+  await page.mouse.move(0, 0);
   await expect(hit).toHaveAttribute('aria-current', 'true');
   await expect(hit).toHaveCSS('background-color', hoverFill);
 });
