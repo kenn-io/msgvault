@@ -13,10 +13,10 @@ for (const hosted of [false, true]) {
     await page.goto('/?workspace=everything');
     await expect(page.getByText('Synthetic archive subject')).toBeVisible();
     if (hosted) await expect(page.locator('html')).toHaveAttribute('data-kit-theme', 'quiet');
-    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(12, 13, 16)');
-    await expect(page.locator('aside.sidebar')).toHaveCSS('background-color', 'rgb(12, 13, 16)');
-    await expect(page.getByRole('region', { name: 'Messages table' })).toHaveCSS('background-color', 'rgb(20, 21, 26)');
-    await expect(page.getByRole('button', { name: 'Filter' })).toHaveCSS('background-color', 'rgb(29, 31, 38)');
+    await expect(page.locator('body')).toHaveCSS('background-color', hosted ? 'rgb(21, 22, 24)' : 'rgb(12, 13, 16)');
+    await expect(page.locator('aside.sidebar')).toHaveCSS('background-color', hosted ? 'rgb(28, 29, 32)' : 'rgb(12, 13, 16)');
+    await expect(page.getByRole('region', { name: 'Messages table' })).toHaveCSS('background-color', hosted ? 'rgb(28, 29, 32)' : 'rgb(20, 21, 26)');
+    await expect(page.getByRole('button', { name: 'Filter' })).toHaveCSS('background-color', hosted ? 'rgb(38, 40, 43)' : 'rgb(29, 31, 38)');
   });
 }
 
