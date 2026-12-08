@@ -518,6 +518,20 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 		}, "", ""},
 		{"sender name", recipient("from"), "", ""},
 		{"recipient name", recipient("to"), "", ""},
+		{"credential past repeated recipient rows", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			// More rows than a list query reads, all with the same value, so
+			// the screened values look short while the credential is cut off.
+			st.SetMailKindListRowsForTest(2)
+			for _, key := range []string{"first", "second", "third"} {
+				participant, err := st.EnsureParticipantByIdentifier("synthetic", key, "Person")
+				require.NoError(t, err)
+				exec(t, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name) VALUES (?, ?, 'to', 'Person')`, id, participant)
+			}
+			participant, err := st.EnsureParticipantByIdentifier("synthetic", "last", credential)
+			require.NoError(t, err)
+			exec(t, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name) VALUES (?, ?, 'to', ?)`, id, participant, credential)
+		}, "", ""},
 		{"second sender name", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			first, err := st.EnsureParticipant("shop@example.test", "Shop", "example.test")

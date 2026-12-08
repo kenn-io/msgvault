@@ -199,35 +199,41 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	}
 	// Sent mail and drafts stay local even when selection admitted them, so
 	// evidence that arrives after selection is honored before any request.
+	truncated := false
 	ineligible := outbound || identityindex.IsChat(in.MessageType, in.ConversationType) || !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20
 	if !ineligible {
-		// Every list is read by message ID and bounded; the packet rejects
-		// a list longer than it checks.
+		// Every list is read by message ID and bounded. A query that reaches
+		// its row limit leaves rows unscreened, so the message is ineligible
+		// however few distinct values the screened rows held.
 		lists := []struct {
 			target *[]string
 			query  string
 		}{
-			{&in.AttachmentMIMETypes, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`},
-			{&in.AttachmentNames, `SELECT COALESCE(filename, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`},
+			{&in.AttachmentMIMETypes, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT ?`},
+			{&in.AttachmentNames, `SELECT COALESCE(filename, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT ?`},
 			{&in.Senders, mailKindParticipantsSQL("= 'from'")},
 			{&in.Recipients, mailKindParticipantsSQL("<> 'from'")},
 			{&in.Labels, `SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 				WHERE ml.message_id = ? AND NOT (l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')
-				ORDER BY l.id LIMIT 1001`},
+				ORDER BY l.id LIMIT ?`},
 		}
 		for _, list := range lists {
-			if *list.target, err = mailKindStrings(ctx, q, list.query, id); err != nil {
+			var complete bool
+			if *list.target, complete, err = mailKindStrings(ctx, q, list.query, id, s.mailKindListRows()); err != nil {
 				return in, "", err
 			}
+			truncated = truncated || !complete
 		}
+		ineligible = truncated
 	}
 	encoded, err := json.Marshal(struct {
 		Input                   mailkind.Input
 		SourceID, MessageID     int64
 		SourceMessageID         string
 		BodyAvailable, Outbound bool
+		Truncated               bool
 		TextBytes, HTMLBytes    int64
-	}{in, sourceID, id, sourceMessageID, bodyAvailable, outbound, textLength, htmlLength}, json.Deterministic(true))
+	}{in, sourceID, id, sourceMessageID, bodyAvailable, outbound, truncated, textLength, htmlLength}, json.Deterministic(true))
 	if err != nil {
 		return in, "", err
 	}
@@ -245,31 +251,50 @@ func mailKindParticipantsSQL(recipientType string) string {
 	return `SELECT COALESCE(mr.display_name, ''), COALESCE(mr.email_address, ''), COALESCE(p.display_name, ''),
 		COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')
 		FROM message_recipients mr LEFT JOIN participants p ON p.id = mr.participant_id
-		WHERE mr.message_id = ? AND mr.recipient_type ` + recipientType + ` ORDER BY mr.id LIMIT 1001`
+		WHERE mr.message_id = ? AND mr.recipient_type ` + recipientType + ` ORDER BY mr.id LIMIT ?`
+}
+
+// defaultMailKindListRows is the most rows an evidence list query may return
+// and still count as complete; each query asks for one more.
+const defaultMailKindListRows = 1000
+
+func (s *Store) mailKindListRows() int {
+	if s.mailKindListRowsOverride > 0 {
+		return s.mailKindListRowsOverride
+	}
+	return defaultMailKindListRows
+}
+
+// SetMailKindListRowsForTest lowers the evidence list row limit in tests.
+func (s *Store) SetMailKindListRowsForTest(rows int) {
+	s.mailKindListRowsOverride = rows
 }
 
 // mailKindStrings reads one message's values for an evidence list. A
 // one-column list keeps every row; wider rows contribute each nonblank column
-// once, as a separate value.
-func mailKindStrings(ctx context.Context, q identityMatchReviewQuerier, query string, id int64) ([]string, error) {
-	rows, err := q.QueryContext(ctx, query, id)
+// once, as a separate value. complete counts rows, not values, so repeated
+// rows cannot hide a truncated query.
+func mailKindStrings(ctx context.Context, q identityMatchReviewQuerier, query string, id int64, limit int) (values []string, complete bool, err error) {
+	rows, err := q.QueryContext(ctx, query, id, limit+1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	columns, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	row := make([]string, len(columns))
 	dest := make([]any, len(columns))
 	for i := range row {
 		dest[i] = &row[i]
 	}
-	values := []string{}
+	values = []string{}
+	count := 0
 	for rows.Next() {
+		count++
 		if err := rows.Scan(dest...); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, value := range row {
 			if len(columns) == 1 || value != "" && !slices.Contains(values, value) {
@@ -277,7 +302,7 @@ func mailKindStrings(ctx context.Context, q identityMatchReviewQuerier, query st
 			}
 		}
 	}
-	return values, rows.Err()
+	return values, count <= limit, rows.Err()
 }
 
 // ApplyMailKindLabelContext changes local labels only. It rechecks consent,
