@@ -9,6 +9,7 @@ export interface UnresolvedSummary {
   from_pst?: boolean;
   from_syncs?: boolean;
   groups: UnresolvedGroup[];
+  imports_need_attachments?: boolean;
   remote_images_off?: boolean;
   total: number;
   [key: string]: unknown;

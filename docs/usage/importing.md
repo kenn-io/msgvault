@@ -78,7 +78,8 @@ When the importer leaves out a message, a message's attachments, or a folder,
 the summary lists each one under "Not imported" with the reason, and Sources
 shows them until a complete, error-free run of the same PST that skips no
 folders and doesn't resume. Missing attachments also need that run to save
-attachments, so not with `--no-attachments`. While any remain, that run
+attachments, so not with `--no-attachments`, and missing remote images need
+`[sync] archive_remote_images` on too. The summary says which apply. While any remain, that run
 imports the PST's archived messages again too, but keeps an archived message
 as is when the run can't read all of it.
 

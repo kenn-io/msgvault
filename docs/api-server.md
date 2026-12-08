@@ -181,7 +181,7 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.61.0**.
 
-Schema 5.61.0 adds PST import omissions to source status: the `folders` and `attachments_too_large` causes, a `total` of 0 when only folders are left out, and `from_pst`.
+Schema 5.61.0 adds PST import omissions to source status: the `folders` and `attachments_too_large` causes, a `total` of 0 when only folders are left out, `from_pst`, and `imports_need_attachments`.
 
 Schema 5.60.0 adds unresolved mail by cause to source status.
 
@@ -2959,10 +2959,12 @@ out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 `attachments`, or `other`), each with a `count` and up to three `examples`. A
 `folders` count is folders; `total` counts messages. `attachments_dir` names the attachment
 folder, and `remote_images_off` is true when linked images wait on the Archive
-remote images setting. `from_imports` and `from_syncs` say whether the remaining
-messages came from MBOX, EML, Maildir, or PST imports, which only importing the same
-file again retries, or from syncs. `from_pst` is true when some came from a PST
-import, which settles them only when it starts over and skips no folders.
+remote images setting. `from_imports` says some remaining messages came from
+MBOX, EML, or Maildir imports, which only importing the same file again retries.
+`from_pst` says some came from a PST import, which settles them only when it
+starts over and skips no folders. `from_syncs` says some came from syncs.
+`imports_need_attachments` is true when some import omissions miss attachments
+or images, which a re-import saves only without `--no-attachments`.
 
 ---
 

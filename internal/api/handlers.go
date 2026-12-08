@@ -161,13 +161,16 @@ type UnresolvedSummary struct {
 	Groups          []UnresolvedGroup `json:"groups"`
 	AttachmentsDir  string            `json:"attachments_dir,omitempty"`
 	RemoteImagesOff bool              `json:"remote_images_off,omitempty"`
-	// FromImports and FromSyncs say whether the remaining failures came from
-	// file imports, which a re-import retries, or from syncs.
+	// FromImports, FromPst, and FromSyncs say whether the remaining failures
+	// came from MBOX, EML, or Maildir imports, which a re-import retries; from
+	// PST imports, which a re-import settles only when it starts over and skips
+	// no folders; or from syncs.
 	FromImports bool `json:"from_imports,omitempty"`
+	FromPst     bool `json:"from_pst,omitempty"`
 	FromSyncs   bool `json:"from_syncs,omitempty"`
-	// FromPst says some came from PST imports, which a re-import settles only
-	// when it starts over and skips no folders.
-	FromPst bool `json:"from_pst,omitempty"`
+	// ImportsNeedAttachments says some import failures miss attachments or
+	// images, which a re-import saves only with attachment storage on.
+	ImportsNeedAttachments bool `json:"imports_need_attachments,omitempty"`
 }
 
 // UnresolvedGroup counts unresolved messages with one cause, with up to three examples.
@@ -2364,7 +2367,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
 		}
 		if len(summary.Groups) > 0 {
-			status.Unresolved = &UnresolvedSummary{Total: summary.Messages, AttachmentsDir: s.cfg.AttachmentsDir(), RemoteImagesOff: summary.PendingImages && !s.cfg.Sync.ArchiveRemoteImages, FromImports: summary.FromImports, FromSyncs: summary.FromSyncs, FromPst: summary.FromPst}
+			status.Unresolved = &UnresolvedSummary{Total: summary.Messages, AttachmentsDir: s.cfg.AttachmentsDir(), RemoteImagesOff: summary.PendingImages && !s.cfg.Sync.ArchiveRemoteImages, FromImports: summary.FromImports, FromPst: summary.FromPst, FromSyncs: summary.FromSyncs, ImportsNeedAttachments: summary.ImportsNeedAttachments}
 			for _, group := range summary.Groups {
 				status.Unresolved.Groups = append(status.Unresolved.Groups, UnresolvedGroup{Cause: group.Cause, Count: group.Count, Examples: group.Examples})
 			}

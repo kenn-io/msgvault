@@ -79,14 +79,16 @@ type UnresolvedSummary struct {
 	// Messages counts the distinct messages the groups name.
 	Messages      int64
 	PendingImages bool
-	// FromImports and FromSyncs say whether the remaining failures came from
-	// MBOX, EML, or Maildir imports, which only a re-import retries, or from
-	// syncs.
+	// FromImports, FromPst, and FromSyncs say whether the remaining failures
+	// came from MBOX, EML, or Maildir imports, which only a re-import retries;
+	// from PST imports, which a re-import settles only when it starts over and
+	// skips no folders; or from syncs.
 	FromImports bool
+	FromPst     bool
 	FromSyncs   bool
-	// FromPst says some came from PST imports, which a re-import settles only
-	// when it starts over and skips no folders.
-	FromPst bool
+	// ImportsNeedAttachments says some import failures miss attachments or
+	// images, which a re-import saves only with attachment storage on.
+	ImportsNeedAttachments bool
 }
 
 // SummarizeUnresolved groups a source's unresolved fetch and ingest errors
@@ -180,11 +182,17 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		if cause != UnresolvedCauseFolders {
 			messages[id] = true
 		}
-		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") || strings.HasPrefix(base, "pst_") {
+		switch base := UnresolvedBaseKind(item.ErrorKind); {
+		case strings.HasPrefix(base, "pst_"):
+			summary.FromPst = true
+		case strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_"):
 			summary.FromImports = true
-			summary.FromPst = summary.FromPst || strings.HasPrefix(base, "pst_")
-		} else {
+		default:
 			summary.FromSyncs = true
+		}
+		fromImport := strings.HasPrefix(item.ErrorKind, "pst_") || strings.HasPrefix(item.ErrorKind, "mbox_") || strings.HasPrefix(item.ErrorKind, "directory_")
+		if fromImport && (strings.Contains(item.ErrorKind, "attachment") || strings.Contains(item.ErrorKind, "remote_image")) {
+			summary.ImportsNeedAttachments = true
 		}
 		// A kind naming remote images still needs the images setting.
 		if strings.Contains(item.ErrorKind, "remote_image") {

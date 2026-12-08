@@ -190,7 +190,7 @@ describe('SourcesWorkspace', () => {
   });
   it('says attachment omissions leave messages not fully imported', async () => {
     const fetchFn = api([source({ source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 3),
-      unresolved: { total: 2, from_imports: true, from_pst: true, groups: [{ cause: 'folders', count: 1, examples: ['a.pst › Archive'] }, { cause: 'attachments_too_large', count: 2, examples: ['a.pst › "Plans" in Sent Messages'] }] } })]);
+      unresolved: { total: 2, from_pst: true, groups: [{ cause: 'folders', count: 1, examples: ['a.pst › Archive'] }, { cause: 'attachments_too_large', count: 2, examples: ['a.pst › "Plans" in Sent Messages'] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: '2 messages not fully imported' });
@@ -198,28 +198,37 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't read 1 folder.")).toBeDefined();
   });
   const pstSteps = 'To retry what the PST import left out, import the PST again with --no-resume and no --skip-folder.';
+  const storageSteps = 'To save missing attachments and images, import again without --no-attachments.';
+  const imageSteps = 'Turn on Archive remote images in Settings › Sources';
   const scheduledImap = { source_type: 'imap', can_sync: true, scheduled: true, sync_unavailable_reason: undefined };
   const unschedulablePst = { source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable' };
+  type Advice = { pst?: boolean, files?: boolean, syncs?: boolean, storage?: boolean, images?: boolean };
   it.each([
-    ['PST source, folders and oversized attachments', unschedulablePst, false, [['folders', 1], ['attachments_too_large', 2]]],
-    ['scheduled IMAP-typed PST, folders only', scheduledImap, false, [['folders', 1]]],
-    ['scheduled IMAP-typed PST, oversized attachments only', scheduledImap, false, [['attachments_too_large', 1]]],
-    ['scheduled IMAP-typed PST, unsaved message', scheduledImap, false, [['save', 1]]],
-    ['IMAP-typed PST and sync, oversized message and download', scheduledImap, true, [['too_large', 1], ['download', 1]]],
-    ['IMAP-typed PST and sync, missing attachments', scheduledImap, true, [['attachments', 1]]],
-  ] as const)('gives PST re-import steps once, and sync advice only for syncs: %s', async (_, kind, fromSyncs, causes) => {
-    const fetchFn = api([source({ ...kind, latest_sync: run('completed', 3), unresolved: { total: 2, from_imports: true, from_pst: true, from_syncs: fromSyncs,
-      groups: causes.map(([cause, count]) => ({ cause, count, examples: [] })) } })]);
+    ['PST source, folders and oversized attachments', unschedulablePst, { pst: true, storage: true }, [['folders', 1], ['attachments_too_large', 2]]],
+    ['scheduled IMAP-typed PST, folders only', scheduledImap, { pst: true }, [['folders', 1]]],
+    ['scheduled IMAP-typed PST, oversized attachments only', scheduledImap, { pst: true, storage: true }, [['attachments_too_large', 1]]],
+    ['scheduled IMAP-typed PST, unsaved message', scheduledImap, { pst: true }, [['save', 1]]],
+    ['IMAP-typed PST and sync, oversized message and download', scheduledImap, { pst: true, syncs: true }, [['too_large', 1], ['download', 1]]],
+    ['IMAP-typed PST and sync, missing attachments', scheduledImap, { pst: true, syncs: true, storage: true }, [['attachments', 1]]],
+    ['PST and MBOX on a scheduled source', scheduledImap, { pst: true, files: true }, [['too_large', 2]]],
+    ['PST and MBOX on a PST source', unschedulablePst, { pst: true, files: true }, [['folders', 1], ['too_large', 1]]],
+    ['MBOX missing images with archiving off', scheduledImap, { files: true, storage: true, images: true }, [['attachments', 1]]],
+    ['PST missing images with archiving off', unschedulablePst, { pst: true, storage: true, images: true }, [['too_large', 1]]],
+  ] as [string, Record<string, unknown>, Advice, [string, number][]][])('gives each kind of omission its own retry advice: %s', async (_, kind, advice, causes) => {
+    const fetchFn = api([source({ ...kind, latest_sync: run('completed', 3), unresolved: { total: 2, from_pst: advice.pst, from_imports: advice.files, from_syncs: advice.syncs,
+      imports_need_attachments: advice.storage, remote_images_off: advice.images, groups: causes.map(([cause, count]) => ({ cause, count, examples: [] })) } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const text = (await screen.findByRole('region', { name: /imported/ })).textContent ?? '';
-    expect(text.split(pstSteps)).toHaveLength(2);
-    expect(text).not.toMatch(/import (this|the) file again/i);
-    expect(text.includes('sync again')).toBe(fromSyncs);
+    expect(text.split(pstSteps).length - 1).toBe(advice.pst ? 1 : 0);
+    expect(/import (this|the) file again/i.test(text)).toBe(Boolean(advice.files));
+    expect(text.includes('sync again')).toBe(Boolean(advice.syncs));
+    expect(text.split(storageSteps).length - 1).toBe(advice.storage ? 1 : 0);
+    expect(text.includes(imageSteps)).toBe(Boolean(advice.images));
   });
   it('names folder-only omissions without a message count', async () => {
     const fetchFn = api([source({ source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
-      unresolved: { total: 0, from_imports: true, groups: [{ cause: 'folders', count: 1, examples: ['a.pst › Archive'] }] } })]);
+      unresolved: { total: 0, from_pst: true, groups: [{ cause: 'folders', count: 1, examples: ['a.pst › Archive'] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByRole('region', { name: 'Not imported' })).toBeDefined();

@@ -18047,6 +18047,8 @@ components:
           items:
             $ref: "#/components/schemas/UnresolvedGroup"
           type: array
+        imports_need_attachments:
+          type: boolean
         remote_images_off:
           type: boolean
         total:

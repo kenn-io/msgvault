@@ -36,6 +36,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	assert.True(t, summary.FromImports, "file import failures remain")
 	assert.False(t, summary.FromPst, "no PST import failures")
 	assert.True(t, summary.FromSyncs, "sync failures remain")
+	assert.False(t, summary.ImportsNeedAttachments, "only a sync misses attachments")
 	assert.Equal(t, []store.UnresolvedItemGroup{
 		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"/mail/a.eml", "/mail/c.eml"}},
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"/exports/mail.mbox, message 7"}},
@@ -135,9 +136,10 @@ func TestSummarizeUnresolvedSeparatesPstOmissions(t *testing.T) {
 		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}},
 	}, summary.Groups)
 	assert.Equal(t, int64(4), summary.Messages, "a message in two groups counts once, and folders are not messages")
-	assert.True(t, summary.FromImports)
+	assert.False(t, summary.FromImports, "PST omissions are apart from other file imports")
 	assert.False(t, summary.FromSyncs)
 	assert.True(t, summary.FromPst)
+	assert.True(t, summary.ImportsNeedAttachments)
 }
 
 func TestSummarizeUnresolvedKeepsOtherImportersSuffixedNames(t *testing.T) {
@@ -184,4 +186,26 @@ func TestSummarizeUnresolvedCountsPendingPstSaveAsItsMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}}}, summary.Groups)
 	assert.Equal(t, int64(1), summary.Messages)
+}
+
+func TestSummarizeUnresolvedNotesImportAttachmentNeeds(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		need bool
+	}{
+		{"mbox_attachment", true},
+		{"directory_too_large+remote_image", true},
+		{"pst_attachments_unreadable", true},
+		{"attachment_error", false},
+		{"mbox_too_large", false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			f := storetest.New(t)
+			run := f.StartSync()
+			require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "item", Phase: "ingest", Status: "error", ErrorKind: tc.kind}))
+			summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.need, summary.ImportsNeedAttachments)
+		})
+	}
 }

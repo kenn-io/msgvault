@@ -85,6 +85,17 @@ type PstImportSummary struct {
 	// NotImported names each message, attachment set, or folder this archive
 	// still leaves out, with the reason.
 	NotImported []string
+	// NeedsAttachments and NeedsImages say some of them miss attachments or
+	// remote images, which a retry saves only with attachment storage on, and
+	// for images, remote image archiving on too.
+	NeedsAttachments bool
+	NeedsImages      bool
+}
+
+// noteNeeds records the content an omission of the given kind still needs.
+func (s *PstImportSummary) noteNeeds(kind string) {
+	s.NeedsAttachments = s.NeedsAttachments || strings.Contains(kind, "attachment")
+	s.NeedsImages = s.NeedsImages || strings.Contains(kind, "remote_image")
 }
 
 // pstCheckpoint tracks resume state for PST imports. ArchiveID is the
@@ -317,6 +328,7 @@ func importPstWithBatchSize(
 		for _, id := range slices.Sorted(maps.Keys(unresolvedHere)) {
 			if item := unresolvedHere[id]; !reported[id] && !resolved[id] {
 				summary.NotImported = append(summary.NotImported, item.ErrorMessage+": "+pstOmissionReasons[store.UnresolvedBaseKind(item.ErrorKind)])
+				summary.noteNeeds(item.ErrorKind)
 			}
 		}
 	}()
@@ -326,6 +338,7 @@ func importPstWithBatchSize(
 		summary.NotImported = append(summary.NotImported, where+": "+pstOmissionReasons[store.UnresolvedBaseKind(kind)])
 		reported[id] = true
 		kind = failureKind(kind, unresolvedHere[id].ErrorKind)
+		summary.noteNeeds(kind)
 		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: where}); err != nil {
 			// Sources can't show it, so the run fails, and a resume comes back to it.
 			hardErrors = true

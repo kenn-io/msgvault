@@ -177,9 +177,16 @@ func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary
 		for _, line := range summary.NotImported {
 			_, _ = fmt.Fprintf(out, "    %s\n", line)
 		}
-		// A resumed or partial run never clears these, so say how to retry them.
+		// A resumed or partial run never clears these, so say how to retry them,
+		// with the settings their missing content needs.
 		if ctx.Err() == nil {
 			_, _ = fmt.Fprintln(out, "  To retry these, fix the cause and import the PST again with --no-resume and no --skip-folder.")
+			if summary.NeedsAttachments || summary.NeedsImages {
+				_, _ = fmt.Fprintln(out, "  Leave out --no-attachments so missing attachments and images are saved.")
+			}
+			if summary.NeedsImages {
+				_, _ = fmt.Fprintln(out, "  Turn on [sync] archive_remote_images so missing remote images are saved.")
+			}
 		}
 	}
 	_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))

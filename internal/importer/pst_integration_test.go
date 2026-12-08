@@ -644,6 +644,8 @@ func TestImportPst_AttachmentStorageFailureIsOmission(t *testing.T) {
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the attachments`}, summary.NotImported)
+	require.True(summary.NeedsAttachments)
+	require.False(summary.NeedsImages)
 	var status string
 	var errorsCount int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status, errors_count FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`, summary.SourceID).Scan(&status, &errorsCount))
@@ -919,6 +921,7 @@ func TestImportPst_ImageNeedLastsUntilImagesCanBeSaved(t *testing.T) {
 		rerun, err := ImportPst(t.Context(), st, pstPath, opts)
 		require.NoError(err, settings.name)
 		require.Len(rerun.NotImported, 1, settings.name)
+		require.True(rerun.NeedsImages, "an earlier omission's image need is listed: %s", settings.name)
 		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 		require.NoError(err)
 		require.EqualValues(1, unresolved.Messages, settings.name)

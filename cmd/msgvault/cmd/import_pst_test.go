@@ -286,3 +286,36 @@ func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
 	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
 	assert.Contains(stdout.String(), "import the PST again with --no-resume and no --skip-folder")
 }
+
+func TestPrintPstSummaryRetryAdvice(t *testing.T) {
+	const (
+		restart     = "import the PST again with --no-resume and no --skip-folder"
+		attachments = "Leave out --no-attachments"
+		images      = "Turn on [sync] archive_remote_images"
+	)
+	for _, tc := range []struct {
+		name                    string
+		summary                 importer.PstImportSummary
+		cancelled               bool
+		restart, storage, image bool
+	}{
+		{name: "nothing left out", summary: importer.PstImportSummary{}},
+		{name: "message left out", summary: importer.PstImportSummary{NotImported: []string{"a"}}, restart: true},
+		{name: "attachments missing", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsAttachments: true}, restart: true, storage: true},
+		{name: "images missing", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsImages: true}, restart: true, storage: true, image: true},
+		{name: "interrupted", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsImages: true}, cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			if tc.cancelled {
+				cancel()
+			}
+			defer cancel()
+			var out bytes.Buffer
+			printPstSummary(ctx, &out, "a.pst", &tc.summary, false)
+			assert.Equal(t, tc.restart, bytes.Contains(out.Bytes(), []byte(restart)), "restart steps")
+			assert.Equal(t, tc.storage, bytes.Contains(out.Bytes(), []byte(attachments)), "attachment storage")
+			assert.Equal(t, tc.image, bytes.Contains(out.Bytes(), []byte(images)), "image archiving")
+		})
+	}
+}
