@@ -1,7 +1,6 @@
 package mailkind
 
 import (
-	"bytes"
 	"mime"
 	"net/mail"
 	"regexp"
@@ -164,8 +163,8 @@ func htmlText(body string) (string, bool) {
 		return "", false
 	}
 	var out []byte
+	// Line ends keep their spaces: "-- " is a signature separator.
 	lineBreak := func() {
-		out = bytes.TrimRight(out, " ")
 		if len(out) > 0 && out[len(out)-1] != '\n' {
 			out = append(out, '\n')
 		}
@@ -207,7 +206,7 @@ func htmlText(body string) (string, bool) {
 				out = append(out, ' ')
 				return
 			case n.Data == "br":
-				out = append(bytes.TrimRight(out, " "), '\n')
+				out = append(out, '\n')
 				return
 			}
 		}

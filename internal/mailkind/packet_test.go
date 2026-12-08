@@ -50,6 +50,10 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 			`<blockquote class="gmail_quote">Private quoted history</blockquote>`, "Paid, thanks."},
 		{"apple mail quote", `<div>Paid, thanks.</div><div><br><div>On Dec 1, 2026, at 10:00, Alex &lt;alex@example.test&gt; wrote:</div><br>` +
 			`<blockquote type="cite"><div>Private quoted history</div></blockquote></div>`, "Paid, thanks."},
+		{"signature after line break", `<div>Paid, thanks.<br>-- <br>Alex Example<br>Billing team</div>`, "Paid, thanks."},
+		{"signature block", `<div>Paid, thanks.</div><div>--&nbsp;</div><div>Alex Example</div>`, "Paid, thanks."},
+		{"signature and quoted history", `<div>Paid, thanks.</div><div>-- <br>Alex Example</div><div><b>From:</b> Sam<br>` +
+			`<b>Sent:</b> Monday, December 1, 2026 10:00 AM<br><b>Subject:</b> Invoice</div><div>Private quoted history</div>`, "Paid, thanks."},
 		{"preformatted", "<pre>Paid\n  12 EUR</pre><p>Thanks</p>", "Paid 12 EUR Thanks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
