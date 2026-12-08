@@ -1,5 +1,5 @@
 import { stubOperationStatus } from './kit-ui';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { batch as deletionBatch } from '../src/lib/deletions/fixtures.test-support';
 
 test.beforeEach(async ({ page }) => {
@@ -15,6 +15,16 @@ const row = {
   attachment_size: 20, has_attachments: true, deleted_from_source: false,
   message_count: 1, match: {}
 };
+
+async function expectFittedCommand(command: Locator) {
+  await expect(command).toBeVisible();
+  const gap = await command.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element.querySelector('code')!);
+    return (element.getBoundingClientRect().right - range.getBoundingClientRect().right) / parseFloat(getComputedStyle(element).fontSize);
+  });
+  expect(gap).toBeLessThan(3);
+}
 
 for (const workspace of ['Sources', 'Staged deletions']) {
   test(`${workspace} keeps long lists scrollable within the workspace`, async ({ page }) => {
@@ -43,15 +53,46 @@ for (const workspace of ['Sources', 'Staged deletions']) {
     if (workspace === 'Staged deletions') {
       const command = page.getByRole('button', { name: 'Copy command: msgvault delete-staged', exact: true });
       await expect(command).toBeInViewport();
-      const gap = await command.evaluate(element => {
-        const range = document.createRange();
-        range.selectNodeContents(element.querySelector('code')!);
-        return (element.getBoundingClientRect().right - range.getBoundingClientRect().right) / parseFloat(getComputedStyle(element).fontSize);
-      });
-      expect(gap).toBeLessThan(3);
+      await expectFittedCommand(command);
     }
   });
 }
+
+test('source commands fit their text and match their labels', async ({ page }) => {
+  await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
+  await page.route('**/api/v1/carddav/connections', route => route.fulfill({ json: { connections: [] } }));
+  await page.route('**/api/v1/settings', route => route.fulfill({ json: { settings: [] } }));
+  await page.route('**/api/v1/sources/status', route => route.fulfill({ json: { sources: [
+    { id: 1, source_type: 'imap', identifier: 'archive@example.com', display_name: 'Archive', can_sync: false, scheduled: false, sync_unavailable_reason: 'scheduler_unavailable' },
+    { id: 2, source_type: 'beeper', identifier: 'a', display_name: 'Signal', can_sync: false, scheduled: false, sync_unavailable_reason: 'reanchor_required' }
+  ] } }));
+  await page.route('**/api/v1/mail-sign-in', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: { google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' } })
+    : new Promise(() => {}));
+  await page.goto('/?workspace=sources');
+
+  await page.getByRole('button', { name: 'Details for Archive', exact: true }).click();
+  const mail = page.getByRole('dialog', { name: 'Archive', exact: true });
+  await expect(mail.getByText('Run msgvault sync-full --source-id 1 to sync.')).toHaveCSS('font-size', '14px');
+  await mail.getByRole('button', { name: 'Close' }).click();
+
+  await page.getByRole('button', { name: 'Details for Signal', exact: true }).click();
+  const sync = page.getByRole('region', { name: 'Sync', exact: true });
+  const syncCommand = sync.getByRole('button', { name: 'Copy command: msgvault sync-beeper reanchor --account a', exact: true });
+  await expectFittedCommand(syncCommand);
+  const statusSize = await sync.getByText('Re-anchor required').evaluate(element => getComputedStyle(element).fontSize);
+  await expect(syncCommand.locator('code')).toHaveCSS('font-size', statusSize);
+  await page.getByRole('dialog', { name: 'Signal', exact: true }).getByRole('button', { name: 'Close' }).click();
+
+  await page.getByRole('button', { name: 'Add source…' }).click();
+  await page.getByRole('button', { name: 'Gmail Includes Google Workspace' }).click();
+  await page.getByLabel('Email address').fill('reader@example.com');
+  await page.getByRole('button', { name: 'Sign in with Google' }).click();
+  const signIn = page.getByRole('button', { name: 'Copy command: ssh -L "8089:localhost:8089" user@server', exact: true });
+  await expectFittedCommand(signIn);
+  const leadInSize = await page.getByText('Using msgvault from another computer?', { exact: false }).evaluate(element => getComputedStyle(element).fontSize);
+  await expect(signIn.locator('code')).toHaveCSS('font-size', leadInSize);
+});
 
 function syncRun(status: string, processed: number) {
   return {
