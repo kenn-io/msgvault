@@ -192,11 +192,13 @@ var (
 	// relativeLink is a path or query without a host: "/a/b", "/r?t=x", "?t=x".
 	relativeLink    = regexp.MustCompile(`(?:^|[\s(\[{<"'])(/\S*[/?#=&%]\S*|\?\S*=\S*)`)
 	urlContinuation = regexp.MustCompile(`\[url\]( |\n)(\S+)`)
-	handle          = regexp.MustCompile(`(^|\s)@[\pL\pN_]+`)
-	loneAt          = regexp.MustCompile(`(^|\s)@(\s|$)`)
-	ipv4            = regexp.MustCompile(`(?:^|[^0-9.])((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?:$|[^0-9.])`)
-	spaceToken      = regexp.MustCompile(`\S+`)
-	digitSpan       = regexp.MustCompile(`[0-9](?:[\s.\-/·()\pM:|_,]*[0-9])*`)
+	// linkChars mark a token as part of a link.
+	linkChars  = "/?=&%#_~"
+	handle     = regexp.MustCompile(`(^|\s)@[\pL\pN_]+`)
+	loneAt     = regexp.MustCompile(`(^|\s)@(\s|$)`)
+	ipv4       = regexp.MustCompile(`(?:^|[^0-9.])((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?:$|[^0-9.])`)
+	spaceToken = regexp.MustCompile(`\S+`)
+	digitSpan  = regexp.MustCompile(`[0-9](?:[\s.\-/·()\pM:|_,]*[0-9])*`)
 )
 
 // maskOutbound masks normalized text. URLs, email addresses and link-like
@@ -225,14 +227,21 @@ func maskOutbound(value string) string {
 		return strings.Replace(match, relativeLink.FindStringSubmatch(match)[1], "[url]", 1)
 	})
 	// A link's tail: a token with link characters, or any longer token
-	// wrapped onto the next line.
-	value = urlContinuation.ReplaceAllStringFunc(value, func(match string) string {
-		parts := urlContinuation.FindStringSubmatch(match)
-		if strings.ContainsAny(parts[2], "0123456789/?=&%#_~") || parts[1] == "\n" && utf8.RuneCountInString(parts[2]) >= 8 {
-			return "[url]"
+	// wrapped onto the next line. A link wrapped over several lines leaves
+	// several tails, so this repeats until a token no longer looks like one.
+	for {
+		masked := urlContinuation.ReplaceAllStringFunc(value, func(match string) string {
+			parts := urlContinuation.FindStringSubmatch(match)
+			if strings.ContainsAny(parts[2], "0123456789"+linkChars) || parts[1] == "\n" && utf8.RuneCountInString(parts[2]) >= 8 {
+				return "[url]"
+			}
+			return match
+		})
+		if masked == value {
+			break
 		}
-		return match
-	})
+		value = masked
+	}
 	value = handle.ReplaceAllString(value, "$1@[handle]")
 	value = loneAt.ReplaceAllString(value, "${1}at$2")
 	value = ipv4.ReplaceAllStringFunc(value, func(match string) string {
@@ -299,7 +308,7 @@ func digitCount(value string) int {
 // outboundClean is the final invariant on the built packet. It does not rely
 // on the masks: the subject and excerpt carry no "@" outside "[local]@" and
 // "@[handle]", no "://" or "www.", no four digits across separators, and no
-// code-like token, and no relative link. The sender domain is a bare lowercase
+// code-like token, no relative link, and no link tail after "[url]". The sender domain is a bare lowercase
 // host, and every MIME type is on the allowlist.
 func outboundClean(packet Packet) bool {
 	for _, value := range []string{packet.Subject, packet.Excerpt} {
@@ -315,6 +324,11 @@ func outboundClean(packet Packet) bool {
 		}
 		if slices.ContainsFunc(spaceToken.FindAllString(value, -1), codeLike) || relativeLink.MatchString(value) {
 			return false
+		}
+		for _, tail := range urlContinuation.FindAllStringSubmatch(value, -1) {
+			if strings.ContainsAny(tail[2], linkChars) {
+				return false
+			}
 		}
 	}
 	if strings.Trim(packet.SenderDomain, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {

@@ -579,6 +579,10 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Call 555 123 4567 about delivery.", Valid: true}, sql.NullString{}))
 		}, "Purchase summary", "Call [digits] about delivery."},
+		{"link wrapped over three lines", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Track https://shop.example/r?t=AbCd\nEfGhIjKl\nMnOpQrSt today.", Valid: true}, sql.NullString{}))
+		}, "Purchase summary", "Track [url] today."},
 		{"body trimming", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{}, sql.NullString{String: `<div>Paid, thanks.</div><div>-- <br>Alice Example</div>` +

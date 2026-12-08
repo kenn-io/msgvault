@@ -248,6 +248,7 @@ func TestOutboundCleanInvariant(t *testing.T) {
 		{Excerpt: "code ab12"},
 		{Excerpt: "track /r?t=abcdef"},
 		{Excerpt: "track ?t=abcdef"},
+		{Excerpt: "open [url] tail_part"},
 		{SenderDomain: "shop.example/path"},
 		{Attachments: map[string]int{"application/x-private-name": 1}},
 	} {
@@ -299,6 +300,8 @@ func TestBuildPacketOutboundRoundTwo(t *testing.T) {
 		{"no-break space after at sign", "", "Write to alice@\u00a0example.test", "", "Write to [local]@example.test"},
 		{"zero-width space before path", "", "Open login.example.test\u200b/reset?t=AbCdEf now", "", "Open [url] now"},
 		{"letters-only wrapped tail", "", "Open https://x.test/reset?t=AbCdEf\nGhIjKlMn now", "", "Open [url] now"},
+		{"link wrapped over three lines", "", "Open https://x.test/reset?t=AbCd\nEfGhIjKl\nMnOpQrSt now", "", "Open [url] now"},
+		{"link wrapped over four lines", "", "Open https://x.test/reset?t=AbCd\nEfGhIjKl\nMnOpQrSt\nUvWxYzAb now", "", "Open [url] now"},
 		{"quote inside a link", "", "Open https://shop.example/r?ref=abc\"SecretPart now", "", "Open [url] now"},
 		{"short path-only link", "", "Open /r/AbCdEfGhIj now", "", "Open [url] now"},
 		{"one-segment link with a query", "", "Track /r?t=abcdef now", "", "Track [url] now"},
