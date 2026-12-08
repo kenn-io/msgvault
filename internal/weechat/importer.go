@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -336,5 +337,7 @@ func readFile(ctx context.Context, file logFile, network string, opts ImportOpti
 		return stats, err
 	}
 	growing := !opts.Settled && time.Since(info.ModTime()) < settleTime
-	return ReadLog(ctx, f, network, file.buffer, opts.Location, growing, yield)
+	// What WeeChat writes while the log is read was not there when its age
+	// was checked: it waits for a later run.
+	return ReadLog(ctx, io.LimitReader(f, info.Size()), network, file.buffer, opts.Location, growing, yield)
 }
