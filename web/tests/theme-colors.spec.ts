@@ -132,4 +132,5 @@ test('host theme overrides kit.app tokens in light and dark modes while high con
   });
   await expect(root).toHaveAttribute('data-kit-theme', 'slate');
   await expect(page.locator('body')).toHaveCSS('background-color', await backgroundColor(page.locator('body'), 'var(--bg-primary)'));
+  await expect(page.getByRole('button', { name: 'Messages', current: 'page' })).toHaveCSS('background-color', 'rgb(50, 58, 72)');
 });
