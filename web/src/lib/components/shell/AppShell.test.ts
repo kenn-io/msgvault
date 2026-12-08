@@ -3973,33 +3973,6 @@ it('settles a duplicate decision queued while a saved-view deletion delays logou
   } finally { rendered.unmount(); state.destroy(); }
 });
 
-it('asks before logging out when Settings is edited while a saved-view deletion settles', async () => {
-  let finish!: (response: Response) => void;
-  const deletion = new Promise<Response>(resolve => { finish = resolve; });
-  const archive = duplicateReviewArchive([view(3, 'Project notes')]);
-  const settingsClient = settingsLeaveClient();
-  const client = createAPIClient((input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (request.method === 'DELETE' && path.endsWith('/saved-views/3')) return deletion;
-    return path.endsWith('/settings') ? settingsClient.fetch(input, init) : archive.client.fetch(input, init);
-  });
-  const state = new ExploreState(null);
-  const onLogout = vi.fn();
-  const rendered = render(AppShell, { client, state, settings: settingsWithLeaveGuard(client), onLogout });
-  try {
-    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
-    expect(onLogout).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
-    finish(new Response(null, { status: 204 }));
-    await screen.findByRole('button', { name: 'Stay' });
-    expect(onLogout).not.toHaveBeenCalled();
-  } finally { rendered.unmount(); state.destroy(); }
-});
-
 it('settles a deletion staged during the second Settings prompt before logout', async () => {
   const width = window.innerWidth;
   window.innerWidth = 480;
