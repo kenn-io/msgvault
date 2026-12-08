@@ -89,7 +89,7 @@ func (s *Store) ApplyPersonFactGenerationContext(
 			var result *personfacts.GenerationResult
 			// Archive evidence checks its cited message; see
 			// applyPersonSweepWithAligner for why the maintenance gate comes first.
-			err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			err := s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
 				var applyErr error
 				result, applyErr = s.applyPreparedPersonFactGenerationTx(ctx, tx, prepared)
 				return applyErr
@@ -132,6 +132,14 @@ func (s *Store) applyPreparedPersonFactGenerationDetailedTx(
 	ctx context.Context, tx *loggedTx, prepared personfacts.PreparedGeneration,
 	afterStage func(string) error,
 ) (*personfacts.GenerationResult, personFactApplyMetadata, error) {
+	return s.applyPreparedPersonFactGenerationTrackingTx(ctx, tx, prepared, afterStage, true)
+}
+
+// Policy withdrawals apply even after automatic tracking has been disabled.
+func (s *Store) applyPreparedPersonFactGenerationTrackingTx(
+	ctx context.Context, tx *loggedTx, prepared personfacts.PreparedGeneration,
+	afterStage func(string) error, requireTracked bool,
+) (*personfacts.GenerationResult, personFactApplyMetadata, error) {
 	input, claims, statuses, err := verifyPreparedPersonFactGeneration(prepared)
 	if err != nil {
 		return nil, personFactApplyMetadata{}, err
@@ -140,8 +148,10 @@ func (s *Store) applyPreparedPersonFactGenerationDetailedTx(
 		ctx, tx, "person-fact-generation", input.PersonID); err != nil {
 		return nil, personFactApplyMetadata{}, err
 	}
-	if err := verifyTrackedPersonFactPersonTx(ctx, tx, input.PersonID); err != nil {
-		return nil, personFactApplyMetadata{}, err
+	if requireTracked {
+		if err := verifyTrackedPersonFactPersonTx(ctx, tx, input.PersonID); err != nil {
+			return nil, personFactApplyMetadata{}, err
+		}
 	}
 	var revisionBefore int64
 	if err := tx.QueryRowContext(ctx,
@@ -183,6 +193,12 @@ func (s *Store) applyPreparedPersonFactGenerationDetailedTx(
 	}
 
 	if err := s.lockEmploymentPeopleTx(ctx, tx, input.PersonID); err != nil {
+		return nil, personFactApplyMetadata{}, err
+	}
+	// Sweep work keeps its original semantic version through the existing
+	// generation/target/catalog/organization -> person lock order. Recheck
+	// after the person lock, before this generation changes its own inputs.
+	if err := s.checkPersonSweepPolicyInputsTx(ctx, tx); err != nil {
 		return nil, personFactApplyMetadata{}, err
 	}
 	inferenceProjectionBefore, err := s.loadPersonInferenceExportProjectionTx(ctx, tx, input.PersonID)
@@ -311,6 +327,17 @@ func (s *Store) applyPreparedPersonFactGenerationDetailedTx(
 		return nil, personFactApplyMetadata{}, fmt.Errorf("read person projection revision after fact generation: %w", err)
 	}
 	metadata.vcardRevisionBumped = revisionAfter != revisionBefore
+	// A supported source status published while cold must keep a durable policy
+	// withdrawal too, so a later promotion can validate and restore that version.
+	if input.ProgramID != "conversation-policy" {
+		var revision int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&revision); err != nil {
+			return nil, metadata, err
+		}
+		if _, err := s.reconcileConversationPolicyFactsTx(ctx, tx, input.PersonID, revision); err != nil {
+			return nil, metadata, err
+		}
+	}
 	return result, metadata, nil
 }
 

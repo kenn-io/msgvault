@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
@@ -1176,6 +1177,43 @@ func TestGenerationWorkerBackstopMaintainsPeople(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Equal([]vector.GenerationID{45}, messages.runBackstop)
 	assertions.Equal(RunResult{Claimed: 1, Succeeded: 1}, result)
+}
+
+func TestPersonWorkerColdPolicyRetractsMixedDocument(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "person-worker-policy")
+	requirements.NoError(err)
+	_, err = st.EnsureConversation(t.Context(), src.ID, "room", "Synthetic room")
+	requirements.NoError(err)
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), src.ID, "room", conversationpolicy.Full))
+	for _, name := range []string{"First", "Second"} {
+		id, err := st.EnsureParticipant(name+"@example.invalid", name, "example.invalid")
+		requirements.NoError(err)
+		_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(t.Context(), id, &name)
+		requirements.NoError(err)
+	}
+	backend := newPersonWorkerBackend()
+	client := &personWorkerClient{}
+	client.onEmbed = func() {
+		require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "room", conversationpolicy.Cold))
+		require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "room", conversationpolicy.Full))
+	}
+	worker := newTestPersonWorker(st, backend, client, 1)
+	_, err = worker.RunOnce(t.Context(), 1, testEmbeddingPassScope())
+	requirements.ErrorIs(err, store.ErrConversationPolicyStale)
+	assertions.Len(client.calls, 1, "later batch must recheck the original work authority")
+	revisions, err := backend.ListPersonRevisions(t.Context(), 1)
+	requirements.NoError(err)
+	assertions.Empty(revisions, "unchanged independent person text cannot bless an old response")
+	client.onEmbed = nil
+	_, err = worker.RunOnce(t.Context(), 1, testEmbeddingPassScope())
+	requirements.NoError(err)
+	revisions, err = backend.ListPersonRevisions(t.Context(), 1)
+	requirements.NoError(err)
+	assertions.Len(revisions, 2, "ordinary next run rediscovers low IDs")
 }
 
 func TestGenerationWorkerMarksSkippedPeoplePendingOnStop(t *testing.T) {

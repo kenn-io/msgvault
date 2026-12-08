@@ -178,6 +178,8 @@ const (
 	ReasonAppliedProjection          DecisionReason       = "applied-projection"
 	ReasonEvidenceUnsupported        DecisionReason       = "evidence-unsupported"
 	ReasonOutsideValidity            DecisionReason       = "outside-validity"
+	EvidenceStatusConversationCold   EvidenceStatusReason = "conversation-cold"
+	EvidenceStatusConversationFull   EvidenceStatusReason = "conversation-full"
 	EvidenceStatusSourceDeleted      EvidenceStatusReason = "source-deleted"
 	EvidenceStatusSourceEdited       EvidenceStatusReason = "source-edited"
 	EvidenceStatusScopeUnlinked      EvidenceStatusReason = "scope-unlinked"

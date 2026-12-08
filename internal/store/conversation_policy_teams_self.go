@@ -129,8 +129,11 @@ func (s *Store) NormalizeTeamsConversationSelfContext(ctx context.Context, room 
 			confirmed = true
 			return nil
 		}
+		state, err := s.captureParticipantConversationPolicyTx(ctx, tx, previous, target)
+		if err != nil {
+			return err
+		}
 		if target == 0 {
-			var err error
 			target, err = s.ensureParticipantByIdentifierTx(ctx, tx, "email", email, "")
 			if err != nil {
 				return err
@@ -142,6 +145,9 @@ func (s *Store) NormalizeTeamsConversationSelfContext(ctx context.Context, room 
 			}
 		}
 		if err := s.setParticipantIdentifierTx(ctx, tx, target, "teams", providerID); err != nil {
+			return err
+		}
+		if err := s.finishConversationPolicyLifecycleTx(ctx, tx, state); err != nil {
 			return err
 		}
 		participant = target

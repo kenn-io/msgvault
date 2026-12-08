@@ -287,6 +287,36 @@ func TestPersonSweepEventRetiresLostSourceWithOtherEligibleTextAndEmptyOutput(t 
 	checks.Equal(2, current.Version)
 }
 
+func TestPersonSweepEventSourceEditAfterProviderReadCommitsNothingThenRetries(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f, _, anchor := newStoreEventFixture(t, "alignment")
+	st, person := f.journal.store, f.journal.alicePersonID
+	f.runner.afterBrief = func() {
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`),
+			"The source was edited after the provider read it.", anchor)
+		require.NoError(err)
+	}
+	// The edit changes an input bound for this attempt, so nothing it read commits.
+	raced, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{
+		Kind: peoplesweep.RunScheduled, Mode: peoplesweep.RunIncremental,
+		PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeForce,
+	})
+	require.ErrorIs(err, store.ErrConversationPolicyStale)
+	assert.Zero(raced.PeopleSucceeded)
+	_, err = st.GetPersonBriefContext(t.Context(), person, 0)
+	require.ErrorIs(err, store.ErrPersonBriefNotFound)
+
+	// The retry reads the edited source and stores a brief built from it.
+	f.runner.afterBrief = nil
+	f.runner.candidate = nil
+	result := runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	require.Equal(1, result.PeopleSucceeded)
+	require.Len(result.People, 1)
+	assert.Empty(result.People[0].BriefFailureClass)
+	assert.Equal(1, result.People[0].BriefVersion)
+}
+
 func TestPersonSweepEventRetirementRequiresLeaseAndExactVersion(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

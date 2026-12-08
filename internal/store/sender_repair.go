@@ -240,6 +240,9 @@ func (s *Store) ApplySenderRepairContext(
 
 	return s.withMessageAttributionTxContext(ctx, messageID, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
+			return err
+		}
 		if err := s.lockMessageForRecipientWrite(q, messageID); err != nil {
 			return err
 		}
@@ -330,7 +333,7 @@ func (s *Store) ApplySenderRepairContext(
 			recipientSet.DisplayNames[i] = addr.displayName
 			recipientSet.EmailAddresses[i] = addr.email
 		}
-		if change, err := replaceMessageRecipientsTx(ctx, tx, messageID, recipientSet, false); err != nil {
+		if change, err := replaceMessageRecipientsTx(ctx, tx, s.dialect, messageID, recipientSet, false); err != nil {
 			return fmt.Errorf("replace message %d From recipient: %w", messageID, err)
 		} else if change != recipientActivityUnchanged {
 			if err := markMessageConversationPolicyActivityDirtyWith(q, messageID); err != nil {

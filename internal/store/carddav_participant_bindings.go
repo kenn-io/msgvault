@@ -52,13 +52,18 @@ func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, 
 			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 				return err
 			}
+			// Binding changes rebuild message context; take this lock before
+			// message and person rows, as recipient replacement does.
+			if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
+				return err
+			}
 		}
 		plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, options.Undo, false)
 		if err != nil {
 			return err
 		}
 		if !options.DryRun {
-			if err := s.applyCardDAVParticipantBindingsTx(ctx, tx, plan); err != nil {
+			if err := s.applyCardDAVParticipantBindingsTx(ctx, tx, plan, true); err != nil {
 				return err
 			}
 		}
@@ -74,7 +79,8 @@ func (s *Store) reconcileCardDAVParticipantBindingsTx(ctx context.Context, tx *l
 	if err != nil {
 		return err
 	}
-	return s.applyCardDAVParticipantBindingsTx(ctx, tx, plan)
+	// Sync apply locks recipient context first; cleanup callers do not.
+	return s.applyCardDAVParticipantBindingsTx(ctx, tx, plan, !cleanupOnly)
 }
 
 func (s *Store) cleanupCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx) error {
@@ -241,16 +247,32 @@ func cardDAVManualOwners(bindings map[int64]cardDAVParticipantBinding, members [
 	return owners
 }
 
-func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, plan *cardDAVParticipantBindingPlan) error {
+// applyCardDAVParticipantBindingsTx rebuilds the affected participants'
+// message context only when rebuildContext is set. Those callers take the
+// recipient-context lock right after the identity lock. Cleanup paths run
+// after they already hold person rows, where taking that lock could deadlock
+// with a concurrent message deletion, so they leave context as it is.
+func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, plan *cardDAVParticipantBindingPlan, rebuildContext bool) error {
 	changed := cardDAVPersonSet{}
+	var released []int64
 	for _, binding := range plan.remove {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM person_participants WHERE person_id = ? AND participant_id = ? AND carddav_owned = TRUE`, binding.personID, binding.participantID); err != nil {
 			return fmt.Errorf("release CardDAV participant binding: %w", err)
 		}
 		changed[binding.personID] = struct{}{}
+		released = append(released, binding.participantID)
+	}
+	if rebuildContext {
+		if err := s.invalidatePersonLinkedParticipantContextTx(ctx, tx, released); err != nil {
+			return err
+		}
+	}
+	bind := s.bindPersonParticipantsOwnedTx
+	if rebuildContext {
+		bind = s.linkPersonParticipantsOwnedTx
 	}
 	for _, binding := range plan.add {
-		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, true); err != nil {
+		if _, err := bind(ctx, tx, binding.personID, []int64{binding.participantID}, true); err != nil {
 			return err
 		}
 		changed[binding.personID] = struct{}{}

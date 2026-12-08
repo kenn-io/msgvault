@@ -44,6 +44,111 @@ func TestConversationPolicyEmbeddingScanCoverageAndHydration(t *testing.T) {
 	assertions.Equal([]int64{id}, ids)
 }
 
+func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	source, err := s.GetOrCreateSource("beeper", "contextual-embedding-policy")
+	requirements.NoError(err)
+	changedRoom, err := s.EnsureConversation(t.Context(), source.ID, "changed", "Synthetic changed room")
+	requirements.NoError(err)
+	targetRoom, err := s.EnsureConversation(t.Context(), source.ID, "target", "Synthetic target room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Full))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "target", conversationpolicy.Full))
+
+	identity := store.ConversationParticipantIdentity{
+		IdentifierType: "beeper", IdentifierValue: "synthetic:shared-member", DisplayName: "Synthetic Shared Member",
+	}
+	shared, err := s.ResolveConversationParticipantContext(t.Context(), changedRoom, identity)
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), changedRoom, shared.ParticipantID, "member"))
+	targetMember, err := s.ResolveConversationParticipantContext(t.Context(), targetRoom, identity)
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), targetRoom, targetMember.ParticipantID, "member"))
+	assertions.Equal(shared.ParticipantID, targetMember.ParticipantID)
+
+	messageID, err := s.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: targetRoom,
+		SourceMessageID: "target-context-message", MessageType: "beeper",
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), messageID, sql.NullString{String: "Synthetic text", Valid: true}, sql.NullString{}))
+	requirements.NoError(s.SetEmbedGen(t.Context(), []int64{messageID}, 37))
+	var before sql.NullInt64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), messageID).Scan(&before))
+	assertions.True(before.Valid)
+	assertions.Equal(int64(37), before.Int64)
+	var beforeRevision int64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), messageID).Scan(&beforeRevision))
+
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Cold))
+	var after sql.NullInt64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), messageID).Scan(&after))
+	assertions.False(after.Valid, "a Full message with changed roster context must be re-embedded")
+	var afterRevision int64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), messageID).Scan(&afterRevision))
+	assertions.Greater(afterRevision, beforeRevision, "a stale contextual vector must fail the publication revision check")
+	ids, err := s.ScanForEmbedding(t.Context(), 37, 0, 10)
+	requirements.NoError(err)
+	assertions.Contains(ids, messageID, "the invalidated message must be discoverable by the embed worker")
+}
+
+func TestConversationPolicyChangeInvalidatesDepartedSenderContextEmbeddings(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	source, err := s.GetOrCreateSource("beeper", "contextual-embedding-policy")
+	requirements.NoError(err)
+	changedRoom, err := s.EnsureConversation(t.Context(), source.ID, "changed", "Synthetic changed room")
+	requirements.NoError(err)
+	targetRoom, err := s.EnsureConversation(t.Context(), source.ID, "target", "Synthetic target room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Full))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "target", conversationpolicy.Full))
+
+	identity := store.ConversationParticipantIdentity{
+		IdentifierType: "beeper", IdentifierValue: "synthetic:shared-member", DisplayName: "Synthetic Shared Member",
+	}
+	shared, err := s.ResolveConversationParticipantContext(t.Context(), changedRoom, identity)
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), changedRoom, shared.ParticipantID, "member"))
+	targetMember, err := s.ResolveConversationParticipantContext(t.Context(), targetRoom, identity)
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), targetRoom, targetMember.ParticipantID, "member"))
+	assertions.Equal(shared.ParticipantID, targetMember.ParticipantID)
+
+	messageID, err := s.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: targetRoom,
+		SourceMessageID: "target-context-message", MessageType: "beeper",
+		SenderID: sql.NullInt64{Int64: shared.ParticipantID, Valid: true},
+	})
+	requirements.NoError(err)
+	// The latest block still contains this sender after they leave the roster.
+	requirements.NoError(s.ReplaceConversationParticipantsContext(t.Context(), targetRoom, nil))
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), messageID, sql.NullString{String: "Synthetic text", Valid: true}, sql.NullString{}))
+	requirements.NoError(s.SetEmbedGen(t.Context(), []int64{messageID}, 37))
+	var before sql.NullInt64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), messageID).Scan(&before))
+	assertions.True(before.Valid)
+	assertions.Equal(int64(37), before.Int64)
+	var beforeRevision int64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), messageID).Scan(&beforeRevision))
+
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Cold))
+	var after sql.NullInt64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), messageID).Scan(&after))
+	assertions.False(after.Valid, "a Full message with changed roster context must be re-embedded")
+	var afterRevision int64
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), messageID).Scan(&afterRevision))
+	assertions.Greater(afterRevision, beforeRevision, "a stale contextual vector must fail the publication revision check")
+	ids, err := s.ScanForEmbedding(t.Context(), 37, 0, 10)
+	requirements.NoError(err)
+	assertions.Contains(ids, messageID, "the invalidated message must be discoverable by the embed worker")
+}
+
 func TestConversationPolicyPromotionBackfillsBelowWatermark(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -67,9 +172,9 @@ func TestConversationPolicyPromotionBackfillsBelowWatermark(t *testing.T) {
 	assertions.Equal([]int64{id}, ids)
 }
 
-// A context document reads only its own room's messages, and participant
-// names do not depend on room policy, so another room's tier change leaves
-// its vectors current. Only the room that changed tier is re-embedded.
+// Only the newest context block of another Full room renders participant names
+// filtered by room policy; older blocks render senders by ID and keep their
+// vectors when a shared member's room changes tier.
 func TestConversationPolicyTierChangeKeepsOtherRoomVectors(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -87,16 +192,33 @@ func TestConversationPolicyTierChangeKeepsOtherRoomVectors(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), changing, shared, "member"))
 	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), other, shared, "member"))
-	ids := map[int64]int64{}
-	for _, room := range []int64{changing, other} {
-		ids[room], err = s.UpsertMessage(&store.Message{
-			SourceID: src.ID, ConversationID: room, MessageType: "beeper",
-			SourceMessageID: "message-" + strconv.FormatInt(room, 10),
+
+	changingMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: changing, MessageType: "beeper",
+		SourceMessageID: "message-changing",
+		SenderID:        sql.NullInt64{Int64: shared, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), changingMsg, sql.NullString{String: "changing", Valid: true}, sql.NullString{}))
+
+	var otherIDs []int64
+	for i := range store.ChatContextBlockMessages + 8 {
+		id, err := s.UpsertMessage(&store.Message{
+			SourceID: src.ID, ConversationID: other, MessageType: "beeper",
+			SourceMessageID: "message-other-" + strconv.Itoa(i),
 			SenderID:        sql.NullInt64{Int64: shared, Valid: true},
 		})
 		requirements.NoError(err)
+		requirements.NoError(s.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "other", Valid: true}, sql.NullString{}))
+		otherIDs = append(otherIDs, id)
 	}
-	requirements.NoError(s.SetEmbedGen(t.Context(), []int64{ids[changing], ids[other]}, 73))
+	otherOlder := otherIDs[0]
+	otherNewest := otherIDs[len(otherIDs)-1]
+	blockStart := (otherNewest-1)/store.ChatContextBlockMessages*store.ChatContextBlockMessages + 1
+	requirements.Less(otherOlder, blockStart, "other room spans more than one context block")
+
+	allIDs := append([]int64{changingMsg}, otherIDs...)
+	requirements.NoError(s.SetEmbedGen(t.Context(), allIDs, 73))
 	stamp := func(id int64) (sql.NullInt64, int64) {
 		var generation sql.NullInt64
 		var revision int64
@@ -104,15 +226,19 @@ func TestConversationPolicyTierChangeKeepsOtherRoomVectors(t *testing.T) {
 			`SELECT embed_gen,embedding_revision FROM messages WHERE id=?`), id).Scan(&generation, &revision))
 		return generation, revision
 	}
-	_, changingBefore := stamp(ids[changing])
-	_, otherBefore := stamp(ids[other])
+	_, changingBefore := stamp(changingMsg)
+	_, otherOlderBefore := stamp(otherOlder)
+	_, otherNewestBefore := stamp(otherNewest)
 
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "changing", conversationpolicy.Cold))
 
-	generation, revision := stamp(ids[changing])
+	generation, revision := stamp(changingMsg)
 	assertions.False(generation.Valid, "the room that turned Cold loses its vectors")
 	assertions.Greater(revision, changingBefore)
-	generation, revision = stamp(ids[other])
-	assertions.Equal(int64(73), generation.Int64, "a Full room sharing a member keeps its vectors")
-	assertions.Equal(otherBefore, revision)
+	generation, revision = stamp(otherOlder)
+	assertions.Equal(int64(73), generation.Int64, "a Full room's older block keeps its vectors")
+	assertions.Equal(otherOlderBefore, revision)
+	generation, revision = stamp(otherNewest)
+	assertions.False(generation.Valid, "a Full room's newest block rebuilds for policy-filtered participant names")
+	assertions.Greater(revision, otherNewestBefore)
 }

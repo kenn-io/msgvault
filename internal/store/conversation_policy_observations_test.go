@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -745,6 +746,10 @@ func TestConversationPolicyObservationMixedSupport(t *testing.T) {
 	candidates, err = s.ListIdentityMatchCandidatesContext(t.Context(), nil, 20, 0)
 	requirements.NoError(err)
 	assertions.Len(candidates, 1)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "full", conversationpolicy.Cold))
+	candidates, err = s.ListIdentityMatchCandidatesContext(t.Context(), nil, 20, 0)
+	requirements.NoError(err)
+	assertions.Empty(candidates)
 	raw, err := s.ListParticipantObservationsContext(t.Context(), pid, true)
 	requirements.NoError(err)
 	assertions.Len(raw, 1)
@@ -758,11 +763,21 @@ func TestConversationPolicyObservationDedupKeepsEveryRoom(t *testing.T) {
 	input := policyObservationInput(source, &cold)
 	first, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
+	before, err := s.DerivedDataRevisionContext(t.Context())
+	requirements.NoError(err)
 	input.ConversationID = &full
 	second, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
 	assertions.False(second.Created)
 	assertions.Equal([]int64{full, cold}, policyObservationSupport(t, s, first.Observation.Envelope.ID))
+	after, err := s.DerivedDataRevisionContext(t.Context())
+	requirements.NoError(err)
+	assertions.Greater(after, before)
+	_, err = s.RecordContactObservationContext(t.Context(), pid, input)
+	requirements.NoError(err)
+	repeated, err := s.DerivedDataRevisionContext(t.Context())
+	requirements.NoError(err)
+	assertions.Equal(after, repeated)
 	other, err := s.GetOrCreateSource("beeper", "other-account")
 	requirements.NoError(err)
 	wrong, err := s.EnsureConversation(t.Context(), other.ID, "wrong", "Wrong")
@@ -968,29 +983,55 @@ func TestConversationPolicyObservationSourceMergePreservesScopedBindings(t *test
 }
 
 func TestConversationPolicyObservationScoringRequiresBothFullSides(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy-%t", legacy), func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
 
-	s, source, full, cold, pid := policyObservationFixture(t)
-	other, err := s.GetOrCreateSource("gmail", "independent@example.org")
-	requirements.NoError(err)
-	peer, err := s.EnsureParticipantByIdentifier("test", "score-peer", "")
-	requirements.NoError(err)
-	first := policyObservationInput(source, &cold)
-	second := policyObservationInput(other.ID, nil)
-	_, err = s.RecordContactObservationContext(t.Context(), pid, first)
-	requirements.NoError(err)
-	_, err = s.RecordContactObservationContext(t.Context(), peer, second)
-	requirements.NoError(err)
-	count, err := s.EnsurePersonMatchScoringCandidatesContext(t.Context(), 10)
-	requirements.NoError(err)
-	assertions.Zero(count)
-	first.ConversationID = &full
-	_, err = s.RecordContactObservationContext(t.Context(), pid, first)
-	requirements.NoError(err)
-	count, err = s.EnsurePersonMatchScoringCandidatesContext(t.Context(), 10)
-	requirements.NoError(err)
-	assertions.Equal(1, count)
+			s, source, full, cold, pid := policyObservationFixture(t)
+			other, err := s.GetOrCreateSource("gmail", "independent@example.org")
+			requirements.NoError(err)
+			peer, err := s.EnsureParticipantByIdentifier("test", "score-peer", "")
+			requirements.NoError(err)
+			first := policyObservationInput(source, &cold)
+			second := policyObservationInput(other.ID, nil)
+			_, err = s.RecordContactObservationContext(t.Context(), pid, first)
+			requirements.NoError(err)
+			_, err = s.RecordContactObservationContext(t.Context(), peer, second)
+			requirements.NoError(err)
+			count, err := s.EnsurePersonMatchScoringCandidatesContext(t.Context(), 10)
+			requirements.NoError(err)
+			assertions.Zero(count)
+			first.ConversationID = &full
+			_, err = s.RecordContactObservationContext(t.Context(), pid, first)
+			requirements.NoError(err)
+			count, err = s.EnsurePersonMatchScoringCandidatesContext(t.Context(), 10)
+			requirements.NoError(err)
+			assertions.Equal(1, count)
+			candidatesBefore, err := s.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+			requirements.NoError(err)
+			requirements.Len(candidatesBefore, 1)
+			// A source attachment without independent producer evidence corroborates
+			// this pair; it cannot turn one surviving endpoint into an independent claim.
+			contacts, err := s.GetOrCreateSource("muesli", "untyped-corroboration")
+			requirements.NoError(err)
+			requirements.NoError(s.AttachIdentityMatchCandidateSourceContext(t.Context(), candidatesBefore[0].ID, contacts.ID))
+			if legacy {
+				_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE identity_match_candidates SET source_ref=NULL WHERE id=?`), candidatesBefore[0].ID)
+				requirements.NoError(err)
+				_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE identity_match_evidence SET evidence_ref=NULL WHERE candidate_id=?`), candidatesBefore[0].ID)
+				requirements.NoError(err)
+			}
+
+			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "full", conversationpolicy.Cold))
+			candidates, err := s.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+			requirements.NoError(err)
+			assertions.Empty(candidates)
+			independent, err := s.ListParticipantObservationsContext(t.Context(), peer, true)
+			requirements.NoError(err)
+			assertions.Len(independent, 1)
+		})
+	}
 }
 
 func TestConversationPolicyObservationStaleMatcherCannotRecreateCandidate(t *testing.T) {
@@ -1010,6 +1051,9 @@ func TestConversationPolicyObservationStaleMatcherCannotRecreateCandidate(t *tes
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "full", conversationpolicy.Cold))
 	_, _, err = s.UpsertIdentityMatchCandidateContext(t.Context(), candidateInput)
 	requirements.ErrorIs(err, store.ErrConversationPolicyStale)
+	candidates, err := s.ListIdentityMatchCandidatesContext(t.Context(), nil, 20, 0)
+	requirements.NoError(err)
+	assert.Empty(t, candidates)
 }
 
 func TestConversationPolicyObservationStaleSystemAcceptance(t *testing.T) {
@@ -1197,6 +1241,124 @@ func TestConversationPolicyNameEvidenceRequiresExactFullNames(t *testing.T) {
 			requirements.NoError(err, "manual name evidence remains independent")
 		})
 	}
+}
+
+func TestConversationPolicyObservationDemotionRetractsGeneratedExplanations(t *testing.T) {
+	for _, support := range []string{"none", "blank-name", "different-name", "exact-name"} {
+		t.Run("remaining-full-"+support, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			s, source, full, alternate, pid := policyObservationFixture(t)
+			peer, err := s.EnsureParticipantByIdentifier("test", "explanation-peer", "Synthetic User")
+			requirements.NoError(err)
+			policyNameEnvelope(t, s, source, full, "original-name", []int64{pid, peer}, []string{"Synthetic User", "Synthetic User"})
+			input := policyObservationInput(source, &full)
+			origin, err := s.RecordContactObservationContext(t.Context(), pid, input)
+			requirements.NoError(err)
+			_, err = s.RecordContactObservationContext(t.Context(), peer, input)
+			requirements.NoError(err)
+			if support != "none" {
+				requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "cold", conversationpolicy.Full))
+				name := map[string]string{"blank-name": "", "different-name": "Different User", "exact-name": "Synthetic User"}[support]
+				policyNameEnvelope(t, s, source, alternate, "alternate-name", []int64{pid, peer}, []string{name, name})
+				input.ConversationID = &alternate
+				_, err = s.RecordContactObservationContext(t.Context(), pid, input)
+				requirements.NoError(err)
+				_, err = s.RecordContactObservationContext(t.Context(), peer, input)
+				requirements.NoError(err)
+			}
+			requirements.NoError(s.EnsureConversationParticipant(full, pid, "member"))
+			requirements.NoError(s.EnsureConversationParticipant(full, peer, "member"))
+			candidate, _, err := s.UpsertIdentityMatchCandidateContext(t.Context(), store.IdentityMatchCandidateInput{LeftKind: store.IdentityMatchParticipant, LeftID: pid, RightKind: store.IdentityMatchParticipant, RightID: peer, Basis: store.IdentityMatchDisplayName, State: store.IdentityMatchStateCandidate, Source: store.ProvenanceUser})
+			requirements.NoError(err)
+			revision, err := s.ConversationPolicyRevision(t.Context())
+			requirements.NoError(err)
+			for _, item := range []struct{ kind, detail, ref string }{{"email", "shared@example.org", ""}, {"display_name", "Synthetic User", ""}, {"conversation_membership", "Shared conversation", fmt.Sprintf("conversation:%d", full)}} {
+				evidence := store.IdentityMatchEvidenceInput{EvidenceKind: item.kind, Detail: &item.detail, Source: store.ProvenanceArchiveObservation, SourceID: &source, Admission: &store.IdentityMatchEvidenceAdmission{PolicyRevision: revision, ObservationID: origin.Observation.Envelope.ID}}
+				if item.ref != "" {
+					evidence.EvidenceRef = &item.ref
+				}
+				_, err = s.AddIdentityMatchEvidenceContext(t.Context(), candidate.ID, evidence)
+				requirements.NoError(err)
+			}
+			manual, err := s.AddIdentityMatchEvidenceContext(t.Context(), candidate.ID, store.IdentityMatchEvidenceInput{EvidenceKind: "display_name", Detail: new("Synthetic User"), Source: store.ProvenanceUser})
+			requirements.NoError(err)
+			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "full", conversationpolicy.Cold))
+			kept, err := s.GetIdentityMatchCandidateContext(t.Context(), candidate.ID)
+			requirements.NoError(err)
+			automatic := map[string]bool{}
+			manualKept := false
+			for _, evidence := range kept.Evidence {
+				if evidence.ID == manual.ID {
+					manualKept = true
+				} else {
+					automatic[evidence.EvidenceKind] = true
+				}
+			}
+			wantEvidence := 1 // The independent manual name evidence.
+			if support != "none" {
+				wantEvidence++ // The independently supported Full email evidence.
+			}
+			if support == "exact-name" {
+				wantEvidence++
+			}
+			assertions.Len(kept.Evidence, wantEvidence)
+			assertions.True(manualKept)
+			assertions.Equal(support != "none", automatic["email"])
+			assertions.Equal(support == "exact-name", automatic["display_name"])
+			assertions.False(automatic["conversation_membership"])
+			assertions.Equal(store.IdentityMatchStateCandidate, kept.State, "manual candidate decision survives")
+		})
+	}
+}
+
+func TestConversationPolicyPromotionGeneratesColdScopedAddressConflict(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s, source, _, cold, left := policyObservationFixture(t)
+	right, err := s.EnsureParticipantByIdentifier("test", "promoted-conflict-peer", "")
+	requirements.NoError(err)
+	input := store.ParticipantContactObservationInput{SourceID: &source, ConversationID: &cold,
+		AddressKind: store.ContactAddressUsername, ServiceSlug: new("slack"),
+		ScopeKind: new("workspace"), ScopeValue: new("T0EXAMPLE"), OriginalValue: "shared-user",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation}}
+	for _, id := range []int64{left, right} {
+		_, err = s.RecordContactObservationContext(t.Context(), id, input)
+		requirements.NoError(err)
+	}
+	candidates, err := s.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+	requirements.NoError(err)
+	requirements.Empty(candidates)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "cold", conversationpolicy.Full))
+	for _, id := range []int64{left, right} {
+		_, err = s.RecordContactObservationContext(t.Context(), id, input)
+		requirements.NoError(err)
+	}
+	candidates, err = s.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+	requirements.NoError(err)
+	requirements.Len(candidates, 1)
+	assertions.Equal(store.IdentityMatchStateConflict, candidates[0].State)
+	assertions.Equal(store.IdentityMatchServiceScopeUsername, candidates[0].Basis)
+	before, err := s.DerivedDataRevisionContext(t.Context())
+	requirements.NoError(err)
+	identityBefore, err := s.IdentityRevisionContext(t.Context())
+	requirements.NoError(err)
+	for _, id := range []int64{left, right} {
+		repeated, err := s.RecordContactObservationContext(t.Context(), id, input)
+		requirements.NoError(err)
+		assertions.False(repeated.Created)
+	}
+	repeated, err := s.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+	requirements.NoError(err)
+	assertions.Equal(candidates, repeated)
+	after, err := s.DerivedDataRevisionContext(t.Context())
+	requirements.NoError(err)
+	assertions.Equal(before, after)
+	identityAfter, err := s.IdentityRevisionContext(t.Context())
+	requirements.NoError(err)
+	assertions.Equal(identityBefore, identityAfter)
 }
 
 // Clearing a Cold provider binding before a source merge can make it match a

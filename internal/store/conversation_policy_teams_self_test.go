@@ -55,6 +55,8 @@ func TestNormalizeTeamsConversationSelf(t *testing.T) {
 			requirements.NoError(err)
 			message, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: "self-history", MessageType: "teams", SenderID: sql.NullInt64{Int64: weak, Valid: true}})
 			requirements.NoError(err)
+			work, err := s.CaptureConversationPolicyWork(t.Context())
+			requirements.NoError(err)
 			pid, confirmed, err := s.NormalizeTeamsConversationSelfContext(t.Context(), room, "object-self", "self@example.test")
 			requirements.NoError(err)
 			requirements.True(confirmed)
@@ -82,6 +84,7 @@ func TestNormalizeTeamsConversationSelf(t *testing.T) {
 			assertions.Zero(count)
 			requirements.NoError(s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM account_identities`).Scan(&count))
 			assertions.Equal(1, count, "normalization does not confirm another account identity")
+			requirements.ErrorIs(store.CheckConversationPolicyAdmission(work), store.ErrConversationPolicyStale)
 			revision, err := s.ConversationPolicyRevision(t.Context())
 			requirements.NoError(err)
 			again, confirmed, err := s.NormalizeTeamsConversationSelfContext(t.Context(), room, "object-self", "self@example.test")
@@ -93,6 +96,43 @@ func TestNormalizeTeamsConversationSelf(t *testing.T) {
 			assertions.Equal(revision, after)
 		})
 	}
+}
+
+func TestNormalizeTeamsConversationSelfRollback(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	s.DB().SetMaxOpenConns(1)
+	source, err := s.GetOrCreateSource("teams", "self@example.test")
+	requirements.NoError(err)
+	room, err := s.EnsureConversation(t.Context(), source.ID, "self-room", "Synthetic")
+	requirements.NoError(err)
+	requirements.NoError(s.AddAccountIdentity(source.ID, "self@example.test", "manual"))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "self-room", conversationpolicy.Cold))
+	weak, err := s.EnsureParticipantByIdentifier("teams", "object-self", "")
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipant(room, weak, "member"))
+	if s.IsPostgreSQL() {
+		_, err = s.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_self_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.key='conversation_policy_cleanup_revision' THEN RAISE EXCEPTION 'synthetic self cleanup failure'; END IF; RETURN NEW; END $$`)
+		requirements.NoError(err)
+		_, err = s.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_self_cleanup BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_self_cleanup()`)
+	} else {
+		_, err = s.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_self_cleanup BEFORE INSERT ON archive_metadata WHEN NEW.key='conversation_policy_cleanup_revision' BEGIN SELECT RAISE(ABORT,'synthetic self cleanup failure'); END`)
+	}
+	requirements.NoError(err)
+	pid, confirmed, err := s.NormalizeTeamsConversationSelfContext(t.Context(), room, "object-self", "self@example.test")
+	requirements.ErrorContains(err, "synthetic self cleanup failure")
+	assertions.Zero(pid)
+	assertions.False(confirmed)
+	mapped, _, err := s.ParticipantByIdentifier("teams", "object-self")
+	requirements.NoError(err)
+	assertions.Equal(weak, mapped)
+	var count int
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_identifiers WHERE identifier_type='email' AND identifier_value='self@example.test'`).Scan(&count))
+	assertions.Zero(count)
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants`).Scan(&count))
+	assertions.Equal(1, count)
 }
 
 func TestNormalizeTeamsConversationSelfExistingRichProvider(t *testing.T) {

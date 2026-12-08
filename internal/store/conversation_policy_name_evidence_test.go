@@ -141,3 +141,72 @@ func TestConversationPolicyNameWithdrawalRetiresReviewToken(t *testing.T) {
 	_, _, err = s.DecideIdentityMatchReviewedContext(ctx, candidate.ID, shown, store.IdentityMatchStateAccepted, nil)
 	requirements.ErrorIs(err, store.ErrIdentityMatchReviewStale)
 }
+
+// A new observation re-checks only the matches that involve its participant.
+// Unrelated stale rows wait for an archive-wide pass such as a policy change.
+func TestConversationPolicyObservationRechecksOnlyAffectedNameEvidence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	ctx := t.Context()
+	s := testutil.NewTestStore(t)
+	source, err := s.GetOrCreateSource("beeper", "scoped-name-check")
+	requirements.NoError(err)
+	room, err := s.EnsureConversation(ctx, source.ID, "room", "Names")
+	requirements.NoError(err)
+	other, err := s.EnsureConversation(ctx, source.ID, "other", "Later sighting")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "room", conversationpolicy.Full))
+	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "other", conversationpolicy.Full))
+
+	type pair struct {
+		ids      []int64
+		evidence int64
+	}
+	makePair := func(prefix, name string) pair {
+		t.Helper()
+		var ids []int64
+		var origin int64
+		for _, side := range []string{"left", "right"} {
+			id, err := s.EnsureParticipantByIdentifier("beeper", prefix+"-"+side, name)
+			requirements.NoError(err)
+			ids = append(ids, id)
+		}
+		policyNameEnvelope(t, s, source.ID, room, prefix+"-names", ids, []string{name, name})
+		for _, id := range ids {
+			observation, err := s.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{SourceID: &source.ID, ConversationID: &room, AddressKind: store.ContactAddressEmail, OriginalValue: prefix + "@example.test", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation}})
+			requirements.NoError(err)
+			origin = observation.Observation.Envelope.ID
+		}
+		candidate, _, err := s.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{LeftKind: store.IdentityMatchParticipant, LeftID: ids[0], RightKind: store.IdentityMatchParticipant, RightID: ids[1], Basis: store.IdentityMatchDisplayName, State: store.IdentityMatchStateCandidate, Source: store.ProvenanceArchiveObservation})
+		requirements.NoError(err)
+		revision, err := s.ConversationPolicyRevision(ctx)
+		requirements.NoError(err)
+		evidence, err := s.AddIdentityMatchEvidenceContext(ctx, candidate.ID, store.IdentityMatchEvidenceInput{EvidenceKind: "display_name", Detail: new(name), Source: store.ProvenanceArchiveObservation, SourceID: &source.ID, Admission: &store.IdentityMatchEvidenceAdmission{PolicyRevision: revision, ObservationID: origin}})
+		requirements.NoError(err)
+		return pair{ids: ids, evidence: evidence.ID}
+	}
+	affected := makePair("ann", "Ann Example")
+	unrelated := makePair("bo", "Bo Example")
+	exists := func(id int64) bool {
+		t.Helper()
+		var found bool
+		requirements.NoError(s.DB().QueryRowContext(ctx, s.Rebind(`SELECT EXISTS(SELECT 1 FROM identity_match_evidence WHERE id=?)`), id).Scan(&found))
+		return found
+	}
+	requirements.True(exists(affected.evidence))
+	requirements.True(exists(unrelated.evidence))
+
+	// Rename every participant without the store's own reconciliation, so all
+	// generated name evidence is stale.
+	_, err = s.DB().ExecContext(ctx, `UPDATE participants SET display_name='Renamed Example'`)
+	requirements.NoError(err)
+
+	_, err = s.RecordContactObservationContext(ctx, affected.ids[0], store.ParticipantContactObservationInput{SourceID: &source.ID, ConversationID: &other, AddressKind: store.ContactAddressEmail, OriginalValue: "ann-later@example.test", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation}})
+	requirements.NoError(err)
+	assertions.False(exists(affected.evidence), "the observed participant's stale name evidence is withdrawn")
+	assertions.True(exists(unrelated.evidence), "other participants' matches are not re-checked")
+
+	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "other", conversationpolicy.Cold))
+	assertions.False(exists(unrelated.evidence), "a policy change re-checks the whole archive")
+}

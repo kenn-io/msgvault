@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"strconv"
 	"testing"
 	"time"
@@ -171,6 +172,31 @@ func TestConversationPolicySerializedRemovalRollsBackInvalidationFailure(t *test
 	after, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
 	assertions.Equal(before, after)
+}
+
+func TestConversationPolicySerializedRemovalWithdrawsCurrentBrief(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := newBriefWorkerEndToEndFixture(t, "policy-source-removal")
+	s := f.journal.store
+	s.DB().SetMaxOpenConns(1)
+	person := f.journal.alicePersonID
+	result, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeForce})
+	requirements.NoError(err)
+	requirements.Equal(1, result.PeopleSucceeded)
+	brief, err := s.GetPersonBriefContext(t.Context(), person, 0)
+	requirements.NoError(err)
+	_, _, err = s.RemoveSourceSerialized(t.Context(), f.journal.sourceID)
+	requirements.NoError(err)
+	_, err = s.GetPersonBriefContext(t.Context(), person, 0)
+	requirements.ErrorIs(err, store.ErrPersonBriefNotFound)
+	history, err := s.GetPersonBriefContext(t.Context(), person, brief.Version)
+	requirements.NoError(err)
+	assertions.Equal(store.PersonBriefStatusSuperseded, history.Status)
+	var name sql.NullString
+	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT display_name FROM persons WHERE id=?`), person).Scan(&name))
+	assertions.True(name.Valid, "intentional profile survives source removal")
 }
 
 func TestParticipantMergeRepairsExistingSelfProof(t *testing.T) {

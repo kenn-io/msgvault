@@ -1042,7 +1042,7 @@ CREATE TABLE IF NOT EXISTS person_fact_evidence_status_events (
     supported      INTEGER NOT NULL CHECK (supported IN (0, 1)),
     reason         TEXT NOT NULL CHECK (reason IN (
                        'source-deleted', 'source-edited', 'scope-unlinked',
-                       'identity-reassigned', 'source-reimported', 'scope-relinked')),
+                       'identity-reassigned', 'source-reimported', 'scope-relinked', 'conversation-cold', 'conversation-full')),
     created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(person_id, generation_id, evidence_key, source_version)
 );

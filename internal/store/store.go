@@ -1021,10 +1021,20 @@ func (s *Store) withSourceMaintenanceGateContext(ctx context.Context, fn func(tx
 
 // withConversationPolicySourceMaintenanceGate publishes policy-checked work
 // that writes source cascade children. It takes the shared policy lock before
-// the maintenance gate, the order source removal and channel purge use.
+// the maintenance gate, and both before any sweep-input row locks, matching
+// the order source removal and channel purge use.
 func (s *Store) withConversationPolicySourceMaintenanceGate(ctx context.Context, fn func(tx *loggedTx) error) error {
-	return s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
+	return s.withConversationPolicyLocked(ctx, nil, func(tx *loggedTx) error {
 		if err := s.lockSyncMaintenanceGate(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.lockPersonSweepPolicyInputsTx(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.CheckConversationPolicyPublicationTx(ctx, tx.Tx, nil); err != nil {
+			return err
+		}
+		if err := s.checkPersonSweepPolicyInputsTx(ctx, tx); err != nil {
 			return err
 		}
 		return fn(tx)
@@ -1925,6 +1935,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return nil
 	}); err != nil {
 		return err
+	}
+	if err := s.runOnceMigration(ctx, migrationPersonFactConversationPolicyStatus, 1, false, s.migratePersonFactConversationPolicyStatus); err != nil {
+		return fmt.Errorf("migrate fact policy statuses: %w", err)
 	}
 	if err := s.ensureDirectoryProjectionInfrastructure(ctx); err != nil {
 		return err

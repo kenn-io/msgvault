@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -43,6 +44,16 @@ func TestConversationPolicySlackMentionUsesExactSourceOwner(t *testing.T) {
 			var email sql.NullString
 			requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT email_address FROM participants WHERE id=?`), owner).Scan(&email))
 			assertions.False(email.Valid)
+			_, err = s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), now)
+			requirements.NoError(err)
+			var before, after string
+			requirements.NoError(s.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='conversation_policy_self_attribution_fingerprint'`).Scan(&before))
+			requirements.NoError(s.MergeParticipantsContext(t.Context(), owner, wrongOwner))
+			requirements.NoError(s.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='conversation_policy_self_attribution_fingerprint'`).Scan(&after))
+			assertions.NotEqual(before, after, "self fingerprint follows the same canonical provider owner mapping")
+			activity, err = s.ConversationLastActivityContext(t.Context(), room, now)
+			requirements.NoError(err)
+			assertions.Equal(now, activity, "merging the same identity preserves owner mention attribution")
 		})
 	}
 }
