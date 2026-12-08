@@ -698,6 +698,23 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if cfg.Telegram.Enabled && cfg.Telegram.Schedule == "" {
+		logger.Warn("telegram is enabled but has no schedule — the daemon will not sync it",
+			"hint", `set a cron schedule (e.g. "*/30 * * * *") on the [telegram] entry`)
+	}
+	if cfg.Telegram.Enabled && cfg.Telegram.Schedule != "" {
+		if err := sched.AddJob(scheduler.Job{
+			Name: api.TelegramSyncJobName, Schedule: cfg.Telegram.Schedule, Preemptible: true,
+			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+				return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
+			}),
+		}); err != nil {
+			logger.Error("failed to schedule telegram sync", "error", err)
+		} else {
+			logger.Info("scheduled telegram sync", "schedule", cfg.Telegram.Schedule)
+		}
+	}
+
 	if cfg.Slack.Enabled && cfg.Slack.Schedule == "" {
 		logger.Warn("slack is enabled but has no schedule — the daemon will not sync it; its freshness will eventually go stale",
 			"hint", `set a cron schedule (e.g. "*/30 * * * *") on the [slack] entry`)

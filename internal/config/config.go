@@ -1907,6 +1907,8 @@ type MatrixConfig struct {
 }
 
 type TelegramConfig struct {
+	Enabled      bool     `toml:"enabled"`
+	Schedule     string   `toml:"schedule"`
 	Chats        []string `toml:"chats"`
 	ExcludeChats []string `toml:"exclude_chats"`
 	Channels     bool     `toml:"channels"`

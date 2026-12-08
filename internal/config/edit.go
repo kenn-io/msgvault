@@ -906,6 +906,7 @@ func validateEditableCandidate(cfg *Config) error {
 		"beeper.schedule":                 cfg.Beeper.Schedule,
 		"matrix.schedule":                 cfg.Matrix.Schedule,
 		"slack.schedule":                  cfg.Slack.Schedule,
+		"telegram.schedule":               cfg.Telegram.Schedule,
 		"inline.schedule":                 cfg.Inline.Schedule,
 		"feeds.schedule":                  cfg.Feeds.Schedule,
 		"imessage.schedule":               cfg.IMessage.Schedule,

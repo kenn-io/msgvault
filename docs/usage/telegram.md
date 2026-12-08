@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-01"
+last_edited: "2026-12-07"
 title: Telegram
 description: Sync text messages from your own Telegram account.
 ---
@@ -8,7 +8,7 @@ Not in the latest release yet.
 
 Sync text messages from your own Telegram account into the archive, without
 an export and without a bridge. msgvault signs in as a separate session and
-downloads new messages each time you run `sync-telegram`.
+downloads new messages when you run `sync-telegram` or on a daemon schedule.
 
 Synced messages use `message_type = telegram`, the same type as
 [Telegram export imports](text-messages.md#import-telegram), under a separate
@@ -91,13 +91,35 @@ Later syncs continue from the last stored message of each chat.
 - **Interrupted runs.** The next run continues without duplicates.
 - **`--limit N`.** The sync stops after N new messages per account.
 - **Long waits.** If Telegram asks to wait more than five minutes, the sync
-  stops and keeps its place. Run it again later.
+  stops and keeps its place. msgvault saves the wait, up to 24 hours. Until
+  it ends, syncs and chat lists for that account do not contact Telegram,
+  and a sync records a paused run.
 - **Interrupted first sync.** Run it again with the same `--after`. Without
   it, chats that the first run did not reach download their whole history.
 - **Chats without access.** A chat that you left or were removed from is
   skipped and reported.
 - **Other errors.** The other chats still sync, and the command reports the
   failure.
+
+## Sync on a schedule
+
+Do the first sync by hand with `--after`, then let `msgvault serve` sync on a
+schedule:
+
+```toml
+[telegram]
+enabled = true
+schedule = "*/30 * * * *"
+```
+
+Restart a running daemon after you change `[telegram]`. Each run syncs every
+Telegram account, one after the other, with the same chat selection as
+`sync-telegram`. A scheduled run has no `--after` or `--limit`: a chat with no
+stored messages downloads its whole history. If Telegram asks an account to
+wait more than five minutes, that account pauses until the wait ends; the
+other accounts still sync.
+
+**Sync now** on the Sources page in the Web UI starts the same run at once.
 
 ## What is archived
 

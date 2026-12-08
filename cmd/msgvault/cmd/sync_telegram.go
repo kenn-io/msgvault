@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gotd/td/tg"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegramsync"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -19,13 +19,7 @@ import (
 type telegramAccountSyncer func(ctx context.Context, tokensDir string, userID int64, s *store.Store, sourceID int64, opts telegramsync.SyncOptions) (*telegramsync.SyncSummary, error)
 
 func defaultTelegramAccountSyncer(ctx context.Context, tokensDir string, userID int64, s *store.Store, sourceID int64, opts telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
-	var summary *telegramsync.SyncSummary
-	err := telegramsync.WithSession(ctx, tokensDir, userID, Version, func(ctx context.Context, api *tg.Client) error {
-		var err error
-		summary, err = telegramsync.Sync(ctx, api, s, sourceID, opts)
-		return err
-	})
-	return summary, err
+	return telegramsync.SyncAccount(ctx, tokensDir, userID, Version, s, sourceID, opts)
 }
 
 func newSyncTelegramCmd() *cobra.Command {
@@ -108,12 +102,16 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 	}
 	found := false
 	anyPaused := false
-	var failures []string
+	var failures []error
 	for _, source := range sources {
 		if account != "" && source.Identifier != account {
 			continue
 		}
 		found = true
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
 		userID, err := telegramsync.ParseIdentifier(source.Identifier)
 		if err != nil {
 			return false, err
@@ -138,17 +136,37 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 			}
 		}
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", source.Identifier, err))
+			failures = append(failures, fmt.Errorf("%s: %w", source.Identifier, err))
 		}
 	}
 	if account != "" && !found {
 		return false, fmt.Errorf("telegram account %q is not registered", account)
 	}
 	if len(failures) > 0 {
-		return false, fmt.Errorf("telegram sync failed: %s", strings.Join(failures, "; "))
+		return false, fmt.Errorf("telegram sync failed: %w", errors.Join(failures...))
 	}
 	return anyPaused, nil
 }
+
+func runConfiguredTelegramSync(ctx context.Context, s *store.Store, syncAccount telegramAccountSyncer) error {
+	state := invocationFromContext(ctx)
+	if state == nil || state.cfg == nil {
+		return errors.New("configuration is unavailable")
+	}
+	paused, syncErr := runTelegramSync(ctx, s, state.cfg, "", time.Time{}, 0, io.Discard, syncAccount)
+	// A failed or paused run can still have committed pages; refresh after
+	// every run and keep the refresh when the job is canceled.
+	cacheErr := rebuildTelegramCacheAfterScheduledSync(context.WithoutCancel(ctx), telegramsync.SourceType)
+	if err := errors.Join(syncErr, cacheErr); err != nil {
+		return err
+	}
+	if paused {
+		return scheduler.ErrDeferUntilNextTrigger
+	}
+	return nil
+}
+
+var rebuildTelegramCacheAfterScheduledSync = rebuildCacheAfterScheduledSync
 
 func telegramAccountLabel(source *store.Source) string {
 	if source.DisplayName.String == "" {

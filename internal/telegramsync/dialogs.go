@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gotd/td/telegram/query/dialogs"
 	"github.com/gotd/td/tg"
@@ -31,22 +32,28 @@ type Dialog struct {
 
 func WithSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
 	return WithSessionLock(ctx, tokensDir, userID, func() error {
-		creds, err := LoadCredentials(tokensDir, userID)
-		if err != nil {
-			return err
-		}
-		client := NewClient(ClientOptions{
-			APIID: creds.APIID, APIHash: creds.APIHash, AppVersion: appVersion,
-			Storage: &credentialStorage{tokensDir: tokensDir, creds: creds},
+		return withCooldown(tokensDir, userID, time.Now, func() error {
+			return runSession(ctx, tokensDir, userID, appVersion, fn)
 		})
-		err = client.Run(ctx, func(ctx context.Context) error {
-			return fn(ctx, client.API())
-		})
-		if IsSessionRevoked(err) {
-			return fmt.Errorf("telegram no longer accepts the session of %s; run add-telegram again: %w", Identifier(userID), err)
-		}
-		return asFloodWait(err)
 	})
+}
+
+func runSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
+	creds, err := LoadCredentials(tokensDir, userID)
+	if err != nil {
+		return err
+	}
+	client := NewClient(ClientOptions{
+		APIID: creds.APIID, APIHash: creds.APIHash, AppVersion: appVersion,
+		Storage: &credentialStorage{tokensDir: tokensDir, creds: creds},
+	})
+	err = client.Run(ctx, func(ctx context.Context) error {
+		return fn(ctx, client.API())
+	})
+	if IsSessionRevoked(err) {
+		return fmt.Errorf("telegram no longer accepts the session of %s; run add-telegram again: %w", Identifier(userID), err)
+	}
+	return asFloodWait(err)
 }
 
 func ListDialogs(ctx context.Context, api *tg.Client) ([]Dialog, error) {

@@ -12,6 +12,7 @@ import (
 	"github.com/gotd/td/tgmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -31,6 +32,21 @@ func expectSelfAndDialogs(mock *tgmock.Mock) {
 		},
 		Users: []tg.UserClass{&tg.User{ID: 11, FirstName: "Ada"}},
 		Chats: []tg.ChatClass{&tg.Channel{ID: 44, Title: "News feed", Broadcast: true, Photo: &tg.ChatPhotoEmpty{}}},
+	})
+}
+
+func expectSelfAndTwoChats(mock *tgmock.Mock) {
+	mock.Expect().ThenResult(&tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 42, Self: true, FirstName: "Me"}}})
+	mock.Expect().ThenResult(&tg.MessagesDialogs{
+		Dialogs: []tg.DialogClass{
+			&tg.Dialog{Peer: &tg.PeerUser{UserID: 11}, TopMessage: 1000},
+			&tg.Dialog{Peer: &tg.PeerUser{UserID: 12}, TopMessage: 1},
+		},
+		Messages: []tg.MessageClass{
+			&tg.Message{ID: 1000, PeerID: &tg.PeerUser{UserID: 11}},
+			&tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 12}},
+		},
+		Users: []tg.UserClass{&tg.User{ID: 11, FirstName: "Ada"}, &tg.User{ID: 12, FirstName: "Bob"}},
 	})
 }
 
@@ -98,7 +114,7 @@ func TestSyncReadsNewMessagesAndMovesCursor(t *testing.T) {
 func TestSyncLimitPausesWithCursor(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	mock := tgmock.New(t)
-	expectSelfAndDialogs(mock)
+	expectSelfAndTwoChats(mock)
 	expectHistory(t, mock, 0, history(1, 2, 3))
 
 	summary, err := Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{Limit: 2})
@@ -109,6 +125,9 @@ func TestSyncLimitPausesWithCursor(t *testing.T) {
 	state, err := previousState(t.Context(), st, sourceID)
 	require.NoError(t, err)
 	assert.Equal(t, 2, state.Peers["user11"])
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE source_id = ?"), sourceID).Scan(&count))
+	assert.Equal(t, 2, count)
 }
 
 func TestSyncAfterSkipsOlderMessagesOfNewChats(t *testing.T) {
@@ -596,4 +615,127 @@ func TestSyncPreservesRawPayloadAndPendingMediaSlots(t *testing.T) {
 	webRaw, err := st.GetMessageRawContext(t.Context(), ids["user11:5"])
 	require.NoError(t, err)
 	assert.NotEmpty(t, webRaw)
+}
+
+func TestSyncYieldKeepsCheckpointUnlessAChatFailed(t *testing.T) {
+	tests := []struct {
+		name       string
+		failFirst  bool
+		wantStatus string
+	}{
+		{name: "clean yield", wantStatus: store.SyncStatusCancelled},
+		{name: "yield after chat failure", failFirst: true, wantStatus: store.SyncStatusFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, sourceID := newSyncStore(t)
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			mock := tgmock.New(t)
+			expectSelfAndTwoChats(mock)
+			if tt.failFirst {
+				mock.Expect().ThenRPCErr(tgerr.New(400, "PEER_ID_INVALID"))
+			}
+			mock.ExpectFunc(func(bin.Encoder) { cancel(jobctx.ErrYieldedToWaiter) }).ThenErr(context.Canceled)
+
+			_, err := Sync(ctx, tg.NewClient(mock), st, sourceID, SyncOptions{})
+			require.ErrorIs(t, err, context.Canceled)
+			run, runErr := st.GetLatestSyncContext(t.Context(), sourceID, 0)
+			require.NoError(t, runErr)
+			assert.Equal(t, tt.wantStatus, run.Status)
+			if tt.failFirst {
+				require.Error(t, jobctx.ErrorAfterYield(ctx, err))
+				assert.ErrorContains(t, err, "PEER_ID_INVALID")
+			} else {
+				assert.NoError(t, jobctx.ErrorAfterYield(ctx, err))
+			}
+		})
+	}
+}
+
+func TestSyncYieldLeavesSourceWideFinishToTheNextRun(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	countWithStats := func() int {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT count(*) FROM conversations WHERE source_id = ? AND message_count > 0"), sourceID).Scan(&n))
+		return n
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	mock := tgmock.New(t)
+	expectSelfAndTwoChats(mock)
+	expectHistory(t, mock, 0, history(1, 2, 3))
+	expectHistory(t, mock, 103, &tg.MessagesMessages{})
+	mock.ExpectFunc(func(bin.Encoder) { cancel(jobctx.ErrYieldedToWaiter) }).ThenErr(context.Canceled)
+
+	summary, err := Sync(ctx, tg.NewClient(mock), st, sourceID, SyncOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, int64(3), summary.MessagesAdded)
+	assert.Zero(t, countWithStats())
+
+	mock = tgmock.New(t)
+	expectSelfAndTwoChats(mock)
+	expectHistory(t, mock, 103, &tg.MessagesMessages{})
+	expectHistory(t, mock, 0, &tg.MessagesMessages{})
+	_, err = Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, countWithStats())
+}
+
+func TestSyncRecordsEarlyStopsAsRunsAndKeepsCursor(t *testing.T) {
+	self := &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 42, Self: true, FirstName: "Me"}}}
+	tests := []struct {
+		name       string
+		expect     func(mock *tgmock.Mock, cancel context.CancelCauseFunc)
+		wantStatus string
+	}{
+		{
+			name: "flood wait on the signed-in user",
+			expect: func(mock *tgmock.Mock, _ context.CancelCauseFunc) {
+				mock.Expect().ThenRPCErr(tgerr.New(420, "FLOOD_WAIT_600"))
+			},
+			wantStatus: store.SyncStatusPaused,
+		},
+		{
+			name: "flood wait on the chat list",
+			expect: func(mock *tgmock.Mock, _ context.CancelCauseFunc) {
+				mock.Expect().ThenResult(self)
+				mock.Expect().ThenRPCErr(tgerr.New(420, "FLOOD_WAIT_600"))
+			},
+			wantStatus: store.SyncStatusPaused,
+		},
+		{
+			name: "yield before the writer starts",
+			expect: func(mock *tgmock.Mock, cancel context.CancelCauseFunc) {
+				mock.Expect().ThenResult(self)
+				mock.ExpectFunc(func(bin.Encoder) { cancel(jobctx.ErrYieldedToWaiter) }).ThenErr(context.Canceled)
+			},
+			wantStatus: store.SyncStatusCancelled,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, sourceID := newSyncStore(t)
+			mock := tgmock.New(t)
+			expectSelfAndDialogs(mock)
+			expectHistory(t, mock, 0, history(1, 2, 3))
+			expectHistory(t, mock, 103, &tg.MessagesMessages{})
+			_, err := Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{})
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			mock = tgmock.New(t)
+			tt.expect(mock, cancel)
+			_, err = Sync(ctx, tg.NewClient(mock), st, sourceID, SyncOptions{})
+			require.NoError(t, jobctx.ErrorAfterYield(ctx, err))
+
+			run, err := st.GetLatestSyncContext(t.Context(), sourceID, 0)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantStatus, run.Status)
+			state, err := previousState(t.Context(), st, sourceID)
+			require.NoError(t, err)
+			assert.Equal(t, 103, state.Peers["user11"])
+		})
+	}
 }
