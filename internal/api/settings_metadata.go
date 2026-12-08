@@ -74,6 +74,7 @@ var settingsGroups = []SettingGroup{
 			{ID: sourceTypeBeeper, Label: "Beeper"},
 			{ID: sourceTypeSlack, Label: "Slack"},
 			{ID: sourceTypeInline, Label: "Inline"},
+			{ID: "github", Label: "GitHub", Description: "Archive threads touched by your GitHub account."},
 			{ID: feeds.SourceType, Label: "Feeds", Description: "Follow feeds with msgvault source feeds add."},
 			{ID: "carddav", Label: "CardDAV", Description: "Change these in the CardDAV account category."},
 		},
@@ -207,6 +208,8 @@ var settingsMetadata = map[string]settingMetadata{
 	"beeper.rate_limit_qps":         {"Beeper requests per second", "Request rate limit for Beeper.", sourceTypeBeeper},
 	"inline.enabled":                {"Scheduled Inline sync", "Sync configured Inline accounts on the schedule below.", sourceTypeInline},
 	"inline.schedule":               {"Inline schedule", "When Inline sync runs.", sourceTypeInline},
+	"github.enabled":                {"Scheduled GitHub sync", "Follow GitHub threads on the schedule below.", "github"},
+	"github.schedule":               {"GitHub schedule", "When GitHub activity is fetched.", "github"},
 	"feeds.enabled":                 {"Scheduled feed sync", "Fetch followed RSS, Atom and JSON feeds on the schedule below.", feeds.SourceType},
 	"feeds.schedule":                {"Feed schedule", "When followed feeds are fetched.", feeds.SourceType},
 	"inline.media":                  {"Download Inline attachments", "Download attachments from future Inline syncs.", sourceTypeInline},
@@ -310,6 +313,7 @@ var settingsValidation = map[string]SettingValidation{
 	"slack.schedule":  cronValidation(false),
 	"inline.schedule": cronValidation(false),
 	"feeds.schedule":  cronValidation(false),
+	"github.schedule": cronValidation(false),
 	// A float has no "greater than zero" bound a number control can carry,
 	// so the on range starts at 0.1 requests per second. A smaller positive
 	// rate is raised to 0.1 on save rather than rejected; zero stays off.

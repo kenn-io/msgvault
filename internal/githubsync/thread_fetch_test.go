@@ -1,0 +1,57 @@
+package githubsync
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/google/go-github/v88/github"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPullRequestReviewAndMerge(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/example/repo/issues/8":
+			_, _ = fmt.Fprint(w, `{"id":20,"number":8,"title":"Change","body":"Opening","user":{"login":"author"},"pull_request":{"url":"https://example.test/pulls/8"}}`)
+		case "/repos/example/repo/issues/8/timeline":
+			_, _ = fmt.Fprint(w, `[{"id":24,"event":"reviewed","state":"COMMENTED","body":""},{"id":21,"event":"reviewed","state":"APPROVED","body":"","user":{"login":"reviewer"},"submitted_at":"2026-01-02T00:00:00Z"},{"id":22,"event":"merged","actor":{"login":"maintainer"},"created_at":"2026-01-03T00:00:00Z"}]`)
+		case "/repos/example/repo/pulls/8/comments":
+			_, _ = fmt.Fprint(w, `[{"id":23,"body":"Inline","user":{"login":"reviewer"},"created_at":"2026-01-02T01:00:00Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	_, _, messages, unchanged, err := (&Client{api: api}).thread(t.Context(), threadState{Repo: "example/repo", Number: 8})
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	assert.Contains(t, messages[1].body, "approved")
+	require.Len(t, messages, 4)
+	assert.Equal(t, []string{"issue:20", "review:21", "event:22", "review_comment:23"}, []string{messages[0].key, messages[1].key, messages[2].key, messages[3].key})
+}
+
+func TestPullRequestReviewAfterUnchangedIssue(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		assert.Equal(t, "/repos/example/repo/issues/8", r.URL.Path)
+		assert.Equal(t, `"stable"`, r.Header.Get("If-None-Match"))
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	_, etag, messages, unchanged, err := (&Client{api: api}).thread(t.Context(), threadState{Repo: "example/repo", Number: 8, ETag: `"stable"`})
+	require.NoError(t, err)
+	assert.True(t, unchanged)
+	assert.Equal(t, `"stable"`, etag)
+	assert.Empty(t, messages)
+	assert.Equal(t, 1, requests)
+}

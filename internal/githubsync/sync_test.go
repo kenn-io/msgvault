@@ -1,0 +1,272 @@
+package githubsync
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-github/v88/github"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func TestSyncIssueThread(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/graphql":
+			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":5000,"cost":1}}}`)
+		case "/user":
+			_, _ = fmt.Fprint(w, `{"id":1,"login":"Author"}`)
+		case "/users/author/events":
+			_, _ = fmt.Fprint(w, `[{"id":"10","type":"IssuesEvent","repo":{"name":"Example/Repo"},"payload":{"action":"opened","issue":{"number":7}}}]`)
+		case "/repos/example/repo/issues/7":
+			_, _ = fmt.Fprint(w, `{"id":11,"number":7,"title":"Example","body":"Opening","user":{"id":1,"login":"Author"},"created_at":"2026-01-01T00:00:00Z"}`)
+		case "/repos/example/repo/issues/7/timeline":
+			_, _ = fmt.Fprint(w, `[{"id":12,"event":"commented","body":"Closing","user":{"id":2,"login":"Maintainer"},"created_at":"2026-01-02T00:00:00Z"},{"id":13,"event":"closed","actor":{"id":2,"login":"Maintainer"},"created_at":"2026-01-02T00:00:01Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	kind, handle := mime.RelayedSender([]byte("X-GitHub-Sender: Maintainer\r\n\r\n"), []mime.Address{{Email: "notifications@github.com"}}, mime.RelayedSenderRules(nil))
+	preexisting, err := st.EnsureParticipantByIdentifierContext(t.Context(), kind, handle, "Maintainer")
+	require.NoError(t, err)
+	syncer := NewSyncer(st, &Client{api: api})
+	summary, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 3, summary.Added)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?`, summary.SourceID, "example/repo#7").Scan(&count))
+	assert.Equal(t, 3, count)
+	known, err := st.MessageExistsBatchContext(t.Context(), summary.SourceID, []string{"issue:11", "comment:12", "event:13"})
+	require.NoError(t, err)
+	assert.Len(t, known, 3)
+	fromMe, err := st.GetMessageIsFromMe(t.Context(), known["issue:11"])
+	require.NoError(t, err)
+	assert.True(t, fromMe)
+	participant, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "maintainer")
+	require.NoError(t, err)
+	assert.Equal(t, preexisting, participant)
+	var sender sql.NullInt64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["comment:12"]).Scan(&sender))
+	assert.Equal(t, sql.NullInt64{Int64: preexisting, Valid: true}, sender)
+	person, created, err := st.CreatePersonFromParticipantContext(t.Context(), participant)
+	require.NoError(t, err)
+	assert.NotNil(t, person)
+	assert.True(t, created)
+	summary, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, summary.Added)
+}
+
+func TestSyncLateReplyAndValidators(t *testing.T) {
+	var revision int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			_, _ = fmt.Fprint(w, `{"id":1,"login":"author"}`)
+		case "/graphql":
+			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+		case "/users/author/events":
+			if r.Header.Get("If-None-Match") == `"events"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"events"`)
+			_, _ = fmt.Fprint(w, `[{"id":"11","type":"IssuesEvent","repo":{"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}}]`)
+		case "/repos/example/repo/issues/7":
+			tag := fmt.Sprintf(`"issue%d"`, revision)
+			if r.Header.Get("If-None-Match") == tag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", tag)
+			_, _ = fmt.Fprint(w, `{"id":11,"number":7,"title":"Example","body":"Opening","user":{"login":"author"},"created_at":"2020-01-01T00:00:00Z"}`)
+		case "/repos/example/repo/issues/7/timeline":
+			if revision == 0 {
+				_, _ = fmt.Fprint(w, `[]`)
+			} else {
+				_, _ = fmt.Fprint(w, `[{"id":14,"event":"commented","body":"Late reply","user":{"login":"maintainer"},"created_at":"2026-01-02T00:00:00Z"}]`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	syncer := NewSyncer(st, &Client{api: api})
+	first, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, first.Added)
+	second, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, second.Added)
+	threads, err := followedThreads(t.Context(), st, first.SourceID)
+	require.NoError(t, err)
+	require.Len(t, threads, 1)
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	threads[0].CheckedAt = &old
+	require.NoError(t, saveThread(t.Context(), st, first.SourceID, threads[0]))
+	revision = 1
+	third, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, third.Added)
+}
+
+func TestSyncDiscussion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			_, _ = fmt.Fprint(w, `{"id":1,"login":"Author"}`)
+		case "/users/author/events":
+			_, _ = fmt.Fprint(w, `[]`)
+		case "/graphql":
+			var request struct {
+				Query string `json:"query"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+			switch {
+			case strings.Contains(request.Query, "repositoryDiscussionComments"):
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+			case strings.Contains(request.Query, "repositoryDiscussions"):
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"number":5,"repository":{"nameWithOwner":"Example/Repo"}}],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+			case strings.Contains(request.Query, "repository(owner:"):
+				_, _ = fmt.Fprint(w, `{"data":{"repository":{"discussion":{"id":"D1","title":"Hello","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Author","databaseId":1},"comments":{"nodes":[{"id":"C1","body":"First","createdAt":"2026-01-02T00:00:00Z","author":{"login":"Other","databaseId":2},"replies":{"nodes":[{"id":"C2","body":"Reply","createdAt":"2026-01-03T00:00:00Z","author":{"login":"Author","databaseId":1}}],"pageInfo":{}}}],"pageInfo":{}}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+			default:
+				http.Error(w, "unexpected query", http.StatusBadRequest)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	summary, err := NewSyncer(st, &Client{api: api}).Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 3, summary.Added)
+	known, err := st.MessageExistsBatchContext(t.Context(), summary.SourceID, []string{"discussion:D1", "discussion_comment:C1", "discussion_comment:C2"})
+	require.NoError(t, err)
+	assert.Len(t, known, 3)
+}
+
+func TestSyncContinuesAfterDiscoveryAndThreadErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			fmt.Fprint(w, `{"id":1,"login":"author"}`)
+		case "/users/author/events":
+			fmt.Fprint(w, `[{"id":"3","type":"IssuesEvent","repo":{"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}},{"id":"2","type":"IssuesEvent","repo":{"name":"example/repo"},"payload":{"action":"opened","issue":{"number":8}}},{"id":"1","type":"IssueCommentEvent","repo":{"name":"bad"},"payload":{}}]`)
+		case "/graphql":
+			fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+		case "/repos/example/repo/issues/7":
+			http.NotFound(w, r)
+		case "/repos/example/repo/issues/8":
+			fmt.Fprint(w, `{"id":8,"title":"Healthy","user":{"id":1,"login":"author"}}`)
+		case "/repos/example/repo/issues/8/timeline":
+			fmt.Fprint(w, `[]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	summary, err := NewSyncer(st, &Client{api: api}).Sync(t.Context())
+	require.Error(t, err)
+	assert.Equal(t, 1, summary.Added)
+	assert.Contains(t, err.Error(), "fetch example/repo#7")
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?`, summary.SourceID, "example/repo#8").Scan(&count))
+	assert.Equal(t, 1, count)
+	threads, err := followedThreads(t.Context(), st, summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, threads, 2)
+	for _, thread := range threads {
+		assert.NotNil(t, thread.CheckedAt)
+	}
+}
+
+func TestArchiveRenamedAccount(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), SourceType, "1")
+	require.NoError(t, err)
+	thread := threadState{Repo: "example/repo", Number: 7}
+	messages := []threadMessage{{key: "one", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("old")}}, {key: "two", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("new")}}, {key: "three", sender: &github.User{ID: github.Ptr(int64(3)), Login: github.Ptr("old")}}, {key: "deleted", sender: &github.User{ID: github.Ptr(int64(4))}}}
+	_, err = archiveMessages(t.Context(), st, source.ID, 1, map[string]int64{}, thread, "Example", messages)
+	require.NoError(t, err)
+	old, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "old")
+	require.NoError(t, err)
+	newID, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "new")
+	require.NoError(t, err)
+	assert.NotZero(t, old)
+	assert.NotZero(t, newID)
+	assert.NotEqual(t, old, newID)
+	known, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"deleted", "three"})
+	require.NoError(t, err)
+	var sender sql.NullInt64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["deleted"]).Scan(&sender))
+	assert.False(t, sender.Valid)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["three"]).Scan(&sender))
+	assert.Equal(t, sql.NullInt64{Int64: old, Valid: true}, sender)
+}
+
+func TestSyncThreadSkipsFutureVersion(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), SourceType, "1")
+	require.NoError(t, err)
+	id, err := st.EnsureConversationWithTypeContext(t.Context(), source.ID, "example/repo#7", "github_thread", "")
+	require.NoError(t, err)
+	const future = `{"github_v1":{"etag":"old"},"github_v2":{"future":true}}`
+	require.NoError(t, st.SetConversationMetadataContext(t.Context(), id, sql.NullString{String: future, Valid: true}))
+	var fetched bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			fmt.Fprint(w, `{"id":1,"login":"author"}`)
+		case "/users/author/events":
+			fmt.Fprint(w, `[{"type":"IssuesEvent","repo":{"name":"example/repo"},"payload":{"action":"opened","issue":{"number":8}}}]`)
+		case "/graphql":
+			fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+		case "/repos/example/repo/issues/7":
+			fetched = true
+			http.Error(w, "unexpected", 500)
+		case "/repos/example/repo/issues/8":
+			fmt.Fprint(w, `{"id":8,"title":"Healthy","user":{"login":"author"}}`)
+		case "/repos/example/repo/issues/8/timeline":
+			fmt.Fprint(w, `[]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	summary, err := NewSyncer(st, &Client{api: api}).Sync(t.Context())
+	require.NoError(t, err)
+	assert.False(t, fetched)
+	assert.Equal(t, 1, summary.Skipped)
+	assert.Equal(t, 1, summary.Added)
+	metadata, err := st.GetConversationMetadataContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.JSONEq(t, future, metadata.String)
+}

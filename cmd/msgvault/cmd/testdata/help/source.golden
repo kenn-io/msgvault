@@ -29,6 +29,7 @@ Available Commands:
   hex                Add and sync hex sources
   imap               Add IMAP accounts (sync with 'msgvault sync')
   inline             Add and sync inline sources
+  github             Archive GitHub activity
   instagram-comments Archive comments from a linked Instagram account
   instagram-mentions Archive Instagram media that tags a linked account
   instagram-messages Archive a linked Instagram account's inbox

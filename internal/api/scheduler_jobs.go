@@ -72,6 +72,9 @@ const InlineJobName = sourceTypeInline
 // FeedsJobName drives every followed feed; all feeds share one source.
 const FeedsJobName = "feeds"
 
+// GitHubJobName drives the GitHub source.
+const GitHubJobName = "github"
+
 // IMessageJobName drives the selected Apple Messages source.
 const IMessageJobName = "apple-messages"
 
@@ -194,6 +197,8 @@ func SchedulerJobNameForSource(sourceType, identifier string) (string, bool) {
 		return BeeperJobName, true
 	case sourceTypeInline:
 		return InlineJobName, true
+	case "github":
+		return GitHubJobName, true
 	case feeds.SourceType:
 		return FeedsJobName, true
 	case sourceTypeMatrix:

@@ -807,6 +807,17 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if cfg.GitHub.Enabled && cfg.GitHub.Schedule == "" {
+		logger.Warn("GitHub is enabled but has no schedule; set [github].schedule to sync automatically")
+	}
+	if cfg.GitHub.Enabled && cfg.GitHub.Schedule != "" {
+		if err := sched.AddJob(scheduler.Job{Name: api.GitHubJobName, Schedule: cfg.GitHub.Schedule, Preemptible: true,
+			Run: invocationBoundJobRun(state, func(ctx context.Context) error { return runConfiguredGitHubSync(ctx, s) }),
+		}); err != nil {
+			logger.Error("failed to schedule GitHub sync", "error", err)
+		}
+	}
+
 	if cfg.Feeds.Enabled && cfg.Feeds.Schedule == "" {
 		logger.Warn("feeds are enabled but have no schedule; set [feeds].schedule to fetch them automatically")
 	}
