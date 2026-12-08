@@ -40,7 +40,16 @@ for (const workspace of ['Sources', 'Staged deletions']) {
     await scroller.hover();
     await page.mouse.wheel(0, 5000);
     await expect(lastRow).toBeInViewport();
-    if (workspace === 'Staged deletions') await expect(page.getByRole('button', { name: 'Copy command: msgvault delete-staged', exact: true })).toBeInViewport();
+    if (workspace === 'Staged deletions') {
+      const command = page.getByRole('button', { name: 'Copy command: msgvault delete-staged', exact: true });
+      await expect(command).toBeInViewport();
+      const gap = await command.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element.querySelector('code')!);
+        return (element.getBoundingClientRect().right - range.getBoundingClientRect().right) / parseFloat(getComputedStyle(element).fontSize);
+      });
+      expect(gap).toBeLessThan(3);
+    }
   });
 }
 
