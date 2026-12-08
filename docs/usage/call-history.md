@@ -46,6 +46,8 @@ Supported formats:
 | `signal_desktop` | One supplied `callsHistory` JSON row. Signal `Deleted` rows are rejected. Account identifies the Signal account. Bindings may name its exact direct peer ID. Group/Adhoc rows do not supply a joined roster, so participant bindings are rejected. |
 | `normalized` | A version-1 observation with provider/account, record ID, direction, outcome, owner participation, occurrence time, participants and original `raw` JSON. Its account must equal the request account; outer bindings must be absent. Reimporting the same `record_id` replaces its evidence. See the example below. |
 
+Reimporting a record replaces it completely, including participant bindings; re-send the bindings with every re-run.
+
 This normalized request binds the call to existing archive participant `42`. Timestamps use RFC3339; `ended_at` is optional.
 
 ```json
@@ -102,6 +104,7 @@ Multiple identities currently bound to one person count once per call.
 Reimporting the same source record replaces its evidence. Time proximity,
 phone numbers and similar titles never merge calls. `--after` is inclusive and
 `--before` exclusive.
+Reimporting replaces the whole record, including participant bindings; re-send the bindings with every re-run.
 
 ## Coverage and limitations
 

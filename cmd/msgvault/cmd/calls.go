@@ -98,6 +98,12 @@ func newCallsCommand(deps callCommandDeps) *cobra.Command {
 			command.Flags().Int64Var(&q.AfterID, "after-id", 0, "Continue after this call's message ID")
 		}
 		command.RunE = func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("person-id") && q.PersonID <= 0 {
+				return fmt.Errorf("person-id must be positive")
+			}
+			if q.Limit < 1 || q.Limit > 100 {
+				return fmt.Errorf("limit must be between 1 and 100")
+			}
 			for _, bound := range []struct {
 				text   string
 				target **time.Time

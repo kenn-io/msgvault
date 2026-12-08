@@ -66,6 +66,14 @@ func TestSignalNativeStatuses(t *testing.T) {
 		})
 	}
 
+	for _, raw := range []string{
+		`{"callId":"x","mode":"Direct","timestamp":1790841600000}`,
+		`{"callId":"x","status":"Accepted","timestamp":1790841600000}`,
+	} {
+		_, err := (ImportRequest{Format: "signal_desktop", Account: "example", Record: []byte(raw)}).Observation()
+		require.ErrorIs(t, err, ErrInvalid)
+	}
+
 	t.Run("outgoing", func(t *testing.T) {
 		got, err := (ImportRequest{
 			Format: "signal_desktop", Account: "example",
@@ -74,6 +82,12 @@ func TestSignalNativeStatuses(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "outgoing", got.Direction)
 	})
+}
+
+func TestNormalizedImportDecodeErrorIncludesField(t *testing.T) {
+	_, err := (ImportRequest{Format: "normalized", Account: "example", Record: []byte(`{"occurred_at":"invalid"}`)}).Observation()
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.ErrorContains(t, err, "occurred_at")
 }
 
 func TestNormalizedImportPreservesSourceLabel(t *testing.T) {

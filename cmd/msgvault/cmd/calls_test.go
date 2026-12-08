@@ -74,6 +74,12 @@ func TestCallsCommandThroughDaemon(t *testing.T) {
 	requirements.NoError(err, output)
 	assertions.Equal([]store.CallQuery{{PersonID: 23, Limit: 1, AfterID: 42, After: &after, Before: &before}}, client.lists)
 	assertions.JSONEq(`{"items":[]}`, output)
+	for _, name := range []string{"list", "summary"} {
+		for _, args := range [][]string{{"--person-id", "0"}, {"--limit", "0"}} {
+			_, err = run("", append([]string{name}, args...)...)
+			requirements.Error(err)
+		}
+	}
 	_, err = run("", "summary", "--after", "invalid")
 	requirements.Error(err)
 	assertions.Len(client.summaries, 1)

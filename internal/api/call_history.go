@@ -122,9 +122,12 @@ func (s *Server) handleCallImport(w http.ResponseWriter, r *http.Request) {
 func callQueryFromRequest(r *http.Request) (store.CallQuery, error) {
 	var q store.CallQuery
 	for name, target := range map[string]*int64{"person_id": &q.PersonID, "after_id": &q.AfterID} {
-		n, _, err := queryInt64(r, name)
+		n, ok, err := queryInt64(r, name)
 		if err != nil {
 			return q, err
+		}
+		if name == "person_id" && ok && n <= 0 {
+			return q, newParamError(name, "person_id must be positive")
 		}
 		*target = n
 	}

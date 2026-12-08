@@ -107,6 +107,9 @@ func TestCallHistoryHTTPRoundtrip(t *testing.T) {
 	assertions.NotContains(out.Body.String(), `"raw"`)
 	assertions.Contains(out.Body.String(), `"duration_seconds":null`)
 	assertions.Equal(400, do("GET", "/api/v1/calls?offset=1", "").Code)
+	for _, path := range []string{"/api/v1/calls?person_id=0", "/api/v1/calls/summary?person_id=0"} {
+		assertions.Equal(400, do("GET", path, "").Code)
+	}
 	for _, path := range []string{"/api/v1/calls?after_id=9223372036854775807", "/api/v1/calls/summary?offset=1"} {
 		page := do("GET", path, "")
 		requirements.Equal(200, page.Code)
@@ -175,7 +178,7 @@ func TestCallHistoryImportUsesMutationGate(t *testing.T) {
 		releaseOnce := sync.OnceFunc(release)
 		defer releaseOnce()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/import/calls", strings.NewReader(
-			`{"format":"signal_desktop","account":"example","record":{"callId":"x","timestamp":1790841600000}}`))
+			`{"format":"signal_desktop","account":"example","record":{"callId":"x","mode":"Direct","status":"Accepted","timestamp":1790841600000}}`))
 		req.Header.Set("X-Api-Key", meetingImportTestAPIKey)
 		req.Header.Set("Content-Type", "application/json")
 		out := httptest.NewRecorder()

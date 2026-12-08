@@ -27,7 +27,7 @@ func ClassifyActivityCandidate(
 ) ActivityClassification {
 	// Call observations have their own attendance-aware summary. Ordinary
 	// contact activity must not credit invitations or unsuccessful attempts.
-	if candidate.MessageType == "call_record" {
+	if candidate.MessageType == "call_record" && candidate.ConversationType == "call_history" {
 		return ActivityClassification{
 			RefKind: RefKindMessage, Channel: activityChannelFor(candidate.ConversationType, false), Direction: DirectionObserved,
 		}

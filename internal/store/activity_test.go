@@ -3653,3 +3653,14 @@ func TestCallObservationDoesNotProjectMessageContact(t *testing.T) {
 	assertions.Equal(store.DirectionObserved, got.Direction)
 	assertions.Equal(store.ChannelOther, got.Channel)
 }
+
+func TestCallRecordInChannelProjectsMessageContact(t *testing.T) {
+	personID := int64(7)
+	got := store.ClassifyActivityCandidate(store.ActivityCandidate{
+		MessageType: "call_record", ConversationType: "channel", SourceIsFromMe: true,
+		Counterparts: []store.ActivityCounterpart{{ParticipantID: 1, PersonID: &personID, RecipientType: "to"}},
+	}, 10)
+	assert.Equal(t, store.DirectionOutbound, got.Direction)
+	assert.Equal(t, store.ChannelChat, got.Channel)
+	assert.Equal(t, []store.ActivityEventPerson{{PersonID: personID, Role: store.RoleAddressed, Evidence: store.EvidenceDirect}}, got.Persons)
+}

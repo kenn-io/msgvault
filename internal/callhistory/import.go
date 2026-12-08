@@ -49,7 +49,7 @@ func (r ImportRequest) Observation() (Observation, error) {
 			return o, invalid("normalized records contain their own participants")
 		}
 		if err = json.Unmarshal(r.Record, &o, json.RejectUnknownMembers(true)); err != nil {
-			return o, invalid("normalized record")
+			return o, fmt.Errorf("%w: normalized record: %w", ErrInvalid, err)
 		}
 		if o.Account != r.Account {
 			return o, invalid("account mismatch")
