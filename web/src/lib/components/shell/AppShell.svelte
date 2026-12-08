@@ -690,13 +690,16 @@
     });
   });
   // Announce every Messages order change: the Sort menu, the Time header, r, and Back or Forward.
+  // Grouped and relevance-ranked views do not show time order, so they clear the notice instead.
   let previousTimeSort = untrack(() => exploreState.current.sort[0]?.direction ?? 'desc');
   $effect(() => {
-    const direction = exploreState.current.sort[0]?.direction ?? 'desc';
+    const current = exploreState.current;
+    const direction = current.sort[0]?.direction ?? 'desc';
+    const timeOrdered = current.workspace === 'everything' && current.groupingChain.length === 0 && !ranksByRelevance(current);
     untrack(() => {
       if (direction === previousTimeSort) return;
       previousTimeSort = direction;
-      sortNotice = direction === 'asc' ? 'Showing oldest first.' : 'Showing newest first.';
+      sortNotice = !timeOrdered ? '' : direction === 'asc' ? 'Showing oldest first.' : 'Showing newest first.';
     });
   });
   const selectedAttachmentID = $derived(parseAttachmentSelection(exploreState.current.selectedRow));

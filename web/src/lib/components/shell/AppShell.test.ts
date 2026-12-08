@@ -3042,6 +3042,13 @@ describe('AppShell', () => {
       await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'desc' }]));
       expect(timeHeader.getAttribute('aria-sort')).toBe('descending');
 
+      state.commitNavigation({ sort: [{ field: 'occurred_at', direction: 'asc' }] });
+      await waitFor(() => expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('Showing oldest first.'));
+      state.commitNavigation({ query: 'invoice', searchMode: 'semantic', sort: [{ field: 'occurred_at', direction: 'desc' }] });
+      await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'desc' }]));
+      expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
+      state.commitNavigation({ query: '', searchMode: 'full_text', sort: [{ field: 'occurred_at', direction: 'desc' }] });
+
       state.commitNavigation({ presentation: 'timeline' });
       const timeline = await screen.findByRole('region', { name: 'Canonical activity timeline' });
       await fireEvent.click(within(within(timeline).getByRole('columnheader', { name: /Time/ })).getByRole('button'));
