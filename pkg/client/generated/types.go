@@ -17958,12 +17958,14 @@ func (u UnresolvedGroup) Validate() error {
 }
 
 type UnresolvedSummary struct {
-	AttachmentsDir  *string           `json:"attachments_dir,omitzero"`
-	FromImports     *bool             `json:"from_imports,omitempty"`
-	FromSyncs       *bool             `json:"from_syncs,omitempty"`
-	Groups          []UnresolvedGroup `json:"groups" validate:"required"`
-	RemoteImagesOff *bool             `json:"remote_images_off,omitempty"`
-	Total           int64             `json:"total"`
+	AttachmentsDir         *string           `json:"attachments_dir,omitzero"`
+	FromImports            *bool             `json:"from_imports,omitempty"`
+	FromPst                *bool             `json:"from_pst,omitempty"`
+	FromSyncs              *bool             `json:"from_syncs,omitempty"`
+	Groups                 []UnresolvedGroup `json:"groups" validate:"required"`
+	ImportsNeedAttachments *bool             `json:"imports_need_attachments,omitempty"`
+	RemoteImagesOff        *bool             `json:"remote_images_off,omitempty"`
+	Total                  int64             `json:"total"`
 }
 
 func (u UnresolvedSummary) Validate() error {

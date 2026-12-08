@@ -512,3 +512,25 @@ func remainingGCMessageIDs(t *testing.T, st *store.Store) []int64 {
 	require.NoError(t, rows.Err(), "iterate remaining messages")
 	return ids
 }
+
+func TestGCKeepsPstOmissionsOfPurgedMessages(t *testing.T) {
+	require := require.New(t)
+	f := newSQLiteGCFixture(t)
+	convID, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "pst-thread", "PST Thread")
+	require.NoError(err)
+	_, err = f.Store.UpsertMessage(&store.Message{ConversationID: convID, SourceID: f.Source.ID, SourceMessageID: "pst-a-1", MessageType: store.MessageTypeEmail})
+	require.NoError(err)
+	// A PST imported into a mail source leaves an omission on a message a sync later finds gone.
+	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(err)
+	require.NoError(f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "pst-a-1", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment", ErrorMessage: `a.pst › "Pics" in Inbox`}))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "pst-a-1"))
+
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
+	require.NoError(err)
+	_, err = f.Store.ExecuteGCContext(t.Context(), plan)
+	require.NoError(err)
+	var status string
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_run_items WHERE source_message_id = 'pst-a-1'`).Scan(&status))
+	require.Equal("error", status, "only a complete import of the archive clears it")
+}

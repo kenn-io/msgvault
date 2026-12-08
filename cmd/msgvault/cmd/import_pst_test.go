@@ -208,3 +208,114 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	require.Len(emailIDs, 1, "the post-import migration must run for the interrupted import")
 	assert.Equal("legacy@example.com", emailIDs[0].Address, "migrated identity address")
 }
+
+func TestImportPstFailurePrintsWhatWasNotImported(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	t.Cleanup(saveImportPstState(t))
+	testCfg := lifecycleTestConfig(tmp)
+	testCtx := withStoreResolverConfig(t, testCfg)
+	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
+	// The disk fills: one message can't be saved, and neither its omission nor the failed run can be recorded.
+	for _, trigger := range []string{
+		`CREATE TRIGGER reject_message BEFORE INSERT ON messages WHEN NEW.subject = 'test' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_failed_run BEFORE UPDATE ON sync_runs WHEN NEW.status = 'failed' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+	} {
+		_, err := st.DB().ExecContext(t.Context(), trigger)
+		require.NoError(err)
+	}
+	require.NoError(st.Close(), "close seed store")
+	pstPath, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
+	require.NoError(err, "pst fixture path")
+	importPstSourceType = "pst"
+	importPstNoResume = true
+	importPstCheckpointInterval = 200
+	importPstNoAttachments = true
+
+	var stdout bytes.Buffer
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(testCtx)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	err = importPstCmd.RunE(cmd, []string{"archive@example.com", pstPath})
+	require.Error(err)
+	assert.Contains(stdout.String(), "Import failed.")
+	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
+	assert.Contains(stdout.String(), "import the PST again with --no-resume and no --skip-folder")
+}
+
+func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	t.Cleanup(saveImportPstState(t))
+	testCfg := lifecycleTestConfig(tmp)
+	testCfg.Identity.Addresses = []string{"legacy@example.com"}
+	testCtx := withStoreResolverConfig(t, testCfg)
+	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
+	_, err := st.GetOrCreateSource("gmail", "mailbox@example.com")
+	require.NoError(err, "create eligible email source")
+	// One message can't be saved or recorded, and the identity migration fails after the import.
+	for _, trigger := range []string{
+		`CREATE TRIGGER reject_message BEFORE INSERT ON messages WHEN NEW.subject = 'test' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+		`CREATE TRIGGER reject_identity BEFORE INSERT ON account_identities WHEN NEW.address = 'legacy@example.com' BEGIN SELECT RAISE(FAIL, 'disk full'); END`,
+	} {
+		_, err := st.DB().ExecContext(t.Context(), trigger)
+		require.NoError(err)
+	}
+	require.NoError(st.Close(), "close seed store")
+	pstPath, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
+	require.NoError(err, "pst fixture path")
+	importPstSourceType = "pst"
+	importPstNoResume = true
+	importPstCheckpointInterval = 200
+	importPstNoAttachments = true
+
+	var stdout bytes.Buffer
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(testCtx)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	err = importPstCmd.RunE(cmd, []string{"archive@example.com", pstPath})
+	require.ErrorContains(err, "post-source-create migrations")
+	assert.Contains(stdout.String(), `support.pst › "test" in Sent Messages: couldn't save the message`)
+	assert.Contains(stdout.String(), "import the PST again with --no-resume and no --skip-folder")
+}
+
+func TestPrintPstSummaryRetryAdvice(t *testing.T) {
+	const (
+		restart     = "import the PST again with --no-resume and no --skip-folder"
+		attachments = "Leave out --no-attachments"
+		images      = "Turn on [sync] archive_remote_images"
+	)
+	for _, tc := range []struct {
+		name                    string
+		summary                 importer.PstImportSummary
+		cancelled               bool
+		restart, storage, image bool
+	}{
+		{name: "nothing left out", summary: importer.PstImportSummary{}},
+		{name: "message left out", summary: importer.PstImportSummary{NotImported: []string{"a"}}, restart: true},
+		{name: "attachments missing", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsAttachments: true}, restart: true, storage: true},
+		{name: "images missing", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsImages: true}, restart: true, storage: true, image: true},
+		{name: "interrupted", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsImages: true}, cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			if tc.cancelled {
+				cancel()
+			}
+			defer cancel()
+			var out bytes.Buffer
+			printPstSummary(ctx, &out, "a.pst", &tc.summary, false)
+			assert.Equal(t, tc.restart, bytes.Contains(out.Bytes(), []byte(restart)), "restart steps")
+			assert.Equal(t, tc.storage, bytes.Contains(out.Bytes(), []byte(attachments)), "attachment storage")
+			assert.Equal(t, tc.image, bytes.Contains(out.Bytes(), []byte(images)), "image archiving")
+		})
+	}
+}

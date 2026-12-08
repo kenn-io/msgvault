@@ -34,7 +34,9 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), summary.Messages)
 	assert.True(t, summary.FromImports, "file import failures remain")
+	assert.False(t, summary.FromPst, "no PST import failures")
 	assert.True(t, summary.FromSyncs, "sync failures remain")
+	assert.False(t, summary.ImportsNeedAttachments, "only a sync misses attachments")
 	assert.Equal(t, []store.UnresolvedItemGroup{
 		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"/mail/a.eml", "/mail/c.eml"}},
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"/exports/mail.mbox, message 7"}},
@@ -108,4 +110,102 @@ func TestSummarizeUnresolvedKeepsFileFailuresThroughIncrementalSync(t *testing.T
 	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, summary.Messages, "an incremental sync rereads no file")
+}
+
+func TestSummarizeUnresolvedSeparatesPstOmissions(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(t, err)
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "pst-a-1", ErrorKind: "pst_too_large", ErrorMessage: `a.pst › "Big" in Inbox`},
+		{SourceMessageID: "pst-a-2#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Same" in Inbox`},
+		{SourceMessageID: "pst-a-3#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Same" in Inbox`},
+		{SourceMessageID: "pst-a-1#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Big" in Inbox`},
+		{SourceMessageID: "pst-a-4#attachments", ErrorKind: "pst_attachments_unreadable", ErrorMessage: `a.pst › "Pics" in Inbox`},
+		{SourceMessageID: "pst-folder-a-Archive", ErrorKind: "pst_folder_unreadable", ErrorMessage: "a.pst › Archive"},
+	} {
+		item.SyncRunID, item.Phase, item.Status = run, "ingest", "error"
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseFolders, Count: 1, Examples: []string{"a.pst › Archive"}},
+		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{`a.pst › "Big" in Inbox`}},
+		{Cause: store.UnresolvedCauseAttachmentsTooLarge, Count: 3, Examples: []string{`a.pst › "Same" in Inbox`, `a.pst › "Big" in Inbox`}},
+		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}},
+	}, summary.Groups)
+	assert.Equal(t, int64(4), summary.Messages, "a message in two groups counts once, and folders are not messages")
+	assert.False(t, summary.FromImports, "PST omissions are apart from other file imports")
+	assert.False(t, summary.FromSyncs)
+	assert.True(t, summary.FromPst)
+	assert.True(t, summary.ImportsNeedAttachments)
+}
+
+func TestSummarizeUnresolvedKeepsOtherImportersSuffixedNames(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-maildir")
+	require.NoError(t, err)
+	for _, id := range []string{"maildir:/mail/new/message", "maildir:/mail/new/message#attachments"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "directory_ingest_error"}))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.Messages)
+}
+
+func TestSummarizeUnresolvedCountsPstMessageOncePerCause(t *testing.T) {
+	f := storetest.New(t)
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "pst-a-1", ErrorKind: "pst_attachment", ErrorMessage: `a.pst › "Pics" in Inbox`},
+		{SourceMessageID: "pst-a-1#attachments", ErrorKind: "pst_attachments_unreadable", ErrorMessage: `a.pst › "Pics" in Inbox`},
+	} {
+		// Each import records one.
+		run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+		require.NoError(t, err)
+		item.SyncRunID, item.Phase, item.Status = run, "ingest", "error"
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+		require.NoError(t, f.Store.FailSync(run, "completed with 1 errors"))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}},
+	}, summary.Groups)
+	assert.Equal(t, int64(1), summary.Messages)
+}
+
+func TestSummarizeUnresolvedCountsPendingPstSaveAsItsMessage(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(t, err)
+	for _, id := range []string{"pst-a-1", "pst-a-1#saving"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "pst_attachment", ErrorMessage: `a.pst › "Pics" in Inbox`}))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}}}, summary.Groups)
+	assert.Equal(t, int64(1), summary.Messages)
+}
+
+func TestSummarizeUnresolvedNotesImportAttachmentNeeds(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		need bool
+	}{
+		{"mbox_attachment", true},
+		{"directory_too_large+remote_image", true},
+		{"pst_attachments_unreadable", true},
+		{"attachment_error", false},
+		{"mbox_too_large", false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			f := storetest.New(t)
+			run := f.StartSync()
+			require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "item", Phase: "ingest", Status: "error", ErrorKind: tc.kind}))
+			summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.need, summary.ImportsNeedAttachments)
+		})
+	}
 }

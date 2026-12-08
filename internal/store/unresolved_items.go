@@ -15,19 +15,26 @@ const sourceTypeIMAP = "imap"
 const (
 	UnresolvedCauseUnreadable = "unreadable"
 	UnresolvedCauseTooLarge   = "too_large"
-	UnresolvedCauseDownload   = "download"
-	UnresolvedCauseSave       = "save"
+	// UnresolvedCauseAttachmentsTooLarge counts archived messages missing attachments over the size limit.
+	UnresolvedCauseAttachmentsTooLarge = "attachments_too_large"
+	// UnresolvedCauseFolders counts folders that couldn't be read, rather than messages.
+	UnresolvedCauseFolders  = "folders"
+	UnresolvedCauseDownload = "download"
+	UnresolvedCauseSave     = "save"
 	// UnresolvedCauseAttachments counts archived messages missing attachments or images.
 	UnresolvedCauseAttachments = "attachments"
 	UnresolvedCauseOther       = "other"
 )
 
-var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther}
+var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseFolders, UnresolvedCauseTooLarge, UnresolvedCauseAttachmentsTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther}
 
 // unresolvedCauses maps each recorded error kind to its cause. Other kinds are UnresolvedCauseOther.
 var unresolvedCauses = map[string]string{
 	"mbox_read": UnresolvedCauseUnreadable, "directory_read_error": UnresolvedCauseUnreadable,
 	"mbox_too_large": UnresolvedCauseTooLarge, "directory_too_large": UnresolvedCauseTooLarge,
+	"pst_too_large": UnresolvedCauseTooLarge, "pst_build_failed": UnresolvedCauseUnreadable, "pst_ingest": UnresolvedCauseSave,
+	"pst_attachments_too_large": UnresolvedCauseAttachmentsTooLarge, "pst_attachments_unreadable": UnresolvedCauseAttachments,
+	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_folders_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders, "pst_subfolder_unreadable": UnresolvedCauseFolders,
 	"fetch_error": UnresolvedCauseDownload, "batch_fetch_error": UnresolvedCauseDownload, "msmail_download": UnresolvedCauseDownload,
 	"ingest_error": UnresolvedCauseSave, "mbox_ingest": UnresolvedCauseSave, "directory_ingest_error": UnresolvedCauseSave,
 	"attachment_error": UnresolvedCauseAttachments, "msmail_attachment": UnresolvedCauseAttachments,
@@ -35,13 +42,14 @@ var unresolvedCauses = map[string]string{
 	"remote_image_error": UnresolvedCauseAttachments, "attachment_remote_image_error": UnresolvedCauseAttachments,
 	"directory_remote_image": UnresolvedCauseAttachments, "mbox_remote_image": UnresolvedCauseAttachments,
 	"directory_attachment_remote_image": UnresolvedCauseAttachments, "mbox_attachment_remote_image": UnresolvedCauseAttachments,
+	"pst_attachment": UnresolvedCauseAttachments, "pst_remote_image": UnresolvedCauseAttachments, "pst_attachment_remote_image": UnresolvedCauseAttachments,
 }
 
 // HasMailImportsContext reports whether a source holds MBOX, EML, or Maildir
 // imports, which can use any source type, such as import-mbox --source-type yahoo.
 func (s *Store) HasMailImportsContext(ctx context.Context, sourceID int64) (bool, error) {
 	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-mbox', 'import-eml', 'import-maildir'))`, sourceID).Scan(&found)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-mbox', 'import-eml', 'import-maildir', 'import-pst'))`, sourceID).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("find mail imports: %w", err)
 	}
@@ -71,11 +79,16 @@ type UnresolvedSummary struct {
 	// Messages counts the distinct messages the groups name.
 	Messages      int64
 	PendingImages bool
-	// FromImports and FromSyncs say whether the remaining failures came from
-	// MBOX, EML, or Maildir imports, which only a re-import retries, or from
-	// syncs.
+	// FromImports, FromPst, and FromSyncs say whether the remaining failures
+	// came from MBOX, EML, or Maildir imports, which only a re-import retries;
+	// from PST imports, which a re-import settles only when it starts over and
+	// skips no folders; or from syncs.
 	FromImports bool
+	FromPst     bool
 	FromSyncs   bool
+	// ImportsNeedAttachments says some import failures miss attachments or
+	// images, which a re-import saves only with attachment storage on.
+	ImportsNeedAttachments bool
 }
 
 // SummarizeUnresolved groups a source's unresolved fetch and ingest errors
@@ -139,6 +152,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	}
 	groups := make(map[string]*UnresolvedItemGroup)
 	messages := make(map[string]bool)
+	counted := make(map[[2]string]bool)
 	described := make(map[string]bool)
 	for _, item := range items {
 		_, isArchived := archived[item.SourceMessageID]
@@ -155,12 +169,30 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 			group = &UnresolvedItemGroup{Cause: cause, Examples: []string{}}
 			groups[cause] = group
 		}
-		group.Count++
-		messages[item.SourceMessageID] = true
-		if base := UnresolvedBaseKind(item.ErrorKind); strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_") {
+		// A PST message missing attachments counts once, in each cause and in
+		// all; a folder isn't a message.
+		id := item.SourceMessageID
+		if strings.HasPrefix(item.ErrorKind, "pst_") {
+			id = strings.TrimSuffix(strings.TrimSuffix(id, "#attachments"), "#saving")
+		}
+		if !counted[[2]string{cause, id}] {
+			counted[[2]string{cause, id}] = true
+			group.Count++
+		}
+		if cause != UnresolvedCauseFolders {
+			messages[id] = true
+		}
+		switch base := UnresolvedBaseKind(item.ErrorKind); {
+		case strings.HasPrefix(base, "pst_"):
+			summary.FromPst = true
+		case strings.HasPrefix(base, "mbox_") || strings.HasPrefix(base, "directory_"):
 			summary.FromImports = true
-		} else {
+		default:
 			summary.FromSyncs = true
+		}
+		fromImport := strings.HasPrefix(item.ErrorKind, "pst_") || strings.HasPrefix(item.ErrorKind, "mbox_") || strings.HasPrefix(item.ErrorKind, "directory_")
+		if fromImport && (strings.Contains(item.ErrorKind, "attachment") || strings.Contains(item.ErrorKind, "remote_image")) {
+			summary.ImportsNeedAttachments = true
 		}
 		// A kind naming remote images still needs the images setting.
 		if strings.Contains(item.ErrorKind, "remote_image") {
@@ -170,7 +202,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		switch {
 		case strings.HasPrefix(item.ErrorKind, "directory_"):
 			example = item.SourceMessageID
-		case strings.HasPrefix(item.ErrorKind, "mbox_"):
+		case strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
 			example = item.ErrorMessage
 		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID

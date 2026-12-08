@@ -1154,9 +1154,11 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 	if status == SyncRunItemStatusError {
 		// Recognize the synthetic marker text without hiding genuine
 		// failures, even if a later attempt repaired the files.
+		// A PST import's pending save ("#saving") is no failure once it settles.
 		query += ` AND NOT (
-			COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
-			AND COALESCE(error_message, '') = ?
+			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
+			  AND COALESCE(error_message, '') = ?
+			  OR source_message_id LIKE '%#saving')
 			AND EXISTS (
 				SELECT 1 FROM sync_run_items settled
 				JOIN sync_runs settled_run ON settled_run.id = settled.sync_run_id
@@ -1257,6 +1259,12 @@ func (s *Store) CompleteSync(syncID int64, finalHistoryID string) error {
 
 // CompleteSyncContext is the request-aware form of CompleteSync.
 func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHistoryID string) error {
+	return s.CompleteSyncResolvingContext(ctx, syncID, finalHistoryID, nil)
+}
+
+// CompleteSyncResolvingContext completes a sync and, in the same transaction,
+// records the given items as resolved by it.
+func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, finalHistoryID string, resolved []string) error {
 	// Terminal writes already fence status/current-generation inside their
 	// callback. Avoid the scoped mutation pre-fence here: cursor publication
 	// takes the source row before the run row, matching StartSync's lock order.
@@ -1276,6 +1284,12 @@ func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHist
 		}
 		if err := completionStore.coalescePersonSweepChangesTx(ctx, tx, syncID, sourceID); err != nil {
 			return fmt.Errorf("complete sync %d: %w", syncID, err)
+		}
+		for _, id := range resolved {
+			item := SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: SyncRunItemStatusResolved}
+			if err := completionStore.recordSyncRunItemWith(ctx, tx, item); err != nil {
+				return fmt.Errorf("complete sync %d: %w", syncID, err)
+			}
 		}
 		return nil
 	})

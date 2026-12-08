@@ -264,9 +264,11 @@ func (s *Store) ExecuteGCContext(
 		// permanently purges. Keep the original diagnostics, and include older
 		// fetch/ingest errors so none can reappear as the latest retry outcome.
 		// A failed purge rolls this change back with the message deletion.
+		// A PST omission clears only on a complete import of its archive.
 		if _, err := q.Exec(`
 			UPDATE sync_run_items SET status = 'skipped'
 			WHERE status = 'error' AND phase IN ('fetch', 'ingest')
+			  AND (SELECT sync_type FROM sync_runs WHERE id = sync_run_items.sync_run_id) <> 'import-pst'
 			  AND EXISTS (
 				SELECT 1 FROM messages
 				WHERE messages.source_message_id = sync_run_items.source_message_id
