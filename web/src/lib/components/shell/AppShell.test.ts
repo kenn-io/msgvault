@@ -3971,6 +3971,41 @@ it.each([
   }
 });
 
+it('does not log out after the shell is destroyed during a deletion', async () => {
+  let finishDelete!: (response: Response) => void;
+  const settleDeletes = vi.spyOn(ShellData.prototype, 'settleDeletes');
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'DELETE' && path.endsWith('/saved-views/3')) return new Promise<Response>(resolve => { finishDelete = resolve; });
+    if (path.endsWith('/saved-views')) return Response.json({ saved_views: [view(3, 'Project notes')] });
+    if (path.endsWith('/operations/status')) return Response.json({ lanes: lanes() });
+    if (path.endsWith('/sources/status')) return Response.json({ sources: [] });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(null);
+  const onLogout = vi.fn();
+  const rendered = render(AppShell, { client, state, onLogout });
+  let mounted = true;
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Project notes actions' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(finishDelete).toBeDefined());
+    rendered.unmount();
+    mounted = false;
+    finishDelete(new Response(null, { status: 204 }));
+    await settleDeletes.mock.results[0].value;
+    await tick();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(onLogout).not.toHaveBeenCalled();
+  } finally {
+    finishDelete?.(new Response(null, { status: 204 }));
+    if (mounted) rendered.unmount();
+    state.destroy(); settleDeletes.mockRestore();
+  }
+});
+
 it.each([true, false])('settles a second duplicate decision queued during submission before logout (success: %s)', async success => {
   let finishFirst!: (response: Response) => void;
   let finishSecond!: (response: Response) => void;

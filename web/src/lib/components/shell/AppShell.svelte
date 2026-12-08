@@ -136,12 +136,16 @@
   }: Props = $props();
   const ownsState = untrack(() => providedState === undefined);
   const exploreState = untrack(() => providedState ?? new ExploreState());
+  let destroyed = false;
   function logOut(): void {
     if (!onLogout) return;
     const leave = async () => {
+      if (destroyed) return;
       do {
         const viewError = await shellData.settleDeletes();
+        if (destroyed) return;
         const decision = await directoryReviewController.settleDecision();
+        if (destroyed) return;
         if (viewError) showFlash(viewError, { tone: 'danger', durationMs: 8000 });
         if (decision && !decision.ok && decision.kind === 'merge_required') flashDecisionError('Resolve the possible duplicate before logging out.');
         if (viewError || (decision && !decision.ok)) return;
@@ -1299,6 +1303,7 @@
     };
   });
   onDestroy(() => {
+    destroyed = true;
     debouncedSearchPatch.cancel();
     loader.destroy();
     archivedMeeting.cancel();
