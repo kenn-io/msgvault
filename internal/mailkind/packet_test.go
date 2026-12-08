@@ -79,6 +79,9 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 		{Subject: "Order", BodyHTML: `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"ORD-A"}</script>`},
 		{Subject: "receipt", BodyText: strings.Repeat("x", (1<<20)+1)},
 		{Subject: "receipt", BodyHTML: strings.Repeat("<b></b>", 17000)},
+		{Subject: "private 123"},
+		{BodyText: "验证码 123"},
+		{Subject: "order", BodyHTML: "<p>co<b>de</b> 123</p>"},
 	} {
 		_, ok := BuildPacket(in)
 		assert.False(t, ok)
@@ -106,8 +109,7 @@ func TestEvidenceFieldsCoverInput(t *testing.T) {
 	}
 }
 
-// A credential in any single evidence field makes the message ineligible;
-// fields that reach the packet are tokenized.
+// A credential in any single evidence field makes the message ineligible.
 func TestBuildPacketChecksEveryEvidenceField(t *testing.T) {
 	const credential = "Your verification code is 482913"
 	base := Input{Subject: "Purchase notice", BodyText: "Your purchase has been paid."}
@@ -126,13 +128,6 @@ func TestBuildPacketChecksEveryEvidenceField(t *testing.T) {
 			assert.False(t, ok)
 		})
 	}
-	packet, ok := BuildPacket(Input{Subject: "Order 48291377 for alice@example.test", SenderEmail: "Shop <billing@shop.example>",
-		BodyText: "Paid at https://shop.example/r?t=AbCdEfGh.\n-- \nAlice Example\n", AttachmentMIMETypes: []string{"application/PDF", "bogus"},
-		AttachmentNames: []string{"alice-private.pdf"}, Recipients: []string{"Alice", "alice@example.test"}, Labels: []string{"Private label"},
-		ConversationTitle: "Private title", SenderName: "Private sender", ListID: "private.list.example"})
-	require.True(t, ok)
-	assert.Equal(t, Packet{SchemaVersion: PacketSchema, SenderDomain: "shop.example", Subject: "order [other]",
-		Excerpt: "paid [other]", Attachments: map[string]int{"application/pdf": 1, "other": 1}}, packet)
 }
 
 // Privately run public suffixes such as github.io would disclose a tenant

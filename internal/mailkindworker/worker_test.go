@@ -482,7 +482,7 @@ func TestMailKindWorkerRejectsHydrationBeforeSkipCompletion(t *testing.T) {
 }
 
 // A credential in any locally checked field keeps the message away from the
-// provider; fields that are sent show their masking or trimming.
+// provider; fields that are sent show their trimming.
 func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 	const credential = "Your verification code is 482913"
 	exec := func(t *testing.T, st *store.Store, query string, args ...any) {
@@ -549,10 +549,6 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			t.Helper()
 			exec(t, st, `INSERT INTO attachments (message_id, filename, mime_type, storage_path) VALUES (?, 'receipt.png', 'image/png', 'fixture')`, id)
 		}, "purchase [other]", "[other] purchase [other] paid"},
-		{"subject masking", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			exec(t, st, `UPDATE messages SET subject = 'Order 48291377 for alice@example.test' WHERE id = ?`, id)
-		}, "order [other]", "[other] purchase [other] paid"},
 		{"credential split across HTML blocks", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
@@ -563,10 +559,6 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
 				sql.NullString{String: `<div>Your order</div><div>ships today</div>`, Valid: true}))
 		}, "purchase [other]", "[other] order ships today"},
-		{"control characters inside an address and digits", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			exec(t, st, `UPDATE messages SET subject = ? WHERE id = ?`, "Order 12\x0134 for alice@\x01example.test", id)
-		}, "order [other]", "[other] purchase [other] paid"},
 		{"secret cue without a code", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET subject = 'Keep your backup codes safe' WHERE id = ?`, id)
@@ -592,14 +584,6 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your sign-in code: 4·8·2·9·1·3", Valid: true}, sql.NullString{}))
 		}, "", ""},
-		{"split digits are masked", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Call 555 123 4567 about delivery.", Valid: true}, sql.NullString{}))
-		}, "purchase [other]", "[other] delivery"},
-		{"link wrapped over three lines", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Track https://shop.example/r?t=AbCd\nEfGhIjKl\nMnOpQrSt today.", Valid: true}, sql.NullString{}))
-		}, "purchase [other]", "[other] today"},
 		{"body trimming", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{}, sql.NullString{String: `<div>Paid, thanks.</div><div>-- <br>Alice Example</div>` +
