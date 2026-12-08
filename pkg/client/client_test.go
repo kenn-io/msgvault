@@ -510,7 +510,7 @@ func TestGeneratedEnumNamesPreserveSavedViewCompatibilityAndQualifyExploration(t
 	assertions.Equal(generated.ImportJobResponseStatusPending, generated.ImportJobResponseStatus("pending"))
 	assertions.Equal(generated.Desc, generated.SavedViewSortDirection("desc"))
 	assertions.Equal(generated.Asc, generated.SavedViewSortDirection("asc"))
-	assertions.NoError(generated.Asc.Validate(), "Saved Views accept oldest first")
+	require.NoError(t, generated.Asc.Validate(), "Saved Views accept oldest first")
 	require.Error(t, generated.SavedViewSortDirection("sideways").Validate(),
 		"Saved Views publish only the executable entry sorts")
 	assertions.Equal(generated.SavedViewSortFieldOccurredAt, generated.SavedViewSortField("occurred_at"))
