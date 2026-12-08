@@ -45,7 +45,7 @@ msgvault stage-delete --ids 123,456,789 --dry-run
 msgvault stage-delete --ids 123,456,789
 ```
 
-`--ids` accepts positive internal message IDs, not Gmail provider IDs, and cannot be combined with a query or `--source-id`. Missing, source-deleted, and unsupported targets are skipped and reported. Staging by explicit ID works without a ready analytical or full-text cache, while query staging waits for a complete search index and requires daemon API schema `2.18.0` or newer.
+`--ids` accepts positive internal message IDs, not Gmail provider IDs, and cannot be combined with a query or `--source-id`. Missing, source-deleted, and unsupported targets are skipped and reported. Staging by explicit ID works without a ready analytical or full-text cache, while query staging waits for a complete search index.
 
 Both CLI staging paths resolve Gmail and Microsoft Graph mail targets. Graph mail accounts are the ones added with `add-o365 --graph`. Creating a manifest never executes it.
 
@@ -218,7 +218,7 @@ msgvault cancel-deletion --all
 
 ## Permanently purge source-deleted mail from the local archive
 
-Use `gc` only when you also want to discard local copies of messages already marked deleted at their source. Without `--label`, it purges those messages across the entire SQLite archive, compacts the database, and removes attachment files that no remaining message references. Active messages and messages hidden only by deduplication stay in the archive.
+Use `gc` only when you also want to discard local copies of messages already marked deleted at their source. Without `--label`, it purges those messages across the entire SQLite archive, compacts the database, removes attachment files that no remaining message references, and erases quoted excerpts and source links from [person fact evidence](people-automation.md#understand-and-correct-automatic-facts) for the purged messages. Active messages and messages hidden only by deduplication stay in the archive.
 
 Pass `--label` to purge only source-deleted messages carrying a matching label (case-insensitive exact name match) and keep all other source-deleted messages. Repeat `--label` to match messages carrying any of the listed labels. For example, if you keep source-deleted Trash copies in the archive and enable `gmail_skip_spam_trash` in [configuration](../configuration.md#accounts), you can purge expired Spam alone:
 

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-09-22"
+last_edited: "2026-12-08"
 title: Verify Integrity
 description: Check a Gmail archive's database, raw-message coverage, and sampled MIME data.
 ---
@@ -37,8 +37,16 @@ reports four checks:
 
 This command does not compare Gmail and archive message IDs, inspect
 attachments for completeness, or confirm that every archived message has an
-entry in the full-text search index. To recover the search index, see
-[rebuilding the search index](../cli-reference.md#rebuild-fts).
+entry in the full-text search index. Use these read-only diagnostics for those
+checks:
+
+- [`msgvault diagnose-gmail-inventory --source-id <id>`](../cli-reference.md#diagnose-gmail-inventory)
+  compares live Gmail message IDs against one archived Gmail source without
+  running a sync or repair.
+- [`msgvault doctor fts`](../cli-reference.md#doctor-fts) checks stored
+  full-text search documents against archived messages on SQLite and PostgreSQL
+  without printing message content. To recover the search index, see
+  [rebuilding the search index](../cli-reference.md#rebuild-fts).
 
 ## Flags
 

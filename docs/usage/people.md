@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-08"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -91,12 +91,8 @@ For retry-safe intake, supply an email or phone and add `--if-exists return`
 msgvault person create --name "Alex Example" --email alex@example.test --if-exists return --json
 ```
 
-Name-only calls create a new person each time.
-
-`--if-exists return` requires a daemon with API schema 5.26.0 or newer.
-The CLI checks this version before creation and asks you to upgrade an older
-daemon. Direct API requests to older daemons reject the unknown `if_exists`
-field.
+Name-only calls create a new person each time. Direct HTTP requests to older
+daemons reject the unknown `if_exists` field.
 
 When all matching contacts identify one saved person, the command returns that
 person without changing its saved profile. Supplied `name`, `org`, `title`,
@@ -159,8 +155,7 @@ profile uses or has used, while existing profiles keep their UID. To look up a
 profile by UID, run `msgvault person get --vcard-uid <uid>` with a current or
 retired profile UID, or a UID from one of its bound CardDAV cards. JSON profile
 reads include `vcard_uid` and `carddav_bindings`, which show the connection,
-book, resource href, remote UID, and mapping status. UID lookup requires daemon
-API schema 3.10.0 or newer.
+book, resource href, remote UID, and mapping status.
 
 ## See a person's first archived appearance
 
@@ -172,9 +167,7 @@ evidence exists, no first appearance is shown. `first_seen_at` and
 `first_seen_ref` describe that appearance, while `first_contact_at` and
 interaction counts still describe direct contact. The HTTP contact-state route,
 assembled profiles, MCP `get_person_profile`, and `person get --json` all carry
-the same fields. `person get` includes them when daemon API schema 5.7.0 or
-newer is available, and older daemons or failed history reads still return the
-person. The Web UI and TUI do not yet show first appearance.
+the same fields; failed history reads still return the person. The Web UI and TUI do not yet show first appearance.
 
 After an import, first appearance reflects new messages once the activity
 projection catches up, and results marked `stale` are provisional. See
@@ -355,10 +348,8 @@ excluded, and a cleared saved display name stays cleared without observed names
 replacing it.
 
 You can combine flags to narrow results, for example
-`person directory --query Alex --address example.test`. Address filtering
-requires an up-to-date daemon; the CLI reports an upgrade error if the selected
-daemon cannot apply it. Lookup does not create profiles or change identity
-links.
+`person directory --query Alex --address example.test`. Lookup does not create
+profiles or change identity links.
 
 Address-only lookups can scan all saved people when matches are sparse or
 absent, and a remote PostgreSQL database can make those database round trips
@@ -422,8 +413,7 @@ without a due date last. Cadence filters combine with the other Directory
 filters, and each page carries the presets and a coverage count of the matching
 people before the cadence filter. A stale contact projection never produces a
 due date, so a person whose contact state is still being recomputed reads as
-`unknown` until it settles. Cadence filters and sorts require daemon API schema
-5.18.0; the CLI reports an upgrade error for older daemons.
+`unknown` until it settles.
 
 MCP clients read the same queue through `list_directory_people` and set lists
 with `set_person_contact_list`. Signal tiers never assign a list automatically.
@@ -655,7 +645,11 @@ first.
 
 Profiles with an active CardDAV publication cannot be merged. This keeps a local
 merge from silently reassigning a UID that an external address book is already
-syncing.
+syncing. Person merges, splits, display-name updates, identity links, and
+identity match reviews return their committed result without blocking other
+writes while the identity cache refreshes; if a refresh takes longer than two
+seconds, API responses include `cache_state: "stale"` and finish refreshing in
+the background.
 
 Merge snapshots are durable audit data that retain both profiles' merge-time
 values after later live-profile edits or redaction. A subset copies a complete
@@ -702,6 +696,9 @@ and employment, and typed relationships such as partner or child are structured
 records rather than attributes. Manage them with `msgvault person`,
 `msgvault organization`, `msgvault employment`, and `msgvault person
 relationship`, or through the `/api/v1/people` routes in the OpenAPI contract.
+MCP owners can read attributes and definitions by default, and allow approved
+writes with `--allow-attribute-writes`; see
+[MCP write controls](chat.md#write-controls).
 
 List fields and values, set scalar values, and keep superseded history:
 

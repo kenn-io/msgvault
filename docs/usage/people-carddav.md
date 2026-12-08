@@ -383,7 +383,15 @@ connection, including a disabled connection for manual repair, run
 `msgvault sync-carddav --connection work`. Add `--full` for a full address-book
 reconciliation. A failing connection does not stop the others, and partial or
 failed aggregate results make the CLI exit nonzero. If no connections are
-enabled, an unqualified sync fails as unavailable.
+enabled, an unqualified sync fails as unavailable. While the daemon finishes a
+background archive upgrade after startup, CardDAV sync, book role changes,
+publication, and conflict resolution pause with HTTP 503
+(`carddav_paused_for_upgrade`) until the upgrade completes.
+
+Owner MCP sessions can also inspect CardDAV connections, books, runs, and
+conflicts, and approve book-role changes, publication, unpublication, and
+conflict resolution when `--allow-carddav-writes` is enabled; see
+[MCP CardDAV workflows](chat.md#write-controls).
 
 In the Web UI, Settings shows the selected connection's status, books, and
 history, and its sync buttons run that connection. Switching connections clears

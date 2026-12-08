@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-08"
+last_edited: "2026-12-08"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -33,7 +33,9 @@ sidebar, you have **Settings**, **Help**, and a status dot. **Staged
 deletions** appears in the sidebar whenever a listed batch is pending, running,
 or failed. When that entry is hidden, you can still reach its history with **Go
 to Staged deletions** in the command palette. To shrink the sidebar to an icon
-rail, select **Collapse sidebar**, and your browser remembers that choice. On
+rail, select **Collapse sidebar**, and your browser remembers that choice. The
+app sidebar automatically collapses to an icon rail while Settings is open and
+restores its saved state when you leave. On
 windows narrower than 900 pixels, **Open navigation** opens a drawer instead.
 
 Across the top bar, you have global search and **Display**. **Display** sets
@@ -134,7 +136,8 @@ and live in browser history instead, so Back and Forward restore them.
 
 One toolbar sits above the results:
 
-- **Filter.** Narrow results by Kind, Account, Identity, and optional From and
+- **Filter.** Narrow results by Kind, Account, Identity, **Provider Inbox**,
+  **Provider read status**, and optional From and
   To dates. A new date range uses UTC, while Month and Year drills create dates
   in your browser's time zone and keep them local when you edit them. From must
   be on or before To.
@@ -180,7 +183,9 @@ result, and your query and filters remain available to retry. **Incompatible
 mode** means the daemon, browser contract, or current index cannot safely honor
 the mode you selected. Update or rebuild the named component, or switch to a
 supported mode. msgvault does not quietly fall back to full-text search for
-either state.
+either state. When search by meaning is disabled or its index needs a restart
+or rebuild, the error offers **Open Settings** to jump straight to
+**Settings → Overview**.
 
 ### Recording matches
 
@@ -229,9 +234,14 @@ lists follow the same **Person** filter.
 Open a `/messages/<id>` link to jump straight to that message in the reader.
 CLI `search --json` and `show-message --json` responses include a `web_url`
 whenever the selected daemon has an HTTP address. That link uses the daemon's
-address, and anyone opening it still needs access to the archive. Links to chat
-messages open a bounded slice of the conversation around the selected message,
-with controls to load earlier or later messages.
+address, and anyone opening it still needs access to the archive. Browser tabs
+in Messages display the opened email subject, thread title, or meeting title;
+messages recognized as verification or sign-in codes show "Verification
+message" instead, keeping codes out of tab bars and browser history. Long chat
+conversations open a 51-message slice around the selected message, with **Load
+earlier messages** and **Load later messages** buttons that load up to 25 more
+messages per click without shifting your reading position until that end of the
+conversation or selected time range is reached.
 
 Select an entry in Messages to open its preview below the results. On wide
 windows, choose **Display → Reader position → Right** to read beside the
@@ -395,7 +405,13 @@ to see their activity across email, chat, calendar events, and meeting notes,
 along with their associated files. Message filters continue to scope both
 Messages and Files.
 
-The People workspace lists either **People** or **Domains**. You can narrow the
+The People workspace lists either **People** or **Domains**. When the analytics
+cache is missing, People offers **Build the people list** to run a full cache
+rebuild from the app. If a person merge, split, display-name edit, identity
+link, or match review takes more than two seconds to refresh the identity
+cache, msgvault returns the saved change and displays "Changes saved, but
+related views may be out of date." with **Retry** while the cache finishes
+refreshing in the background. You can narrow the
 list with the global **Search people** field, **Filter**, and sort. The one-way
 sender filter applies to Closest, while saved profiles sort by **Most recent**,
 **Name**, or **Least recently contacted**. **Saved** and profile filters show
@@ -508,7 +524,9 @@ above its claims. **Claim Details** links to the decision and sources. Scored
 decisions display the claim score and its maximum, with each score part in
 **Details**, while older decisions without a result say **Result unavailable**.
 The closed title tells you how many fields Facts found and when it last found
-them. Select **Manage fields…** to open **Settings → People → Fields**.
+them. When a backing message is purged from the archive, its evidence row
+remains and displays **Excerpt unavailable** in place of the removed quote.
+Select **Manage fields…** to open **Settings → People**.
 
 Imported address-book connections appear beneath **Connections** with their
 status and source, including unmatched values. **Linked addresses** lists
@@ -550,8 +568,11 @@ status as sync last observed it.
 
 Gmail, IMAP, and Microsoft mail record provider state separately from
 msgvault's local read state. Reading a message here does not mark it read at
-the provider. **Outside Inbox** includes sent mail, spam, trash, and other
-folders. **Unknown** means sync has no applicable provider observation.
+the provider. **Provider Inbox** offers **In Inbox**, **Outside Inbox** (sent
+mail, spam, trash, and other folders), and **Inbox unknown**; **Provider read
+status** offers **Unread at provider**, **Read at provider**, and **Read status
+unknown**. The unknown options match messages where sync has no applicable
+provider observation.
 Microsoft messages archived before this feature stay Unknown until sync sees
 their state again, IMAP messages outside the Inbox stay Unknown when the
 account does not sync its Inbox folder, and offline imports and chat sources
@@ -596,12 +617,18 @@ group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
 
 Select any source to open its panel and inspect its Schedule, Next sync, and
-attachment rules. Select **Edit in Settings › Sources** to open the editor for
+attachment rules. Once a source fails three or more syncs in a row, its panel
+shows how long it has been failing above the latest error; see
+[Sync failure alerts](configuration.md#sync-failure-alerts) to also run a
+command on failure transitions. Select **Edit in Settings › Sources** to open the editor for
 settings shared by that source type. The panel also lists Runs, item errors,
 and **Sync now**, showing a latest run's error ahead of a scheduler error.
 Select **Sync history** to open Past runs filtered to source sync.
 
-Mail account panels let you change each account’s schedule and import rules. Save the changes and select **Restart now** to apply them. **Settings › Sources** controls whether msgvault downloads remote email images.
+Mail account panels (Gmail, IMAP, and Microsoft) let you change each account's
+schedule and import rules (**Skip Spam and Trash** for Gmail, **Skip folders**
+for IMAP). Save the changes and select **Restart now** to apply them.
+**Settings › Sources** controls **Download remote images in email**.
 
 A contacts panel shows its repair reason and **Open Settings › Contacts** for
 sign-in recovery. That editor keeps the selected OAuth app and gives you
@@ -633,8 +660,8 @@ Source status may be stale." Select **Refresh** to poll again. If an accepted
 run never appears, the UI shows "The sync was requested, but it hasn't started
 yet. Refresh to check again." instead of claiming success. Conflicting runs and
 unavailable capabilities keep their explicit errors or reasons. Full resync,
-pause/resume, schedule editing, and source removal are not available in
-Sources.
+pause/resume, schedule editing for non-mail sources, and source removal are not
+available in Sources.
 
 To add a source, select **Add source…** (or **Add your first source** on an
 empty Sources page). You can choose Gmail, Microsoft 365 or Outlook.com, IMAP
@@ -685,7 +712,9 @@ daemon's run or item error. If a status read fails, the menu keeps the last
 known jobs and reports that status is unavailable. Select any job to open its
 source, contact settings, index status, or owning setting. Scheduled source
 syncs show Queued while waiting to execute, and a previous sync failure stays
-visible until execution starts.
+visible until execution starts. While a background archive upgrade finishes after
+startup, the status menu warns that saved results may be out of date until the
+upgrade finishes, and CardDAV sync and changes stay paused until it completes.
 
 To browse history, select **Past runs…** in the status menu. You can filter by
 **Kind** (including all runs in a lane), **State**, or dates, select **Show
@@ -702,10 +731,10 @@ when the daemon advertises them. Sources keeps **Sync now** and opens filtered
 history through **Sync history**, while Contacts settings opens filtered
 history through **View CardDAV operations**.
 
-**Settings › People › Fields** lists system and custom field definitions, plus
-Work, with descriptions, kind, value type, cardinality, sensitivity, and active
-state. Use **Search fields** to filter the displayed names, descriptions, and
-metadata. Custom fields offer **Edit**.
+**Settings › People** lists system and custom field definitions under
+**Fields**, plus Work, with descriptions, kind, value type, cardinality,
+sensitivity, and active state. Use **Search fields** to filter the displayed
+names, descriptions, and metadata. Custom fields offer **Edit**.
 
 **Settings Overview** shows current feature status, and **Details** opens live
 counts for configured Visual search, including features with no past run.
@@ -727,7 +756,9 @@ that they cover active messages only. Select **Dry run** to check matched,
 staged, and skipped counts without creating a batch, or select **Stage N
 messages** to create the batch and view a success summary with its ID. Select
 **Done** to return to Messages. Staging supports Gmail and Microsoft Graph
-mail; run `msgvault delete-staged` to execute deletion.
+mail; run `msgvault delete-staged` to execute deletion. You can enable remote
+deletion for the daemon host with **Allow deletion from the source server** in
+**Settings → Advanced** instead of editing `config.toml` by hand.
 
 The **Staged deletions** workspace lists batches by creation date, message
 count, and status. Select a row to see its account and inspect its description,
@@ -780,19 +811,25 @@ carries your query straight into the palette.
 ## Settings and restart behavior
 
 Settings opens on **Overview**, showing status and setup or build actions for
-background features. Select **Refresh feature status** to update **Overview**
+background features. The **Settings** heading sits in the category rail, with
+**Refresh feature status** beside the **Overview** heading to update status
 after background work changes. **Build index** appears when the daemon offers
 it and asks for confirmation before starting a full rebuild.
 
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**People** holds **People lookups**, named enrichment providers, People sweep
-profiles, and **Fields kept updated** (the fields **Keep this profile updated**
-may change), with sensitive fields folded until you open them. **Connections**
-holds the Tasks and Kata integrations. **Sources** includes source and
-attachment settings, and **Advanced** includes **Server**, **Logs**,
-**Archive**, and **Deletion**.
+**Search by meaning** configures text and visual embeddings and displays any
+shared local embedding server recorded for msgvault when no dedicated provider
+is configured. **People** holds **People lookups**, named enrichment providers,
+People sweep profiles, **Fields kept updated** (the fields **Keep this profile
+updated** may change, with sensitive fields folded until you open them), plus
+**Fields**, **Organizations**, and connection types. **Connections** holds the
+Tasks and Kata integrations. **Contacts** manages CardDAV accounts and lets you
+sign in to Microsoft contacts with a device-code link and copyable code.
+**Sources** includes source settings, attachment rules, and **Download remote
+images in email**, and **Advanced** includes **Server**, **Logs**, **Archive**,
+and **Deletion** (including **Allow deletion from the source server**).
 
 The daemon supplies allowed values and validation, while Settings provides
 category and selected field labels, groups controls into the category rail, and

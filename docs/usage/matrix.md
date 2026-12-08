@@ -128,6 +128,11 @@ Matrix messages use per-message semantic indexing. Once imported, their text is
 available to any keyword, semantic, and people workflows enabled for your
 archive.
 
+If a room refuses access during sync, msgvault continues syncing other rooms,
+marks the run Partial in Sources, and prints each refused room and its server
+reason before exiting non-zero in `sync-matrix`. The next sync retries the room
+and retrieves missed messages once access returns, even if the room is quiet.
+
 ## Media behavior and limits
 
 After upgrading, each sync scans up to 10,000 previously archived message rows

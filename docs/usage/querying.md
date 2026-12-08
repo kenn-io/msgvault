@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-02"
+last_edited: "2026-12-08"
 title: SQL Queries
 description: Run read-only DuckDB queries against the analytics cache.
 ---
@@ -54,6 +54,10 @@ msgvault query --format table "SELECT from_email, message_count FROM v_senders L
 ### Base views
 
 These views map directly to the Parquet files in `~/.msgvault/analytics/`.
+`messages` includes only active `full`-tier conversations, so `messages`,
+`v_messages`, `v_senders`, `v_domains`, `v_labels`, `v_threads`, and
+`message_records` all exclude conversations classified as `cold` under
+[conversation archive tiers](../configuration.md#conversation-archive-tiers).
 
 | View | Key Columns |
 |---|---|

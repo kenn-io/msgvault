@@ -54,6 +54,7 @@ source, and confirms the account email as your default "me" identity.
 | Flag | Description |
 |---|---|
 | `--tenant` | Azure AD tenant ID for this authorization; defaults to `common` |
+| `--headless` | Sign in using Microsoft's device-code flow on machines without a browser |
 | `--no-default-identity` | Do not auto-confirm the email address as this source's "me" identity |
 
 ## Sync Teams
@@ -75,9 +76,16 @@ msgvault sync-teams user@example.com --full
 ```
 
 The first run walks your chats, joined teams, channels, root channel messages,
-and replies. Later runs resume from stored cursors and checkpoints. If a sync
-is interrupted, run `sync-teams` again; msgvault skips completed conversations
-and picks up incomplete ones where they left off.
+and replies. Later incremental runs resume from stored cursors and checkpoints.
+If a chat page fails midway, msgvault keeps the messages read from earlier pages
+without advancing that chat's cursor, so the next sync fetches the missing
+messages. After an interrupted `--full` sync, unfinished chats and channels have
+no saved cursor yet and are reread from the start on the next sync.
+
+When Graph refuses access to a chat or cannot read it, msgvault records the chat
+and reason in Sources (with recovery guidance) and continues syncing other
+chats. If msgvault cannot save a Teams deletion, Sources names the failed post
+and the next sync retries it.
 
 | Flag | Description |
 |---|---|
@@ -99,6 +107,8 @@ and picks up incomplete ones where they left off.
 - Inline hosted-content images downloaded into msgvault's attachment store.
 - Call-recording event links in the searchable body text.
 - Each connected call in a meeting chat as a [meeting note](#teams-meeting-calls).
+- The join link of each meeting chat in conversation metadata as `join_url`
+  (existing meeting chats pick up the link on their next sync).
 
 Self-chat is included automatically whenever the account has messages to itself,
 with no extra configuration. If the self-chat check fails, msgvault counts it

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-08"
+last_edited: "2026-12-08"
 title: Vector Search
 description: Find messages by meaning and set up separate people and visual search indexes.
 ---
@@ -17,7 +17,9 @@ the same database as the message archive.
 
 When you enable vector search, the `search` command and HTTP `/api/v1/search`
 endpoint accept `mode=vector` for pure semantic matching and `mode=hybrid` to
-combine BM25 and vector results with Reciprocal Rank Fusion. In MCP, you can
+combine BM25 and vector results with Reciprocal Rank Fusion; HTTP
+`/api/v1/search` also accepts `mode=auto` to run hybrid search when ready and
+fall back to full-text search in the same response otherwise. In MCP, you can
 use `semantic_search_messages` for the same modes, or `find_similar_messages`
 to get nearest-neighbor messages for a given seed. Your vectors and archive
 stay local, while the endpoint in your config handles the embedding work. If
@@ -77,6 +79,10 @@ the **Turn on** hint below full-text search results to open **Settings**.
 1. **An embedding provider.** Run `msgvault setup providers --local-embeddings`
    to install and start the shared local server after confirming any missing
    downloads. That option works even if you do not have a running endpoint yet.
+   To move existing text (and eligible visual) search to a running Kit
+   embedding server in one step, run
+   `msgvault setup providers --embedding-server URL --embedding-model MODEL --embedding-dimensions N`
+   (see [`setup providers`](../cli-reference.md#setup-providers)).
    You can also point msgvault at a running local, self-hosted, or hosted
    endpoint that you trust. Common local options include
    [Ollama](https://ollama.com),
@@ -457,8 +463,9 @@ The optimizer reads stored vectors only and does not call your embedding
 provider. It commits copy progress in batches, runs native training in a
 disposable child process, and publishes the accelerator only after integrity
 checks pass. Between committed copy batches, the daemon lets imports and other
-archive writes run before resuming preparation. If stored vectors changed
-during that pause, it restarts the copy against the new revision. Native
+archive writes run before resuming preparation. New message embeddings appended
+during ongoing syncs do not restart preparation; the copy restarts only if an
+already-copied vector is replaced or deleted. Native
 training and publication remain exclusive and pause other archive writes,
 while searches stay available.
 
@@ -741,13 +748,17 @@ you target needs vector search configured.
 ```bash
 curl "http://localhost:8080/api/v1/search?q=planning+offsite&mode=hybrid"
 curl "http://localhost:8080/api/v1/search?q=planning+offsite&mode=vector&explain=1"
+curl "http://localhost:8080/api/v1/search?q=planning+offsite&mode=auto"
 ```
 
 The response shape differs from the FTS path; see the
 [Web UI & API Server](/docs/api-server/#get-apiv1search) reference for
-details. HTTP vector and hybrid responses return only the first page. Raise
+details. With `mode=auto`, the server runs hybrid search when ready and falls
+back to full-text search in the same HTTP 200 response with `mode: "fts"` and
+`fallback_reason` otherwise. HTTP vector and hybrid responses return only the first page. Raise
 `page_size` (up to `max_page_size_hybrid`) if you want a larger candidate
-page.
+page. `GET /api/v1/search/similar` and MCP `find_similar_messages` also report
+`accelerator`, `took_ms`, and per-phase `timings` on success.
 
 Both `mode=vector` and `mode=hybrid` require at least one free-text term. That
 free text is what gets embedded as the query vector. Queries made entirely of
@@ -819,7 +830,10 @@ body keywords.
 | `pagination_unsupported` | HTTP request asked for `page>1` with `mode=vector|hybrid`. | Use `page=1` with a larger `page_size` instead. |
 | `pagination_limit` | MCP `semantic_search_messages` asked for an `offset` at or beyond a positive `[vector.search].max_page_size_hybrid` cap. | Use `search_metadata` for metadata search, use `search_message_bodies` for body keywords, request an earlier vector page, or raise/disable the hybrid page-size cap. |
 | `invalid_mode` | The requested mode is not supported by that surface. | Use `fts`, `vector`, or `hybrid` on the CLI (plus `auto` on HTTP `GET /api/v1/search`); use `vector`, `hybrid`, or omitted `mode` in MCP. |
-| `embedding_timeout` | The embedding endpoint did not respond before the request deadline (transient: slow/cold model, network blip). | Retry; if persistent, raise `[vector.embeddings].timeout` or use a faster endpoint. |
+| `include_cold_lexical_only` | `include:cold` was passed to `mode=vector` or `mode=hybrid`. | Cold large rooms are not embedded; use `mode=fts` (or `mode=auto`, which falls back to FTS) to search cold rooms. |
+| `embedding_timeout` | The embedding endpoint did not respond before the request deadline (transient: slow/cold model, network blip). `details` reports phase timings, `accelerator`, and `cancellation_origin`. | Retry; if persistent, raise `[vector.embeddings].timeout` or use a faster endpoint. |
+| `query_timeout` | Semantic or similar-message search exceeded its server or caller deadline during retrieval or hydration. `details` reports phase timings, `accelerator`, and `cancellation_origin`. | Narrow filters or retry; for large SQLite archives, run `msgvault embeddings optimize`. |
+| `query_canceled` | The caller canceled or disconnected before search finished. `details` reports phase timings and `cancellation_origin`. | Retry the request if the cancellation was unintended. |
 
 The OpenAI-compatible client retries HTTP 408 and 429, while its other HTTP
 4xx errors are permanent. The Voyage contextual client retries HTTP 429, and
@@ -878,8 +892,12 @@ Preprocessing includes these steps:
 - Optionally clean up whitespace.
 - Always split long messages into overlapping chunks at `max_input_chars`.
 
-Messages deleted at the source (`deleted_from_source_at IS NOT NULL`) are
-skipped entirely. If a message is empty or contains only whitespace and
+Messages deleted at the source (`deleted_from_source_at IS NOT NULL`) and
+messages in conversations classified as `cold` under
+[conversation archive tiers](../configuration.md#conversation-archive-tiers) are
+skipped entirely. When a room becomes `cold`, its existing text, contextual,
+and visual vectors are hidden immediately and cleaned up in the background.
+If a message is empty or contains only whitespace and
 invisible characters after preprocessing, it is marked complete and never sent
 to the embedding endpoint. Chunks containing only those characters are
 dropped.
@@ -893,7 +911,7 @@ same generation; see
 
 ## Visual attachment search
 
-Visual search finds archived images and videos from a text description or a similar image, returning the attachment and its containing message. It uses a separate index, so enabling message search does not enable visual uploads.
+Visual search finds archived images and videos from a text description or a similar image, returning the attachment and its containing message. It uses a separate index, so enabling message search does not enable visual uploads. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
 
 Choose Voyage, Vertex, or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. All providers receive the text or image used as a query.
 

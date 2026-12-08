@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-08"
 title: Beeper
 description: Archive every chat network connected to Beeper Desktop through its local API.
 ---
@@ -16,6 +16,15 @@ Separately, you can enable [Beeper chat drafts](../cli-reference.md#beeper-chat-
 per source to place text in Beeper's message box for review. msgvault never
 sends it. Writes stop if the box already contains unrelated text, though text
 typed between the check and the write can still be lost.
+
+You can also archive or unarchive an entire Beeper chat from msgvault using
+`msgvault archive --message <id> --whole-chat` and
+`msgvault unarchive --message <id> --whole-chat` (or MCP `archive_message` with
+`whole_chat: true`, plus `--dry-run` to preview). Archiving uses your stored
+Beeper token without requiring `[[beeper.drafts]]`; it requires `--whole-chat`,
+refuses merged chats and mismatched chat identities, and is not available to
+`--incoming-sender`-restricted delegated grants. See
+[archive and unarchive](../cli-reference.md#archive-and-unarchive).
 
 ## Prerequisites
 
@@ -96,7 +105,9 @@ Every incremental run rechecks messages from the last 24 hours so edits,
 deletions, and reaction changes are captured. msgvault rewrites only messages
 that changed since they were archived and counts them as `updated` in the
 summary, while `added` counts only messages archived for the first time. Older
-in-place changes are picked up only by `--full` runs.
+in-place changes are picked up only by `--full` runs. If linking a reply to its
+original message fails, Sources names the failed reply and its chat, and the
+next sync that reads that chat retries it.
 
 | Flag | Default | Description |
 |---|---|---|

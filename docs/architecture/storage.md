@@ -275,7 +275,11 @@ not interchangeable with disposable analytics or semantic indexes.
 
 ### Full-Text Index
 
-SQLite uses the `messages_fts` FTS5 virtual table. PostgreSQL stores a
+SQLite uses the `messages_fts` FTS5 virtual table for full-text search, plus
+trigram FTS5 metadata tables (`messages_metadata_fts`,
+`participants_metadata_fts`, `recipients_metadata_fts`) for fast metadata and
+`from:` sender-fragment lookups (fragments of at least three Unicode
+characters). PostgreSQL stores a
 `search_fts` `tsvector` on `messages`, with a GIN index. Both power
 `msgvault search`; [Search Ranking Across Backends](search-ranking.md) owns
 ranking and query differences.
@@ -497,6 +501,7 @@ analytics/
 ├── sources/
 ├── conversations/
 ├── message_labels/
+├── message_records/
 ├── relationship_activity/
 ├── relationship_people/
 ├── relationship_domains/
@@ -504,7 +509,10 @@ analytics/
 └── _last_sync.json
 ```
 
-Messages are partitioned by year for efficient time-range queries. The cache omits full message bodies. Its size depends on message count,
+Messages are partitioned by year for efficient time-range queries, and Parquet
+views exclude conversations classified as `cold` in `conversation_policy`.
+`message_records/` holds schema.org JSON-LD transactional records extracted
+from archived email. The cache omits full message bodies. Its size depends on message count,
 participants, attachments, and the derived datasets included in the build.
 
 ## Content-Addressed Attachments
@@ -813,7 +821,8 @@ tokens/
 └── discord_<bot-user-id>.json
 ```
 
-Token files are owner-only. Protect this directory: its credentials grant the
+Token files are owner-only (on Windows, the token directory uses an inheritable
+owner-only ACL so sibling `.json.lock` coordination files keep owner access). Protect this directory: its credentials grant the
 configured provider access. Discord bot records may be shared by several guild
 sources through an optional binding label and are removed only after the last
 referencing source is deleted.

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-09-22"
+last_edited: "2026-12-08"
 title: Analytics & Stats
 description: Archive statistics, top senders, domains, and labels.
 ---
@@ -18,7 +18,9 @@ msgvault stats
 
 The output reports counts for messages, threads, attachments, labels, and
 accounts, along with the total database size. If your archive contains
-source-deleted messages, `msgvault stats` reports them separately. To narrow the
+source-deleted messages, `msgvault stats` reports them separately. `msgvault stats`
+counts all live archived messages, including conversations classified as `cold`
+under `[conversation_policy]`. To narrow the
 counts to a single account or collection, pass `--account` or `--collection`:
 
 ```bash
@@ -29,6 +31,10 @@ msgvault stats --collection work
   <img src="/docs/assets/generated/stats.svg" alt="msgvault stats command output" loading="lazy">
 </figure>
 ## List senders
+
+`list-senders`, `list-domains`, and `list-labels` read the analytics cache and
+exclude conversations classified as `cold` under
+[conversation archive tiers](../configuration.md#conversation-archive-tiers).
 
 ```bash
 # Top 20 senders
