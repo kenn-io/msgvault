@@ -2361,7 +2361,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 			return SourceStatus{}, err
 		}
 	}
-	if mail {
+	if mail || source.SourceType == "discord_package" {
 		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
 		if err != nil {
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)

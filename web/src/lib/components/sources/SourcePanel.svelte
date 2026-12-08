@@ -69,6 +69,7 @@
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
     const skipped = run.skipped_count ?? 0;
     if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
+    if (sourceType === 'discord_package' && skipped > 0) parts.push(`${skipped.toLocaleString()} skipped`);
     const channels = run.item_errors?.length === run.errors_count && channelsOnly(run.item_errors);
     if (run.errors_count > 0 && !(channels && detailed)) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
@@ -102,6 +103,7 @@
   // A file import's first cause already says to import the file again.
   const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail && retry ? `, then ${retry}` : ''}.`);
   const CAUSES: Record<string, (n: number) => string> = {
+    discord_skipped_rows: () => 'Discord package import skipped these messages.',
     unreadable: n => `Couldn't read ${messages(n)} from the file.${mail && reimport ? ` To retry, ${reimport}.` : ''}`,
     too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.${mail && reimport ? ` To retry, ${reimport}.` : ''}`,
     attachments_too_large: n => `Left out attachments from ${messages(n)} because they're over the size limit.`,

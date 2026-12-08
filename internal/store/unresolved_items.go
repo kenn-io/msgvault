@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -22,11 +23,37 @@ const (
 	UnresolvedCauseDownload = "download"
 	UnresolvedCauseSave     = "save"
 	// UnresolvedCauseAttachments counts archived messages missing attachments or images.
-	UnresolvedCauseAttachments = "attachments"
-	UnresolvedCauseOther       = "other"
+	UnresolvedCauseAttachments    = "attachments"
+	UnresolvedCauseOther          = "other"
+	UnresolvedCauseDiscordSkipped = "discord_skipped_rows"
 )
 
-var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseFolders, UnresolvedCauseTooLarge, UnresolvedCauseAttachmentsTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther}
+var unresolvedCauseOrder = []string{UnresolvedCauseUnreadable, UnresolvedCauseFolders, UnresolvedCauseTooLarge, UnresolvedCauseAttachmentsTooLarge, UnresolvedCauseDownload, UnresolvedCauseSave, UnresolvedCauseAttachments, UnresolvedCauseOther, UnresolvedCauseDiscordSkipped}
+
+const discordSkipUnresolved = `r.sync_type = 'import-discord-package' AND i.status = 'skipped'
+ AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id
+  WHERE lr.source_id = r.source_id AND lr.sync_type = r.sync_type AND later.source_message_id = i.source_message_id AND later.id > i.id
+  AND ((later.status = 'resolved' AND TRIM(i.source_message_id) <> '')
+   OR (later.status = 'skipped' AND (TRIM(i.source_message_id) <> ''
+    OR (later.phase = i.phase AND COALESCE(later.error_kind, '') = COALESCE(i.error_kind, '') AND COALESCE(later.error_message, '') = COALESCE(i.error_message, ''))))))`
+
+// UnresolvedDiscordSkipIDs returns skipped message IDs a package import can resolve.
+func (s *Store) UnresolvedDiscordSkipIDs(ctx context.Context, sourceID int64) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.source_message_id FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id WHERE r.source_id = ? AND TRIM(i.source_message_id) <> '' AND `+discordSkipUnresolved, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("load unresolved Discord skips: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan unresolved Discord skip: %w", err)
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
 
 // unresolvedCauses maps each recorded error kind to its cause. Other kinds are UnresolvedCauseOther.
 var unresolvedCauses = map[string]string{
@@ -219,6 +246,34 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		return summary, err
 	}
 	summary.Messages = int64(len(messages))
+	if source.SourceType == "discord_package" {
+		rows, err := s.db.QueryContext(ctx, `SELECT i.phase, COALESCE(i.error_message, ''), COALESCE(i.error_kind, '') FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id WHERE r.source_id = ? AND `+discordSkipUnresolved+` ORDER BY i.phase, i.id`, sourceID)
+		if err != nil {
+			return summary, fmt.Errorf("load Discord skips: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		group := &UnresolvedItemGroup{Cause: UnresolvedCauseDiscordSkipped, Examples: []string{}}
+		for rows.Next() {
+			var path, detail, kind string
+			if err := rows.Scan(&path, &detail, &kind); err != nil {
+				return summary, fmt.Errorf("scan Discord skip: %w", err)
+			}
+			group.Count++
+			group.Examples = append(group.Examples, path+" · "+detail+": "+strings.ReplaceAll(kind, "_", " "))
+			slices.SortFunc(group.Examples, compareDiscordExamples)
+			if len(group.Examples) > 3 {
+				group.Examples = group.Examples[:3]
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return summary, fmt.Errorf("iterate Discord skips: %w", err)
+		}
+		if group.Count > 0 {
+			groups[group.Cause] = group
+			summary.Messages += group.Count
+			summary.FromImports = true
+		}
+	}
 	for _, cause := range unresolvedCauseOrder {
 		if group := groups[cause]; group != nil {
 			for i, example := range group.Examples {
@@ -231,6 +286,25 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		}
 	}
 	return summary, nil
+}
+
+func compareDiscordExamples(a, b string) int {
+	pathA, detailA, _ := strings.Cut(a, " · record ")
+	pathB, detailB, _ := strings.Cut(b, " · record ")
+	if c := strings.Compare(pathA, pathB); c != 0 {
+		return c
+	}
+	ordinalA, _, _ := strings.Cut(detailA, ":")
+	ordinalB, _, _ := strings.Cut(detailB, ":")
+	nA, _ := strconv.Atoi(ordinalA)
+	nB, _ := strconv.Atoi(ordinalB)
+	if nA < nB {
+		return -1
+	}
+	if nA > nB {
+		return 1
+	}
+	return strings.Compare(a, b)
 }
 
 // describeMessages names stored messages by subject, sender, and date.

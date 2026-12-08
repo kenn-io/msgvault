@@ -9944,3 +9944,65 @@ func TestSemanticEmptyCollectionReadinessAndFilter(t *testing.T) {
 	assert.Equal(http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal([]int64{-1}, backend.searchFilter.ConversationIDs)
 }
+
+func TestHandleSourceStatusIncludesPersistedDiscordSkips(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+
+	source, err := st.GetOrCreateSource("discord_package", "synthetic-discord-package")
+	require.NoError(err)
+	unresolvedRunID, err := st.StartSync(source.ID, "import-discord-package")
+	require.NoError(err)
+
+	for _, item := range []store.SyncRunItem{
+		{
+			SyncRunID:       unresolvedRunID,
+			SourceMessageID: "",
+			Phase:           "Messages/c200000000000000001/messages.json",
+			Status:          store.SyncRunItemStatusSkipped,
+			ErrorKind:       "missing_id",
+			ErrorMessage:    "record 1",
+		},
+		{
+			SyncRunID:       unresolvedRunID,
+			SourceMessageID: "message-2",
+			Phase:           "Messages/c200000000000000001/messages.json",
+			Status:          store.SyncRunItemStatusSkipped,
+			ErrorKind:       "empty_record",
+			ErrorMessage:    "record 2",
+		},
+	} {
+		require.NoError(st.RecordSyncRunItem(item))
+	}
+	require.NoError(st.CompleteSync(unresolvedRunID, ""))
+	latestRunID, err := st.StartSync(source.ID, "import-discord-package")
+	require.NoError(err)
+	require.NoError(st.CompleteSync(latestRunID, ""))
+
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=discord_package", nil)
+	response := httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, request)
+
+	assert.Equal(http.StatusOK, response.Code)
+	var status SourceStatusResponse
+	require.NoError(json.NewDecoder(response.Body).Decode(&status))
+	require.Len(status.Sources, 1)
+	got := status.Sources[0]
+	require.NotNil(got.LatestSync)
+	require.NotNil(got.LastSuccessfulSync)
+	assert.Equal(latestRunID, got.LatestSync.ID)
+	assert.Zero(got.LatestSync.SkippedCount)
+	assert.Equal(latestRunID, got.LastSuccessfulSync.ID)
+	require.NotNil(got.Unresolved)
+	assert.Equal(int64(2), got.Unresolved.Total)
+	require.Len(got.Unresolved.Groups, 1)
+	assert.Equal("discord_skipped_rows", got.Unresolved.Groups[0].Cause)
+	assert.Equal(int64(2), got.Unresolved.Groups[0].Count)
+	assert.Equal([]string{
+		"Messages/c200000000000000001/messages.json · record 1: missing id",
+		"Messages/c200000000000000001/messages.json · record 2: empty record",
+	}, got.Unresolved.Groups[0].Examples)
+}
