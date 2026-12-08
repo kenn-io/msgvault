@@ -4330,10 +4330,10 @@ func (a *storeAPIAdapter) ClusterEdges(id int64) ([]store.LinkEdge, error) {
 	return a.store.ClusterEdges(id)
 }
 
-func (a *storeAPIAdapter) GetParticipantIdentityContext(
+func (a *storeAPIAdapter) GetFullParticipantIdentityContext(
 	ctx context.Context, participantIDs []int64,
 ) (*store.ParticipantIdentityContext, error) {
-	return a.store.GetParticipantIdentityContext(ctx, participantIDs)
+	return a.store.GetFullParticipantIdentityContext(ctx, participantIDs)
 }
 
 // RefreshIdentityDatasets rebuilds identity-derived Parquet in a short-lived,

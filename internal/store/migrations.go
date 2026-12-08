@@ -25,6 +25,10 @@ import (
 const (
 	migrationPersonFactOutcomes               = "person_fact_outcomes_v1"
 	migrationCalendarEventProjectionV1        = "calendar_event_projection_v1"
+	migrationAppleWhatsAppNameProvenance      = "apple_whatsapp_name_provenance_v1"
+	migrationNativeEmailObservationProvenance = "native_email_observation_provenance_v1"
+	migrationMessageImportSenderEvidence      = "message_import_sender_evidence_v1"
+	migrationParticipantObservationIdentity   = "participant_contact_observation_identity_v2"
 	migrationMeetingProjectionV1              = "meeting_projection_v1"
 	migrationAttachmentsContentHashUnique     = "attachments_content_hash_unique_index"
 	migrationAttachmentOccurrenceUnique       = "attachment_occurrence_unique_indexes_v1"

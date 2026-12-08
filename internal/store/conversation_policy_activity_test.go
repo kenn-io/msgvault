@@ -2203,9 +2203,9 @@ func TestConversationPolicyParticipantMergeRecomputesBeeperSelfProofRooms(t *tes
 		// The absorbed duplicate's mention becomes the owner's once it merges
 		// into the participant the evidence names.
 		{name: "proof names survivor", proofNames: "survivor", wantTier: conversationpolicy.Full, wantActivity: mentionAt},
-		// The evidence still names the absorbed ID, which no longer has the
-		// mention.
-		{name: "proof names absorbed", proofNames: "absorbed", wantTier: conversationpolicy.Cold},
+		// Merging the absorbed self alias rewrites the room's self proof to
+		// the survivor alongside the mention, preserving the room's activity.
+		{name: "proof names absorbed", proofNames: "absorbed", wantTier: conversationpolicy.Full, wantActivity: mentionAt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)

@@ -16,7 +16,7 @@ import (
 // The note carries the call's start, duration and participants, so the
 // meeting suggestions can match it to its calendar occurrence, and the call
 // counts as attendance.
-func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts ImportOptions, ch Chat, gm *ChatMessage, chatMessageID int64, sum *ImportSummary, chatComplete *bool) error {
+func (imp *Importer) persistCall(ctx context.Context, sourceID, convID int64, opts ImportOptions, ch Chat, gm *ChatMessage, chatMessageID int64, sum *ImportSummary, chatComplete *bool) error {
 	sourceMessageID := "call:" + escapeSourceIDPart(ch.ID) + ":" + escapeSourceIDPart(gm.ID)
 	if gm.DeletedDateTime != nil {
 		if err := imp.store.MarkMessageDeletedContext(ctx, sourceID, sourceMessageID); err != nil {
@@ -41,7 +41,7 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID int64, opts Impor
 		if id == nil {
 			return meetingarchive.Person{}, nil
 		}
-		resolved, err := imp.res.resolveContact(ctx, id)
+		resolved, err := imp.res.resolveContact(ctx, id, convID)
 		return meetingarchive.Person{
 			ParticipantID: resolved.id,
 			Name:          id.DisplayName,

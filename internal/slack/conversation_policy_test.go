@@ -321,3 +321,53 @@ func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
 	assertions.Equal(1, sum.MessagesAdded)
 	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
 }
+
+func TestImporterColdDMReplySweepAfterFullRoomMerge(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := testWorkspace(t)
+	dm := &fakeConv{
+		ID: "D01", Kind: "im", IMUser: "UALICE",
+		Msgs: []fakeMsg{{TS: ts(0), User: "UME", Text: "dm root"}},
+	}
+	full := &fakeConv{
+		ID: "C02", Name: "full-room", Kind: "private",
+		Members: []string{"UME", "UALICE"},
+		Msgs:    []fakeMsg{{TS: ts(1), User: "UALICE", Text: "full room message"}},
+	}
+	f.convs = []*fakeConv{dm, full}
+	inserted := false
+	replyTS := fmt.Sprintf("%d.000100", time.Now().Add(-5*time.Minute).Unix())
+	f.onSearch = func(_ string, _ int) {
+		if !inserted {
+			inserted = true
+			dm.Msgs[0].Replies = []fakeMsg{{TS: replyTS, ThreadTS: ts(0), User: "UME", Text: "dm reply after merge"}}
+		}
+	}
+
+	imp, opts := testImporter(t, f)
+	emailPID, err := imp.store.EnsureParticipant("alice@example.com", "Alice Example", "example.com")
+	requirements.NoError(err)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{
+		SourceType: "slack", SourceIdentifier: "T01:UME", ConversationID: "D01", Tier: conversationpolicy.Cold,
+	}}
+	_, err = imp.store.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	requirements.NoError(err)
+
+	sum, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	requirements.True(inserted)
+	assertions.Zero(sum.Errors)
+	assertions.Equal(3, sum.MessagesAdded)
+
+	var toPID int64
+	requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`
+		SELECT mr.participant_id
+		FROM message_recipients mr
+		JOIN messages m ON m.id = mr.message_id
+		WHERE m.source_message_id = ? AND mr.recipient_type = 'to'`),
+		sourceMessageID("D01", replyTS)).Scan(&toPID))
+	assertions.Equal(emailPID, toPID)
+}

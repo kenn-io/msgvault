@@ -332,13 +332,15 @@ type PreparedGeneration struct {
 }
 
 type Evidence struct {
-	ID           int64                `json:"ID"`
-	PersonID     int64                `json:"PersonID"`
-	Key          string               `json:"Key"`
-	CreatedAt    time.Time            `json:"CreatedAt"`
-	Input        EvidenceInput        `json:"Input"`
-	Supported    bool                 `json:"Supported"`
-	LatestStatus *EvidenceStatusEvent `json:"LatestStatus"`
+	ID        int64         `json:"ID"`
+	PersonID  int64         `json:"PersonID"`
+	Key       string        `json:"Key"`
+	CreatedAt time.Time     `json:"CreatedAt"`
+	Input     EvidenceInput `json:"Input"`
+	Supported bool          `json:"Supported"`
+	// PolicyExcluded is live archive eligibility, independent of source status history.
+	PolicyExcluded bool                 `json:"PolicyExcluded,omitempty,omitzero"`
+	LatestStatus   *EvidenceStatusEvent `json:"LatestStatus"`
 }
 
 type EvidenceStatusEvent struct {

@@ -130,6 +130,7 @@ func newPostgresTestStore(t *testing.T, dbURL string) *store.Store {
 func cloneTestDatabase(t *testing.T, tmpl *pgTemplate) *store.Store {
 	t.Helper()
 
+	waitForCloneDropBackpressure(t.Context())
 	name, err := tmpl.clone(t.Context())
 	require.NoError(t, err, "clone template database")
 

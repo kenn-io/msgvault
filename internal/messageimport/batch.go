@@ -319,7 +319,7 @@ func writeSnapshots(ctx context.Context, st *store.Store, sourceID int64, snapsh
 			writes[i] = apiimport.Write{MessageID: prior.ID}
 			continue
 		}
-		senderID, err := resolveSender(ctx, st, snapshot)
+		senderID, err := resolveSender(ctx, st, sourceID, snapshot)
 		if err != nil {
 			return writes, fmt.Errorf("message %q: %w", snapshot.SourceMessageID, err)
 		}

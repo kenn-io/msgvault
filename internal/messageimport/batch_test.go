@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -214,4 +215,36 @@ func TestImportFileSkipsALineTooLongToRead(t *testing.T) {
 	assert.Equal(2, skipped[0].line)
 	require.ErrorIs(skipped[0].err, ErrValidation)
 	assert.Equal(2, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+}
+
+// A file import supports the sender numbers it supplies, as a single API
+// import does, so a Cold chat that also holds the number cannot withhold it.
+func TestImportFileSenderPhoneSupportGoesWithItsSource(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	chat, err := st.GetOrCreateSource("beeper", "cold-chat")
+	require.NoError(err)
+	room, err := st.EnsureConversation(t.Context(), chat.ID, "cold-room", "Cold room")
+	require.NoError(err)
+	participant, err := st.EnsurePhoneParticipantContext(t.Context(), "+15550100133", "")
+	require.NoError(err)
+	require.NoError(st.EnsureConversationParticipant(room, participant, "member"))
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), chat.ID, "cold-room", conversationpolicy.Cold))
+	phoneSupported := func() bool {
+		var supported bool
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT EXISTS(SELECT 1 FROM participants p WHERE p.id = ? AND `+
+			store.FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")+`)`), participant).Scan(&supported))
+		return supported
+	}
+	require.False(phoneSupported(), "a Cold room does not support the number")
+
+	line := `{"source": {"identifier": "sms-export", "account_email": "user@example.com"}, ` +
+		`"message": {"external_id": "sms-1", "message_type": "sms", ` +
+		`"conversation": {"external_id": "thread-1"}, "sender": {"phone": "+1 555 010 0133"}, ` +
+		`"sent_at": "2026-11-07T10:00:00Z", "body_text": "hello"}}`
+	result, skipped, err := importLines(t, st, line)
+	require.NoError(err)
+	require.Empty(skipped)
+	require.Equal(BatchResult{Created: 1}, result)
+	assert.True(t, phoneSupported(), "the file's source supports the number it supplied")
 }

@@ -3193,6 +3193,14 @@ func (s *Store) ReplaceMessageRecipients(messageID int64, recipientType string, 
 
 // ReplaceMessageRecipientsContext honors cancellation during ReplaceMessageRecipients.
 func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID int64, recipientType string, participantIDs []int64, displayNames []string) error {
+	return s.ReplaceMessageRecipientSetContext(ctx, messageID, RecipientSet{
+		Type: recipientType, ParticipantIDs: participantIDs, DisplayNames: displayNames,
+	})
+}
+
+// ReplaceMessageRecipientSetContext replaces one recipient type while
+// retaining the envelope addresses supplied by the source.
+func (s *Store) ReplaceMessageRecipientSetContext(ctx context.Context, messageID int64, recipients RecipientSet) error {
 	return s.withMessageAttributionTxContext(ctx, messageID, func(tx *loggedTx) error {
 		if err := s.lockMessageForRecipientWrite(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
 			return err
@@ -3200,15 +3208,11 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 		if err := s.requireSyncMessageSourceTx(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
 			return err
 		}
-		change, err := replaceMessageRecipientsTx(ctx, tx, messageID, RecipientSet{
-			Type:           recipientType,
-			ParticipantIDs: participantIDs,
-			DisplayNames:   displayNames,
-		}, false)
+		change, err := replaceMessageRecipientsTx(ctx, tx, messageID, recipients, false)
 		if err != nil {
 			return err
 		}
-		if recipientType == recipientTypeFrom {
+		if recipients.Type == recipientTypeFrom {
 			// 'from' rows are attribution input: the message upsert's CTE could not
 			// see the envelope rows this call just replaced, and importers on this
 			// granular path never reach persistMessageWith's final recompute.
@@ -5561,6 +5565,25 @@ func (s *Store) EnsurePhoneParticipantContext(ctx context.Context, phone, displa
 	return id, nil
 }
 
+// EnsurePhoneParticipantFromSourceContext is EnsurePhoneParticipantContext
+// for a number read from one source's message. The number is recorded as that
+// source's observation, so the source supports exactly this number for the
+// participant, whatever identifier row carries it, until the source is deleted.
+func (s *Store) EnsurePhoneParticipantFromSourceContext(ctx context.Context, sourceID int64, phone, displayName string) (int64, error) {
+	id, err := s.EnsurePhoneParticipantContext(ctx, phone, displayName)
+	if err != nil {
+		return 0, err
+	}
+	sourceRef := "message_sender"
+	if _, err := s.RecordContactObservationContext(ctx, id, ParticipantContactObservationInput{
+		SourceID: &sourceID, AddressKind: ContactAddressPhone, OriginalValue: phone,
+		Envelope: ValueEnvelopeInput{Source: ProvenanceArchiveObservation, SourceRef: &sourceRef},
+	}); err != nil {
+		return 0, fmt.Errorf("record message sender phone for participant %d: %w", id, err)
+	}
+	return id, nil
+}
+
 // ensureParticipantByPhoneTx is EnsureParticipantByPhone inside a caller's
 // transaction. The caller holds the identity-mutation lock.
 func (s *Store) ensureParticipantByPhoneTx(
@@ -5755,245 +5778,255 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 	// fence, serializing the curated binding check with promotion and
 	// link/unlink mutations before this transaction repoints any references.
 	return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
-		if err := s.lockParticipantDirectoryMutationTxContext(
-			ctx, tx,
-		); err != nil {
-			return err
-		}
-		if err := s.lockParticipantObservationMergeTx(
-			ctx, tx, oldID, newID,
-		); err != nil {
-			return err
-		}
-		if err := s.verifyParticipantsExistTxContext(ctx, tx, oldID, newID); err != nil {
-			return err
-		}
-		edges, err := s.loadComponentEdgesTxContext(ctx, tx, oldID, newID)
-		if err != nil {
-			return err
-		}
-		personID, unionMembers, err := s.personForClusterUnionTx(
-			ctx, tx, oldID, newID, edges,
-		)
-		if err != nil {
-			return err
-		}
-		personRevisionBumped := false
-		if personID != 0 {
-			changed, err := s.mergePersonBindingsTx(
-				ctx, tx, personID, oldID, unionMembers)
-			if err != nil {
-				return err
-			}
-			if changed {
-				if err := s.advanceCardDAVAutomaticBindingBaselineTx(ctx, tx, personID); err != nil {
-					return err
-				}
+		return s.mergeParticipantsTx(ctx, tx, oldID, newID)
+	})
+}
 
-				if err := s.bumpPersonRevisionsTx(
-					ctx, tx, personID); err != nil {
-					return err
-				}
-				personRevisionBumped = true
-			}
+// mergeParticipantsTx retains the caller's policy and exclusive attribution
+// ownership while repairing the complete participant identity and history.
+func (s *Store) mergeParticipantsTx(ctx context.Context, tx *loggedTx, oldID, newID int64) error {
+	if err := s.lockParticipantDirectoryMutationTxContext(
+		ctx, tx,
+	); err != nil {
+		return err
+	}
+	if err := s.lockParticipantObservationMergeTx(
+		ctx, tx, oldID, newID,
+	); err != nil {
+		return err
+	}
+	if err := s.verifyParticipantsExistTxContext(ctx, tx, oldID, newID); err != nil {
+		return err
+	}
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, oldID, newID)
+	if err != nil {
+		return err
+	}
+	personID, unionMembers, err := s.personForClusterUnionTx(
+		ctx, tx, oldID, newID, edges,
+	)
+	if err != nil {
+		return err
+	}
+	personRevisionBumped := false
+	if personID != 0 {
+		changed, err := s.mergePersonBindingsTx(
+			ctx, tx, personID, oldID, unionMembers)
+		if err != nil {
+			return err
 		}
+		if changed {
+			if err := s.advanceCardDAVAutomaticBindingBaselineTx(ctx, tx, personID); err != nil {
+				return err
+			}
 
-		// The merge must not lose contact metadata: fill gaps on the survivor
-		// from the absorbed row, carrying the email's analytics domain with it.
-		// Email and phone are UNIQUE, so the absorbed row must release each
-		// value before the survivor can take it.
-		var oldEmail, oldDomain, oldPhone, oldName sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, ''), NULLIF(domain, ''), NULLIF(phone_number, ''), CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, oldID).
-			Scan(&oldEmail, &oldDomain, &oldPhone, &oldName); err != nil {
-			return err
-		}
-		var survivorName sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, newID).
-			Scan(&survivorName); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE participants SET email_address = NULL, phone_number = NULL WHERE id = ?`, oldID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE participants SET
-				email_address = COALESCE(NULLIF(email_address, ''), ?),
-				domain        = COALESCE(NULLIF(domain, ''), ?),
-				phone_number  = COALESCE(NULLIF(phone_number, ''), ?),
-				display_name  = CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NULL THEN ? ELSE display_name END
-			WHERE id = ?`, oldEmail, oldDomain, oldPhone, oldName, newID); err != nil {
-			return err
-		}
-		if oldName.Valid && !survivorName.Valid {
-			if err := s.bumpParticipantDisplayNameRevisionContext(ctx, tx); err != nil {
+			if err := s.bumpPersonRevisionsTx(
+				ctx, tx, personID); err != nil {
 				return err
 			}
+			personRevisionBumped = true
 		}
-		// Repointing senders and recipients can change which messages count
-		// as the account owner's, so rooms holding them need a full rescan.
-		roomRows, err := tx.QueryContext(ctx, `
-			SELECT conversation_id FROM messages WHERE sender_id = ? AND conversation_id IS NOT NULL
-			UNION
-			SELECT m.conversation_id FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
-			WHERE mr.participant_id = ? AND mr.recipient_type IN ('from','mention') AND m.conversation_id IS NOT NULL`, oldID, oldID)
-		if err != nil {
+	}
+
+	// The merge must not lose contact metadata: fill gaps on the survivor
+	// from the absorbed row, carrying the email's analytics domain with it.
+	// Email and phone are UNIQUE, so the absorbed row must release each
+	// value before the survivor can take it.
+	var oldEmail, oldDomain, oldPhone, oldName sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, ''), NULLIF(domain, ''), NULLIF(phone_number, ''), CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, oldID).
+		Scan(&oldEmail, &oldDomain, &oldPhone, &oldName); err != nil {
+		return err
+	}
+	var survivorName sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NOT NULL THEN display_name END FROM participants WHERE id = ?`, newID).
+		Scan(&survivorName); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE participants SET email_address = NULL, phone_number = NULL WHERE id = ?`, oldID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE participants SET
+			email_address = COALESCE(NULLIF(email_address, ''), ?),
+			domain        = COALESCE(NULLIF(domain, ''), ?),
+			phone_number  = COALESCE(NULLIF(phone_number, ''), ?),
+			display_name  = CASE WHEN NULLIF(TRIM(COALESCE(display_name, '')), '') IS NULL THEN ? ELSE display_name END
+		WHERE id = ?`, oldEmail, oldDomain, oldPhone, oldName, newID); err != nil {
+		return err
+	}
+	if oldName.Valid && !survivorName.Valid {
+		if err := s.bumpParticipantDisplayNameRevisionContext(ctx, tx); err != nil {
 			return err
 		}
-		mergedRooms, err := scanInt64Rows(roomRows)
-		if closeErr := roomRows.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return err
-		}
-		if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, mergedRooms); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE messages SET sender_id = ? WHERE sender_id = ?`, newID, oldID); err != nil {
-			return err
-		}
-		// Drop old rows that would collide with an existing row of the new
-		// participant, then repoint the remainder.
-		if err := repointReactionSourceEvents(ctx, tx, oldID, newID); err != nil {
-			return err
-		}
+	}
+	// Repointing senders and recipients can change which messages count
+	// as the account owner's, so rooms holding them need a full rescan.
+	roomRows, err := tx.QueryContext(ctx, `
+		SELECT conversation_id FROM messages WHERE sender_id = ? AND conversation_id IS NOT NULL
+		UNION
+		SELECT m.conversation_id FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
+		WHERE mr.participant_id = ? AND mr.recipient_type IN ('from','mention') AND m.conversation_id IS NOT NULL`, oldID, oldID)
+	if err != nil {
+		return err
+	}
+	mergedRooms, err := scanInt64Rows(roomRows)
+	if closeErr := roomRows.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, mergedRooms); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET sender_id = ? WHERE sender_id = ?`, newID, oldID); err != nil {
+		return err
+	}
+	// Drop old rows that would collide with an existing row of the new
+	// participant, then repoint the remainder.
+	if err := repointReactionSourceEvents(ctx, tx, oldID, newID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM reactions WHERE participant_id = ? AND EXISTS (
+			SELECT 1 FROM reactions r2 WHERE r2.message_id = reactions.message_id
+			  AND r2.participant_id = ? AND r2.reaction_type = reactions.reaction_type
+			  AND r2.reaction_value = reactions.reaction_value)`, oldID, newID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE reactions SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
+		return err
+	}
+	// Collide on the full unique key including the normalized envelope
+	// address (idx_message_recipients_envelope), not just (message_id,
+	// recipient_type): a row of the absorbed participant whose envelope
+	// snapshot differs from every surviving row's must survive the
+	// repoint, or the merge would destroy the immutable alias evidence
+	// identity discovery classifies from.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM message_recipients WHERE participant_id = ? AND EXISTS (
+			SELECT 1 FROM message_recipients m2 WHERE m2.message_id = message_recipients.message_id
+			  AND m2.participant_id = ? AND m2.recipient_type = message_recipients.recipient_type
+			  AND LOWER(COALESCE(m2.email_address, '')) = LOWER(COALESCE(message_recipients.email_address, '')))`, oldID, newID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM conversation_participants WHERE participant_id = ? AND EXISTS (
+			SELECT 1 FROM conversation_participants c2 WHERE c2.conversation_id = conversation_participants.conversation_id
+			  AND c2.participant_id = ?)`, oldID, newID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
+		return err
+	}
+	if err := s.repointMessagingRouteParticipantsTx(ctx, tx, oldID, newID); err != nil {
+		return err
+	}
+	// Identifier values are globally unique, so a plain repoint suffices.
+	if _, err := tx.ExecContext(ctx, `UPDATE participant_identifiers SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
+		return err
+	}
+	if oldEmail.Valid {
+		// Preserve the absorbed primary email as an unscoped identifier. A
+		// survivor with its own primary address cannot store this value in
+		// email_address, and CardDAV reconciliation needs the alias to support
+		// transferred bindings.
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM reactions WHERE participant_id = ? AND EXISTS (
-				SELECT 1 FROM reactions r2 WHERE r2.message_id = reactions.message_id
-				  AND r2.participant_id = ? AND r2.reaction_type = reactions.reaction_type
-				  AND r2.reaction_value = reactions.reaction_value)`, oldID, newID); err != nil {
+			INSERT INTO participant_identifiers (
+				participant_id, identifier_type, identifier_value, is_primary
+			) SELECT ?, 'email', ?, FALSE
+			WHERE NOT EXISTS (SELECT 1 FROM participants WHERE id = ? AND LOWER(email_address) = LOWER(?))
+			ON CONFLICT (identifier_type, identifier_value) DO NOTHING
+		`, newID, oldEmail.String, newID, oldEmail.String); err != nil {
+			return fmt.Errorf("preserve absorbed participant email: %w", err)
+		}
+		var retained bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM participants WHERE id = ? AND LOWER(email_address) = LOWER(?)) OR EXISTS (SELECT 1 FROM participant_identifiers WHERE participant_id = ? AND identifier_type = 'email' AND identifier_value = ?)`, newID, oldEmail.String, newID, oldEmail.String).Scan(&retained); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE reactions SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
+		if !retained {
+			return fmt.Errorf("absorbed participant email belongs to another identity: %w: %w", ErrIdentifierAddressConflict, ErrPersonBindingConflict)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE source_import_items SET name = ? WHERE provider LIKE 'beeper-roster:%' AND name = ?`, strconv.FormatInt(newID, 10), strconv.FormatInt(oldID, 10)); err != nil {
+		return err
+	}
+	if err := s.rewriteObservationsForMergeTx(
+		ctx, tx, oldID, newID,
+	); err != nil {
+		return err
+	}
+	if err := s.rewriteIdentityMatchCandidatesForMergeTx(
+		ctx, tx, oldID, newID, edges,
+	); err != nil {
+		return err
+	}
+	// Sender and identifier repoints can add or remove identity evidence.
+	// Repair the primary-store provenance before committing the merge.
+	if err := refreshParticipantMessageAttributionContext(
+		ctx, tx, newID,
+	); err != nil {
+		return err
+	}
+	if err := s.refreshAccountAttributionForParticipantsTx(ctx, tx, []int64{oldID, newID}); err != nil {
+		return err
+	}
+	// Repoint (and, if needed, restructure) any link edges referencing
+	// oldID before the delete below drops them via ON DELETE CASCADE.
+	if err := s.rewriteLinksForMergeContext(ctx, tx, oldID, newID); err != nil {
+		return err
+	}
+	// Candidate and link endpoints must both reference the survivor before
+	// unsupported generated matches are withdrawn. Otherwise an owned link
+	// can evade cleanup because it still names the absorbed participant.
+	if err := s.reconcileObservationIdentityMatchesForParticipantTxContext(
+		ctx, tx, newID,
+	); err != nil {
+		return err
+	}
+	// Bump unconditionally, even when the merge touched no link edges:
+	// absorbing a participant whose email matches a confirmed account
+	// identity changes owner_participants' content (the baked dataset
+	// still lists the deleted oldID), and the refresh this triggers is
+	// cheap and idempotent, so it is not worth tracking that case
+	// separately from the link-touching one.
+	if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	// Also bump the account-identity revision: the primary rows were
+	// repaired above, but existing message Parquet shards still bake the
+	// pre-merge attribution and require a full rebuild.
+	if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
+		return err
+	}
+	if err := rewritePersonMergeParticipantLineageTx(
+		ctx, tx, oldID, newID,
+	); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM participants WHERE id = ?`, oldID)
+	if err != nil {
+		return err
+	}
+	if personID != 0 {
+		if err := s.publishPersonIdentityScopeChangesTx(
+			ctx, tx, []int64{personID}); err != nil {
 			return err
 		}
-		// Collide on the full unique key including the normalized envelope
-		// address (idx_message_recipients_envelope), not just (message_id,
-		// recipient_type): a row of the absorbed participant whose envelope
-		// snapshot differs from every surviving row's must survive the
-		// repoint, or the merge would destroy the immutable alias evidence
-		// identity discovery classifies from.
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM message_recipients WHERE participant_id = ? AND EXISTS (
-				SELECT 1 FROM message_recipients m2 WHERE m2.message_id = message_recipients.message_id
-				  AND m2.participant_id = ? AND m2.recipient_type = message_recipients.recipient_type
-				  AND LOWER(COALESCE(m2.email_address, '')) = LOWER(COALESCE(message_recipients.email_address, '')))`, oldID, newID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM conversation_participants WHERE participant_id = ? AND EXISTS (
-				SELECT 1 FROM conversation_participants c2 WHERE c2.conversation_id = conversation_participants.conversation_id
-				  AND c2.participant_id = ?)`, oldID, newID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
-			return err
-		}
-		// Identifier values are globally unique, so a plain repoint suffices.
-		if _, err := tx.ExecContext(ctx, `UPDATE participant_identifiers SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
-			return err
-		}
-		if oldEmail.Valid {
-			// Preserve the absorbed primary email as an unscoped identifier. A
-			// survivor with its own primary address cannot store this value in
-			// email_address, and CardDAV reconciliation needs the alias to support
-			// transferred bindings.
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO participant_identifiers (
-					participant_id, identifier_type, identifier_value, is_primary
-				) SELECT ?, 'email', ?, FALSE
-				WHERE NOT EXISTS (SELECT 1 FROM participants WHERE id = ? AND LOWER(email_address) = LOWER(?))
-				ON CONFLICT (identifier_type, identifier_value) DO NOTHING
-			`, newID, oldEmail.String, newID, oldEmail.String); err != nil {
-				return fmt.Errorf("preserve absorbed participant email: %w", err)
-			}
-			var retained bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM participants WHERE id = ? AND LOWER(email_address) = LOWER(?)) OR EXISTS (SELECT 1 FROM participant_identifiers WHERE participant_id = ? AND identifier_type = 'email' AND identifier_value = ?)`, newID, oldEmail.String, newID, oldEmail.String).Scan(&retained); err != nil {
-				return err
-			}
-			if !retained {
-				return fmt.Errorf("absorbed participant email belongs to another identity: %w: %w", ErrIdentifierAddressConflict, ErrPersonBindingConflict)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE source_import_items SET name = ? WHERE provider LIKE 'beeper-roster:%' AND name = ?`, strconv.FormatInt(newID, 10), strconv.FormatInt(oldID, 10)); err != nil {
-			return err
-		}
-		if err := s.rewriteObservationsForMergeTx(
-			ctx, tx, oldID, newID,
-		); err != nil {
-			return err
-		}
-		if err := s.rewriteIdentityMatchCandidatesForMergeTx(
-			ctx, tx, oldID, newID, edges,
-		); err != nil {
-			return err
-		}
-		// Sender and identifier repoints can add or remove identity evidence.
-		// Repair the primary-store provenance before committing the merge.
-		if err := refreshParticipantMessageAttributionContext(
-			ctx, tx, newID,
-		); err != nil {
-			return err
-		}
-		if err := s.refreshAccountAttributionForParticipantsTx(ctx, tx, []int64{oldID, newID}); err != nil {
-			return err
-		}
-		// Repoint (and, if needed, restructure) any link edges referencing
-		// oldID before the delete below drops them via ON DELETE CASCADE.
-		if err := s.rewriteLinksForMergeContext(ctx, tx, oldID, newID); err != nil {
-			return err
-		}
-		// Candidate and link endpoints must both reference the survivor before
-		// unsupported generated matches are withdrawn. Otherwise an owned link
-		// can evade cleanup because it still names the absorbed participant.
-		if err := s.reconcileObservationIdentityMatchesForParticipantTxContext(
-			ctx, tx, newID,
-		); err != nil {
-			return err
-		}
-		// Bump unconditionally, even when the merge touched no link edges:
-		// absorbing a participant whose email matches a confirmed account
-		// identity changes owner_participants' content (the baked dataset
-		// still lists the deleted oldID), and the refresh this triggers is
-		// cheap and idempotent, so it is not worth tracking that case
-		// separately from the link-touching one.
-		if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
-			return err
-		}
-		// Also bump the account-identity revision: the primary rows were
-		// repaired above, but existing message Parquet shards still bake the
-		// pre-merge attribution and require a full rebuild.
-		if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
-			return err
-		}
-		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
-			return err
-		}
-		if err := rewritePersonMergeParticipantLineageTx(
-			ctx, tx, oldID, newID,
-		); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM participants WHERE id = ?`, oldID)
-		if err != nil {
-			return err
-		}
-		if personID != 0 {
-			if err := s.publishPersonIdentityScopeChangesTx(ctx, tx, []int64{personID}); err != nil {
-				return err
-			}
-			if personRevisionBumped {
-				return s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
-					ctx, tx, personID)
-			}
-			return s.invalidatePersonEnrichmentIdentitiesTx(
+		if personRevisionBumped {
+			return s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
 				ctx, tx, personID)
 		}
-		return nil
-	})
+		return s.invalidatePersonEnrichmentIdentitiesTx(
+			ctx, tx, personID)
+	}
+	return nil
 }
 
 // ParticipantByIdentifier returns the participant an identifier points at,
@@ -6211,76 +6244,80 @@ func (s *Store) SetParticipantIdentifierContext(ctx context.Context, participant
 	// no-op case under the lock: a concurrent call may have set the same
 	// mapping while we waited.
 	return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
-		existingParticipantID, exists, err := participantIdentifierTargetTx(
-			ctx, tx, identifierType, identifierValue,
-		)
-		if err != nil || (exists && existingParticipantID == participantID) {
-			return err
-		}
-		serviceSlug, scopeKind, scopeValue := participantIdentifierClassificationValues(
-			identifierType, identifierValue,
-		)
-		classificationColumns, err := s.participantIdentifierClassificationColumnsTx(ctx, tx)
-		if err != nil {
-			return err
-		}
-		var setErr error
-		if classificationColumns {
-			_, setErr = tx.ExecContext(ctx, `
-				INSERT INTO participant_identifiers (
-					participant_id, identifier_type, identifier_value, is_primary,
-					service_id, scope_kind, scope_value
-				) VALUES (?, ?, ?, FALSE,
-					(SELECT id FROM communication_services WHERE slug = ?), ?, ?)
-				ON CONFLICT (identifier_type, identifier_value) DO UPDATE SET
-					participant_id = excluded.participant_id,
-					service_id = COALESCE(excluded.service_id, participant_identifiers.service_id),
-					scope_kind = CASE WHEN excluded.service_id IS NOT NULL
-						THEN excluded.scope_kind ELSE participant_identifiers.scope_kind END,
-					scope_value = CASE WHEN excluded.service_id IS NOT NULL
-						THEN excluded.scope_value ELSE participant_identifiers.scope_value END
-			`, participantID, identifierType, identifierValue,
-				serviceSlug, scopeKind, scopeValue)
-		} else {
-			// Cache inspection can open a legacy archive before InitSchema adds
-			// service metadata. Preserve that read/repair workflow; the v2
-			// migration classifies this row when the schema is initialized.
-			_, setErr = tx.ExecContext(ctx, `
-				INSERT INTO participant_identifiers (
-					participant_id, identifier_type, identifier_value, is_primary
-				) VALUES (?, ?, ?, FALSE)
-				ON CONFLICT (identifier_type, identifier_value) DO UPDATE SET
-					participant_id = excluded.participant_id
-			`, participantID, identifierType, identifierValue)
-		}
-		if setErr != nil {
-			return fmt.Errorf("set participant identifier: %w", setErr)
-		}
-		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
-			return err
-		}
-		var ownerEvidence bool
-		if err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS (SELECT 1 FROM account_identities ai WHERE `+ownerIdentifierMatch("?", "?", "ai.address", "")+`)
-		`, identifierType, identifierValue, identifierType, identifierValue).Scan(&ownerEvidence); err != nil {
-			return fmt.Errorf("check identifier owner evidence: %w", err)
-		}
-		if !ownerEvidence {
-			return nil
-		}
-		if err := refreshParticipantMessageAttributionContext(
-			ctx, tx, existingParticipantID, participantID,
-		); err != nil {
-			return err
-		}
-		if err := s.refreshAccountAttributionForParticipantsTx(ctx, tx, []int64{existingParticipantID, participantID}); err != nil {
-			return err
-		}
-		if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
-			return err
-		}
-		return s.bumpAccountIdentityRevisionContext(ctx, tx)
+		return s.setParticipantIdentifierTx(ctx, tx, participantID, identifierType, identifierValue)
 	})
+}
+
+func (s *Store) setParticipantIdentifierTx(ctx context.Context, tx *loggedTx, participantID int64, identifierType, identifierValue string) error {
+	existingParticipantID, exists, err := participantIdentifierTargetTx(
+		ctx, tx, identifierType, identifierValue,
+	)
+	if err != nil || (exists && existingParticipantID == participantID) {
+		return err
+	}
+	serviceSlug, scopeKind, scopeValue := participantIdentifierClassificationValues(
+		identifierType, identifierValue,
+	)
+	classificationColumns, err := s.participantIdentifierClassificationColumnsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var setErr error
+	if classificationColumns {
+		_, setErr = tx.ExecContext(ctx, `
+			INSERT INTO participant_identifiers (
+				participant_id, identifier_type, identifier_value, is_primary,
+				service_id, scope_kind, scope_value
+			) VALUES (?, ?, ?, FALSE,
+				(SELECT id FROM communication_services WHERE slug = ?), ?, ?)
+			ON CONFLICT (identifier_type, identifier_value) DO UPDATE SET
+				participant_id = excluded.participant_id,
+				service_id = COALESCE(excluded.service_id, participant_identifiers.service_id),
+				scope_kind = CASE WHEN excluded.service_id IS NOT NULL
+					THEN excluded.scope_kind ELSE participant_identifiers.scope_kind END,
+				scope_value = CASE WHEN excluded.service_id IS NOT NULL
+					THEN excluded.scope_value ELSE participant_identifiers.scope_value END
+		`, participantID, identifierType, identifierValue,
+			serviceSlug, scopeKind, scopeValue)
+	} else {
+		// Cache inspection can open a legacy archive before InitSchema adds
+		// service metadata. Preserve that read/repair workflow; the v2
+		// migration classifies this row when the schema is initialized.
+		_, setErr = tx.ExecContext(ctx, `
+			INSERT INTO participant_identifiers (
+				participant_id, identifier_type, identifier_value, is_primary
+			) VALUES (?, ?, ?, FALSE)
+			ON CONFLICT (identifier_type, identifier_value) DO UPDATE SET
+				participant_id = excluded.participant_id
+		`, participantID, identifierType, identifierValue)
+	}
+	if setErr != nil {
+		return fmt.Errorf("set participant identifier: %w", setErr)
+	}
+	if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
+		return err
+	}
+	var ownerEvidence bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM account_identities ai WHERE `+ownerIdentifierMatch("?", "?", "ai.address", "")+`)
+	`, identifierType, identifierValue, identifierType, identifierValue).Scan(&ownerEvidence); err != nil {
+		return fmt.Errorf("check identifier owner evidence: %w", err)
+	}
+	if !ownerEvidence {
+		return nil
+	}
+	if err := refreshParticipantMessageAttributionContext(
+		ctx, tx, existingParticipantID, participantID,
+	); err != nil {
+		return err
+	}
+	if err := s.refreshAccountAttributionForParticipantsTx(ctx, tx, []int64{existingParticipantID, participantID}); err != nil {
+		return err
+	}
+	if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	return s.bumpAccountIdentityRevisionContext(ctx, tx)
 }
 
 // ParticipantEmailRepair is one maintenance rewrite of a participant's
@@ -6536,6 +6573,7 @@ func (s *Store) UpdateParticipantDisplayNameByPhone(ctx context.Context, phone, 
 	}
 
 	var updated bool
+	var namedParticipantIDs []int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
@@ -6554,13 +6592,24 @@ func (s *Store) UpdateParticipantDisplayNameByPhone(ctx context.Context, phone, 
 			return err
 		}
 		updated, err = s.bumpParticipantDisplayNameRevisionIfChangedContext(ctx, tx, result)
-		if err != nil || !updated {
+		if err != nil {
 			return err
 		}
-		return s.invalidateParticipantPersonEnrichmentTx(
-			ctx, tx, participantIDs...)
+		if updated {
+			if err := s.invalidateParticipantPersonEnrichmentTx(
+				ctx, tx, participantIDs...,
+			); err != nil {
+				return err
+			}
+		}
+		namedParticipantIDs, err = s.participantIdentityUpdateIDsTx(ctx, tx,
+			`SELECT id FROM participants WHERE phone_number = ? AND display_name = ?`, phone, displayName)
+		return err
 	})
 	if err != nil {
+		return false, err
+	}
+	if err := s.recordVCardParticipantDisplayNameObservations(namedParticipantIDs, displayName); err != nil {
 		return false, err
 	}
 	return updated, nil
@@ -6582,6 +6631,7 @@ func (s *Store) UpdateImessageParticipantDisplayNameByPhone(ctx context.Context,
 	}
 
 	var updated bool
+	var namedParticipantIDs []int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
@@ -6613,13 +6663,26 @@ func (s *Store) UpdateImessageParticipantDisplayNameByPhone(ctx context.Context,
 			return err
 		}
 		updated, err = s.bumpParticipantDisplayNameRevisionIfChangedContext(ctx, tx, result)
-		if err != nil || !updated {
+		if err != nil {
 			return err
 		}
-		return s.invalidateParticipantPersonEnrichmentTx(
-			ctx, tx, participantIDs...)
+		if updated {
+			if err := s.invalidateParticipantPersonEnrichmentTx(
+				ctx, tx, participantIDs...,
+			); err != nil {
+				return err
+			}
+		}
+		namedParticipantIDs, err = s.participantIdentityUpdateIDsTx(ctx, tx, `SELECT id FROM participants
+			WHERE phone_number = ? AND display_name = ?
+			  AND EXISTS (SELECT 1 FROM participant_identifiers pi
+			    WHERE pi.participant_id = participants.id AND pi.identifier_type = 'imessage')`, phone, displayName)
+		return err
 	})
 	if err != nil {
+		return false, err
+	}
+	if err := s.recordVCardParticipantDisplayNameObservations(namedParticipantIDs, displayName); err != nil {
 		return false, err
 	}
 	return updated, nil
@@ -6877,13 +6940,27 @@ func (p imessageTitleParticipant) hasRealDisplayName() bool {
 // existing participant identified by email address. Only updates if
 // display_name is currently empty. Returns true if a participant was
 // found and updated, false if not found or name was already set. Does
-// NOT create new participants. The lookup is case-insensitive.
+// NOT create new participants. The lookup is case-insensitive. The name is
+// recorded as an independently imported contact.
 func (s *Store) UpdateParticipantDisplayNameByEmail(ctx context.Context, email, displayName string) (bool, error) {
+	return s.updateParticipantDisplayNameByEmail(ctx, email, displayName, nil)
+}
+
+// UpdateParticipantDisplayNameFromSourceContext is
+// UpdateParticipantDisplayNameByEmail for a sender name read from a message
+// that sourceID imported. The name's support belongs to that source, so
+// deleting the source removes it.
+func (s *Store) UpdateParticipantDisplayNameFromSourceContext(ctx context.Context, sourceID int64, email, displayName string) (bool, error) {
+	return s.updateParticipantDisplayNameByEmail(ctx, email, displayName, &sourceID)
+}
+
+func (s *Store) updateParticipantDisplayNameByEmail(ctx context.Context, email, displayName string, sourceID *int64) (bool, error) {
 	if email == "" || displayName == "" {
 		return false, nil
 	}
 
 	var updated bool
+	var namedParticipantIDs []int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
@@ -6903,12 +6980,29 @@ func (s *Store) UpdateParticipantDisplayNameByEmail(ctx context.Context, email, 
 			return err
 		}
 		updated, err = s.bumpParticipantDisplayNameRevisionIfChangedContext(ctx, tx, result)
-		if err != nil || !updated {
+		if err != nil {
 			return err
 		}
-		return s.invalidateParticipantPersonEnrichmentTx(
-			ctx, tx, participantIDs...)
+		if updated {
+			if err := s.invalidateParticipantPersonEnrichmentTx(
+				ctx, tx, participantIDs...,
+			); err != nil {
+				return err
+			}
+		}
+		namedParticipantIDs, err = s.participantIdentityUpdateIDsTx(ctx, tx,
+			`SELECT id FROM participants
+			 WHERE LOWER(email_address) = LOWER(?) AND display_name = ?`, email, displayName)
+		return err
 	})
+	if err != nil {
+		return false, err
+	}
+	if sourceID != nil {
+		err = s.recordSourceParticipantDisplayNameObservations(ctx, *sourceID, namedParticipantIDs, displayName)
+	} else {
+		err = s.recordVCardParticipantDisplayNameObservations(namedParticipantIDs, displayName)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -6936,6 +7030,36 @@ func (s *Store) participantIdentityUpdateIDsTx(
 		return nil, fmt.Errorf("iterate participant identity updates: %w", err)
 	}
 	return participantIDs, nil
+}
+
+func (s *Store) recordVCardParticipantDisplayNameObservations(participantIDs []int64, displayName string) error {
+	for _, participantID := range participantIDs {
+		_, err := s.RecordContactObservationContext(context.Background(), participantID, ParticipantContactObservationInput{
+			AddressKind:   ContactAddressDisplayName,
+			OriginalValue: displayName,
+			Envelope:      ValueEnvelopeInput{Source: ProvenanceVCardImport},
+		})
+		if err != nil {
+			return fmt.Errorf("record vCard display name for participant %d: %w", participantID, err)
+		}
+	}
+	return nil
+}
+
+// recordSourceParticipantDisplayNameObservations records a message sender's
+// name as an observation of the source that imported the message.
+func (s *Store) recordSourceParticipantDisplayNameObservations(ctx context.Context, sourceID int64, participantIDs []int64, displayName string) error {
+	sourceRef := "message_sender"
+	for _, participantID := range participantIDs {
+		_, err := s.RecordContactObservationContext(ctx, participantID, ParticipantContactObservationInput{
+			SourceID: &sourceID, AddressKind: ContactAddressDisplayName, OriginalValue: displayName,
+			Envelope: ValueEnvelopeInput{Source: ProvenanceArchiveObservation, SourceRef: &sourceRef},
+		})
+		if err != nil {
+			return fmt.Errorf("record message sender name for participant %d: %w", participantID, err)
+		}
+	}
+	return nil
 }
 
 // EnsureConversationParticipant adds a participant to a conversation.

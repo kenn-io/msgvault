@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -130,4 +131,67 @@ func migratedBeeperParticipant(ctx context.Context, t *testing.T, st *store.Stor
 	require.NoError(err)
 	require.NoError(st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", scoped, &service.ID, new("account"), new("garden-account")))
 	return participant, scoped
+}
+
+func TestGetFullParticipantIdentityContextFiltersColdValues(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	source, err := st.GetOrCreateSource("slack", "workspace@example.test")
+	require.NoError(err)
+	coldRoom, err := st.EnsureConversation(ctx, source.ID, "cold-room", "Cold Room")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "cold-room", conversationpolicy.Full))
+	emailRes, err := st.ResolveConversationParticipantContext(ctx, coldRoom, store.ConversationParticipantIdentity{
+		IdentifierType:  "slack",
+		IdentifierValue: "T1:U1",
+		DisplayName:     "Cold Only Name",
+		Email:           "cold-only@example.test",
+	})
+	require.NoError(err)
+	phoneRes, err := st.ResolveConversationParticipantContext(ctx, coldRoom, store.ConversationParticipantIdentity{
+		IdentifierType:  "slack",
+		IdentifierValue: "T1:U2",
+		DisplayName:     "Cold Phone Name",
+		Phone:           "+12025550199",
+	})
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "cold-room", conversationpolicy.Cold))
+
+	filtered, err := st.GetFullParticipantIdentityContext(ctx, []int64{emailRes.ParticipantID, phoneRes.ParticipantID})
+	require.NoError(err)
+	require.Len(filtered.Members, 2)
+	assert.Empty(filtered.Members[0].DisplayName)
+	assert.Empty(filtered.Members[0].Email)
+	assert.Empty(filtered.Members[1].DisplayName)
+	assert.Empty(filtered.Members[1].Phone)
+
+	raw, err := st.GetParticipantIdentityContext(ctx, []int64{emailRes.ParticipantID, phoneRes.ParticipantID})
+	require.NoError(err)
+	require.Len(raw.Members, 2)
+	assert.Equal("Cold Only Name", raw.Members[0].DisplayName)
+	assert.Equal("cold-only@example.test", raw.Members[0].Email)
+	assert.Equal("Cold Phone Name", raw.Members[1].DisplayName)
+	assert.Equal("+12025550199", raw.Members[1].Phone)
+
+	// Supporting the email in a Full room restores only the email while keeping
+	// the Cold-only display name and phone filtered out.
+	fullRoom, err := st.EnsureConversation(ctx, source.ID, "full-room", "Full Room")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "full-room", conversationpolicy.Full))
+	_, err = st.ResolveConversationParticipantContext(ctx, fullRoom, store.ConversationParticipantIdentity{
+		IdentifierType:  "slack",
+		IdentifierValue: "T1:U1",
+		Email:           "cold-only@example.test",
+	})
+	require.NoError(err)
+
+	filtered, err = st.GetFullParticipantIdentityContext(ctx, []int64{emailRes.ParticipantID, phoneRes.ParticipantID})
+	require.NoError(err)
+	require.Len(filtered.Members, 2)
+	assert.Empty(filtered.Members[0].DisplayName)
+	assert.Equal("cold-only@example.test", filtered.Members[0].Email)
+	assert.Empty(filtered.Members[1].Phone)
 }

@@ -12,6 +12,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -820,4 +821,91 @@ func TestImportAppleSkippedChatWarningsRecorded(t *testing.T) {
 	run, err := st.GetLatestSync(summary.SourceID)
 	require.NoError(err)
 	assert.Equal(int64(1), run.ErrorsCount)
+}
+
+func TestAppleNamesRetainExactSourceProvenanceAfterColdBeeperSighting(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	path := createAppleMarkerFixture(t)
+	createAppleLIDFixture(t, filepath.Dir(path))
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	summary, err := imp.Import(t.Context(), path, appleTestOptions())
+	requirements.NoError(err)
+	var participantID int64
+	var nativeName string
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, display_name FROM participants WHERE phone_number='+15555550101'`).Scan(&participantID, &nativeName))
+	beeper, err := st.GetOrCreateSource("beeper", "synthetic-account")
+	requirements.NoError(err)
+	room, err := st.EnsureConversationWithType(beeper.ID, "cold", "direct_chat", "")
+	requirements.NoError(err)
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), beeper.ID, "cold", "cold"))
+	_, err = st.UpsertMessage(&store.Message{SourceID: beeper.ID, ConversationID: room, SourceMessageID: "cold-sighting", MessageType: "beeper", SenderID: sql.NullInt64{Int64: participantID, Valid: true}})
+	requirements.NoError(err)
+	check := func() {
+		var count int
+		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM participants p WHERE p.id=? AND `+store.FullParticipantNameWhere("p.id", "?")), participantID, nativeName, nativeName).Scan(&count))
+		assertions.Equal(1, count, "native Apple name remains independently eligible")
+		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM participant_contact_observations WHERE participant_id=? AND source_id=? AND address_kind='display_name' AND normalized_value=? AND source='archive_observation'`), participantID, summary.SourceID, nativeName).Scan(&count))
+		assertions.Equal(1, count, "exact name is qualified by its native source")
+	}
+	check()
+	// Simulate a pre-provenance import with old markers. Reimport must restore
+	// source evidence even when no messages have changed.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM participant_contact_observations WHERE source_id=?`), summary.SourceID)
+	requirements.NoError(err)
+	var cursor string
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sync_cursor FROM sources WHERE id=?`), summary.SourceID).Scan(&cursor))
+	var state appleChatMarkerState
+	require.NoError(t, json.Unmarshal([]byte(cursor), &state))
+	state.Version = 2 // the last marker layout released before names carried their source
+	legacyCursor, err := json.Marshal(state)
+	requirements.NoError(err)
+	cursor = string(legacyCursor)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET sync_cursor=? WHERE id=?`), cursor, summary.SourceID)
+	requirements.NoError(err)
+	_, err = imp.Import(t.Context(), path, appleTestOptions())
+	require.NoError(t, err)
+	check()
+}
+
+func TestAppleReimportUnderReleasedMarkersRestoresProfileOnlySenderName(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	path := createApplePushNameFixture(t)
+	execAppleFixture(t, path, appleMarkerSchema+`INSERT INTO Z_METADATA VALUES (1, 'store-uuid-a', NULL);`)
+	createAppleLIDFixture(t, filepath.Dir(path))
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	summary, err := imp.Import(t.Context(), path, appleTestOptions())
+	require.NoError(err)
+	nameEvidence := func() int {
+		var count int
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*)
+			FROM participant_contact_observations o JOIN participants p ON p.id = o.participant_id
+			WHERE p.phone_number = '+15555550104' AND o.source_id = ? AND o.address_kind = 'display_name'
+			AND o.normalized_value = 'Push Name Only'`), summary.SourceID).Scan(&count))
+		return count
+	}
+	require.Equal(1, nameEvidence(), "the sender's name comes only from their WhatsApp profile")
+
+	// An archive imported by a release that kept no name provenance has
+	// version 2 markers and no name evidence. The upgrade backfill reads only
+	// archived payloads, which never held profile names.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM participant_contact_observations WHERE source_id = ?`), summary.SourceID)
+	require.NoError(err)
+	var cursor string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sync_cursor FROM sources WHERE id = ?`), summary.SourceID).Scan(&cursor))
+	var state appleChatMarkerState
+	require.NoError(json.Unmarshal([]byte(cursor), &state))
+	state.Version = 2
+	released, err := json.Marshal(state)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET sync_cursor = ? WHERE id = ?`), string(released), summary.SourceID)
+	require.NoError(err)
+
+	again, err := imp.Import(t.Context(), path, appleTestOptions())
+	require.NoError(err)
+	assert.Zero(again.MessagesAdded)
+	assert.Equal(1, nameEvidence())
 }

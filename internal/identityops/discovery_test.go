@@ -419,6 +419,34 @@ func TestDiscoverApplyDoesNotConfirmAmbiguousFromAddresses(t *testing.T) {
 	assert.Empty(st.batchCalls)
 }
 
+// A From row whose address lacks Full support names no candidate, but the
+// message still has two authors, so the other one gets no strong evidence.
+func TestDiscoverApplyCountsWithheldFromAddresses(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := newDiscoveryFakeStore()
+	st.pages = []store.IdentityDiscoveryPage{{
+		Scanned:     1,
+		NextAfterID: 1,
+		Observations: []store.IdentityObservation{
+			{MessageID: 1, Identifier: "author@example.test", RecipientType: "from", IsFromMe: true, HasSentFolder: true},
+			{MessageID: 1, RecipientType: "from", IsFromMe: true, HasSentFolder: true, Withheld: true},
+		},
+	}}
+
+	got, err := identityops.Discover(t.Context(), st, identityops.DiscoverRequest{
+		SourceID: 14,
+		Apply:    true,
+	}, nil)
+	require.NoError(err)
+	require.Len(got.Candidates, 1)
+	assert.Equal("author@example.test", got.Candidates[0].Identifier)
+	assert.Equal("weak", got.Candidates[0].Classification)
+	assert.Empty(got.Candidates[0].Signals)
+	assert.Empty(got.Rejected)
+	assert.Empty(st.batchCalls)
+}
+
 func TestDiscoverApplyMergesOnlyNewStrongSignalsIntoConfirmedCandidate(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

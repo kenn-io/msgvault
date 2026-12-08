@@ -32,11 +32,12 @@ func TestFailedPageRollsBackMessagesAndIdentity(t *testing.T) {
 	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:101.000001", "C01:102.000001"})
 	require.NoError(t, err)
 	assert.Empty(t, ids)
-	var after int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
-	assert.Equal(t, before, after)
+	// A page's participants are admitted against the room before its
+	// transaction opens, because admission takes the exclusive policy lock.
+	// The failed page rolls back its messages; the identity it resolved stays.
 	releaseFailure()
 	require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg, added, bad}, &ImportSummary{}))
+	var after int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
 	assert.NotEqual(t, before, after)
 }

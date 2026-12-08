@@ -569,3 +569,78 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 		assertions.True(hasVisibleNote(t, st, sum.SourceID))
 	})
 }
+
+// A chat's roster is read once, before its messages. If the room becomes Full
+// in between, resolving a sender can merge the bare roster participant into
+// the participant that owns the sender's email. The roster's stale ID must not
+// reach the message's recipients.
+func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	const chatID = "19:merge-chat@thread.v2"
+	owner, err := st.EnsureParticipant("bob@example.test", "Bob", "example.test")
+	require.NoError(err)
+	setTier := func(tier conversationpolicy.Tier) {
+		var sourceID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT source_id FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&sourceID))
+		require.NoError(st.SetConversationPolicyOverride(t.Context(), sourceID, chatID, tier))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"` + chatID + `","chatType":"group","topic":"Chat"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			setTier(conversationpolicy.Cold)
+			_, _ = w.Write([]byte(`{"value":[
+				{"id":"mem1","userId":"aad-alice","email":"alice@example.test","displayName":"Alice"},
+				{"id":"mem2","userId":"aad-bob","email":"bob@example.test","displayName":"Bob"}
+			]}`))
+		case strings.Contains(r.URL.Path, "/messages"):
+			setTier(conversationpolicy.Full)
+			_, _ = w.Write([]byte(`{"value":[{
+				"id":"msg1",
+				"createdDateTime":"2025-01-01T00:00:00Z",
+				"lastModifiedDateTime":"2025-01-01T00:00:00Z",
+				"from":{"user":{"id":"aad-bob","displayName":"Bob","userIdentityType":"aadUser"}},
+				"body":{"contentType":"text","content":"hello"}
+			}]}`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	summary, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(err)
+	assert.Zero(summary.Errors)
+
+	recipients := func(kind string) []string {
+		rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT COALESCE(p.email_address, p.display_name, '')
+			FROM message_recipients mr JOIN messages m ON m.id = mr.message_id JOIN participants p ON p.id = mr.participant_id
+			WHERE m.source_message_id = ? AND mr.recipient_type = ? ORDER BY 1`), chatSourceMessageID(chatID, "msg1"), kind)
+		require.NoError(err)
+		defer func() { require.NoError(rows.Close()) }()
+		var out []string
+		for rows.Next() {
+			var value string
+			require.NoError(rows.Scan(&value))
+			out = append(out, value)
+		}
+		require.NoError(rows.Err())
+		return out
+	}
+	var sender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_message_id = ?`),
+		chatSourceMessageID(chatID, "msg1")).Scan(&sender))
+	assert.Equal(owner, sender, "the sender resolves to the participant that owns the email")
+	assert.Equal([]string{"bob@example.test"}, recipients("from"))
+	assert.NotContains(recipients("to"), "bob@example.test", "the sender is not also a recipient")
+	assert.Len(recipients("to"), 1, "the other member is the one recipient")
+}

@@ -991,6 +991,12 @@ func (s *Store) loadPersonFactResolvedClaimsTx(
 			}
 		}
 		for _, evidence := range evidenceByClaim[claim.ID] {
+			eligible, err := s.personFactConversationEligibleTx(ctx, tx, evidence.Input)
+			if err != nil {
+				return nil, nil, err
+			}
+			evidence.PolicyExcluded = !eligible
+
 			if status, exists := statusByEvidence[evidence.ID]; exists {
 				evidence.Supported = status.Supported
 				evidence.LatestStatus = &status

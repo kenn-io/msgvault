@@ -2,12 +2,14 @@ package beeper
 
 import (
 	"encoding/json/v2"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -385,4 +387,67 @@ func TestMessageTurnRecordsAuthoritativeMemberCount(t *testing.T) {
 			assert.ElementsMatch(members, rosterMembers(t, st, sum.SourceID, chat.ID), "membership replacement waits for a roster turn")
 		})
 	}
+}
+
+// Receipts saved before member resolution linked contact observations to their
+// room still match an unchanged roster. The inputs revision makes a normal sync
+// resolve such a room's members once more, so a Full room supports them again.
+func TestRosterReplaysOnceForReceiptsSavedBeforeRoomLinks(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := newFakeBeeper(t)
+	chat := budgetTestChat("!upgrade-links:example.test", 2, time.Now())
+	chat.Participants = append(chat.Participants, map[string]any{
+		"id": "@signal_linked:example.test", "fullName": "Synthetic Linked", "phoneNumber": "+12025550190",
+	})
+	f.addChat(chat)
+	imp, st := newHandlerTestImporter(t, f)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), sum.SourceID, chat.ID, conversationpolicy.Full))
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+
+	roomLinks := func() int {
+		var count int
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*)
+			FROM participant_contact_observation_conversations edge
+			JOIN participant_contact_observations o ON o.id = edge.observation_id
+			JOIN conversations c ON c.id = edge.conversation_id
+			WHERE c.source_conversation_id = ? AND o.address_kind = 'phone'`), chat.ID).Scan(&count))
+		return count
+	}
+	require.Equal(1, roomLinks(), "the Full room supports its member's number")
+
+	// An archive from before room links: the same receipts without the
+	// revision, and observations that name no room.
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM participant_contact_observation_conversations`)
+	require.NoError(err)
+	detail, err := imp.client.GetChat(t.Context(), chat.ID)
+	require.NoError(err)
+	items := detail.Participants.Items
+	bridgePrefix := ""
+	if !detail.Participants.HasMore {
+		bridgePrefix = participantBridgePrefix(items)
+	}
+	provider := rosterProvider(chat.ID)
+	receipts, err := st.BeeperRosterReceiptsContext(t.Context(), sum.SourceID, provider)
+	require.NoError(err)
+	for i, key := range imp.rosterKeys(items) {
+		receipt, ok := receipts[key]
+		require.True(ok)
+		owner, err := strconv.ParseInt(receipt.Name, 10, 64)
+		require.NoError(err)
+		inputs := strings.TrimSuffix(rosterMemberInputs(&items[i], detail, "signal", bridgePrefix, false), rosterInputsRevision)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE source_import_items SET checksum = ?
+			WHERE source_id = ? AND provider = ? AND provider_id = ?`),
+			store.BeeperRosterReceiptChecksum(inputs, owner), sum.SourceID, provider, key)
+		require.NoError(err)
+	}
+	require.Zero(roomLinks())
+
+	_, err = NewImporter(st, imp.client).Import(t.Context(), opts)
+	require.NoError(err)
+	assert.Equal(1, roomLinks(), "a normal sync links the member's number to the room again")
 }

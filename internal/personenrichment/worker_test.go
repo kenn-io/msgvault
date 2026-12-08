@@ -2597,3 +2597,23 @@ func TestWorkerSixtyfourDuplicateValues(t *testing.T) {
 		})
 	}
 }
+
+// driftingRequestStore serves the original request input for the first
+// driftAfter loads (default one), then input in which the person's profile
+// URL lost its Full support.
+type driftingRequestStore struct {
+	personenrichment.WorkStore
+
+	driftAfter int64
+	loads      atomic.Int64
+}
+
+func (s *driftingRequestStore) LoadRequestInput(
+	ctx context.Context, lease personenrichment.WorkLease,
+) (personenrichment.RequestInput, error) {
+	input, err := s.WorkStore.LoadRequestInput(ctx, lease)
+	if err == nil && s.loads.Add(1) > max(s.driftAfter, 1) {
+		input.PublicProfileURLs = nil
+	}
+	return input, err
+}

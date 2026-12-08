@@ -1,0 +1,383 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
+
+// ConversationParticipantIdentity contains already-fetched provider metadata.
+// Directory/network lookup belongs to the caller, outside the policy fence.
+type ConversationParticipantIdentity struct {
+	IdentifierType  string
+	IdentifierValue string
+	DisplayName     string
+	Email           string
+	Phone           string
+	// PreserveEmailOwner skips merging an existing email-backed participant
+	// when a provider identifier moves to a different email address (matching
+	// AssociateParticipantIdentifierContext for shared-mailbox users).
+	PreserveEmailOwner bool
+}
+
+type ConversationParticipantResolution struct {
+	ParticipantID int64
+	// MergedParticipantID is the participant folded into ParticipantID, if any.
+	MergedParticipantID int64
+	ByPhone             bool
+}
+
+// ResolveConversationParticipantContext admits all automatic rich identity
+// writes against their actual originating room in one caller transaction.
+// ErrConversationPolicyStale means the importer should retain text using a bare
+// archival identifier. No partial rich row, merge or mapping survives an error.
+func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room int64, input ConversationParticipantIdentity) (ConversationParticipantResolution, error) {
+	input.IdentifierType = strings.TrimSpace(input.IdentifierType)
+	input.IdentifierValue = strings.TrimSpace(input.IdentifierValue)
+	input.DisplayName = strings.TrimSpace(input.DisplayName)
+	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	if input.IdentifierType == "" || input.IdentifierValue == "" {
+		return ConversationParticipantResolution{}, errors.New("identifier type and value are required")
+	}
+	if writableSnapshot(ctx, s.db.DB) == nil {
+		var probeFull bool
+		if err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`), room).Scan(&probeFull); err != nil {
+			return ConversationParticipantResolution{}, err
+		}
+		tryShared := !probeFull
+		if probeFull {
+			var probeEmail, probePhone, probeDisplayName string
+			probeErr := s.db.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(p.email_address,''),COALESCE(p.phone_number,''),COALESCE(p.display_name,'') FROM participant_identifiers pi JOIN participants p ON p.id=pi.participant_id WHERE pi.identifier_type=? AND pi.identifier_value=?`), input.IdentifierType, input.IdentifierValue).Scan(&probeEmail, &probePhone, &probeDisplayName)
+			if probeErr != nil && !errors.Is(probeErr, sql.ErrNoRows) {
+				return ConversationParticipantResolution{}, probeErr
+			}
+			_, maybeFast := conversationParticipantFastPathEligible(input, probeEmail, probePhone, probeDisplayName)
+			tryShared = probeErr == nil && maybeFast
+		}
+		if tryShared {
+			var fastResult ConversationParticipantResolution
+			var fastDone bool
+			err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
+				if err := s.CheckConversationPolicyPublicationTx(ctx, tx.Tx, nil); err != nil {
+					return err
+				}
+				var full bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`, room).Scan(&full); err != nil {
+					return err
+				}
+				if !full {
+					return ErrConversationPolicyStale
+				}
+				var previous int64
+				var previousEmail, previousPhone, previousDisplayName string
+				err := tx.QueryRowContext(ctx, `SELECT p.id,COALESCE(p.email_address,''),COALESCE(p.phone_number,''),COALESCE(p.display_name,'') FROM participant_identifiers pi JOIN participants p ON p.id=pi.participant_id WHERE pi.identifier_type=? AND pi.identifier_value=?`, input.IdentifierType, input.IdentifierValue).Scan(&previous, &previousEmail, &previousPhone, &previousDisplayName)
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				byPhone, ok := conversationParticipantFastPathEligible(input, previousEmail, previousPhone, previousDisplayName)
+				if !ok {
+					return nil
+				}
+				observed, err := s.admittedConversationObservationsPresentTx(ctx, tx, room, previous, previousDisplayName, input)
+				if err != nil || !observed {
+					return err
+				}
+				fastResult = ConversationParticipantResolution{ParticipantID: previous, ByPhone: byPhone}
+				fastDone = true
+				return nil
+			})
+			if err != nil {
+				return ConversationParticipantResolution{}, err
+			}
+			if fastDone {
+				return fastResult, nil
+			}
+		}
+	}
+	var result ConversationParticipantResolution
+	err := s.withPolicyAttributionTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.CheckConversationPolicyPublicationTx(ctx, tx.Tx, nil); err != nil {
+			return err
+		}
+		var full bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`, room).Scan(&full); err != nil {
+			return err
+		}
+		if !full {
+			return ErrConversationPolicyStale
+		}
+		recordAdmittedObservations := func() error {
+			var sourceID int64
+			var sourceType string
+			if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
+				return err
+			}
+			if input.Email != "" {
+				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, input.Email); err != nil {
+					return err
+				}
+			}
+			// Beeper records richer phone evidence with its bridge and account
+			// scope in observationRecorder. Avoid a second, unclassified copy;
+			// other chat importers only have this room-scoped value.
+			if input.Phone != "" && sourceType != sourceTypeBeeper {
+				var serviceSlug *string
+				var scopeKind, scopeValue *string
+				if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+					serviceSlug = &classification.ServiceSlug
+					scopeKind = classification.ScopeKind
+					scopeValue = classification.ScopeValue
+				}
+				if err := s.recordConversationPolicyParticipantObservationTx(
+					ctx, tx, result.ParticipantID, sourceID, room,
+					ContactAddressPhone, serviceSlug, scopeKind, scopeValue, nil, input.Phone,
+				); err != nil {
+					return err
+				}
+			}
+			if input.IdentifierType != sourceTypeBeeper {
+				var serviceSlug *string
+				var scopeKind, scopeValue *string
+				if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+					serviceSlug = &classification.ServiceSlug
+					scopeKind = classification.ScopeKind
+					scopeValue = classification.ScopeValue
+				}
+				if err := s.recordConversationPolicyParticipantObservationTx(
+					ctx, tx, result.ParticipantID, sourceID, room,
+					ContactAddressProviderIdentity, serviceSlug, scopeKind, scopeValue,
+					&input.IdentifierValue, input.IdentifierValue,
+				); err != nil {
+					return err
+				}
+			}
+			if input.DisplayName != "" {
+				var displayName sql.NullString
+				if err := tx.QueryRowContext(ctx, `SELECT display_name FROM participants WHERE id=?`, result.ParticipantID).Scan(&displayName); err != nil {
+					return err
+				}
+				// Legacy rows can keep surrounding whitespace; observations and the
+				// name check compare trimmed names.
+				if displayName.Valid && strings.TrimSpace(displayName.String) == input.DisplayName {
+					return s.recordConversationPolicyParticipantObservationTx(
+						ctx, tx, result.ParticipantID, sourceID, room,
+						ContactAddressDisplayName, nil, nil, nil, nil, input.DisplayName,
+					)
+				}
+			}
+			return nil
+		}
+		var previous int64
+		var previousEmail, previousPhone string
+		err := tx.QueryRowContext(ctx, `SELECT p.id,COALESCE(p.email_address,''),COALESCE(p.phone_number,'') FROM participant_identifiers pi JOIN participants p ON p.id=pi.participant_id WHERE pi.identifier_type=? AND pi.identifier_value=?`, input.IdentifierType, input.IdentifierValue).Scan(&previous, &previousEmail, &previousPhone)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Existing phone resolution is never downgraded by an email-only sighting.
+		if input.Phone == "" && previousPhone != "" {
+			result = ConversationParticipantResolution{ParticipantID: previous, ByPhone: true}
+			return recordAdmittedObservations()
+		}
+		target := previous
+		switch {
+		case input.Phone != "":
+			err = tx.QueryRowContext(ctx, `SELECT id FROM participants WHERE phone_number=?`, input.Phone).Scan(&target)
+		case input.Email != "":
+			err = tx.QueryRowContext(ctx, `SELECT id FROM participants WHERE email_address=?`, input.Email).Scan(&target)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			target = 0
+		} else if err != nil {
+			return err
+		}
+		// Repeated sightings can still restore exact-room email support. Once the
+		// mapping is stable and no profile write is needed, skip historical capture.
+		if input.Phone == "" && previous != 0 && target == previous {
+			stable := true
+			if input.Email == "" && input.DisplayName != "" {
+				var displayName sql.NullString
+				if err := tx.QueryRowContext(ctx, `SELECT display_name FROM participants WHERE id=?`, previous).Scan(&displayName); err != nil {
+					return err
+				}
+				stable = displayName.Valid && displayName.String != ""
+			}
+			if input.Email != "" {
+				normalizedEmail, err := NormalizeServiceValue(nil, ContactAddressEmail, input.Email)
+				if err != nil {
+					return err
+				}
+				var sourceID int64
+				if err := tx.QueryRowContext(ctx, `SELECT source_id FROM conversations WHERE id=?`, room).Scan(&sourceID); err != nil {
+					return err
+				}
+				var observationExists bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM participant_contact_observations
+					WHERE participant_id=? AND source_id=? AND address_kind='email' AND normalized_value=?)`,
+					previous, sourceID, normalizedEmail).Scan(&observationExists); err != nil {
+					return err
+				}
+				stable = observationExists
+			}
+			if stable {
+				result = ConversationParticipantResolution{ParticipantID: previous}
+				return recordAdmittedObservations()
+			}
+		}
+		switch {
+		case input.Phone != "":
+			result.ParticipantID, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
+			result.ByPhone = true
+		case input.Email != "":
+			_, domain, _ := strings.Cut(input.Email, "@")
+			result.ParticipantID, err = ensureParticipantWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, input.Email, input.DisplayName, domain, func() error { return s.bumpParticipantDisplayNameRevisionContext(ctx, tx) })
+		default:
+			result.ParticipantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, input.IdentifierType, input.IdentifierValue, input.DisplayName)
+		}
+		if err != nil {
+			return err
+		}
+		// Merge a bare fallback into a newly resolved email/phone participant,
+		// or upgrade an email-only participant when a phone arrives. Never
+		// merge two distinct phone owners (recycled numbers), and honor
+		// PreserveEmailOwner so shared-email history is kept when requested.
+		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && (!input.PreserveEmailOwner || previousEmail == "" || input.Phone != "") {
+			if err = s.mergeParticipantsTx(ctx, tx, previous, result.ParticipantID); err != nil {
+				return err
+			}
+			result.MergedParticipantID = previous
+		}
+		if err = s.setParticipantIdentifierTx(ctx, tx, result.ParticipantID, input.IdentifierType, input.IdentifierValue); err != nil {
+			return err
+		}
+		return recordAdmittedObservations()
+	})
+	if err != nil {
+		return ConversationParticipantResolution{}, err
+	}
+	return result, nil
+}
+
+func conversationParticipantFastPathEligible(
+	input ConversationParticipantIdentity,
+	previousEmail, previousPhone, previousDisplayName string,
+) (byPhone bool, ok bool) {
+	if input.Phone == "" && previousPhone != "" {
+		return true, true
+	}
+	if input.Phone != "" {
+		if previousPhone != input.Phone {
+			return false, false
+		}
+		byPhone = true
+	} else if input.Email != "" && previousEmail != input.Email {
+		return false, false
+	}
+	if input.DisplayName != "" && previousDisplayName == "" {
+		return false, false
+	}
+	return byPhone, true
+}
+
+func (s *Store) admittedConversationObservationsPresentTx(
+	ctx context.Context, tx *loggedTx, room, participantID int64, storedDisplayName string, input ConversationParticipantIdentity,
+) (bool, error) {
+	needDisplayName := input.DisplayName != "" && strings.TrimSpace(storedDisplayName) == input.DisplayName
+	if input.Email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
+		return true, nil
+	}
+	var sourceID int64
+	var sourceType string
+	if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
+		return false, err
+	}
+	hasEdge := func(obsID int64) (bool, error) {
+		var ok bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM participant_contact_observation_conversations WHERE observation_id=? AND conversation_id=?)`, obsID, room).Scan(&ok)
+		return ok, err
+	}
+	if input.Email != "" {
+		normalized, err := NormalizeServiceValue(nil, ContactAddressEmail, input.Email)
+		if err != nil {
+			return false, err
+		}
+		obs, err := findParticipantObservationTx(ctx, tx, participantID, &sourceID, ContactAddressEmail, nil, nil, nil, normalized, nil, nil)
+		if errors.Is(err, ErrProfileValueNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if ok, err := hasEdge(obs.Envelope.ID); err != nil || !ok {
+			return false, err
+		}
+	}
+	checkPolicyObs := func(kind ContactAddressKind, serviceSlug, scopeKind, scopeValue, providerUserID *string, value string) (bool, error) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return false, nil
+		}
+		scopeKind = trimmedOrNil(scopeKind)
+		scopeValue = trimmedOrNil(scopeValue)
+		providerUserID = trimmedOrNil(providerUserID)
+		service, hasService, err := resolveCommunicationServiceTx(ctx, tx, serviceSlug)
+		if err != nil {
+			return false, err
+		}
+		if err := ValidateServiceScope(service, scopeKind, scopeValue); err != nil {
+			return false, err
+		}
+		var normalized string
+		if kind == ContactAddressProviderIdentity {
+			normalized = value
+		} else {
+			normalized, err = NormalizeServiceValue(service, kind, value)
+			if err != nil {
+				return false, err
+			}
+		}
+		var serviceID any
+		if hasService {
+			serviceID = service.ID
+		}
+		obs, err := findParticipantObservationTx(ctx, tx, participantID, &sourceID, kind, serviceID, scopeKind, scopeValue, normalized, providerUserID, nil)
+		if errors.Is(err, ErrProfileValueNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return hasEdge(obs.Envelope.ID)
+	}
+	if input.Phone != "" && sourceType != sourceTypeBeeper {
+		var serviceSlug, scopeKind, scopeValue *string
+		if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+			serviceSlug = &classification.ServiceSlug
+			scopeKind = classification.ScopeKind
+			scopeValue = classification.ScopeValue
+		}
+		if ok, err := checkPolicyObs(ContactAddressPhone, serviceSlug, scopeKind, scopeValue, nil, input.Phone); err != nil || !ok {
+			return false, err
+		}
+	}
+	if input.IdentifierType != sourceTypeBeeper {
+		var serviceSlug, scopeKind, scopeValue *string
+		if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+			serviceSlug = &classification.ServiceSlug
+			scopeKind = classification.ScopeKind
+			scopeValue = classification.ScopeValue
+		}
+		if ok, err := checkPolicyObs(ContactAddressProviderIdentity, serviceSlug, scopeKind, scopeValue, &input.IdentifierValue, input.IdentifierValue); err != nil || !ok {
+			return false, err
+		}
+	}
+	if needDisplayName {
+		if ok, err := checkPolicyObs(ContactAddressDisplayName, nil, nil, nil, nil, input.DisplayName); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
