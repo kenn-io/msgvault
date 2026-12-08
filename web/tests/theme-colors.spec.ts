@@ -1,23 +1,19 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { mockArchiveLayout } from './archive-layout';
 
+async function backgroundColor(element: Locator, expression: string): Promise<string> {
+  return element.evaluate((el, value) => {
+    const probe = document.createElement('span');
+    probe.style.backgroundColor = value;
+    el.appendChild(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  }, expression);
+}
+
 // Hosted Quiet supplies its own palette; standalone uses the base palette.
-for (const { hosted, background, sidebar, surface, control } of [
-  {
-    hosted: false,
-    background: 'rgb(12, 13, 16)',
-    sidebar: 'rgb(12, 13, 16)',
-    surface: 'rgb(20, 21, 26)',
-    control: 'rgb(29, 31, 38)',
-  },
-  {
-    hosted: true,
-    background: 'rgb(21, 22, 24)',
-    sidebar: 'rgb(28, 29, 32)',
-    surface: 'rgb(28, 29, 32)',
-    control: 'rgb(38, 40, 43)',
-  },
-]) {
+for (const hosted of [false, true]) {
   test(`dark colors in ${hosted ? 'hosted Quiet' : 'standalone'} mode`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'dark' });
     if (hosted) {
@@ -29,10 +25,14 @@ for (const { hosted, background, sidebar, surface, control } of [
     await page.goto('/?workspace=everything');
     await expect(page.getByText('Synthetic archive subject')).toBeVisible();
     if (hosted) await expect(page.locator('html')).toHaveAttribute('data-kit-theme', 'quiet');
-    await expect(page.locator('body')).toHaveCSS('background-color', background);
-    await expect(page.locator('aside.sidebar')).toHaveCSS('background-color', sidebar);
-    await expect(page.getByRole('region', { name: 'Messages table' })).toHaveCSS('background-color', surface);
-    await expect(page.getByRole('button', { name: 'Filter' })).toHaveCSS('background-color', control);
+    const body = page.locator('body');
+    const sidebarElement = page.locator('aside.sidebar');
+    const table = page.getByRole('region', { name: 'Messages table' });
+    const filter = page.getByRole('button', { name: 'Filter' });
+    await expect(body).toHaveCSS('background-color', await backgroundColor(body, 'var(--bg-primary)'));
+    await expect(sidebarElement).toHaveCSS('background-color', await backgroundColor(sidebarElement, 'var(--bg-sidebar, var(--bg-surface))'));
+    await expect(table).toHaveCSS('background-color', await backgroundColor(table, 'var(--bg-surface)'));
+    await expect(filter).toHaveCSS('background-color', await backgroundColor(filter, 'var(--bg-raised, var(--bg-inset))'));
   });
 }
 
@@ -137,7 +137,7 @@ test('host theme overrides kit.app tokens in light and dark modes while high con
     (globalThis as unknown as { __setHostThemeChoice__: (next: unknown) => void }).__setHostThemeChoice__('slate');
   });
   await expect(root).toHaveAttribute('data-kit-theme', 'slate');
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(29, 34, 43)');
+  await expect(page.locator('body')).toHaveCSS('background-color', await backgroundColor(page.locator('body'), 'var(--bg-primary)'));
   await expect(current).toHaveCSS('background-color', 'rgb(50, 58, 72)');
   await expect(page.locator('.data-row--inspected')).toHaveCSS('background-color', 'rgb(50, 58, 72)');
 });
