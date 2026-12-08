@@ -149,7 +149,7 @@ func TestLinkIdentity_CreatesEdgeAndReportsReadyCache(t *testing.T) {
 	srv, wrapped := newIdentityLinkTestServer(t)
 	a := wrapped.mustParticipant(t, "alice@example.com", "Alice", "example.com")
 	b := wrapped.mustParticipant(t, "alice@personal.example", "Alice P", "personal.example")
-	beforeRevision, err := wrapped.IdentityRevision()
+	beforeRevision, err := wrapped.Store.IdentityRevision()
 	require.NoError(err)
 
 	w := postIdentityLink(t, srv, "/api/v1/identity/links", IdentityLinkRequest{ParticipantA: a, ParticipantB: b})
@@ -366,7 +366,7 @@ func TestLinkIdentity_RefresherFailureReportsStaleWithoutFailingRequest(t *testi
 	wrapped.refreshErr = errors.New("cache build lock held by another process")
 	a := wrapped.mustParticipant(t, "alice@example.com", "Alice", "example.com")
 	b := wrapped.mustParticipant(t, "alice@personal.example", "Alice P", "personal.example")
-	beforeRevision, err := wrapped.IdentityRevision()
+	beforeRevision, err := wrapped.Store.IdentityRevision()
 	require.NoError(err)
 
 	w := postIdentityLink(t, srv, "/api/v1/identity/links", IdentityLinkRequest{ParticipantA: a, ParticipantB: b})

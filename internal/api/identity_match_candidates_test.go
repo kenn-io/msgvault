@@ -249,7 +249,7 @@ func TestRejectIdentityMatchCandidateRetainsTheRow(t *testing.T) {
 	assert := assert.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	candidate, alice, bob := seedMatchCandidate(t, st, store.IdentityMatchServiceScopeUsername)
-	beforeRevision, err := st.IdentityRevision()
+	beforeRevision, err := st.Store.IdentityRevision()
 	require.NoError(err)
 
 	response := personRequest(t, srv, http.MethodPost, rejectPath(candidate.ID),
