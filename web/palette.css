@@ -20,6 +20,10 @@
     --nav-rail-width: 56px;
   }
 
+  :root.dark[data-kit-theme] {
+    --selected-list-bg: var(--bg-surface-hover);
+  }
+
   /* Scope desktop font sizes so kit-ui's handheld touch type scale
    * (coarse pointer or :root.kit-type-touch in @layer kit.tokens) still applies. */
   @media not all and (hover: none) and (pointer: coarse) {
