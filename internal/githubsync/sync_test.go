@@ -205,7 +205,7 @@ func TestSyncContinuesAfterDiscoveryAndThreadErrors(t *testing.T) {
 	assert.Equal(t, 1, count)
 	threads, err := followedThreads(t.Context(), st, summary.SourceID)
 	require.NoError(t, err)
-	require.Len(t, threads, 2)
+	require.Len(t, threads, 1)
 	for _, thread := range threads {
 		assert.NotNil(t, thread.CheckedAt)
 	}
@@ -226,7 +226,7 @@ func TestArchiveRenamedAccount(t *testing.T) {
 		messages[i].kind = "github_comment"
 		messages[i].sent = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	}
-	_, err = archiveMessages(t.Context(), st, messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github")), source.ID, thread, "Example", messages)
+	_, err = archiveMessages(t.Context(), messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github")), thread, "Example", messages)
 	require.NoError(t, err)
 	old, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "old")
 	require.NoError(t, err)
@@ -368,6 +368,78 @@ func TestSyncGoneDiscussionIsSkipped(t *testing.T) {
 	assert.Equal(t, 1, summary.Skipped)
 	threads, err := followedThreads(t.Context(), st, summary.SourceID)
 	require.NoError(t, err)
-	require.Len(t, threads, 1)
-	assert.NotNil(t, threads[0].CheckedAt)
+	assert.Empty(t, threads)
+}
+
+func TestSyncRetryRepairsConversationStats(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			fmt.Fprint(w, `{"id":1,"login":"author"}`)
+		case "/users/author/events":
+			fmt.Fprint(w, `[{"type":"IssuesEvent","repo":{"id":123},"payload":{"action":"opened","issue":{"number":7}}}]`)
+		case "/graphql":
+			fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}}}}`)
+		case "/repositories/123/issues/7":
+			fmt.Fprint(w, `{"id":11,"number":7,"title":"Example","body":"Opening","user":{"login":"author"},"created_at":"2026-01-01T00:00:00Z"}`)
+		case "/repositories/123/issues/7/timeline":
+			fmt.Fprint(w, `[]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_stats BEFORE UPDATE OF message_count ON conversations BEGIN SELECT RAISE(FAIL, 'stats unavailable'); END`)
+	require.NoError(t, err)
+	syncer := NewSyncer(st, &Client{api: api})
+	first, err := syncer.Sync(t.Context())
+	require.ErrorContains(t, err, "stats unavailable")
+	known, err := st.MessageExistsBatchContext(t.Context(), first.SourceID, []string{"issue:11"})
+	require.NoError(t, err)
+	require.Len(t, known, 1)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_stats`)
+	require.NoError(t, err)
+	second, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, second.Added)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?`, first.SourceID, "123#7").Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+func TestSyncNewGoneThreadDoesNotFollow(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/user":
+					fmt.Fprint(w, `{"id":1,"login":"author"}`)
+				case "/users/author/events":
+					fmt.Fprint(w, `[{"type":"IssuesEvent","repo":{"id":123},"payload":{"action":"opened","issue":{"number":7}}}]`)
+				case "/graphql":
+					fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}}}}`)
+				default:
+					http.Error(w, "unavailable", status)
+				}
+			}))
+			t.Cleanup(server.Close)
+			base := server.URL + "/"
+			api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			syncer := NewSyncer(st, &Client{api: api})
+			for range 2 {
+				summary, err := syncer.Sync(t.Context())
+				require.NoError(t, err)
+				assert.Equal(t, 1, summary.Skipped)
+				ids, err := st.ListSourceConversationIDsContext(t.Context(), summary.SourceID)
+				require.NoError(t, err)
+				assert.Empty(t, ids)
+			}
+		})
+	}
 }

@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/go-github/v88/github"
 	"go.kenn.io/msgvault/internal/messageimport"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 type threadMessage struct {
@@ -20,20 +19,9 @@ type threadMessage struct {
 	raw             any
 }
 
-func archiveMessages(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID int64, thread threadState, title string, messages []threadMessage) (int, error) {
-	keys := make([]string, 0, len(messages))
-	for _, message := range messages {
-		keys = append(keys, message.key)
-	}
-	known, err := st.MessageExistsBatchContext(ctx, sourceID, keys)
-	if err != nil {
-		return 0, err
-	}
+func archiveMessages(ctx context.Context, writer *messageimport.Writer, thread threadState, title string, messages []threadMessage) (int, error) {
 	added := 0
 	for _, message := range messages {
-		if _, ok := known[message.key]; ok {
-			continue
-		}
 		login := message.sender.GetLogin()
 		sender := messageimport.MessageImportSender{Name: login, ID: strings.ToLower(login)}
 		if login == "" {
@@ -62,7 +50,6 @@ func archiveMessages(ctx context.Context, st *store.Store, writer *messageimport
 		if err != nil {
 			return added, fmt.Errorf("archive %s: %w", message.key, err)
 		}
-		known[message.key] = write.MessageID
 		if write.Created {
 			added++
 		}

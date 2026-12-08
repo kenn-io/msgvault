@@ -16,7 +16,6 @@ const SourceType = "github"
 
 type threadState struct {
 	ID            int64      `json:"-"`
-	Repo          string     `json:"-"`
 	RepoID        int64      `json:"-"`
 	Number        int        `json:"-"`
 	NodeID        string     `json:"-"`

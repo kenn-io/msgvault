@@ -118,10 +118,6 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 			if known[thread.key()] {
 				continue
 			}
-			thread.ID, err = st.EnsureConversationWithTypeContext(ctx, source.ID, thread.key(), "github_thread", "")
-			if err != nil {
-				return err
-			}
 			known[thread.key()] = true
 			threads = append(threads, thread)
 		}
@@ -222,12 +218,18 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 					status = store.SyncRunItemStatusSkipped
 				}
 				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: status, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
-				if !gone(err) {
+				if !gone(err) || thread.ID == 0 {
 					continue
 				}
 			}
 		} else if !unchanged {
-			n, archiveErr := archiveMessages(ctx, st, writer, source.ID, thread, title, messages)
+			if thread.ID == 0 {
+				thread.ID, err = st.EnsureConversationWithTypeContext(ctx, source.ID, thread.key(), "github_thread", "")
+				if err != nil {
+					return summary, err
+				}
+			}
+			n, archiveErr := archiveMessages(ctx, writer, thread, title, messages)
 			summary.Added += n
 			if archiveErr != nil {
 				if classify(archiveErr) == stop {

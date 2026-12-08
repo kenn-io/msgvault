@@ -57,5 +57,6 @@ func (w *Writer) Write(ctx context.Context, message ImportedMessage) (apiimport.
 	if err != nil {
 		return apiimport.Write{}, err
 	}
-	return persist(ctx, w.store, w.sourceID, snapshot, w.senderIdentifierType)
+	snapshot.SenderIdentifierType = w.senderIdentifierType
+	return persist(ctx, w.store, w.sourceID, snapshot)
 }

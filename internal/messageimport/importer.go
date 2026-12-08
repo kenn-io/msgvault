@@ -89,7 +89,7 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 // evidence, then refreshes the stats of the message's conversation and, when
 // a replacement moved it, of the conversation it left. An unchanged retry
 // still refreshes them, which repairs a write interrupted before its stats.
-func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot, identifierType ...string) (apiimport.Write, error) {
+func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot) (apiimport.Write, error) {
 	existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{snapshot.SourceMessageID})
 	if err != nil {
 		return apiimport.Write{}, fmt.Errorf("lookup existing message: %w", err)
@@ -108,7 +108,7 @@ func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snap
 		priorConversationID = ref.ConversationID
 	}
 
-	senderID, err := resolveSender(ctx, st, sourceID, snapshot, identifierType...)
+	senderID, err := resolveSender(ctx, st, sourceID, snapshot)
 	if err != nil {
 		return apiimport.Write{}, err
 	}
@@ -204,15 +204,15 @@ func storedMatches(ctx context.Context, st *store.Store, prior store.MessageMeta
 // resolveSender returns the sender's participant. An email or phone is a
 // global identity shared with every other source; anything else becomes an
 // imported identifier, see senderIdentifier.
-func resolveSender(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot, identifierType ...string) (int64, error) {
+func resolveSender(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot) (int64, error) {
 	sender := snapshot.Sender
 	var (
 		id  int64
 		err error
 	)
 	switch {
-	case len(identifierType) > 0 && identifierType[0] != "" && sender.ID != "":
-		id, err = st.EnsureParticipantByIdentifierContext(ctx, identifierType[0], sender.ID, sender.Name)
+	case snapshot.SenderIdentifierType != "" && sender.ID != "":
+		id, err = st.EnsureParticipantByIdentifierContext(ctx, snapshot.SenderIdentifierType, sender.ID, sender.Name)
 	case sender.Email != "":
 		_, domain, _ := strings.Cut(sender.Email, "@")
 		id, err = st.EnsureParticipantContext(ctx, sender.Email, sender.Name, domain)

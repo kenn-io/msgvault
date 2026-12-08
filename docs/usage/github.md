@@ -27,10 +27,14 @@ Run `msgvault source github sync` for an immediate sync. GitHub's activity feed
 keeps at most 300 events for up to 90 days. The first sync finds issue and pull
 request threads only within that retained window; discussion discovery uses
 GraphQL. Poll at least hourly; a busy account may need a shorter interval.
-Events already missing from that feed cannot be recovered by this source.
+Events already missing from that feed cannot be recovered by this source. Only
+`opened` issue and pull request events discover a thread; closing, labeling,
+or merging someone else's thread without writing in it does not.
 
 GitHub participants use lowercased logins, matching GitHub notification email.
 A renamed account starts a new participant; link them through people curation.
-Edits do not replace a message already archived. Notifications and releases are
-outside this source. Discussion close events have no recorded actor, and reopening is not recorded.
+Edits can be reflected when a thread is fetched again. Notifications and
+releases are outside this source. Discussion close and reopen events have no
+recorded actor. A second reopen of the same discussion is not recorded as a
+separate event; the reopen timestamp reflects its latest observed update.
 Closed threads remain followed, so polling costs grow with the number of followed threads.
