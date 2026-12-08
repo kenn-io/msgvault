@@ -41,6 +41,7 @@
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
+  const unresolved = $derived(source.unresolved);
   const runs = $derived([latest, source.last_successful_sync?.id !== latest?.id ? source.last_successful_sync : undefined].filter((run): run is NonNullable<typeof run> => Boolean(run)));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
@@ -83,6 +84,24 @@
     const cause = code ? ` Discord error code ${code}.` : status ? ` Discord returned HTTP ${status}.` : '';
     return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Some of its content couldn't be fetched this sync. The next sync will try again.${cause}`];
   }
+  const messages = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'message' : 'messages'}`;
+  const storage = () => `Check disk space and permissions${unresolved?.attachments_dir ? ` for ${unresolved.attachments_dir}` : ''}`;
+  // Without Sync now, a retry runs the command shown under Sync.
+  const again = $derived(source.can_sync || !syncCommand(source) ? 'sync again' : 'run the sync command below');
+  // Only a re-import retries a file import's failures; a sync leaves them.
+  const reimport = 'import the file again';
+  const retry = $derived(unresolved?.from_imports ? unresolved.from_syncs ? `${reimport} and ${again}` : reimport : again);
+  // A file import's first cause already says to import the file again.
+  const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail ? `, then ${retry}` : ''}.`);
+  const CAUSES: Record<string, (n: number) => string> = {
+    unreadable: n => `Couldn't read ${messages(n)} from the file.${mail ? ` To retry, ${reimport}.` : ''}`,
+    too_large: n => `${messages(n)} ${n === 1 ? 'is' : 'are'} over the size limit.${mail ? ` To retry, ${reimport}.` : ''}`,
+    download: n => `Couldn't download ${messages(n)}. To retry, ${again}.`,
+    save: n => `Couldn't save ${messages(n)}. ${storage()}${mail ? `, then ${retry}` : ''}.`,
+    attachments: n => `Couldn't archive attachments or images from ${messages(n)}. ${storage()}.${unresolved?.remote_images_off ? ` ${imagesHint}` : mail ? ` To retry, ${retry}.` : ''}`,
+  };
+  // Causes where the message is archived but some of its content is missing.
+  const PARTIAL = ['attachments'];
 </script>
 
 <SidePanel {title} {onclose}>
@@ -95,13 +114,29 @@
         {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>
+    {#if source.sync_unavailable_reason === 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
+      <section class="block" aria-label="Sync"><span class="muted">{syncUnavailableLabel(source.sync_unavailable_reason)}</span></section>
+    {/if}
+    {#if unresolved}
+      <section class="block" aria-labelledby="unresolved-heading">
+        <h3 id="unresolved-heading">{messages(unresolved.total)} not {unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported</h3>
+        <ul class="causes">
+          {#each unresolved.groups as group, index (group.cause)}
+            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ' Import this file again to retry.' : ''}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
+            </li>
+          {/each}
+        </ul>
+        {#if unresolved.remote_images_off && !unresolved.groups.some(group => group.cause === 'attachments')}<p class="causes">{imagesHint}</p>{/if}
+      </section>
+    {/if}
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
-    {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && (!syncing || needsReanchor(source))}
+    {#if source.sync_unavailable_reason !== 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && (!syncing || needsReanchor(source))}
       {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">
         <span class="muted">{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-        {#if command}<CommandLine {command} />{/if}
+        {#if command}{#if mail}<span>Run <code>{command}</code> to sync.</span>{:else}<CommandLine {command} />{/if}{/if}
       </section>
     {/if}
     {#if mail}
@@ -206,13 +241,27 @@
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
   }
-  .runs {
+  .runs,
+  .causes,
+  .examples {
     display: grid;
     width: 100%;
     gap: var(--field-gap);
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+  .causes {
+    font-size: var(--font-size-sm);
+  }
+  #unresolved-heading {
+    color: var(--status-warning-ink);
+  }
+  .examples {
+    gap: var(--label-gap);
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
   .runs > li {
     display: flex;

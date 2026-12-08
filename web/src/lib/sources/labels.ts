@@ -50,7 +50,7 @@ export function isOnDemandSourceType(code: string): boolean {
   return ON_DEMAND_SOURCE_TYPES.has(code);
 }
 
-type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'scheduler_queued' | 'scheduler_started_at'>>;
+type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'scheduler_queued' | 'scheduler_started_at' | 'unresolved'>>;
 
 export function syncRunning(source: StateSource): boolean {
   return Boolean(source.active_sync || source.scheduler_started_at || source.latest_sync?.status === 'running');
@@ -59,13 +59,15 @@ export function syncRunning(source: StateSource): boolean {
 /** The run state a source shows, or undefined when it has never synced. */
 export function sourceRunState(source: StateSource): string | undefined {
   const latest = source.latest_sync;
+  const partial = (latest?.errors_count ?? 0) > 0 || Boolean(source.unresolved);
   if (syncRunning(source)) return 'running';
-  if (source.scheduler_queued && latest?.status !== 'failed' && !(latest?.status === 'completed' && latest.errors_count > 0)) return 'queued';
+  if (source.scheduler_queued && latest?.status !== 'failed' && !(latest?.status === 'completed' && partial)) return 'queued';
   if (!latest) return undefined;
   if (latest.status === 'paused') return 'paused';
   if (latest.status === 'cancelled') return 'cancelled';
-  if (latest.status === 'failed') return 'failed';
-  if (latest.status === 'completed') return latest.errors_count > 0 ? 'partial' : 'succeeded';
+  // A file import that skipped items ends failed, yet the rest of the file imported.
+  if (latest.status === 'failed') return latest.errors_count > 0 && source.unresolved ? 'partial' : 'failed';
+  if (latest.status === 'completed') return partial ? 'partial' : 'succeeded';
   return undefined;
 }
 
@@ -86,7 +88,7 @@ export function syncCommand(source: Pick<SourceStatus, 'id' | 'source_type' | 's
   if (needsReanchor(source) && source.source_type === 'beeper' && source.identifier) {
     return `msgvault sync-beeper reanchor --account ${source.identifier}`;
   }
-  if (source.sync_unavailable_reason !== 'sync_not_configured') return undefined;
+  if (!['sync_not_configured', 'scheduler_unavailable'].includes(source.sync_unavailable_reason ?? '')) return undefined;
   if (!['gmail', 'imap', 'msmail'].includes(source.source_type)) return undefined;
   return `msgvault ${source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id ${source.id}`;
 }

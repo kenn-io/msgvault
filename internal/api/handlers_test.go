@@ -3908,6 +3908,43 @@ func TestHandleSourceStatus(t *testing.T) {
 	assert.NotEmpty(got.LastSuccessfulSync.ItemErrors[0].CreatedAt, "LastSuccessfulSync.ItemErrors[0].CreatedAt")
 }
 
+func TestHandleSourceStatusSummarizesUnresolvedMail(t *testing.T) {
+	for _, tc := range []struct {
+		sourceType, syncType string
+		want                 bool
+	}{
+		{"mbox", "import-mbox", true},
+		{"hey", "import-mbox", true},
+		{"maildir", "import-maildir", true},
+		{"yahoo", "import-mbox", true},
+		{"gmail", "full", true},
+		{"", "full", true},
+		{"discord", "full", false},
+	} {
+		t.Run(tc.sourceType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+			source, err := st.GetOrCreateSource(tc.sourceType, "me@example.com")
+			require.NoError(t, err)
+			run, err := st.StartSync(source.ID, tc.syncType)
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error"}))
+			require.NoError(t, st.CompleteSync(run, ""))
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var resp SourceStatusResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			require.Len(t, resp.Sources, 1)
+			if !tc.want {
+				assert.Nil(t, resp.Sources[0].Unresolved)
+				return
+			}
+			assert.Equal(t, &UnresolvedSummary{Total: 1, Groups: []UnresolvedGroup{{Cause: "download", Count: 1, Examples: []string{}}}, AttachmentsDir: srv.cfg.AttachmentsDir(), FromSyncs: true}, resp.Sources[0].Unresolved)
+		})
+	}
+}
+
 func TestHandleSourceStatusUsesLastErrorFreeRun(t *testing.T) {
 	for _, sourceType := range []string{"discord", "slack"} {
 		t.Run(sourceType, func(t *testing.T) {

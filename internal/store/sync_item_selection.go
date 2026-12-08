@@ -12,18 +12,19 @@ package store
 func latestSyncItemIDsQuery(forMessage bool) string {
 	selection := "SELECT MAX(i.id)"
 	identity := ""
-	lowerBound := "?"
 	latest := " GROUP BY i.source_message_id"
+	// An incremental sync rereads no file, so file imports' outcomes outlast it.
+	bound := "(r.id >= ? OR r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir'))"
 	if forMessage {
 		// Keep the unit lookup's early-stop plan instead of grouping the source.
 		selection = "SELECT i.id"
 		identity = " AND i.source_message_id = ?"
-		lowerBound = "COALESCE((SELECT id " + lastSuccessfulSyncSelection("=") + "), 0)"
+		bound = "r.id >= COALESCE((SELECT id " + lastSuccessfulSyncSelection("=") + "), 0)"
 		latest = " ORDER BY i.id DESC LIMIT 1"
 	}
 	return selection + `
 		FROM sync_run_items i
 		JOIN sync_runs r ON r.id = i.sync_run_id
 		WHERE r.source_id = ?` + identity + ` AND i.phase IN ('fetch', 'ingest')
-		AND r.id >= ` + lowerBound + latest
+		AND ` + bound + latest
 }

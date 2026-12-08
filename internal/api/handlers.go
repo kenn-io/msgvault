@@ -150,6 +150,28 @@ type SourceStatus struct {
 	// failing, which takes several failures in a row.
 	ConsecutiveFailures int     `json:"consecutive_failures,omitzero"`
 	FailingSince        *string `json:"failing_since,omitempty"`
+	// Unresolved summarizes the messages a mail source's syncs or imports
+	// left out until a later run brings them in.
+	Unresolved *UnresolvedSummary `json:"unresolved,omitempty"`
+}
+
+// UnresolvedSummary counts a mail source's unresolved messages by cause.
+type UnresolvedSummary struct {
+	Total           int64             `json:"total"`
+	Groups          []UnresolvedGroup `json:"groups"`
+	AttachmentsDir  string            `json:"attachments_dir,omitempty"`
+	RemoteImagesOff bool              `json:"remote_images_off,omitempty"`
+	// FromImports and FromSyncs say whether the remaining failures came from
+	// file imports, which a re-import retries, or from syncs.
+	FromImports bool `json:"from_imports,omitempty"`
+	FromSyncs   bool `json:"from_syncs,omitempty"`
+}
+
+// UnresolvedGroup counts unresolved messages with one cause, with up to three examples.
+type UnresolvedGroup struct {
+	Cause    string   `json:"cause"`
+	Count    int64    `json:"count"`
+	Examples []string `json:"examples"`
 }
 
 // SyncRunStatus represents the API-visible details for a sync run.
@@ -2326,7 +2348,31 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
+	mail := mailSourceTypes[source.SourceType]
+	if !mail {
+		// MBOX imports accept any source type.
+		if mail, err = statusStore.HasMailImportsContext(ctx, source.ID); err != nil {
+			return SourceStatus{}, err
+		}
+	}
+	if mail {
+		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
+		if err != nil {
+			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
+		}
+		if len(summary.Groups) > 0 {
+			status.Unresolved = &UnresolvedSummary{Total: summary.Messages, AttachmentsDir: s.cfg.AttachmentsDir(), RemoteImagesOff: summary.PendingImages && !s.cfg.Sync.ArchiveRemoteImages, FromImports: summary.FromImports, FromSyncs: summary.FromSyncs}
+			for _, group := range summary.Groups {
+				status.Unresolved.Groups = append(status.Unresolved.Groups, UnresolvedGroup{Cause: group.Cause, Count: group.Count, Examples: group.Examples})
+			}
+		}
+	}
 	return status, nil
+}
+
+var mailSourceTypes = map[string]bool{
+	sourceTypeGmail: true, "": true, "imap": true, "msmail": true, // "" is a legacy Gmail source
+	"mbox": true, "hey": true, "google-groups": true, "eml": true, "maildir": true,
 }
 
 // applyFailingSource marks status when its source is in the failing list.

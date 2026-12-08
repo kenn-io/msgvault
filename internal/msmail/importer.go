@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,7 +116,20 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, sum: sum, cursors: cursors, retried: map[string]bool{}}
+	// A message with an earlier failure settles when its content stores, with or without a retry marker.
+	failures, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	if err != nil {
+		return sum, fmt.Errorf("list unresolved messages: %w", err)
+	}
+	// Only Microsoft message failures; a file import may share the source.
+	unresolved := make(map[string]bool, len(failures))
+	for _, item := range failures {
+		switch item.ErrorKind {
+		case "msmail_download", "msmail_attachment", "ingest_error":
+			unresolved[item.SourceMessageID] = true
+		}
+	}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, retried: map[string]bool{}, unresolved: unresolved}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -270,8 +284,11 @@ type syncer struct {
 	opts     Options
 	log      *slog.Logger
 	sourceID int64
-	sum      *Summary
-	labels   map[string]int64 // Graph folder ID -> label ID
+	syncID   int64
+	// unresolved holds message IDs with failures from earlier runs.
+	unresolved map[string]bool
+	sum        *Summary
+	labels     map[string]int64 // Graph folder ID -> label ID
 
 	// drafts is the Drafts folder. A draft keeps its ID while it is edited,
 	// so a known draft is downloaded again when delta reports it.
@@ -463,6 +480,15 @@ func (s *syncer) attachmentsStored(ctx context.Context, messageID int64, atts []
 	return s.st.AttachmentPartsStoredContext(ctx, messageID, parts)
 }
 
+// record notes a message's outcome, so Sources shows a failure until a later sync settles it.
+func (s *syncer) record(ctx context.Context, id, status, kind string) error {
+	err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: id, Phase: "fetch", Status: status, ErrorKind: kind})
+	if err != nil {
+		return fmt.Errorf("record message outcome: %w", err)
+	}
+	return nil
+}
+
 // retryMessages retries failed message downloads and incomplete attachments. A message that is gone is marked deleted.
 func (s *syncer) retryMessages(ctx context.Context) error {
 	var ids []string
@@ -471,6 +497,13 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			ids = append(ids, id)
 		}
 	}
+	// A failure whose retry marker was never saved is looked up too.
+	for id := range s.unresolved {
+		if _, marked := s.cursors[retryPrefix+id]; !marked {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
 	// A marker is removed only when its retry is done, so every error path
 	// leaves it in the checkpoint for the next sync.
 	for _, id := range ids {
@@ -482,11 +515,14 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 		info, err := s.c.LookupMessage(ctx, id)
 		parent := info.ParentFolderID
 		if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && parent == s.deletions) {
+			// An archived message keeps an attachment failure after the provider removes it.
 			if known[id] != 0 {
 				if err := s.st.MarkMessagesDeletedBatch(ctx, s.sourceID, []string{id}); err != nil {
 					return err
 				}
 				s.sum.Deleted++
+			} else if err := s.record(ctx, id, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {
+				return err
 			}
 			delete(s.cursors, key)
 			continue
@@ -649,7 +685,16 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 		if storeErr != nil {
 			continue
 		}
+		retried := s.cursors[retryPrefix+r.msg.ID] != ""
 		if errors.Is(r.err, msgraph.ErrNotFound) {
+			// An archived message keeps an attachment failure after the provider removes it.
+			if (retried || s.unresolved[r.msg.ID]) && r.msg.archiveID == 0 {
+				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {
+					storeErr = err
+					cancel()
+					continue
+				}
+			}
 			if r.msg.archiveID == 0 {
 				delete(s.cursors, retryPrefix+r.msg.ID)
 				continue
@@ -663,6 +708,13 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.log.Warn("message download failed, retrying on the next sync", "id", r.msg.ID, "error", r.err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
+			// A saved message keeps its earlier outcome, such as an attachment failure.
+			if r.msg.archiveID == 0 {
+				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "msmail_download"); err != nil {
+					storeErr = err
+					cancel()
+				}
+			}
 			continue
 		}
 		sum := sha256.Sum256(r.raw)
@@ -680,18 +732,35 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			labelIDs, r.msg.ID, hex.EncodeToString(sum[:]), r.raw, r.msg.ReceivedDateTime, s.log, s.opts.RelayedSenders); err != nil {
 			storeErr = fmt.Errorf("store message %s: %w", r.msg.ID, err)
 			s.sum.Errors++
+			if r.msg.archiveID == 0 {
+				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "ingest_error"); err != nil {
+					storeErr = errors.Join(storeErr, err)
+				} else {
+					s.cursors[retryPrefix+r.msg.ID] = folderID
+				}
+			}
 			cancel()
 			continue
 		}
 		s.observe(r.msg.ID, folderID, r.msg.IsRead)
+		var recordErr error
 		if err := s.afterStore(ctx, r.msg, r.raw); err != nil {
 			// A later walk skips stored messages, so incomplete processing needs a retry.
 			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
 			delete(s.retried, retryPrefix+r.msg.ID)
+			recordErr = s.record(ctx, r.msg.ID, store.SyncRunItemStatusError, "msmail_attachment")
 		} else {
 			s.clearRetry(r.msg.ID)
+			if retried || s.unresolved[r.msg.ID] {
+				recordErr = s.record(ctx, r.msg.ID, store.SyncRunItemStatusResolved, "")
+			}
+		}
+		if recordErr != nil {
+			storeErr = recordErr
+			cancel()
+			continue
 		}
 		if r.msg.archiveID == 0 {
 			s.sum.Added++

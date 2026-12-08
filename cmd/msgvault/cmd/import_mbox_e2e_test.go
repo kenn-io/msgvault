@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -135,7 +136,7 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	require.NoError(err, "attachment file missing")
 }
 
-func TestImportMboxCmd_AttachmentFailureIsBestEffort(t *testing.T) {
+func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 	cfg := testConfigValue()
 	cfgFile := ""
 	homeDir := ""
@@ -209,9 +210,7 @@ func TestImportMboxCmd_AttachmentFailureIsBestEffort(t *testing.T) {
 		"--checkpoint-interval", "1",
 	})
 
-	// Attachment storage failures are best-effort: the import
-	// succeeds even though the attachment file can't be written.
-	require.NoError(t, rootCmd.ExecuteContext(t.Context()), "expected success")
+	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 errors")
 }
 
 func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
@@ -474,4 +473,34 @@ func TestImportMboxCmd_InterruptedConfirmsIdentityRunsMigrationAndPrintsSummary(
 	}
 	assert.ElementsMatch([]string{"archive@example.com", "legacy@example.com"}, addresses,
 		"the source keeps its own identifier and gains the migrated legacy address")
+}
+
+func TestImportMboxCmd_RejectsZipWithRepeatedMemberPath(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "export.zip")
+	f, err := os.Create(zipPath)
+	require.NoError(t, err)
+	zw := zip.NewWriter(f)
+	for _, subject := range []string{"One", "Two"} {
+		w, err := zw.Create("Inbox/mail.mbox")
+		require.NoError(t, err)
+		_, err = w.Write([]byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: " + subject + "\n\nBody\n"))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	require.NoError(t, f.Close())
+	rootCmd.SetOut(io.Discard)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--no-attachments"})
+	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), `more than one entry named "Inbox/mail.mbox"`)
+	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Zero(t, count, "no member imports")
 }

@@ -35,7 +35,10 @@ describe('source labels', () => {
     [{ active_sync: null, latest_sync: run('paused') }, 'paused'],
     [{ active_sync: run('running'), latest_sync: run('completed') }, 'running'],
     [{ active_sync: null, latest_sync: run('completed') }, 'succeeded'],
+    [{ active_sync: null, latest_sync: run('completed'), scheduler_queued: true, unresolved: { total: 1, groups: [{ cause: 'download', count: 1, examples: [] }] } }, 'partial'],
     [{ active_sync: null, latest_sync: run('failed') }, 'failed'],
+    [{ active_sync: null, latest_sync: run('failed', 2), unresolved: { total: 2, groups: [{ cause: 'download', count: 2, examples: [] }] } }, 'partial'],
+    [{ active_sync: null, latest_sync: run('failed'), unresolved: { total: 2, groups: [{ cause: 'download', count: 2, examples: [] }] } }, 'failed'],
     [{ active_sync: null, latest_sync: null }, undefined],
   ])('maps source run state %#', (source, want) => expect(sourceRunState(source)).toBe(want));
 });
@@ -46,7 +49,8 @@ it('prefers the run error over the scheduler error', () => {
 
 
 it.each([
-  ['gmail', 'user@example.com', 'scheduler_unavailable', run('completed'), undefined],
+  ['gmail', 'user@example.com', 'scheduler_unavailable', run('completed'), 'msgvault sync --source-id 4'],
+  ['gmail', 'user@example.com', 'scheduler_unavailable', null, 'msgvault sync-full --source-id 4'],
   ['gmail', 'user@example.com', 'sync_not_configured', run('completed'), 'msgvault sync --source-id 4'],
   ['beeper', 'signal', 'sync_not_configured', run('completed'), undefined],
   ['beeper', 'signal', 'reanchor_required', run('completed'), 'msgvault sync-beeper reanchor --account signal'],

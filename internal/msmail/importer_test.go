@@ -649,12 +649,33 @@ func TestImportStoreFailureDoesNotAdvanceCursor(t *testing.T) {
 
 	_, err = f.sync(t, st)
 	require.Error(err)
+	assert.Equal(int64(1), unresolvedTotal(t, st))
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_m2`)
 	require.NoError(err)
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal(map[string]string{"m1": "Inbox", "m2": "Inbox"}, state(t, st))
+	assert.Zero(unresolvedTotal(t, st))
+}
+
+func TestImportStoreFailureThenMessageDisappears(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail one insert")
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("m1", "inbox")
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_m1 BEFORE INSERT ON messages
+		WHEN NEW.source_message_id = 'm1' BEGIN SELECT RAISE(ABORT, 'boom'); END`)
+	require.NoError(t, err)
+	_, err = f.sync(t, st)
+	require.Error(t, err)
+	require.Equal(t, int64(1), unresolvedTotal(t, st))
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_m1`)
+	require.NoError(t, err)
+	f.remove("m1")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, unresolvedTotal(t, st))
 }
 
 // A walk after an expired cursor that is interrupted starts over on the next
@@ -759,6 +780,104 @@ func attachmentHash(t *testing.T, st *store.Store) string {
 	return hash
 }
 
+// Storing a message's content settles its earlier failure without a retry marker.
+func TestImportStoredMessageSettlesFailureWithoutRetryMarker(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	var sourceID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
+	run, err := st.StartSync(sourceID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_attachment"}))
+	// m2 failed to download, then the server deleted it.
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m2", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download"}))
+	require.NoError(t, st.CompleteSync(run, ""))
+	require.Equal(t, int64(2), unresolvedTotal(t, st))
+	f.put("m1", "inbox")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, unresolvedTotal(t, st))
+}
+
+// A file import's failure on the same source stays listed through Microsoft syncs.
+func TestImportLeavesFileImportFailures(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	var sourceID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
+	run, err := st.StartSync(sourceID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: `mbox:"/mail/export.mbox"#1`, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_too_large"}))
+	require.NoError(t, st.FailSync(run, "completed with 1 errors"))
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors)
+	assert.Equal(t, int64(1), unresolvedTotal(t, st))
+}
+
+// A download failure without a retry marker settles when the download finds the message gone.
+func TestImportMarkerlessFailureSettlesWhenDownloadFindsMessageGone(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	var sourceID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
+	run, err := st.StartSync(sourceID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download"}))
+	require.NoError(t, st.CompleteSync(run, ""))
+	f.put("m1", "inbox")
+	f.goneOnValue["m1"] = true
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, unresolvedTotal(t, st))
+}
+
+// An archived message keeps its attachment failure after the provider removes it.
+func TestImportAttachmentFailureOutlivesRemovedMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	f.attachDir = filepath.Join(blocker, "attachments") // cannot be created
+	f.withAttachment["m1"] = true
+	f.put("m1", "inbox")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), unresolvedTotal(t, st))
+	f.remove("m1")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), unresolvedTotal(t, st))
+}
+
+// A failure for a message removed from the archive settles once the provider removes it too.
+func TestImportAttachmentFailureSettlesWhenLocallyRemovedMessageIsGone(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	f.attachDir = filepath.Join(blocker, "attachments") // cannot be created
+	f.withAttachment["m1"] = true
+	f.put("m1", "inbox")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), unresolvedTotal(t, st))
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM messages WHERE source_message_id = 'm1'`)
+	require.NoError(t, err)
+	f.remove("m1")
+	for range 2 {
+		_, err = f.sync(t, st)
+		require.NoError(t, err)
+		assert.Zero(t, unresolvedTotal(t, st))
+	}
+}
+
 // A new message whose attachment cannot be written is downloaded again on the
 // next sync, even though a walk skips known messages.
 func TestImportNewMessageAttachmentWriteFails(t *testing.T) {
@@ -775,12 +894,19 @@ func TestImportNewMessageAttachmentWriteFails(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, sum.Errors)
 	assert.Equal([2]int{0, 0}, attachments(t, st))
+	assert.Equal(int64(1), unresolvedTotal(t, st))
+	f.badValue["m1"] = true
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(int64(1), unresolvedTotal(t, st), "a failed download keeps the attachment failure")
+	f.badValue["m1"] = false
 
 	f.attachDir = ""
 	f.expired["inbox"] = true // the next sync walks, and a walk skips known messages
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal([2]int{1, 1}, attachments(t, st))
+	assert.Zero(unresolvedTotal(t, st))
 	var hasDate bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT internal_date IS NOT NULL FROM messages WHERE source_message_id = 'm1'`).Scan(&hasDate))
 	assert.True(hasDate, "the retry keeps the receipt time")
@@ -961,6 +1087,11 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err := f.sync(t, st)
 			require.NoError(err)
 			assert.Equal(1, sum.Errors)
+			wantUnresolved := int64(1)
+			if archived {
+				wantUnresolved = 0
+			}
+			assert.Equal(wantUnresolved, unresolvedTotal(t, st), "an older copy of the message is archived")
 			assert.Equal("Archive", state(t, st)["good2"])
 			assert.Equal("Inbox", state(t, st)["good1"])
 
@@ -983,6 +1114,7 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			sum, err = f.sync(t, st)
 			require.NoError(err)
 			assert.Zero(sum.Errors)
+			assert.Zero(unresolvedTotal(t, st))
 			assert.Equal("Archive", state(t, st)["bad"])
 			want := "body bad v0"
 			if archived {
@@ -1258,4 +1390,17 @@ func TestImportRetiredFolderKeepsCursorUntilObservationSaved(t *testing.T) {
 	inbox, read := providerMailboxState(t, st, ids["moved"])
 	assert.Equal("outside", inbox)
 	assert.Equal("read", read)
+}
+
+func unresolvedTotal(t *testing.T, st *store.Store) int64 {
+	t.Helper()
+	var sourceID, total int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources`).Scan(&sourceID))
+	unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), sourceID)
+	require.NoError(t, err)
+	groups := unresolvedSummary.Groups
+	for _, group := range groups {
+		total += group.Count
+	}
+	return total
 }

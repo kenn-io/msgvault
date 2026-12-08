@@ -964,3 +964,67 @@ func scheduledIMAPSyncFixture(t *testing.T, addr string) (*store.Store, *store.S
 	require.NoError(t, imaplib.SaveCredentials(cfg.TokensDir(), src.Identifier, testutil.IMAPTestPassword))
 	return st, src, cfg, testInvocationContext(t.Context(), cfg, invocationOptions{})
 }
+
+// A download failure clears once a complete scan of its mailbox no longer
+// finds the message. Failures in mailboxes the scan skipped stay, and so does
+// an attachment failure for a message still archived.
+func TestApplyIMAPMailboxDeltas_SettlesFailuresForDeletedMessages(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("imap", "imap://alice@example.com")
+	require.NoError(err)
+	seedIMAPMessage(t, st, src, "INBOX|5", "attachment@example.com")
+	failed, err := st.StartSync(src.ID, "full")
+	require.NoError(err)
+	for _, item := range []struct{ id, kind string }{
+		{"INBOX|2", "fetch_error"}, {"INBOX|4", "fetch_error"},
+		{"INBOX|5", "attachment_error"}, {"Archive|9", "fetch_error"},
+		{"All Mail|7", "fetch_error"}, {"Renumbered|8", "fetch_error"},
+	} {
+		require.NoError(st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: failed, SourceMessageID: item.id, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: item.kind}))
+	}
+	require.NoError(st.FailSync(failed, "completed with 4 errors"))
+	require.NoError(st.UpsertIMAPFolderStates(src.ID, []store.IMAPFolderState{
+		{Mailbox: "All Mail", UIDValidity: 17, UIDNext: 8},
+		{Mailbox: "Renumbered", UIDValidity: 3, UIDNext: 9},
+	}))
+
+	summary := completedIMAPSyncSummary(t, st, src)
+	// A rebuilt snapshot in the same UIDVALIDITY epoch still confirms deletion;
+	// a new epoch renumbers UIDs, so it confirms nothing.
+	require.NoError(applyIMAPMailboxDeltas(t.Context(), st, src, summary.SyncRunID, []imaplib.MailboxDelta{
+		{Mailbox: "INBOX", State: imaplib.FolderState{UIDValidity: 17, UIDNext: 6, KnownUIDs: []uint32{2, 3, 5}}},
+		{Mailbox: "All Mail", Reset: true, State: imaplib.FolderState{UIDValidity: 17, UIDNext: 8, KnownUIDs: []uint32{1}}},
+		{Mailbox: "Renumbered", Reset: true, State: imaplib.FolderState{UIDValidity: 4, UIDNext: 9, KnownUIDs: []uint32{1}}},
+	}, nil, true))
+
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(err)
+	var ids []string
+	for _, item := range items {
+		ids = append(ids, item.SourceMessageID)
+	}
+	assert.ElementsMatch(t, []string{"INBOX|2", "INBOX|5", "Archive|9", "Renumbered|8"}, ids)
+}
+
+// A complete topology without a mailbox confirms the mailbox and its
+// messages are gone.
+func TestApplyIMAPMailboxDeltas_SettlesFailuresInDeletedMailbox(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("imap", "imap://alice@example.com")
+	require.NoError(err)
+	failed, err := st.StartSync(src.ID, "full")
+	require.NoError(err)
+	require.NoError(st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: failed, SourceMessageID: "Archive|9", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error"}))
+	require.NoError(st.FailSync(failed, "completed with 1 errors"))
+
+	summary := completedIMAPSyncSummary(t, st, src)
+	require.NoError(applyIMAPMailboxDeltas(t.Context(), st, src, summary.SyncRunID, []imaplib.MailboxDelta{
+		{Mailbox: "INBOX", State: imaplib.FolderState{UIDValidity: 17, UIDNext: 2, KnownUIDs: []uint32{1}}},
+	}, nil, false))
+
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(err)
+	assert.Empty(t, items)
+}

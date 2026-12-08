@@ -205,6 +205,8 @@ type SourceStatusStore interface {
 	GetLastErrorFreeSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*store.SyncRun, error)
 	CountSyncRunItemsContext(ctx context.Context, syncRunID int64, status string) (int64, error)
 	ListSyncRunItemsContext(ctx context.Context, syncRunID int64, status string, limit int) ([]store.SyncRunItem, error)
+	SummarizeUnresolved(ctx context.Context, sourceID int64) (store.UnresolvedSummary, error)
+	HasMailImportsContext(ctx context.Context, sourceID int64) (bool, error)
 }
 
 // StoreStats is an alias for store.Stats — single source of truth.

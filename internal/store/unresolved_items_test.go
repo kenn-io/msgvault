@@ -1,0 +1,111 @@
+package store_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+)
+
+func TestSummarizeUnresolvedItems(t *testing.T) {
+	f := storetest.New(t)
+	run := f.StartSync()
+	f.NewMessage().WithSourceMessageID("stored").WithSubject("Quarterly plan").WithSentAt(time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC)).Create(t, f.Store)
+	arrived := f.NewMessage().WithSourceMessageID("arrived").Create(t, f.Store)
+	require.NoError(t, f.Store.UpsertMessageRaw(arrived, []byte("Subject: arrived\r\n\r\nbody")))
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "/mail/a.eml", Status: "error", ErrorKind: "directory_read_error"},
+		{SourceMessageID: "mbox:/exports/mail.mbox#7", Status: "error", ErrorKind: "mbox_too_large", ErrorMessage: "/exports/mail.mbox, message 7"},
+		{SourceMessageID: "missing", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "HTTP 500"},
+		{SourceMessageID: "stored", Status: "error", ErrorKind: "attachment_error"},
+		{SourceMessageID: "future", Status: "error", ErrorKind: "future_error"},
+		// The message's arrival settles a failure to archive it.
+		{SourceMessageID: "arrived", Status: "error", ErrorKind: "ingest_error"},
+		{SourceMessageID: "/mail/c.eml", Status: "error", ErrorKind: "directory_read_error"},
+	} {
+		item.SyncRunID, item.Phase = run, "ingest"
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(6), summary.Messages)
+	assert.True(t, summary.FromImports, "file import failures remain")
+	assert.True(t, summary.FromSyncs, "sync failures remain")
+	assert.Equal(t, []store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseUnreadable, Count: 2, Examples: []string{"/mail/a.eml", "/mail/c.eml"}},
+		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{"/exports/mail.mbox, message 7"}},
+		{Cause: store.UnresolvedCauseDownload, Count: 1, Examples: []string{}},
+		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"Quarterly plan · 2026-03-04"}},
+		{Cause: store.UnresolvedCauseOther, Count: 1, Examples: []string{}},
+	}, summary.Groups)
+	t.Run("stored message requires raw", func(t *testing.T) {
+		f := storetest.New(t)
+		id := f.NewMessage().WithSourceMessageID("missing-raw").WithSubject("Example").Create(t, f.Store)
+		run := f.StartSync()
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "missing-raw", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
+		summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), summary.Messages)
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Subject: Example\r\n\r\nbody")))
+		summary, err = f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+		require.NoError(t, err)
+		assert.Empty(t, summary.Groups)
+	})
+}
+
+func TestSummarizeUnresolvedIMAPMembership(t *testing.T) {
+	f := newIMAPMembershipFixture(t)
+	archived := f.createMessage(t, "Archive|1", "")
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
+		Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 7, UIDNext: 4},
+		Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "INBOX|1", CanonicalSourceMessageID: "Archive|1"}},
+	}}))
+	run, err := f.store.StartSync(f.source.ID, "incremental")
+	require.NoError(t, err)
+	for _, id := range []string{"INBOX|1", "INBOX|2", "INBOX|4", "Excluded|3"} {
+		require.NoError(t, f.store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
+	}
+	summary, err := f.store.SummarizeUnresolved(t.Context(), f.source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), summary.Messages)
+	require.NoError(t, f.store.UpsertMessageRaw(archived, []byte("Subject: archived\r\n\r\nbody")))
+	summary, err = f.store.SummarizeUnresolved(t.Context(), f.source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), summary.Messages)
+	assert.True(t, summary.FromSyncs)
+	assert.False(t, summary.FromImports)
+	require.Len(t, summary.Groups, 1)
+	assert.Equal(t, int64(3), summary.Groups[0].Count)
+	assert.Equal(t, []string{"INBOX", "Excluded"}, summary.Groups[0].Examples)
+}
+
+func TestSummarizeUnresolvedKeepsImageGuidanceAfterAnotherFailure(t *testing.T) {
+	f := storetest.New(t)
+	for _, kind := range []string{"directory_remote_image", "directory_too_large+remote_image"} {
+		run := f.StartSync()
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "/mail/a.eml", Phase: "ingest", Status: "error", ErrorKind: kind}))
+		require.NoError(t, f.Store.FailSync(run, "completed with 1 errors"))
+	}
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.True(t, summary.PendingImages)
+	assert.Equal(t, store.UnresolvedCauseTooLarge, summary.Groups[0].Cause)
+}
+
+func TestSummarizeUnresolvedKeepsFileFailuresThroughIncrementalSync(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-eml")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "/mail/a.eml", Phase: "ingest", Status: "error", ErrorKind: "directory_attachment"}))
+	require.NoError(t, f.Store.FailSync(run, "completed with 1 errors"))
+	incremental, err := f.Store.StartSync(f.Source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CompleteSync(incremental, ""))
+	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Messages, "an incremental sync rereads no file")
+}

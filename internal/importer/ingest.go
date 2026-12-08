@@ -47,6 +47,56 @@ func rawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 	}
 }
 
+func strictRawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
+	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, true, rules)
+	}
+}
+
+type attachmentCompletionError struct{ error }
+
+type remoteImageCompletionError struct{ error }
+
+// failureKind returns kind, extended with the content an earlier failure
+// of the same item left missing, so the item keeps needing that content
+// through later failures of other kinds. For example, an image failure
+// followed by a size failure records "directory_too_large+remote_image".
+func failureKind(kind, previous string) string {
+	for _, need := range []string{"attachment", "remote_image"} {
+		if strings.Contains(previous, need) && !strings.Contains(kind, need) {
+			kind += "+" + need
+		}
+	}
+	return kind
+}
+
+// settlesOnRetry reports whether a clean import settles an item with the
+// given failure kind: missing images need image archiving and attachment
+// storage, and missing attachments need attachment storage.
+func settlesOnRetry(kind string, images *remoteimage.Fetcher, attachmentsDir string) bool {
+	if strings.Contains(kind, "remote_image") && (images == nil || attachmentsDir == "") {
+		return false
+	}
+	return !strings.Contains(kind, "attachment") || attachmentsDir != ""
+}
+
+func importErrorKind(prefix string, err error) string {
+	_, missingImages := errors.AsType[*remoteImageCompletionError](err)
+	_, missingAttachments := errors.AsType[*attachmentCompletionError](err)
+	switch {
+	case missingImages && missingAttachments:
+		return prefix + "_attachment_remote_image"
+	case missingImages:
+		return prefix + "_remote_image"
+	case missingAttachments:
+		return prefix + "_attachment"
+	}
+	if prefix == "directory" {
+		return "directory_ingest_error"
+	}
+	return "mbox_ingest"
+}
+
 func ingestRawMessage(
 	ctx context.Context, st *store.Store,
 	sourceID int64, identifier, attachmentsDir string,
@@ -55,18 +105,19 @@ func ingestRawMessage(
 	log *slog.Logger, images *remoteimage.Fetcher, threadID string, rules []mime.RelayedSenderRule,
 ) error {
 	return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs,
-		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, rules)
+		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, false, rules)
 }
 
 // ingestRawMessageWithCompletion reports, when strict, attachment storage and
-// search-index failures as retryable errors after the raw message commits.
+// search-index failures as retryable errors after the raw message commits,
+// and remote-image failures too when requireImages is set.
 // Other importers retain the shared path's best-effort postcommit behavior.
 // Fatally malformed MIME is complete once its raw and salvaged headers are
 // archived: the same bytes always fail the same way.
 func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	sourceID int64, identifier, attachmentsDir string, labelIDs []int64,
 	sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
-	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict bool, rules []mime.RelayedSenderRule,
+	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict, requireImages bool, rules []mime.RelayedSenderRule,
 ) error {
 	parsed, parseErr := mime.ParseWithRecovery(raw, "(MIME parse error)")
 	parsed.OmitNULIdentities()
@@ -239,7 +290,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 			postCommit,
 			st, attachmentsDir, messageID, att, strict,
 		); err != nil {
-			incomplete(fmt.Errorf("store attachment: %w", err))
+			incomplete(&attachmentCompletionError{fmt.Errorf("store attachment: %w", err)})
 			log.Warn("failed to store attachment",
 				"message", messageID,
 				"filename", att.Filename,
@@ -249,7 +300,9 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	}
 
 	// Correct attachment count if disk storage filtered some out
-	if attachmentsDir != "" && len(parsed.Attachments) > 0 {
+	// A retry of an archived message also restores counts that include its
+	// archived remote images.
+	if attachmentsDir != "" && len(parsed.Attachments) > 0 || strict {
 		var storedCount int
 		if err := st.DB().QueryRowContext(
 			postCommit,
@@ -260,7 +313,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 			log.Warn("failed to count stored attachments",
 				"message", messageID, "error", err,
 			)
-		} else if storedCount != attachmentCount {
+		} else if storedCount != attachmentCount && (attachmentsDir != "" || storedCount > attachmentCount) {
 			if err := st.RecomputeMessageAttachmentStatsContext(postCommit, messageID); err != nil {
 				incomplete(fmt.Errorf("attachment metadata: %w", err))
 				log.Warn("failed to update attachment metadata",
@@ -274,6 +327,10 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
 		for _, imageErr := range result.Errors {
 			log.Warn("failed to archive remote image", "message", messageID, "error", imageErr)
+		}
+		// Without attachment storage, images are opted out along with attachments.
+		if requireImages && attachmentsDir != "" && len(result.Errors) > 0 {
+			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
 		}
 	}
 
@@ -295,7 +352,8 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	}
 
 	if err := st.RecordEmailHeadersContext(ctx, sourceID, messageID, "", parsed.InReplyTo); err != nil {
-		return fmt.Errorf("record email reply header: %w", err)
+		// Keep the content failures, so a cancelled import still records them.
+		return errors.Join(fmt.Errorf("record email reply header: %w", err), completionErr)
 	}
 
 	if strict {

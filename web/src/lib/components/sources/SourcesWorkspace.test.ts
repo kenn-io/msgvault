@@ -153,6 +153,65 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
   });
+  it('summarizes mail an import left out', async () => {
+    const fetchFn = api([source({ source_type: 'mbox', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 3, { item_errors: [{ source_message_id: 'm', phase: 'ingest', error_kind: 'mbox_read', error_message: 'bad header', created_at: '2026-07-19T10:01:00Z' }] }),
+      unresolved: { total: 3, groups: [
+        { cause: 'unreadable', count: 2, examples: ['mail.mbox, message 4'] }, { cause: 'other', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '3 messages not imported' });
+    const status = within(screen.getByRole('region', { name: 'Sync' })).getByText('Imported file — nothing to sync');
+    expect(status.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const first = within(summary).getByText("Couldn't read 2 messages from the file. Import this file again to retry.");
+    expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
+    expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
+    expect(screen.getByText('1 item failed')).toBeDefined();
+  });
+  it.each([
+    { from: { from_imports: true }, retry: 'import the file again' },
+    { from: { from_syncs: true }, retry: 'sync again' },
+    { from: { from_imports: true, from_syncs: true }, retry: 'import the file again and sync again' },
+  ])('advises a retry that matches where failures came from: $retry', async ({ from, retry }) => {
+    const fetchFn = api([source({ source_type: 'gmail', can_sync: true, latest_sync: run('completed', 1),
+      unresolved: { total: 2, ...from, groups: [{ cause: 'save', count: 1, examples: [] }, { cause: 'too_large', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '2 messages not imported' });
+    expect(within(summary).getByText(`Couldn't save 1 message. Check disk space and permissions, then ${retry}.`)).toBeDefined();
+  });
+  it('tells synced mail to import an oversized file again', async () => {
+    const fetchFn = api([source({ source_type: 'imap', can_sync: true, latest_sync: run('completed', 1),
+      unresolved: { total: 1, from_imports: true, groups: [{ cause: 'too_large', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message not imported' });
+    expect(within(summary).getByText('1 message is over the size limit. To retry, import the file again.')).toBeDefined();
+  });
+  it('says missing attachments leave messages not fully imported', async () => {
+    const fetchFn = api([source({ source_type: 'imap', scheduled: false, sync_unavailable_reason: 'scheduler_unavailable', latest_sync: run('completed', 3), unresolved: { total: 3, attachments_dir: '/archive/attachments', remote_images_off: true, groups: [{ cause: 'attachments', count: 2, examples: [] }, { cause: 'download', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '3 messages not fully imported' });
+    expect(within(summary).getByText("Couldn't archive attachments or images from 2 messages. Check disk space and permissions for /archive/attachments. Turn on Archive remote images in Settings › Sources, then run the sync command below.")).toBeDefined();
+    expect(within(summary).getByText("Couldn't download 1 message. To retry, run the sync command below.")).toBeDefined();
+  });
+  it('shows the remote images setting when another cause hides the image failure', async () => {
+    const fetchFn = api([source({ source_type: 'mbox', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
+      unresolved: { total: 1, remote_images_off: true, groups: [{ cause: 'too_large', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message not imported' });
+    expect(within(summary).getByText('Turn on Archive remote images in Settings › Sources.')).toBeDefined();
+  });
+  it('keeps failure details beside the summary', async () => {
+    const fetchFn = api([source({ source_type: 'gmail', latest_sync: run('completed', 1, { item_errors: [{ source_message_id: 'm', phase: 'fetch', error_kind: 'remote_image_error', error_message: 'image exceeds size limit', created_at: '2026-07-19T10:01:00Z' }] }),
+      unresolved: { total: 1, groups: [{ cause: 'attachments', count: 1, examples: [] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(await screen.findByRole('region', { name: '1 message not fully imported' })).toBeDefined();
+    expect(screen.getByText('1 item failed')).toBeDefined();
+  });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
@@ -257,6 +316,16 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Details for readonly@example.com' }));
     expect(screen.getByText('Not scheduled')).toBeDefined();
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
+  });
+
+  it('shows an inline command when IMAP sync is unavailable', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', last_successful_sync: run('completed', 1), scheduled: false, sync_unavailable_reason: 'scheduler_unavailable' })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const sync = screen.getByRole('region', { name: 'Sync' });
+    const command = 'msgvault sync --source-id 1';
+    expect(within(sync).getByText(command).tagName).toBe('CODE');
+    expect(within(sync).getByText(command).parentElement?.classList.contains('muted')).toBe(false);
+    expect(within(sync).queryByRole('button', { name: /copy/i })).toBeNull();
   });
 
   it.each([
@@ -458,7 +527,9 @@ describe('SourcesWorkspace', () => {
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Alex' }));
     expect(await screen.findByText('oauth2: token expired and refresh token is invalid (invalid_grant)')).toBeDefined();
-    expect(screen.getByRole('button', { name: /^Copy / })).toBeDefined();
+    const syncSection = screen.getByRole('region', { name: 'Sync' });
+    expect(within(syncSection).getByText('msgvault sync-full --source-id 1').tagName).toBe('CODE');
+    expect(within(syncSection).queryByRole('button', { name: /^Copy / })).toBeNull();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Alex' }));
     await waitFor(() => expect(screen.queryByText(/invalid_grant/)).toBeNull());
@@ -1392,5 +1463,6 @@ it('shows Beeper re-anchor guidance even when a stale running sync is present', 
     const syncSection = await screen.findByRole('region', { name: 'Sync' });
     expect(within(syncSection).getByText('Re-anchor required')).toBeDefined();
     expect(within(syncSection).getByText('msgvault sync-beeper reanchor --account signal')).toBeDefined();
+    expect(within(syncSection).getByRole('button', { name: 'Copy msgvault sync-beeper reanchor --account signal' })).toBeDefined();
   } finally { view.unmount(); }
 });

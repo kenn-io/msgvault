@@ -49,7 +49,7 @@ func (s *Store) emailTagTargetContext(ctx context.Context, id int64, mailbox str
 	if target.Provider == "" {
 		target.Provider = "gmail"
 	}
-	if target.Provider != "imap" {
+	if target.Provider != sourceTypeIMAP {
 		if mailbox != "" {
 			return target, emailtags.Failure("invalid_request", "mailbox selection applies only to IMAP", nil, nil)
 		}

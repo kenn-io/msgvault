@@ -573,3 +573,127 @@ func TestImportEmptyDirectoryDoesNotCreateSource(t *testing.T) {
 	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), "eml", "empty@example.test")
 	assert.ErrorIs(t, err, store.ErrSourceNotFound)
 }
+
+func TestImportEMLDirUnresolvedFilesSettle(t *testing.T) {
+	require := require.New(t)
+	st, tmp := openTestStore(t)
+	mailbox := filepath.Join(tmp, "MailMate", "Inbox.mailbox")
+	require.NoError(os.MkdirAll(mailbox, 0o700))
+	unreadable, failed := filepath.Join(mailbox, "1.eml"), filepath.Join(mailbox, "2.eml")
+	writeTestEML(t, unreadable, strings.Repeat("Long subject ", 200))
+	writeTestEML(t, failed, "Two")
+	opts := EMLImportOptions{Identifier: "eml@example.test", NoResume: true, MaxMessageBytes: 1000,
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+			return errors.New("disk full")
+		}}
+	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "MailMate"), opts)
+	require.NoError(err)
+	unresolvedSummary, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	groups := unresolvedSummary.Groups
+	require.Equal([]store.UnresolvedItemGroup{
+		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{unreadable}},
+		{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{failed}},
+	}, groups)
+
+	// A successful retry settles both failures.
+	opts.MaxMessageBytes, opts.IngestFunc = 0, nil
+	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "MailMate"), opts)
+	require.NoError(err)
+	unresolvedSummary, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	groups = unresolvedSummary.Groups
+	require.Empty(groups)
+}
+
+func TestImportEMLAndMaildirAttachmentRecovery(t *testing.T) {
+	for _, kind := range []string{"eml", "maildir"} {
+		t.Run(kind, func(t *testing.T) {
+			st, dir := openTestStore(t)
+			raw := email.NewMessage().From("a@example.com").To("b@example.com").Subject("attachment").Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment")).Bytes()
+			path := filepath.Join(dir, "input")
+			if kind == "eml" {
+				path += ".mailbox"
+			}
+			switch kind {
+			case "eml":
+				require.NoError(t, os.Mkdir(path, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(path, "one.eml"), raw, 0600))
+			case "maildir":
+				require.NoError(t, os.MkdirAll(filepath.Join(path, "cur"), 0700))
+				require.NoError(t, os.Mkdir(filepath.Join(path, "new"), 0700))
+				require.NoError(t, os.Mkdir(filepath.Join(path, "tmp"), 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(path, "cur", "one"), raw, 0600))
+			}
+			bad := filepath.Join(dir, "blocked")
+			require.NoError(t, os.WriteFile(bad, []byte("x"), 0600))
+			run := func(attachments string) int64 {
+				opts := EMLImportOptions{Identifier: "me@example.com", AttachmentsDir: attachments, NoResume: true}
+				if kind == "maildir" {
+					s, err := ImportMaildir(t.Context(), st, path, opts)
+					require.NoError(t, err)
+					return s.SourceID
+				}
+				s, err := ImportEMLDir(t.Context(), st, path, opts)
+				require.NoError(t, err)
+				return s.SourceID
+			}
+			id := run(bad)
+			unresolved, err := st.SummarizeUnresolved(t.Context(), id)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, unresolved.Messages)
+			require.Equal(t, store.UnresolvedCauseAttachments, unresolved.Groups[0].Cause)
+			var messageID int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages").Scan(&messageID))
+			label, err := st.EnsureLabel(t.Context(), id, "Kept", "Kept", "user")
+			require.NoError(t, err)
+			require.NoError(t, st.AddMessageLabels(t.Context(), messageID, []int64{label}))
+			run(filepath.Join(dir, "attachments"))
+			labels, err := st.MessageLabelIDsContext(t.Context(), messageID)
+			require.NoError(t, err)
+			assert.Contains(t, labels, label, "a retry keeps existing labels")
+			unresolved, err = st.SummarizeUnresolved(t.Context(), id)
+			require.NoError(t, err)
+			require.Zero(t, unresolved.Messages)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM attachments").Scan(&count))
+			require.Equal(t, 1, count)
+		})
+	}
+}
+
+func TestImportOtherPathLeavesFailure(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		t.Run(format, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "export")
+			mailbox := filepath.Join(root, "Inbox.mailbox")
+			original, renamed := filepath.Join(mailbox, "1.eml"), filepath.Join(mailbox, "2.eml")
+			importDir := ImportEMLDir
+			if format == "maildir" {
+				importDir = ImportMaildir
+				email.Maildir(t, mailbox)
+				original, renamed = filepath.Join(mailbox, "cur", "one"), filepath.Join(mailbox, "cur", "two")
+			} else {
+				require.NoError(t, os.MkdirAll(mailbox, 0o700))
+			}
+			writeTestEML(t, original, "One")
+			count := func(opts EMLImportOptions) int64 {
+				t.Helper()
+				opts.Identifier, opts.NoResume = "me@example.test", true
+				summary, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+				require.NoError(t, err)
+				return unresolved.Messages
+			}
+			require.EqualValues(t, 1, count(EMLImportOptions{IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+				return errors.New("disk full")
+			}}))
+			require.NoError(t, os.Rename(original, renamed))
+			require.EqualValues(t, 1, count(EMLImportOptions{}), "the same mail at another path leaves the failure")
+			require.NoError(t, os.Rename(renamed, original))
+			require.Zero(t, count(EMLImportOptions{}))
+		})
+	}
+}

@@ -3,11 +3,13 @@ package importer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -16,7 +18,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mbox"
 	"go.kenn.io/msgvault/internal/remoteimage"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -128,4 +132,221 @@ func TestRawImportRemoteImagesRequireOptIn(t *testing.T) {
 			assert.Equal(raw, saved)
 		})
 	}
+}
+
+func TestImportEMLRemoteImageFailureStaysUnresolved(t *testing.T) {
+	st, tmp := openTestStore(t)
+	var failing atomic.Bool
+	failing.Store(true)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+	}))
+	defer upstream.Close()
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	mailbox := filepath.Join(tmp, "export", "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(mailbox, "1.eml"), []byte("From: a@example.test\r\nTo: b@example.test\r\nSubject: Chart\r\nContent-Type: text/html\r\n\r\n<img src=\"http://images.example/chart\">"), 0o600))
+	opts := EMLImportOptions{Identifier: "me@example.test", NoResume: true, RemoteImages: fetcher, AttachmentsDir: filepath.Join(tmp, "attachments")}
+	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), opts)
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{filepath.Join(mailbox, "1.eml")}}}, unresolved.Groups)
+
+	// An import with image archiving off leaves the images missing.
+	off := opts
+	off.RemoteImages = nil
+	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), off)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, unresolved.Groups, 1)
+	assert.True(t, unresolved.PendingImages)
+
+	failing.Store(false)
+	_, err = ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), opts)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
+}
+
+func TestImportMboxImageFailureSurvivesAnotherFailure(t *testing.T) {
+	st, tmp := openTestStore(t)
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: Chart\n\nBody\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true,
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			return &remoteImageCompletionError{errors.New("image host unavailable")}
+		}}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	opts.IngestFunc, opts.MaxMessageBytes = nil, 1
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	opts.MaxMessageBytes = 0
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, unresolved.Messages, "an import without image archiving keeps the failure")
+	opts.RemoteImages, opts.AttachmentsDir = remoteimage.NewFetcher(), filepath.Join(tmp, "attachments")
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
+}
+
+func TestRawImportCancelledDuringImageDownloadKeepsImageFailure(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("eml", "user@example.com")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	raw := []byte("From: user@example.com\r\nTo: other@example.com\r\nSubject: Chart\r\nContent-Type: text/html\r\n\r\n<img src=\"http://images.example/chart\">")
+	err = strictRawMessageIngester(fetcher, nil)(ctx, st, src.ID, "user@example.com", t.TempDir(), nil, "message", "hash", raw, time.Time{}, slog.Default())
+	require.Error(t, err)
+	assert.Equal(t, "directory_remote_image", importErrorKind("directory", err))
+}
+
+func TestImportContentFailureNeedsStorageThroughLaterFailures(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "export")
+	mailbox := filepath.Join(root, "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	writeTestEML(t, filepath.Join(mailbox, "1.eml"), "Chart")
+	unresolved := func(opts EMLImportOptions) store.UnresolvedSummary {
+		t.Helper()
+		opts.Identifier, opts.NoResume = "me@example.test", true
+		summary, err := ImportEMLDir(t.Context(), st, root, opts)
+		require.NoError(t, err)
+		got, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(t, err)
+		return got
+	}
+	// Attachments and images both fail, then a later import can't read the file.
+	unresolved(EMLImportOptions{IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+		return errors.Join(&attachmentCompletionError{errors.New("disk full")}, &remoteImageCompletionError{errors.New("image host unavailable")})
+	}})
+	got := unresolved(EMLImportOptions{MaxMessageBytes: 1})
+	require.Equal(t, store.UnresolvedCauseTooLarge, got.Groups[0].Cause)
+	assert.True(t, got.PendingImages, "the file still needs its images")
+
+	attachments := filepath.Join(tmp, "attachments")
+	require.EqualValues(t, 1, unresolved(EMLImportOptions{}).Messages, "a clean read without image archiving or attachment storage")
+	require.EqualValues(t, 1, unresolved(EMLImportOptions{RemoteImages: remoteimage.NewFetcher()}).Messages, "a clean read without attachment storage")
+	require.EqualValues(t, 1, unresolved(EMLImportOptions{AttachmentsDir: attachments}).Messages, "a clean read without image archiving")
+	assert.Empty(t, unresolved(EMLImportOptions{RemoteImages: remoteimage.NewFetcher(), AttachmentsDir: attachments}).Groups)
+}
+
+func imageServerFetcher(t *testing.T) *remoteimage.Fetcher {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+	}))
+	t.Cleanup(upstream.Close)
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	return fetcher
+}
+
+func TestImportWithoutAttachmentStorageRecordsNoImageFailure(t *testing.T) {
+	st, tmp := openTestStore(t)
+	mailbox := filepath.Join(tmp, "export", "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	writeTestEML(t, filepath.Join(mailbox, "1.eml"), "Plain")
+	summary, err := ImportEMLDir(t.Context(), st, filepath.Join(tmp, "export"), EMLImportOptions{Identifier: "me@example.test", NoResume: true, RemoteImages: imageServerFetcher(t)})
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
+}
+
+func TestImportMboxRetryKeepsArchivedImageCount(t *testing.T) {
+	st, tmp := openTestStore(t)
+	path := filepath.Join(tmp, "export.mbox")
+	html := "From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nTo: b@example.com\nSubject: Chart\nContent-Type: text/html\n\n<img src=\"http://images.example/chart\">\n\n"
+	large := "From a@example.com Mon Jan 1 00:00:01 2024\nSubject: " + strings.Repeat("x", 1000) + "\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(html+large), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, MaxMessageBytes: 500, RemoteImages: imageServerFetcher(t), AttachmentsDir: filepath.Join(tmp, "attachments")}
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	count := func() int {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT attachment_count FROM messages WHERE subject = 'Chart'`).Scan(&n))
+		return n
+	}
+	archived := count()
+	require.Positive(t, archived)
+	opts.MaxMessageBytes, opts.RemoteImages = 0, nil
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, archived, count())
+}
+
+func TestImportMboxRemoteImageFailureStaysUnresolved(t *testing.T) {
+	st, tmp := openTestStore(t)
+	var failing atomic.Bool
+	failing.Store(true)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+	}))
+	defer upstream.Close()
+	fetcher := remoteimage.NewFetcher()
+	fetcher.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	fetcher.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nTo: b@example.com\nSubject: Chart\nContent-Type: text/html\n\n<img src=\"http://images.example/chart\">\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, RemoteImages: fetcher, AttachmentsDir: filepath.Join(tmp, "attachments")}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"export.mbox, message 1"}}}, unresolved.Groups)
+
+	failing.Store(false)
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
 }

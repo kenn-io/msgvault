@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,8 @@ import (
 type MboxImportOptions struct {
 	// Export identifies the original export when mboxPath is an extracted member.
 	Export string
+	// Member is mboxPath's path inside the Export ZIP.
+	Member string
 	// SourceType is the sources.source_type value (e.g. "mbox" or "hey").
 	SourceType string
 
@@ -227,6 +230,46 @@ func ImportMbox(
 			return nil, err
 		}
 	}
+	// Failures are named by their place in the file, so Sources can show
+	// them, such as "export.zip › Inbox/mail.mbox, message 3".
+	fileLabel := filepath.Base(ident)
+	if ident != cpFile {
+		fileLabel += " › " + cmp.Or(opts.Member, filepath.Base(cpFile))
+	}
+	// A ZIP member is named by its ZIP path and member path, since its
+	// extracted path changes when the ZIP is replaced. Quoting keeps a file
+	// whose name looks like a ZIP member apart from it.
+	itemPrefix := "mbox:" + strconv.Quote(cpFile) + "#"
+	if ident != cpFile {
+		itemPrefix = "mbox-zip:" + strconv.Quote(ident) + strconv.Quote(cmp.Or(opts.Member, filepath.Base(cpFile))) + "#"
+	}
+	unresolvedBefore, err := st.ListUnresolvedSyncItemErrors(ownershipCtx, src.ID)
+	if err != nil {
+		return summary, fmt.Errorf("list unresolved mbox items: %w", err)
+	}
+	// While this file has failures, every archived message in it is
+	// imported again, so a clean read proves the file complete.
+	// unresolvedHere maps each failure in this file to its kind.
+	unresolvedHere := make(map[string]string)
+	for _, item := range unresolvedBefore {
+		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
+			unresolvedHere[item.SourceMessageID] = item.ErrorKind
+		}
+	}
+	retryFile := len(unresolvedHere) > 0
+	recordItem := func(id, status, kind string, seq int64) error {
+		if err := startRun(); err != nil {
+			return err
+		}
+		if status == store.SyncRunItemStatusError {
+			kind = failureKind(kind, unresolvedHere[id])
+		}
+		item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status, ErrorKind: kind}
+		if seq > 0 {
+			item.ErrorMessage = fmt.Sprintf("%s, message %d", fileLabel, seq)
+		}
+		return st.RecordSyncRunItemContext(ownershipCtx, item)
+	}
 
 	// Ensure labels (once). Deduplicate to avoid PK violations.
 	var labelIDs []int64
@@ -273,6 +316,7 @@ func ImportMbox(
 		RawHash    string
 		SourceMsg  string
 		NextOffset int64
+		Seq        int64
 	}
 
 	const (
@@ -284,7 +328,7 @@ func ImportMbox(
 	var pendingBytes int64
 	groupLabelIDs := make(map[string]int64)
 
-	var msgSeq int64
+	var msgSeq, readSeq int64
 
 	var runErr error
 
@@ -377,6 +421,11 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to store Google Groups labels", "error", labelErr)
+				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, "mbox_ingest", p.Seq); err != nil {
+					runErr = fmt.Errorf("record mbox item: %w", err)
+					failSync(runErr.Error())
+					return true
+				}
 				checkpointBlocked, hardErrors = true, true
 				continue
 			}
@@ -400,7 +449,7 @@ func ImportMbox(
 				}
 			}
 
-			if exists {
+			if exists && !retryFile {
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -457,10 +506,25 @@ func ImportMbox(
 			if runErr = startRun(); runErr != nil {
 				return true
 			}
-			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log); err != nil {
+			var err error
+			if exists {
+				// A retry keeps the labels the archived message already has.
+				var current []int64
+				current, err = st.MessageLabelIDsContext(ctx, existingWithRaw[p.SourceMsg])
+				messageLabelIDs = slices.Concat(current, store.MissingLabelIDs(current, messageLabelIDs))
+			}
+			if err == nil {
+				err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log)
+			}
+			if err != nil {
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
+				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, importErrorKind("mbox", err), p.Seq); err != nil {
+					runErr = fmt.Errorf("record mbox item: %w", err)
+					failSync(runErr.Error())
+					return true
+				}
 				checkpointBlocked = true
 				hardErrors = true
 				continue
@@ -498,6 +562,7 @@ func ImportMbox(
 			return summary, runErr
 		}
 
+		readSeq++
 		msg, err := r.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -510,6 +575,15 @@ func ImportMbox(
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("mbox read error", "error", err, "next_offset", nextOffset)
+			kind := "mbox_read"
+			if errors.Is(err, mbox.ErrMessageTooLarge) {
+				kind = "mbox_too_large"
+			}
+			if err := recordItem(itemPrefix+strconv.FormatInt(readSeq, 10), store.SyncRunItemStatusError, kind, readSeq); err != nil {
+				runErr = fmt.Errorf("record mbox item: %w", err)
+				failSync(runErr.Error())
+				return summary, runErr
+			}
 			continue
 		}
 
@@ -546,6 +620,7 @@ func ImportMbox(
 			RawHash:    rawHash,
 			SourceMsg:  sourceMsgID,
 			NextOffset: nextOffset,
+			Seq:        readSeq,
 		})
 		pendingBytes += int64(len(msg.Raw))
 
@@ -558,6 +633,18 @@ func ImportMbox(
 
 	if flushPending() {
 		return summary, runErr
+	}
+	// A read of the whole file with no errors settles its earlier failures,
+	// once the storage their missing content needs is on.
+	if summary.Errors == 0 {
+		for id, kind := range unresolvedHere {
+			if !settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
+				continue
+			}
+			if err := recordItem(id, store.SyncRunItemStatusResolved, "", 0); err != nil {
+				log.Warn("failed to resolve mbox item", "error", err)
+			}
+		}
 	}
 
 	finalOffset := r.Offset()
@@ -606,6 +693,16 @@ func ImportMbox(
 	}
 
 	return summary, nil
+}
+
+// mboxItemInFile reports whether an item ID names a message position in the file with prefix.
+func mboxItemInFile(id, prefix string) bool {
+	rest, ok := strings.CutPrefix(id, prefix)
+	if !ok {
+		return false
+	}
+	seq, err := strconv.ParseInt(rest, 10, 64)
+	return err == nil && seq > 0
 }
 
 // member differs from ident only when it was extracted from a ZIP.
@@ -675,10 +772,10 @@ func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rule
 		if t, ok := parseFromLineDate(msg.FromLine); ok {
 			fallbackDate = t
 		}
-		return ingestRawMessage(
+		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
-			msg.Raw, fallbackDate, log, images, threadID, rules,
+			msg.Raw, fallbackDate, log, images, threadID, true, true, rules,
 		)
 	}
 }
