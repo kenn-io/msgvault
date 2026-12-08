@@ -571,6 +571,10 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET subject = 'Keep your backup codes safe' WHERE id = ?`, id)
 		}, "", ""},
+		{"mixed-case letters code", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your code is qxrTwm", Valid: true}, sql.NullString{}))
+		}, "", ""},
 		{"split digits after a cue", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your sign-in code: 4·8·2·9·1·3", Valid: true}, sql.NullString{}))

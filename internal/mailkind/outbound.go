@@ -101,7 +101,8 @@ var secretCue = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:` +
 	`(?:best[aä]tigungs|sicherheits|verifizierungs|einmal|anmelde)codes?)(?:$|[^\pL\pN])`)
 
 // bareCode finds "code" or "codes" followed, across punctuation, quotes and a
-// linking word, by the start of a possible code.
+// linking word, by the start of a possible code. Any following token of 4 to
+// 12 letters or digits, in any case, makes the message ineligible.
 var bareCode = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])codes?` + cueGap + `(?:(?:is|are|est|ist|es|lautet|:)(?:[^\pL\pN]|$)` + cueGap + `)?`)
 
 var codeToken = regexp.MustCompile(`^[\pL\pN](?:[-]?[\pL\pN])*`)
@@ -115,8 +116,7 @@ func hasSecretCue(value string) bool {
 		if span := digitSpan.FindStringIndex(rest); span != nil && span[0] == 0 && digitCount(rest[:span[1]]) >= 4 {
 			return true
 		}
-		token := codeToken.FindString(rest)
-		if n := utf8.RuneCountInString(token); n >= 4 && n <= 12 && (strings.ContainsFunc(token, unicode.IsDigit) || allUpper(token)) {
+		if n := utf8.RuneCountInString(codeToken.FindString(rest)); n >= 4 && n <= 12 {
 			return true
 		}
 	}
@@ -189,9 +189,10 @@ var (
 	// obfuscatedEmail matches "name [at] host [dot] tld" and "name at host dot tld".
 	obfuscatedEmail = regexp.MustCompile(`(?i)[^\s@<>()\[\]"\\,;:]+(?:(?:\s*\[\s*at\s*\]\s*|\s*\(\s*at\s*\)\s*|\s*\{\s*at\s*\}\s*)` + label + `(?:` + dotWord + label + `)+|\s+at\s+` + label + `(?:\s+dot\s+` + label + `)*\s+dot\s+\pL+)`)
 	linkToken       = regexp.MustCompile(`\S{16,}`)
-	// relativeLink is a path or query without a host: "/a/b", "/r?t=x", "?t=x".
-	relativeLink    = regexp.MustCompile(`(?:^|[\s(\[{<"'])(/\S*[/?#=&%]\S*|\?\S*=\S*)`)
-	urlContinuation = regexp.MustCompile(`\[url\]( |\n)(\S+)`)
+	// relativeLink is a path or query without a host: "/a/b", "/r?t=x",
+	// "?t=x", or "/" and six or more characters, after anything but a letter
+	// or digit.
+	relativeLink = regexp.MustCompile(`(?:^|[^\pL\pN\pM_])(/\S*[/?#=&%]\S*|/\S{6,}|\?\S*=\S*)`)
 	// linkChars mark a token as part of a link.
 	linkChars  = "/?=&%#_~"
 	handle     = regexp.MustCompile(`(^|\s)@[\pL\pN_]+`)
@@ -226,22 +227,7 @@ func maskOutbound(value string) string {
 	value = relativeLink.ReplaceAllStringFunc(value, func(match string) string {
 		return strings.Replace(match, relativeLink.FindStringSubmatch(match)[1], "[url]", 1)
 	})
-	// A link's tail: a token with link characters, or any longer token
-	// wrapped onto the next line. A link wrapped over several lines leaves
-	// several tails, so this repeats until a token no longer looks like one.
-	for {
-		masked := urlContinuation.ReplaceAllStringFunc(value, func(match string) string {
-			parts := urlContinuation.FindStringSubmatch(match)
-			if strings.ContainsAny(parts[2], "0123456789"+linkChars) || parts[1] == "\n" && utf8.RuneCountInString(parts[2]) >= 8 {
-				return "[url]"
-			}
-			return match
-		})
-		if masked == value {
-			break
-		}
-		value = masked
-	}
+	value = maskLinkTails(value)
 	value = handle.ReplaceAllString(value, "$1@[handle]")
 	value = loneAt.ReplaceAllString(value, "${1}at$2")
 	value = ipv4.ReplaceAllStringFunc(value, func(match string) string {
@@ -259,6 +245,29 @@ func maskOutbound(value string) string {
 		}
 		return span
 	})
+}
+
+// maskLinkTails folds a link's tails into its "[url]" in one forward pass: a
+// token after "[url]" with link characters or digits, or eight or more
+// characters on a following line, as when a link wraps over several lines.
+// Adjacent placeholders merge, so a tail is checked after the last of them.
+func maskLinkTails(value string) string {
+	var b strings.Builder
+	afterURL, last := false, 0
+	for _, bounds := range spaceToken.FindAllStringIndex(value, -1) {
+		sep, token := value[last:bounds[0]], value[bounds[0]:bounds[1]]
+		last = bounds[1]
+		tail := token == "[url]" || strings.ContainsAny(token, "0123456789"+linkChars) ||
+			strings.Contains(sep, "\n") && utf8.RuneCountInString(token) >= 8
+		if afterURL && tail {
+			continue
+		}
+		b.WriteString(sep)
+		b.WriteString(token)
+		afterURL = strings.HasSuffix(token, "[url]")
+	}
+	b.WriteString(value[last:])
+	return b.String()
 }
 
 // boundedMasked masks normalized text, joins its lines and spaces, then
@@ -325,8 +334,9 @@ func outboundClean(packet Packet) bool {
 		if slices.ContainsFunc(spaceToken.FindAllString(value, -1), codeLike) || relativeLink.MatchString(value) {
 			return false
 		}
-		for _, tail := range urlContinuation.FindAllStringSubmatch(value, -1) {
-			if strings.ContainsAny(tail[2], linkChars) {
+		tokens := strings.Fields(value)
+		for i := 1; i < len(tokens); i++ {
+			if strings.HasSuffix(tokens[i-1], "[url]") && strings.ContainsAny(tokens[i], linkChars) {
 				return false
 			}
 		}
