@@ -30,6 +30,7 @@ for (const hosted of [false, true]) {
     const filter = page.getByRole('button', { name: 'Filter' });
     await expect(body).toHaveCSS('background-color', await backgroundColor(body, 'var(--bg-primary)'));
     await expect(sidebar).toHaveCSS('background-color', await backgroundColor(sidebar, 'var(--bg-sidebar, var(--bg-surface))'));
+    await expect(page.getByRole('button', { name: 'Messages', current: 'page' })).toHaveCSS('background-color', hosted ? 'rgb(38, 40, 43)' : 'rgb(29, 31, 40)');
     await expect(table).toHaveCSS('background-color', await backgroundColor(table, 'var(--bg-surface)'));
     await expect(filter).toHaveCSS('background-color', await backgroundColor(filter, 'var(--bg-raised, var(--bg-inset))'));
   });

@@ -304,6 +304,10 @@
     font-weight: 600;
   }
 
+  :global(html.dark[data-kit-theme='quiet']) .sidebar__item[aria-current='page'] {
+    background: var(--bg-surface-hover);
+  }
+
   .sidebar__item :global(.kit-kbd-badge) {
     margin-left: auto;
   }
