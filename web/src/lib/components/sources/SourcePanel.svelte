@@ -89,7 +89,9 @@
   // Without Sync now, a retry runs the command shown under Sync.
   const again = $derived(source.can_sync || !syncCommand(source) ? 'sync again' : 'run the sync command below');
   // Only a re-import retries a file import's failures; a sync leaves them.
-  const reimport = 'import the file again';
+  // A PST import settles them only when it starts over and skips no folders.
+  const pst = $derived(source.source_type === 'pst');
+  const reimport = $derived(pst ? 'import the PST again with --no-resume and no --skip-folder' : 'import the file again');
   const retry = $derived(unresolved?.from_imports ? unresolved.from_syncs ? `${reimport} and ${again}` : reimport : again);
   // A file import's first cause already says to import the file again.
   const imagesHint = $derived(`Turn on Archive remote images in Settings › Sources${mail ? `, then ${retry}` : ''}.`);
@@ -124,7 +126,7 @@
         <h3 id="unresolved-heading">{unresolved.total ? `${messages(unresolved.total)} not ${unresolved.groups.some(group => PARTIAL.includes(group.cause)) ? 'fully ' : ''}imported` : 'Not imported'}</h3>
         <ul class="causes">
           {#each unresolved.groups as group, index (group.cause)}
-            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? ' Import this file again to retry.' : ''}
+            <li>{CAUSES[group.cause]?.(group.count) ?? `Couldn't import ${messages(group.count)}.`}{index === 0 && source.sync_unavailable_reason === 'source_not_schedulable' ? pst ? ` To retry, ${reimport}.` : ' Import this file again to retry.' : ''}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
           {/each}

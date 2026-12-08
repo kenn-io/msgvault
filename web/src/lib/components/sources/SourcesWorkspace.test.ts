@@ -195,7 +195,15 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: '2 messages not fully imported' });
     expect(within(summary).getByText("Left out attachments from 2 messages because they're over the size limit.")).toBeDefined();
-    expect(within(summary).getByText("Couldn't read 1 folder. Import this file again to retry.")).toBeDefined();
+    expect(within(summary).getByText("Couldn't read 1 folder. To retry, import the PST again with --no-resume and no --skip-folder.")).toBeDefined();
+  });
+  it('tells PST imports to start over to retry', async () => {
+    const fetchFn = api([source({ source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
+      unresolved: { total: 1, from_imports: true, groups: [{ cause: 'save', count: 1, examples: ['a.pst › "Plans" in Sent Messages'] }] } })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message not imported' });
+    expect(within(summary).getByText(/To retry, import the PST again with --no-resume and no --skip-folder\.$/)).toBeDefined();
   });
   it('names folder-only omissions without a message count', async () => {
     const fetchFn = api([source({ source_type: 'pst', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 1),
