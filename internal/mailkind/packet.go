@@ -25,6 +25,7 @@ type Input struct {
 	ConversationTitle                    string
 	SenderName, SenderEmail, SenderPhone string
 	ListID                               string
+	Senders                              []string // every From row's display names and addresses
 	Recipients                           []string // display names and addresses
 	Labels                               []string
 	AttachmentNames                      []string
@@ -69,6 +70,7 @@ func (in Input) evidenceFields() []evidenceField {
 		{"SenderEmail", one(in.SenderEmail), derived},
 		{"SenderPhone", one(in.SenderPhone), localOnly},
 		{"ListID", one(in.ListID), localOnly},
+		{"Senders", in.Senders, localOnly},
 		{"Recipients", in.Recipients, localOnly},
 		{"Labels", in.Labels, localOnly},
 		{"AttachmentNames", in.AttachmentNames, localOnly},

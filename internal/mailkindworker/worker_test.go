@@ -518,6 +518,13 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 		}, "", ""},
 		{"sender name", recipient("from"), "", ""},
 		{"recipient name", recipient("to"), "", ""},
+		{"second sender name", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			first, err := st.EnsureParticipant("shop@example.test", "Shop", "example.test")
+			require.NoError(t, err)
+			exec(t, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name, email_address) VALUES (?, ?, 'from', 'Shop', 'shop@example.test')`, id, first)
+			recipient("from")(t, st, 0, id)
+		}, "", ""},
 		{"label", func(t *testing.T, st *store.Store, sourceID, id int64) {
 			t.Helper()
 			labels, err := st.EnsureLabelsBatch(t.Context(), sourceID, map[string]store.LabelInfo{"private": {Name: credential, Type: "user"}})

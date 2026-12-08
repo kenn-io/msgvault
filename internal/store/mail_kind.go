@@ -209,10 +209,8 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 		}{
 			{&in.AttachmentMIMETypes, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`},
 			{&in.AttachmentNames, `SELECT COALESCE(filename, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`},
-			{&in.Recipients, `SELECT COALESCE(mr.display_name, ''), COALESCE(mr.email_address, ''), COALESCE(p.display_name, ''),
-				COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')
-				FROM message_recipients mr LEFT JOIN participants p ON p.id = mr.participant_id
-				WHERE mr.message_id = ? AND mr.recipient_type <> 'from' ORDER BY mr.id LIMIT 1001`},
+			{&in.Senders, mailKindParticipantsSQL("= 'from'")},
+			{&in.Recipients, mailKindParticipantsSQL("<> 'from'")},
 			{&in.Labels, `SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 				WHERE ml.message_id = ? AND NOT (l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')
 				ORDER BY l.id LIMIT 1001`},
@@ -239,6 +237,15 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 		return in, token, ErrMailKindIneligible
 	}
 	return in, token, nil
+}
+
+// mailKindParticipantsSQL reads names and addresses for one message's
+// recipient rows of the given type.
+func mailKindParticipantsSQL(recipientType string) string {
+	return `SELECT COALESCE(mr.display_name, ''), COALESCE(mr.email_address, ''), COALESCE(p.display_name, ''),
+		COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')
+		FROM message_recipients mr LEFT JOIN participants p ON p.id = mr.participant_id
+		WHERE mr.message_id = ? AND mr.recipient_type ` + recipientType + ` ORDER BY mr.id LIMIT 1001`
 }
 
 // mailKindStrings reads one message's values for an evidence list. A
