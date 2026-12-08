@@ -197,7 +197,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.61.0**.
+it is separate from the binary release version. The current schema is **5.66.0**.
+
+Schema 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 
 Schema 5.61.0 adds PST import omissions to source status: the `folders` and `attachments_too_large` causes, a `total` of 0 when only folders are left out, `from_pst`, and `imports_need_attachments`.
 

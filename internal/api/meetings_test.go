@@ -724,3 +724,53 @@ func TestMeetingRouteStoreErrorDoesNotLeakDetails(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, response.Code)
 	assert.NotContains(t, response.Body.String(), "private transcript content")
 }
+
+func TestMeetingSubtitleMissingRecordingStart(t *testing.T) {
+	t.Run("missing recording start", func(t *testing.T) {
+		fixture := storetest.New(t)
+		id, err := fixture.Store.PersistMessage(&store.MessagePersistData{
+			Message: &store.Message{
+				ConversationID: fixture.ConvID, SourceID: fixture.Source.ID,
+				SourceMessageID: "subtitle-missing-start", MessageType: "meeting_transcript",
+			},
+			RawMIME: []byte(`{"transcript_segments":[]}`), RawFormat: "omi_json",
+		})
+		require.NoError(t, err)
+		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: fixture.Store, Engine: &querytest.MockEngine{}, Logger: testLogger()})
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", fmt.Sprintf(`{"format":"srt","message_ids":[%d]}`, id)))
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		var failure ErrorResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
+		assert.Equal(t, "invalid_meeting_subtitles", failure.Error)
+		assert.Equal(t, "invalid meeting subtitles: recording start is unknown", failure.Message)
+	})
+	t.Run("multiple selected meetings", func(t *testing.T) {
+		fixture := storetest.New(t)
+		engine := &meetingRouteEngine{MockEngine: &querytest.MockEngine{}, result: &query.ExploreMeetingSelection{SelectedCount: 2, MeetingCount: 2, MessageIDs: []int64{41, 42}, CacheRevision: "r"}}
+		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: fixture.Store, Engine: engine, Logger: testLogger()})
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", `{"format":"srt","selection":{"mode":"all_matching","predicate":{},"cache_revision":"r","search_provenance":{}}}`))
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		var failure ErrorResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
+		assert.Equal(t, "invalid_meeting_subtitles", failure.Error)
+	})
+	t.Run("over budget", func(t *testing.T) {
+		fixture := storetest.New(t)
+		raw := `{"started_at":"2026-01-01T00:00:00Z","transcript_segments":[{"text":"` + strings.Repeat("x", 5000) + `","start":0,"end":2}]}`
+		id, err := fixture.Store.PersistMessage(&store.MessagePersistData{
+			Message: &store.Message{ConversationID: fixture.ConvID, SourceID: fixture.Source.ID, SourceMessageID: "subtitle-over-budget", MessageType: "meeting_transcript"},
+			RawMIME: []byte(raw), RawFormat: "omi_json",
+		})
+		require.NoError(t, err)
+		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: fixture.Store, Engine: &querytest.MockEngine{}, Logger: testLogger()})
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", fmt.Sprintf(`{"format":"vtt","message_ids":[%d],"max_bytes":4096}`, id)))
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		var failure ErrorResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
+		assert.Equal(t, "context_budget_too_small", failure.Error)
+		assert.Equal(t, "Subtitle output exceeds max_bytes; increase max_bytes up to 1048576", failure.Message)
+	})
+}

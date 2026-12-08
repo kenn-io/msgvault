@@ -223,3 +223,30 @@ func TestMeetingDecisionClientRoundTrip(t *testing.T) {
 		assertions.Equal(tc.state, result.State)
 	}
 }
+
+func TestMeetingSubtitleOldDaemon(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/health" {
+			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.0.0"}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_meeting_format","message":"format must be json or markdown"}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	for _, name := range []string{"srt", "vtt"} {
+		t.Run(name, func(t *testing.T) {
+			format := generated.MeetingContextRequestFormat(name)
+			_, err := client.GetMeetingContext(t.Context(), generated.GetMeetingContextBody{MessageIds: new([]int64{1}), Format: &format})
+			require.ErrorContains(t, err, "5.66.0")
+			require.ErrorContains(t, err, "upgrade")
+			var apiErr *daemonclient.APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, "invalid_meeting_format", apiErr.APIErrorCode())
+		})
+	}
+}
