@@ -5563,6 +5563,7 @@ func (e ExploreSelection) Validate() error {
 }
 
 type ExploreSort struct {
+	// Direction Semantic and hybrid search rank by relevance and accept only desc
 	Direction ExploreSortDirection `json:"direction" validate:"required"`
 	Field     ExploreSortField     `json:"field" validate:"required"`
 }

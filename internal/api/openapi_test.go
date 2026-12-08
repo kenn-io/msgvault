@@ -442,7 +442,7 @@ func TestOpenAPISchemaVersionSavedViewRun(t *testing.T) {
 		"the Saved View schema publishes the store vocabulary")
 	sort := schemas["SavedViewSort"]
 	requirements.NotNil(sort)
-	assertions.Equal([]any{"desc"}, sort.Properties["direction"].Enum)
+	assertions.Equal([]any{"desc", "asc"}, sort.Properties["direction"].Enum)
 }
 
 func TestSearchTimingFieldsUseAdditiveSchemaVersion(t *testing.T) {

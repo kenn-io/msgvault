@@ -3589,7 +3589,7 @@ Web UI and run by the API:
 | `filters[].values` | One or more non-empty strings. Numeric identifiers are decimal strings so they survive JavaScript clients unchanged. |
 | `grouping` | A drill-down chain of Explore grouping dimensions: `source`, `participant`, `domain`, `message_type`, `mailing_list`, `kind`, `year`, `month`. |
 | `presentation` | `table`, `timeline`, or `files`. |
-| `sort` | Only `{"field": "occurred_at", "direction": "desc"}`. |
+| `sort` | `{"field": "occurred_at", "direction": "desc"}` (newest first) or `"direction": "asc"` (oldest first). Semantic and hybrid views rank by relevance and accept only `desc`. |
 | `columns` | `kind`, `people`, `title`, `excerpt`, `time`, `attachments`, `size`. Presentation only; never sent to Explore. |
 | `inspector_pinned` | Optional inspector pin metadata. API and MCP clients preserve explicit `true` and `false` values. The current Web UI keeps the inspector pinned and ignores this field. |
 

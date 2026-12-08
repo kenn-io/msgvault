@@ -169,6 +169,8 @@ func TestSQLiteExploreMatchesCache(t *testing.T) {
 		{"empty full text", ExploreRequest{Search: SearchSpec{Mode: SearchFullText, Query: "missing", CandidateMessageIDs: []int64{}, LexicalIndexRevision: "fts5:fixture"}}, false},
 		{"page", ExploreRequest{Page: PageSpec{Limit: 2, Offset: 1}}, true},
 		{"past end", ExploreRequest{Page: PageSpec{Limit: 2, Offset: 100}}, false},
+		{"oldest first", ExploreRequest{Sort: []SortSpec{{Field: "sent_at", Direction: sortDirectionAsc}}}, true},
+		{"oldest first page", ExploreRequest{Sort: []SortSpec{{Field: "sent_at", Direction: sortDirectionAsc}}, Page: PageSpec{Limit: 2, Offset: 1}}, true},
 		{"identity any", ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: 1, ParticipantIDs: []int64{1}, Direction: IdentityDirectionAny}}}, true},
 		{"identity sender", ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: 1, ParticipantIDs: []int64{1}, Direction: IdentityDirectionSender}}}, true},
 		{"identity recipient", ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: 1, ParticipantIDs: []int64{2}, Direction: IdentityDirectionRecipient}}}, true},

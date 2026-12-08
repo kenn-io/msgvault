@@ -194,7 +194,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
  )`
 	countSQL := grouped + ` SELECT COUNT(*) FROM entry_keys`
 	keysSQL := grouped + ` SELECT entry_key, entry_kind, anchor_id, conversation_id, COUNT(*) OVER () FROM entry_keys
- ORDER BY order_at DESC, source_id ASC, entry_key ASC LIMIT ? OFFSET ?`
+ ORDER BY ` + exploreEntryOrder(request, "", "order_at") + ` LIMIT ? OFFSET ?`
 	keyArgs := append(append([]any{}, args...), limit, request.Page.Offset)
 	rows, err := e.queryContext(ctx, keysSQL, keyArgs...)
 	if err != nil {

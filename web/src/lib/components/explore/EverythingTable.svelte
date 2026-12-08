@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { Button, EmptyState, MEDIA, overlayScrollbars, Tooltip, virtualSlice } from '@kenn-io/kit-ui';
+  import { Button, EmptyState, MEDIA, overlayScrollbars, type SortDirection, Tooltip, virtualSlice } from '@kenn-io/kit-ui';
+  import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
+  import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
 
@@ -46,6 +48,9 @@
     onActiveKey?: (key: string) => void;
     onVisibleRows?: (rowKeys: string[]) => void;
     onRetry?: () => void;
+    /** The server's time order. With `onTimeSort`, the Time header toggles it. */
+    timeSort?: SortDirection;
+    onTimeSort?: () => void;
   }
 
   let {
@@ -73,7 +78,9 @@
     onLoadThroughEnd = undefined,
     onActiveKey = undefined,
     onVisibleRows = undefined,
-    onRetry = undefined
+    onRetry = undefined,
+    timeSort = 'desc',
+    onTimeSort = undefined
   }: Props = $props();
 
   const compact = new MediaQuery(MEDIA.compact);
@@ -439,13 +446,28 @@
         />
       </span>{/if}
       {#each visibleColumns as column (column)}
-        <span
-          role="columnheader"
-          class={['header-cell', `header-cell--${column}`, compact.current && 'kit-sr-only']}
-          aria-label={column === 'attachments' ? 'Attachments' : undefined}
-        >
-          {column === 'attachments' ? '⌕' : EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label}
-        </span>
+        {#if column === 'time' && onTimeSort}
+          <!-- kit-ui-check-ignore: the virtualized div grid owns focus and deep restoration; kit TableHeaderCell renders a <th> and needs kit Table. -->
+          <span role="columnheader" class={['header-cell', 'header-cell--time', compact.current && 'kit-sr-only']} aria-sort={timeSort === 'asc' ? 'ascending' : 'descending'}>
+            <button
+              type="button"
+              class="header-sort"
+              aria-label={timeSort === 'asc' ? 'Time, oldest first. Show newest first' : 'Time, newest first. Show oldest first'}
+              onclick={onTimeSort}
+            >
+              {#if timeSort === 'asc'}<ArrowUpIcon size="11" strokeWidth="2.2" aria-hidden="true" />{:else}<ArrowDownIcon size="11" strokeWidth="2.2" aria-hidden="true" />{/if}
+              {EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label}
+            </button>
+          </span>
+        {:else}
+          <span
+            role="columnheader"
+            class={['header-cell', `header-cell--${column}`, compact.current && 'kit-sr-only']}
+            aria-label={column === 'attachments' ? 'Attachments' : undefined}
+          >
+            {column === 'attachments' ? '⌕' : EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label}
+          </span>
+        {/if}
       {/each}
     </div>
     <div
@@ -668,6 +690,28 @@
   .header-cell--time,
   .header-cell--size {
     text-align: right;
+  }
+
+  .header-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    text-transform: inherit;
+  }
+
+  .header-sort:hover {
+    color: var(--text-primary);
+  }
+
+  .header-sort :global(svg) {
+    flex: 0 0 auto;
+    color: var(--accent-blue);
   }
 
   .table-header span,

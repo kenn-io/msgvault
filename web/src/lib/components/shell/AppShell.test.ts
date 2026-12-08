@@ -2978,7 +2978,8 @@ describe('AppShell', () => {
 
     await fireEvent.keyDown(window, { key: 'r' });
     expect(screen.getByRole('status', { name: 'Sort status' }).textContent)
-      .toBe('Messages is always shown newest first.');
+      .toBe('Showing oldest first.');
+    expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
 
     await fireEvent.click(screen.getByRole('button', { name: 'Files' }));
     expect(screen.getByRole('status', { name: 'Sort status' }).textContent)
@@ -3007,24 +3008,41 @@ describe('AppShell', () => {
     } finally { rendered.unmount(); state.destroy(); }
   });
 
-  it('focuses the fixed Messages Sort with s and shows its count once', async () => {
+  it('focuses the Messages Sort with s and requests oldest first from it or the Time header', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json(exploreResponse({
-      rows: [entry(1), entry(2)], total_count: 2
-    })));
+    const sorts: unknown[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname === '/api/v1/explore') sorts.push((await request.clone().json()).sort);
+      return Response.json(exploreResponse({ rows: [entry(1), entry(2)], total_count: 2 }));
+    });
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
-    await screen.findByText('Synthetic subject 1');
+    try {
+      await screen.findByText('Synthetic subject 1');
 
-    expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
-    const main = screen.getByRole('main', { name: 'Messages' });
-    await waitFor(() => expect(within(main).getAllByText('2 items')).toHaveLength(1));
-    await fireEvent.keyDown(document.body, { key: 's' });
-    const sort = screen.getByRole('combobox', { name: 'Sort: Newest first' });
-    expect(document.activeElement).toBe(sort);
-    expect(await screen.findByRole('option', { name: 'Other orders aren’t available yet' })).toHaveProperty('disabled', true);
-    rendered.unmount();
-    state.destroy();
+      expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
+      const main = screen.getByRole('main', { name: 'Messages' });
+      await waitFor(() => expect(within(main).getAllByText('2 items')).toHaveLength(1));
+      expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'desc' }]);
+      await fireEvent.keyDown(document.body, { key: 's' });
+      const sort = screen.getByRole('combobox', { name: 'Sort: Newest first' });
+      expect(document.activeElement).toBe(sort);
+      await fireEvent.click(await screen.findByRole('option', { name: 'Oldest first' }));
+      expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
+      await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'asc' }]));
+      expect(new URLSearchParams(window.location.search).get('explore')).toContain('"direction":"asc"');
+
+      const timeHeader = within(main).getByRole('columnheader', { name: /Time/ });
+      expect(timeHeader.getAttribute('aria-sort')).toBe('ascending');
+      await fireEvent.click(within(timeHeader).getByRole('button'));
+      expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'desc' }]);
+      await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'desc' }]));
+      expect(timeHeader.getAttribute('aria-sort')).toBe('descending');
+    } finally {
+      rendered.unmount();
+      state.destroy();
+    }
   });
 
   it('announces the End cap outside Everything in the files-shell grouped workspace', async () => {

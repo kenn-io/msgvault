@@ -1044,16 +1044,18 @@ func (e ExploreSelectionMode) Validate() error {
 	}
 }
 
+// ExploreSortDirection Semantic and hybrid search rank by relevance and accept only desc
 type ExploreSortDirection string
 
 const (
+	ExploreSortDirectionAsc  ExploreSortDirection = "asc"
 	ExploreSortDirectionDesc ExploreSortDirection = "desc"
 )
 
 // Validate checks if the ExploreSortDirection value is valid
 func (e ExploreSortDirection) Validate() error {
 	switch e {
-	case ExploreSortDirectionDesc:
+	case ExploreSortDirectionAsc, ExploreSortDirectionDesc:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreSortDirection value, got: %v", e))
@@ -3024,13 +3026,14 @@ func (s SavedViewFilterOperator) Validate() error {
 type SavedViewSortDirection string
 
 const (
+	Asc  SavedViewSortDirection = "asc"
 	Desc SavedViewSortDirection = "desc"
 )
 
 // Validate checks if the SavedViewSortDirection value is valid
 func (s SavedViewSortDirection) Validate() error {
 	switch s {
-	case Desc:
+	case Asc, Desc:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SavedViewSortDirection value, got: %v", s))

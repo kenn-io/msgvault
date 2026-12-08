@@ -9,6 +9,7 @@ import {
 } from '../explore/labels';
 import {
   DEFAULT_EXPLORE_COLUMNS,
+  requestSort,
   type ExploreFilterDimension,
   type ExploreURLState
 } from '../explore/models';
@@ -43,7 +44,7 @@ export function canonicalSavedViewState(state: ExploreURLState): CanonicalState 
     })),
     grouping: [...state.groupingChain],
     presentation: state.presentation,
-    sort: state.sort.map((sort) => ({ field: sort.field, direction: sort.direction })),
+    sort: requestSort(state).map((sort) => ({ field: sort.field, direction: sort.direction })),
     columns: [...state.columns]
   };
 }

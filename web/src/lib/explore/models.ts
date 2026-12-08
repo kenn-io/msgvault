@@ -92,6 +92,16 @@ export type OperationStatusAuthority = Exclude<
   'listSourceStatus' | 'getCardDAVStatus'
 >;
 export type ExploreSort = GeneratedExploreSort;
+
+/** Semantic and hybrid search rank by relevance, so only they ignore the time order. */
+export function ranksByRelevance(state: Pick<ExploreURLState, 'query' | 'searchMode'>): boolean {
+  return state.query.trim() !== '' && (state.searchMode === 'semantic' || state.searchMode === 'hybrid');
+}
+
+/** The entry sort a request sends: the chosen time order, or newest first while relevance ranks the rows. */
+export function requestSort(state: Pick<ExploreURLState, 'query' | 'searchMode' | 'sort'>): ExploreSort[] {
+  return ranksByRelevance(state) ? [{ field: 'occurred_at', direction: 'desc' }] : state.sort;
+}
 export type SearchProvenance = GeneratedSearchProvenance;
 export type SourceIdentitiesResponse = GeneratedSourceIdentitiesResponse;
 export type SourceIdentityResponse = GeneratedSourceIdentityResponse;

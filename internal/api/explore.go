@@ -71,7 +71,24 @@ type exploreIdentityFilter struct {
 
 type ExploreSort struct {
 	Field     string `json:"field" enum:"occurred_at"`
-	Direction string `json:"direction" enum:"desc"`
+	Direction string `json:"direction" enum:"desc,asc" doc:"Semantic and hybrid search rank by relevance and accept only desc"`
+}
+
+// validateExploreEntrySort defaults an empty sort to newest first and checks
+// the one supported entry sort. Semantic and hybrid search order rows by
+// relevance and keep the newest candidates, so they accept only the default.
+func validateExploreEntrySort(request *ExploreHTTPRequest) error {
+	if len(request.Sort) == 0 {
+		request.Sort = []ExploreSort{{Field: explorecatalog.EntrySortField, Direction: explorecatalog.EntrySortDirectionDesc}}
+	}
+	if len(request.Sort) != 1 || !explorecatalog.IsEntrySort(request.Sort[0].Field, request.Sort[0].Direction) {
+		return errors.New("entry exploration sorts only by occurred_at, desc or asc")
+	}
+	if request.Sort[0].Direction != explorecatalog.EntrySortDirectionDesc &&
+		(request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
+		return errors.New("semantic and hybrid search rank by relevance and support only occurred_at desc")
+	}
+	return nil
 }
 
 type ExploreGroupDimension string
@@ -866,11 +883,8 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table")
 		return explorePrepared{}, false
 	}
-	if len(request.Sort) == 0 {
-		request.Sort = []ExploreSort{{Field: "occurred_at", Direction: apiSortDirectionDesc}}
-	}
-	if len(request.Sort) != 1 || request.Sort[0].Field != "occurred_at" || request.Sort[0].Direction != apiSortDirectionDesc {
-		writeError(w, http.StatusBadRequest, "invalid_sort", "Entry exploration supports only occurred_at descending")
+	if err := validateExploreEntrySort(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_sort", err.Error())
 		return explorePrepared{}, false
 	}
 	ctx, err := exploreContext(request.Filters)
@@ -898,7 +912,7 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		searchDeletionScope: searchDeletionScope,
 		query: query.ExploreRequest{
 			Context: ctx, Presentation: query.PresentationTable,
-			Sort: []query.SortSpec{{Field: "sent_at", Direction: apiSortDirectionDesc}},
+			Sort: []query.SortSpec{{Field: "sent_at", Direction: request.Sort[0].Direction}},
 			Page: query.PageSpec{Limit: request.Limit, Offset: offset},
 		},
 	}, true
@@ -1425,11 +1439,8 @@ func prepareExplorePredicate(request ExploreHTTPRequest) (explorePrepared, error
 	if !slices.Contains([]string{"table", "timeline", "files"}, request.Presentation) {
 		return explorePrepared{}, fmt.Errorf("unknown presentation %q", request.Presentation)
 	}
-	if len(request.Sort) == 0 {
-		request.Sort = []ExploreSort{{Field: "occurred_at", Direction: apiSortDirectionDesc}}
-	}
-	if len(request.Sort) != 1 || request.Sort[0].Field != "occurred_at" || request.Sort[0].Direction != apiSortDirectionDesc {
-		return explorePrepared{}, errors.New("selection predicate supports only occurred_at descending")
+	if err := validateExploreEntrySort(&request); err != nil {
+		return explorePrepared{}, err
 	}
 	ctx, err := exploreContext(request.Filters)
 	if err != nil {

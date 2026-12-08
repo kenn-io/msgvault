@@ -1,7 +1,9 @@
 package query
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -192,6 +194,16 @@ func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
 			},
 			Page: PageSpec{Limit: 50},
 		}},
+		{name: "oldest first", request: ExploreRequest{
+			Sort: []SortSpec{{Field: "sent_at", Direction: sortDirectionAsc}}, Page: PageSpec{Limit: 50},
+		}},
+		{name: "oldest first offset page", request: ExploreRequest{
+			Sort: []SortSpec{{Field: "sent_at", Direction: sortDirectionAsc}}, Page: PageSpec{Limit: 3, Offset: 2},
+		}},
+		{name: "oldest first domain filter", request: ExploreRequest{
+			Context: Context{Domains: []string{"example.com"}},
+			Sort:    []SortSpec{{Field: "sent_at", Direction: sortDirectionAsc}}, Page: PageSpec{Limit: 50},
+		}},
 		{name: "domain filter with ranked semantic candidates", request: ExploreRequest{
 			Context: Context{Domains: []string{"example.com"}},
 			Search: SearchSpec{
@@ -242,6 +254,44 @@ func TestExploreListingFastPathPagesTileFullListing(t *testing.T) {
 		tiled = append(tiled, page.Rows...)
 	}
 	assert.Equal(full.Rows, tiled)
+}
+
+// TestExploreOldestFirstPagesTileReversedListing pins that oldest-first
+// pages concatenate into the newest-first listing in reverse time order, with
+// the source and entry-key tie-breakers unchanged, so offset cursors walk the
+// whole result in either direction.
+func TestExploreOldestFirstPagesTileReversedListing(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	engine, _ := buildFastPathEquivalenceEngine(t)
+	newest, err := engine.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 100}})
+	require.NoError(err)
+	require.NotEmpty(newest.Rows)
+
+	oldestFirst := []SortSpec{{Field: "sent_at", Direction: sortDirectionAsc}}
+	var tiled []EntryRow
+	for offset := 0; ; offset += 3 {
+		page, err := engine.Explore(t.Context(), ExploreRequest{Sort: oldestFirst, Page: PageSpec{Limit: 3, Offset: offset}})
+		require.NoError(err)
+		if len(page.Rows) == 0 {
+			break
+		}
+		assert.Equal(newest.TotalCount, page.TotalCount)
+		tiled = append(tiled, page.Rows...)
+	}
+	want := slices.Clone(newest.Rows)
+	slices.SortStableFunc(want, func(a, b EntryRow) int {
+		if order := a.OccurredAt.Compare(b.OccurredAt); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(a.SourceID, b.SourceID); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	assert.Equal(want, tiled)
+	assert.NotEqual(newest.Rows, tiled, "the fixture must have more than one distinct time")
 }
 
 // runSearchFilesBothPaths executes the same request through the fast

@@ -145,7 +145,10 @@ One toolbar sits above the results:
   newest first in your time zone, with bars showing each group's share of all
   items. You can add more levels to group within groups.
 - **Show as.** Switch between Table, Timeline, and Files.
-- **Sort.** Shows the fixed newest-first Messages order.
+- **Sort.** Choose Newest first or Oldest first. Clicking the **Time** column
+  header or pressing `r` flips between them. The order is part of the link.
+  Search by meaning ranks results by relevance, so Sort shows Most relevant
+  until you clear that search.
 - **Result count.** The count at the end reports items, or groups when the view
   is grouped.
 
@@ -792,7 +795,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `f` | Open Filters |
 | `g` | Open Group by |
 | `s` | Open Sort |
-| `r` | Show sort order; in Files, point to the Sort menu |
+| `r` | In Messages, flip between newest and oldest first; in Files, point to the Sort menu |
 | `?` | Open the searchable Keyboard shortcuts dialog |
 | `Ctrl K`, `⌘ K` on Mac | Open the command palette |
 

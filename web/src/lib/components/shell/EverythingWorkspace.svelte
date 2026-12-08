@@ -27,6 +27,7 @@
     ExploreURLState,
     ExploreWorkspace,
   } from '../../explore/models';
+  import { ranksByRelevance } from '../../explore/models';
   import { createExploreAPI } from '../../explore/api';
   import { filtersForGroup, parseGroupSelection } from '../../explore/group-context';
   import { findGroupDetail } from '../../explore/group-detail';
@@ -695,6 +696,12 @@
     session.readingDetailGeneration += 1;
     readingDetailController?.abort();
   });
+  const relevanceRanked = $derived(ranksByRelevance(exploreState.current));
+  const timeSort = $derived(exploreState.current.sort[0]?.direction ?? 'desc');
+  function commitTimeSort(direction: 'asc' | 'desc'): void {
+    if (direction === timeSort) return;
+    commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, scrollAnchor: null });
+  }
 </script>
 
 <svelte:element this={scope ? 'div' : 'main'} class="everything-workspace" aria-label={scope ? undefined : 'Messages'}>
@@ -714,11 +721,20 @@
     filters={exploreState.current.filters}
     groupingChain={exploreState.current.groupingChain}
     countLabel={mediaSearchVisible ? '' : countLabel}
-    sort={exploreState.current.groupingChain.length > 0 ? undefined : {
+    sort={exploreState.current.groupingChain.length > 0 ? undefined : scope ? {
       options: [{ value: 'newest', label: 'Newest first' }],
       value: 'newest',
       note: 'Other orders aren’t available yet',
       onchange: fixedSortNotice,
+    } : relevanceRanked ? {
+      options: [{ value: 'relevance', label: 'Most relevant' }],
+      value: 'relevance',
+      note: 'Search by meaning ranks by relevance',
+      onchange: fixedSortNotice,
+    } : {
+      options: [{ value: 'desc', label: 'Newest first' }, { value: 'asc', label: 'Oldest first' }],
+      value: timeSort,
+      onchange: (value) => commitTimeSort(value === 'asc' ? 'asc' : 'desc'),
     }}
     presentation={exploreState.current.presentation}
     onPresentationChange={(presentation) =>
@@ -906,6 +922,8 @@
                   session.visibleLexicalRowKeys = rowKeys;
                 }}
                 onRetry={loader.retry}
+                {timeSort}
+                onTimeSort={scope || relevanceRanked ? undefined : () => commitTimeSort(timeSort === 'asc' ? 'desc' : 'asc')}
               />
             {/if}
             {#if !scope}<SelectionBar
