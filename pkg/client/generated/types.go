@@ -8880,16 +8880,19 @@ type MessageDetail struct {
 	FromName          *string `json:"from_name,omitzero"`
 
 	// FromParticipantID Sender participant ID, populated for conversation windows.
-	FromParticipantID *int64             `json:"from_participant_id,omitempty"`
-	FromPhone         *string            `json:"from_phone,omitzero"`
-	HasAttachments    bool               `json:"has_attachments"`
-	HiddenTextPresent bool               `json:"hidden_text_present"`
-	ID                int64              `json:"id"`
-	IsFromMe          *bool              `json:"is_from_me,omitempty"`
-	Labels            []string           `json:"labels" validate:"required"`
-	MessageType       *string            `json:"message_type,omitzero"`
-	RelatedMessageID  *int64             `json:"related_message_id,omitempty"`
-	SenderAuth        *SenderAuthVerdict `json:"sender_auth,omitempty"`
+	FromParticipantID *int64   `json:"from_participant_id,omitempty"`
+	FromPhone         *string  `json:"from_phone,omitzero"`
+	HasAttachments    bool     `json:"has_attachments"`
+	HiddenTextPresent bool     `json:"hidden_text_present"`
+	ID                int64    `json:"id"`
+	IsFromMe          *bool    `json:"is_from_me,omitempty"`
+	Labels            []string `json:"labels" validate:"required"`
+
+	// LocalAutoKind Advisory kind from a local auto label in the closed mail-kind list. User and provider labels are excluded; absent on older servers.
+	LocalAutoKind    *string            `json:"local_auto_kind,omitzero"`
+	MessageType      *string            `json:"message_type,omitzero"`
+	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
+	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.
 	SenderClass *MessageDetailSenderClass `json:"sender_class,omitempty"`

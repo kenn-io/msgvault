@@ -478,7 +478,8 @@ import (
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
 // 5.81.0 adds explicitly consented manual mail classification and revocation status.
-const APISchemaVersion = "5.81.0"
+// 5.84.0 adds provenance-checked local_auto_kind to message details.
+const APISchemaVersion = "5.84.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

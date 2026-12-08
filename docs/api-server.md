@@ -197,7 +197,10 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.81.0**.
+it is separate from the binary release version. The current schema is **5.84.0**.
+
+Schema 5.84.0 adds optional `local_auto_kind`, an advisory local mail kind, to
+message details.
 
 Schema 5.81.0 adds owner-only, explicitly consented
 [mail kind classification](#mail-kind-classification) and grant revocation.
@@ -2155,6 +2158,13 @@ API schema 3.41.0 adds `body_text` for a single message's stored plain-text
 body, which can be generated from the HTML part and is empty when no plain text
 is stored; conversation windows leave it unset. Older servers omit `body_text`,
 while `body` keeps its HTML fallback.
+
+API schema 5.84.0 adds optional `local_auto_kind` to message details. It comes
+only from a local `auto` label in the closed mail-kind list, such as one added
+by `msgvault mail kind classify`. User labels and provider labels with the same
+names are ignored, and conflicting local kinds give no value. The kind is an
+advisory model guess and does not verify a sender or transaction. Older servers
+omit this field.
 
 Schema 3.42.0 adds an optional `sender_auth` object to message details and
 `GET /api/v1/cli/message` for email sources with

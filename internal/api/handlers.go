@@ -401,6 +401,8 @@ type MessageDetail struct {
 	BodyText *string `json:"body_text,omitzero" nullable:"false" doc:"Stored plain-text body of a single message, which can be generated from HTML and is empty when no plain text is stored; conversation windows leave it unset. Older servers omit this field; body keeps its HTML fallback."`
 	BodyHTML string  `json:"body_html,omitempty"`
 	IsFromMe bool    `json:"is_from_me,omitzero"`
+
+	LocalAutoKind string `json:"local_auto_kind,omitempty" doc:"Advisory kind from a local auto label in the closed mail-kind list. User and provider labels are excluded; absent on older servers."`
 	// BodyOmitted marks a conversation-window message whose body was left
 	// out to keep the response within the cumulative inline-body budget.
 	// The snippet is still present; fetch the full body via
@@ -697,6 +699,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		Body:              body,
 		BodyText:          new(qMsg.BodyText),
 		BodyHTML:          qMsg.BodyHTML,
+		LocalAutoKind:     qMsg.LocalAutoKind,
 		Attachments:       attachments,
 	}
 }
@@ -939,6 +942,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		Body:              msg.Body,
 		BodyText:          new(msg.BodyText),
 		BodyHTML:          msg.BodyHTML,
+		LocalAutoKind:     msg.LocalAutoKind,
 		IsFromMe:          msg.IsFromMe,
 		Calendar:          msg.Calendar,
 	}

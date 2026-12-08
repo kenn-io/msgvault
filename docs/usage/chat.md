@@ -790,6 +790,12 @@ and msgvault never fetches those URLs. Verification messages return kind
 `verification` and no records. Delegated callers require `message.read` for the
 message's source.
 
+When parsing finds no record kind, a saved local `auto` kind label fills it in
+with `kind_source` `decision_model` and `kind_trust` `model_judgment`. User or
+provider labels with the same names are ignored, as are conflicting local
+kinds. A saved kind never overrides verification mail or a parsed record, and
+the tool still calls no provider.
+
 `get_message` returns large bodies in windows, sending one slice of the body
 along with `body_length`, `body_returned`, `offset`, and `has_more` so you can
 page through unusually large messages across calls instead of loading them in a

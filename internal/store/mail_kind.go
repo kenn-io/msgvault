@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
 
 	"go.kenn.io/msgvault/internal/identityindex"
@@ -386,4 +387,28 @@ func (s *Store) ApplyMailKindLabelContext(ctx context.Context, fingerprint strin
 		return s.bumpDerivedDataRevision(tx, true)
 	})
 	return changed, err
+}
+
+// MailKindLabelContext accepts only a local auto label from the closed enum.
+// A provider tag or a user label with a similar name is not model evidence.
+func (s *Store) MailKindLabelContext(ctx context.Context, id int64) (string, error) {
+	scope, args := sourceScopeClause(ctx, "m.source_id")
+	rows, err := s.db.QueryContext(ctx, `SELECT l.name FROM messages m
+		JOIN message_labels ml ON ml.message_id = m.id JOIN labels l ON l.id = ml.label_id
+		WHERE m.id = ? AND COALESCE(m.message_type, '') IN ('', 'email')
+		AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%'`+scope,
+		append([]any{id}, args...)...)
+	if err != nil {
+		return "", fmt.Errorf("read local mail kind: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+		names = append(names, name)
+	}
+	return mailkind.KindFromLocalLabelNames(names), rows.Err()
 }
