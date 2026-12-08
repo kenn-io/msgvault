@@ -700,7 +700,8 @@
   const timeSort = $derived(exploreState.current.sort[0]?.direction ?? 'desc');
   function commitTimeSort(direction: 'asc' | 'desc'): void {
     if (direction === timeSort) return;
-    commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, scrollAnchor: null });
+    // The reader resolves its entry from the loaded page, which starts over at the other end.
+    commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, selectedRow: null, conversationAnchor: null, scrollAnchor: null });
   }
   const timeSortToggle = $derived(scope || relevanceRanked ? undefined : () => commitTimeSort(timeSort === 'asc' ? 'desc' : 'asc'));
 </script>

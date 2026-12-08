@@ -1041,7 +1041,8 @@
       return;
     }
     const direction = current.sort[0]?.direction === 'asc' ? 'desc' : 'asc';
-    commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, scrollAnchor: null });
+    // The reader resolves its entry from the loaded page, which starts over at the other end.
+    commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, selectedRow: null, conversationAnchor: null, scrollAnchor: null });
   }
   function navigateReader(delta: number, { state, loader: { rows }, openRow: open }: MessagesTable = personMessages ?? { state: exploreState, loader, openRow, resultsWidth }): void {
     if (!state.current.selectedRow || rows.length === 0) return;

@@ -2976,10 +2976,14 @@ describe('AppShell', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
     await screen.findByRole('grid', { name: 'Messages results' });
 
+    state.commitNavigation({ selectedRow: 'message:1', conversationAnchor: '1' });
     await fireEvent.keyDown(window, { key: 'r' });
     expect(screen.getByRole('status', { name: 'Sort status' }).textContent)
       .toBe('Showing oldest first.');
     expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
+    // The other end of a long listing may not hold the open message, so the reader closes.
+    expect(state.current.selectedRow).toBeNull();
+    expect(state.current.conversationAnchor).toBeNull();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Files' }));
     expect(screen.getByRole('status', { name: 'Sort status' }).textContent)
@@ -3028,8 +3032,10 @@ describe('AppShell', () => {
       await fireEvent.keyDown(document.body, { key: 's' });
       const sort = screen.getByRole('combobox', { name: 'Sort: Newest first' });
       expect(document.activeElement).toBe(sort);
+      state.commitNavigation({ selectedRow: 'message:2' });
       await fireEvent.click(await screen.findByRole('option', { name: 'Oldest first' }));
       expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
+      expect(state.current.selectedRow).toBeNull();
       await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'asc' }]));
       expect(new URLSearchParams(window.location.search).get('explore')).toContain('"direction":"asc"');
 
@@ -3053,6 +3059,7 @@ describe('AppShell', () => {
       await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'asc' }]));
       expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
       state.commitNavigation({ query: 'invoice', searchMode: 'hybrid', sort: [{ field: 'occurred_at', direction: 'desc' }] });
+      await tick();
       expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('');
       state.commitNavigation({ query: '', searchMode: 'full_text' });
 
