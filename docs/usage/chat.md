@@ -793,14 +793,16 @@ page through unusually large messages across calls instead of loading them in a
 single response.
 
 When you call `get_message` with `include_segments: true`, the response
-includes `segments_version: "seg-v2"` and a `segments` list with `kind`,
+includes `segments_version: "seg-v3"` and a `segments` list with `kind`,
 `start`, and `end`. For plain-text email, `kind` is `authored`, `quoted`,
 `forwarded`, or `signature`. Quoted ranges also carry `depth`: the number of
 leading `>` markers, or 1 for an attribution line or unprefixed history block.
 
 Outlook history blocks count as quoted for both replies and forwards. To match,
 a block requires consecutive `From:` and `Sent:` lines, then a `Subject:` line
-within the first 64 lines, before any blank line. `Date:` can
+within the first 64 lines, before any blank line. Header names may be bold,
+as in `*From:*`, which is how Outlook's HTML-only replies read as text.
+`Date:` can
 replace `Sent:` only when a divider of at least ten underscores precedes the
 block. Recognized separators are:
 
@@ -828,8 +830,17 @@ response. Byte offsets refer to the whole selected body with an exclusive
 `end`, and stay unclipped across pages. Classification scans at most 1 MiB,
 stopping at the last complete line; any remaining bytes keep the last label,
 and `segments_truncated: true` reports that the scan hit the limit. Non-email
-messages get one `authored` range, and HTML returns
-`segments_unavailable: "unsupported_format"` with no ranges.
+messages get one `authored` range.
+
+HTML-only email is segmented through its stored text, which msgvault
+converts from the HTML at import; quoted `blockquote` lines become `>` lines.
+When a message has HTML but no stored text, the default `body_format: "auto"`
+with `include_segments: true` pages the same conversion in `body_text` and
+reports `body_format: "html_text"`. Offsets, `body_length`, and ranges refer to
+that text, so `char_offset` values from `search_in_message`, which searches the
+raw HTML for such messages, don't apply to it. Requesting
+`body_format: "html"` returns `segments_unavailable: "unsupported_format"`
+with no ranges.
 
 For a calendar event, `get_message` also returns a `calendar` object with
 `status`, `sequence`, `start`, `end`, `all_day`, `time_zone`, and `ical_uid`,

@@ -200,6 +200,8 @@ func TestSplitOutlook(t *testing.T) {
 		{"blank before subject", "From: sender@example.com\nSent: today\n\nSubject: Earlier\nOld claim", false},
 		{"64th line subject", "From: sender@example.com\nSent: today\n" + strings.Repeat("Cc: reader@example.com\n", 61) + "Subject: Earlier\nOld claim", true},
 		{"65th line subject", "From: sender@example.com\nSent: today\n" + strings.Repeat("Cc: reader@example.com\n", 62) + "Subject: Earlier\nOld claim", false},
+		{"bold headers", "*From:* sender@example.com\n*Sent:* today\n*To:* reader@example.com\n*Subject:* Earlier\n\nOld claim", true},
+		{"bold empty From", "*From:*\n*Sent:* today\n*Subject:* Earlier\nOld claim", false},
 		{"wrapped recipients", "From: sender@example.com\nSent: today\nTo: reader@example.com,\n    a@example.com,\n    b@example.com,\n    c@example.com,\n    d@example.com,\n    e@example.com,\n    f@example.com\nSubject: Earlier\nOld claim", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
