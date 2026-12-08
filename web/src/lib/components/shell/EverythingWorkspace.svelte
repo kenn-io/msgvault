@@ -11,7 +11,7 @@
   import { mediaReadiness } from '../../search/media-ready.svelte';
   import { reportError } from '../../telemetry/actions';
   import { ArchiveMessageLoader } from '../../archive/message-loader.svelte';
-  import { parseRecordingSelection } from '../../archive/recording-selection';
+  import { parseRecordingSelection, recordingSource } from '../../archive/recording-selection';
   import type {
     MeetingRef,
     ExplorePreflightResponse as GeneratedExplorePreflightResponse,
@@ -178,7 +178,7 @@
 
   $effect(() => {
     void readingDetailRetryRevision;
-    void recording.load(client, recordingSelection);
+    void recording.load(client, recordingSelection, recordingSource(readingTargetKey));
     return () => recording.cancel();
   });
 
@@ -943,6 +943,7 @@
             onOpenPerson={openRelationship}
             {conversationStart}
             {conversationEnd}
+            linkSource={recordingSelection ? recordingSource(readingTargetKey) : undefined}
             {conversationAnchorId}
             bind:anchorTitle={readingAnchorTitle}
             onConversationAnchorChange={changeConversationAnchor}

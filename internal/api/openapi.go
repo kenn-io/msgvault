@@ -479,7 +479,8 @@ import (
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
 // 5.78.0 adds person fact kinds and evidence freshness.
 // 5.79.0 adds cited commitments and their decisions.
-const APISchemaVersion = "5.79.0"
+// 5.80.0 adds agenda filing for open obligations.
+const APISchemaVersion = "5.80.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

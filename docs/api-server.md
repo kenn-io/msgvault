@@ -197,7 +197,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.79.0**.
+it is separate from the binary release version. The current schema is **5.80.0**.
+
+Schema 5.80.0 adds agenda filing for open obligations.
 
 Schema 5.79.0 adds cited commitments, their decisions, whether discovery is paused, and how many messages exceed its size limit to the open loops API.
 

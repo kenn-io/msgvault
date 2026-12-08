@@ -990,7 +990,9 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}
 	case "listMessages":
 		return paginationParams("page", "page_size")
-	case "getMessage", "listMessageRecordings":
+	case "getMessage":
+		return []*huma.Param{pathIntegerParam("Message ID"), queryStringParam("source", "Stable source identity the message must still have, as written in links the daemon files; a replaced message returns 404", false)}
+	case "listMessageRecordings":
 		return []*huma.Param{pathIntegerParam("Message ID")}
 	case "listMessageTasks", "createOrLinkMessageTask":
 		params := []*huma.Param{pathIntegerParam("Archived email message ID")}

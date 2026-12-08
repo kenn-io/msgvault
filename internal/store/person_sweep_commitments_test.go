@@ -90,6 +90,9 @@ func TestApplyCommitmentOnlySweepWritesClaims(t *testing.T) {
 	a.Equal(first, items[0].Quote)
 	a.Equal(second, items[1].Quote)
 	a.Equal(id, items[0].AnchorMessageID)
+	source := window.Sources[0]
+	a.Equal(peoplesweep.CommitmentSourceKey(f.personID, items[0].TargetKey, source, first, source.ContentSHA256, 0, int64(len(first))), items[0].SourceKey)
+	a.Equal(peoplesweep.CommitmentSourceKey(f.personID, items[1].TargetKey, source, second, source.ContentSHA256, start, end), items[1].SourceKey)
 	r.NotNil(items[0].DueOn)
 	a.Equal("2026-08-31", *items[0].DueOn)
 	claims, err := st.ListPersonFactClaimsContext(ctx, f.personID, personfacts.ClaimFilter{Limit: 10})
@@ -271,6 +274,35 @@ func applyCommitmentTestSources(t *testing.T, f personSweepApplyFixture, cfg peo
 			promise.DueOn, promise.DuePhrase = new(date), new("by "+date)
 		}
 		output.Promises = append(output.Promises, promise)
+	}
+	_, err = f.store.ApplyPersonSweep(t.Context(), commitmentApplyRequest(t, f, window, cfg, output))
+	r.NoError(err)
+}
+
+// applyCommitmentTestQuote is applyCommitmentTestSources for a model that
+// quotes only quote, at each place it sits in each source.
+func applyCommitmentTestQuote(t *testing.T, f personSweepApplyFixture, cfg peoplesweep.CommitmentConfig, quote string) {
+	t.Helper()
+	r := require.New(t)
+	_, profile := commitmentTestConfig()
+	window, err := f.store.LoadPersonCommitmentWindow(t.Context(), f.personID, profile, cfg, personFactLedgerNow)
+	r.NoError(err)
+	r.NotEmpty(window.Sources)
+	output := peoplesweep.ParsedCommitments{}
+	for _, source := range window.Sources {
+		r.Contains(source.Text, quote)
+		for at := 0; ; at += len(quote) {
+			next := strings.Index(source.Text[at:], quote)
+			if next < 0 {
+				break
+			}
+			at += next
+			start := source.Start + int64(len([]rune(source.Text[:at])))
+			output.Promises = append(output.Promises, peoplesweep.CommitmentPromise{
+				SourceID: source.ID, Direction: source.Direction, Quote: quote,
+				Start: start, End: start + int64(len([]rune(quote))), Summary: "Keep the promise",
+			})
+		}
 	}
 	_, err = f.store.ApplyPersonSweep(t.Context(), commitmentApplyRequest(t, f, window, cfg, output))
 	r.NoError(err)
@@ -1482,6 +1514,15 @@ func TestCommitmentDecisionSurvivesDuplicateSourceMerge(t *testing.T) {
 		applyCommitmentTestSources(t, f, cfg, nil)
 		return f
 	}
+	walkOpen := func(t *testing.T, f personSweepApplyFixture) []PersonCommitment {
+		t.Helper()
+		var open []PersonCommitment
+		require.NoError(t, f.store.WalkOpenPersonCommitments(t.Context(), personFactLedgerNow, func(c PersonCommitment) error {
+			open = append(open, c)
+			return nil
+		}))
+		return open
+	}
 	assertOneDone := func(t *testing.T, f personSweepApplyFixture, visible int64) PersonCommitment {
 		t.Helper()
 		assert.Empty(t, list(t, f, false), "no copy of the done promise reopens")
@@ -1508,6 +1549,54 @@ func TestCommitmentDecisionSurvivesDuplicateSourceMerge(t *testing.T) {
 		assert.Equal(t, items[0].ID, assertOneDone(t, f, kept).ID)
 	})
 
+	t.Run("kept copy moves its quote", func(t *testing.T) {
+		f, cfg := setup(t, "merge-moved-quote")
+		from, _ := copyIn(t, f, "copy-from")
+		applyCommitmentTestSources(t, f, cfg, nil)
+		items := list(t, f, false)
+		require.Len(t, items, 1)
+		decide(t, f, items[0].ID, LoopStateDone)
+		into, kept := copyIn(t, f, "copy-into")
+		merge(t, f, from, into)
+		// Text added before the quote moves it in the kept copy, so the copy
+		// found again cites it elsewhere.
+		_, err := f.store.db.ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), "Note. "+quote, kept)
+		require.NoError(t, err)
+		_, err = f.store.db.ExecContext(t.Context(), f.store.Rebind(`UPDATE person_commitment_frontiers SET scope_fingerprint = '' WHERE person_id = ?`), f.personID)
+		require.NoError(t, err)
+		f = nextCommitmentTestAttempt(t, f, "-rediscovered")
+		applyCommitmentTestQuote(t, f, cfg, quote)
+		all := list(t, f, true)
+		require.Len(t, all, 1, "the copies list as one promise")
+		assert.Equal(t, LoopStateDone, all[0].State)
+		assert.Empty(t, walkOpen(t, f), "the decided copy keeps the moved one unfiled")
+	})
+
+	t.Run("a repeated quote keeps its place", func(t *testing.T) {
+		f, cfg := setup(t, "merge-repeated-quote")
+		twice := func(account string) int64 {
+			source, persist := commitmentTestChat(t, f.store, account, chat)
+			persist(account+"-copy", quote+" "+quote, -time.Hour)
+			return source
+		}
+		from := twice("copy-from")
+		applyCommitmentTestQuote(t, f, cfg, quote)
+		into := twice("copy-into")
+		merge(t, f, from, into)
+		_, err := f.store.db.ExecContext(t.Context(), f.store.Rebind(`UPDATE person_commitment_frontiers SET scope_fingerprint = '' WHERE person_id = ?`), f.personID)
+		require.NoError(t, err)
+		f = nextCommitmentTestAttempt(t, f, "-rediscovered")
+		applyCommitmentTestQuote(t, f, cfg, quote)
+		items := list(t, f, false)
+		require.Len(t, items, 2, "each place the quote repeats is its own promise")
+		// Deciding one place decides its copy, not the other place's.
+		first := slices.MinFunc(items, func(a, b PersonCommitment) int { return cmp.Compare(a.Start, b.Start) })
+		decide(t, f, first.ID, LoopStateDone)
+		open := list(t, f, false)
+		require.Len(t, open, 1, "deciding one place leaves the other open")
+		assert.NotEqual(t, first.Start, open[0].Start)
+	})
+
 	t.Run("decided copy is kept", func(t *testing.T) {
 		f, cfg := setup(t, "merge-kept-copy")
 		from, _ := copyIn(t, f, "copy-from")
@@ -1520,10 +1609,33 @@ func TestCommitmentDecisionSurvivesDuplicateSourceMerge(t *testing.T) {
 		merge(t, f, from, into)
 
 		assert.Equal(t, decided.ID, assertOneDone(t, f, kept).ID)
+		other := items[slices.IndexFunc(items, func(c PersonCommitment) bool { return c.ID != decided.ID })]
+		filing, keys, err := f.store.PersonCommitmentFilingContext(t.Context(), other.ID, personFactLedgerNow)
+		require.NoError(t, err)
+		assert.Equal(t, decided.ID, filing.ID, "filing either copy files the copy the list shows")
+		assert.Equal(t, LoopStateDone, filing.State)
+		hidden, err := f.store.GetPersonCommitmentContext(t.Context(), other.ID, personFactLedgerNow)
+		require.NoError(t, err)
+		assert.NotEqual(t, filing.SourceKey, hidden.SourceKey)
+		assert.Equal(t, []string{filing.SourceKey, hidden.SourceKey}, keys, "an issue filed under either copy's key stands")
+		_, err = f.store.db.ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text = '' WHERE message_id = ?`), kept)
+		require.NoError(t, err)
+		for _, copy := range []PersonCommitment{filing, hidden} {
+			keys, err := f.store.PersonCommitmentSavedKeysContext(t.Context(), copy.ID)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{filing.SourceKey, hidden.SourceKey}, keys)
+		}
+		_, err = f.store.db.ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), quote, kept)
+		require.NoError(t, err)
 		f = rediscover(t, f, cfg)
 		assertOneDone(t, f, kept)
+		assert.Empty(t, walkOpen(t, f), "a decided copy keeps the other unfiled")
 		decide(t, f, decided.ID, LoopStateOpen)
-		assert.Len(t, list(t, f, false), 1, "reopening one copy reopens the promise once")
+		reopened := list(t, f, false)
+		assert.Len(t, reopened, 1, "reopening one copy reopens the promise once")
+		walked := walkOpen(t, f)
+		require.Len(t, walked, 1, "the copies file as one promise")
+		assert.Equal(t, reopened[0].ID, walked[0].ID)
 	})
 
 	t.Run("successive merges", func(t *testing.T) {
@@ -1720,4 +1832,217 @@ func TestCommitmentCardDAVOwnerAliasRestartsCompletedDiscovery(t *testing.T) {
 	}
 	r.Equal(LoopStateDone, states["I will call."])
 	r.Equal(LoopStateOpen, states["I will write."])
+}
+
+// A promise's saved key matches the key it lists under and outlives the text
+// that made it a promise, so an issue filed for it stays findable.
+func TestCommitmentSavedKeyOutlivesItsText(t *testing.T) {
+	r, ctx := require.New(t), t.Context()
+	f := newPersonSweepApplyFixture(t, "saved-key", false)
+	_, persist := newCommitmentTestConversation(t, f)
+	id := persist("saved-promise", "I will send the deck.", -time.Hour)
+	cfg, _ := commitmentTestConfig()
+	applyCommitmentTestSources(t, f, cfg.Commitments, nil)
+	items, err := f.store.ListPersonCommitmentsContext(ctx, f.personID, personFactLedgerNow, 0, 5, false)
+	r.NoError(err)
+	r.Len(items, 1)
+	saved, err := f.store.PersonCommitmentSavedKeysContext(ctx, items[0].ID)
+	r.NoError(err)
+	assert.Equal(t, []string{items[0].SourceKey}, saved)
+	_, err = f.store.db.ExecContext(ctx, f.store.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), "  ", id)
+	r.NoError(err)
+	after, err := f.store.PersonCommitmentSavedKeysContext(ctx, items[0].ID)
+	r.NoError(err)
+	assert.Equal(t, saved, after)
+	_, err = f.store.PersonCommitmentSavedKeysContext(ctx, items[0].ID+100)
+	r.ErrorIs(err, sql.ErrNoRows)
+}
+
+// A sync that rekeys a message, as an IMAP move does, keeps the message's
+// identity, its promise and the promise's key.
+func TestCommitmentSurvivesMessageRekey(t *testing.T) {
+	r, ctx := require.New(t), t.Context()
+	f := newPersonSweepApplyFixture(t, "rekey-source-key", false)
+	_, persist := newCommitmentTestConversation(t, f)
+	const quote = "I will send the deck."
+	id := persist("rekey-promise", quote, -time.Hour)
+	cfg, _ := commitmentTestConfig()
+	applyCommitmentTestSources(t, f, cfg.Commitments, nil)
+	before, err := f.store.ListPersonCommitmentsContext(ctx, f.personID, personFactLedgerNow, 0, 5, false)
+	r.NoError(err)
+	r.Len(before, 1)
+	identity, err := f.store.MessageIdentityContext(ctx, id)
+	r.NoError(err)
+	for _, key := range []string{"Archive|2", "Trash|3"} {
+		_, err = f.store.UpdateMessageOnDedup(ctx, id, key, nil)
+		r.NoError(err)
+	}
+	moved, err := f.store.MessageIdentityContext(ctx, id)
+	r.NoError(err)
+	assert.Equal(t, identity, moved)
+	after, err := f.store.ListPersonCommitmentsContext(ctx, f.personID, personFactLedgerNow, 0, 5, false)
+	r.NoError(err)
+	r.Len(after, 1)
+	assert.Equal(t, before[0].SourceKey, after[0].SourceKey)
+}
+
+// A promise saved for a contact that is merged into another is found again
+// for the surviving contact with the same source key, so its filed Kata issue
+// is reused rather than filed twice. When an account merge first hid the cited
+// copy, the copy rediscovered has its own key, and filing still finds the
+// hidden copy's.
+func TestCommitmentSourceKeySurvivesPersonMerge(t *testing.T) {
+	for _, duplicate := range []bool{false, true} {
+		t.Run("duplicate="+strconv.FormatBool(duplicate), func(t *testing.T) {
+			r, ctx := require.New(t), t.Context()
+			f := newPersonSweepApplyFixture(t, "merge-source-key", false)
+			source, persist := newCommitmentTestConversation(t, f)
+			if duplicate {
+				// A merge matches chat copies only by a stable chat ID.
+				source, persist = commitmentTestChat(t, f.store, "commitment-merge", "!deck:example.test")
+			}
+			const quote = "I will send the deck."
+			persist("merge-promise", quote, -time.Hour)
+			cfg, _ := commitmentTestConfig()
+			applyCommitmentTestSources(t, f, cfg.Commitments, nil)
+			before, err := f.store.ListPersonCommitmentsContext(ctx, f.personID, personFactLedgerNow, 0, 5, false)
+			r.NoError(err)
+			r.Len(before, 1)
+			r.NotEmpty(before[0].SourceKey)
+			if duplicate {
+				// The promise's account merges into one that holds a copy of its
+				// message, which hides the cited copy.
+				into, persistCopy := commitmentTestChat(t, f.store, "commitment-copy", "!deck:example.test")
+				persistCopy("merge-promise", quote, -time.Hour)
+				merged, err := f.store.MergeSourcesContext(ctx, MergeSourcesRequest{FromSourceID: source, IntoSourceID: into})
+				r.NoError(err)
+				r.Equal(int64(1), merged.DuplicatesHidden)
+			}
+
+			sam, err := f.store.EnsureParticipant("sam@example.test", "Sam", "example.test")
+			r.NoError(err)
+			created, _, err := f.store.CreatePersonFromParticipant(sam)
+			r.NoError(err)
+			survivor, err := f.store.GetPersonContext(ctx, created.ID)
+			r.NoError(err)
+			absorbed, err := f.store.GetPersonContext(ctx, f.personID)
+			r.NoError(err)
+			_, err = f.store.MergePersonsContext(ctx, PersonMergeRequest{SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+				ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision, Actor: "test", IdempotencyKey: "source-key-merge"})
+			r.NoError(err)
+			gone, err := f.store.ListPersonCommitmentsContext(ctx, absorbed.ID, personFactLedgerNow, 0, 5, true)
+			r.NoError(err)
+			r.Empty(gone)
+
+			_, err = f.store.SetPersonTrackingContext(ctx, survivor.ID, true)
+			r.NoError(err)
+			f.personID, f.request.Generation.PersonID = survivor.ID, survivor.ID
+			// The survivor sweeps under its own cursor.
+			key := f.request.CursorEnvelope[0].Key
+			key.PersonID = survivor.ID
+			_, err = f.store.EnsurePersonSweepCursors(ctx, []peoplesweep.CursorKey{key})
+			r.NoError(err)
+			f.request.CursorEnvelope = []peoplesweep.GenerationCursor{{Key: key, Mode: peoplesweep.GenerationCursorOptimistic, CursorFrom: 0, CursorThrough: 1}}
+			var sourceHash string
+			f.request.Generation.SourceCursors, sourceHash, err = peoplesweep.PersonFactSourceCursors(f.request.CursorEnvelope)
+			r.NoError(err)
+			f.request.CursorAdvances = []peoplesweep.CursorAdvance{{Key: key, Mode: peoplesweep.GenerationCursorOptimistic,
+				ExpectedSequence: 0, NextSequence: 1, EnvelopeHash: sourceHash}}
+			f = nextCommitmentTestAttempt(t, f, "-survivor")
+			applyCommitmentTestSources(t, f, cfg.Commitments, nil)
+			after, err := f.store.ListPersonCommitmentsContext(ctx, survivor.ID, personFactLedgerNow, 0, 5, false)
+			r.NoError(err)
+			r.Len(after, 1)
+			r.Equal(quote, after[0].Quote)
+			r.NotEqual(before[0].TargetKey, after[0].TargetKey)
+			_, keys, err := f.store.PersonCommitmentFilingContext(ctx, after[0].ID, personFactLedgerNow)
+			r.NoError(err)
+			if !duplicate {
+				r.Equal(before[0].SourceKey, after[0].SourceKey)
+				r.Equal([]string{after[0].SourceKey}, keys)
+				return
+			}
+			// The kept copy is a different message, so it has its own key; filing
+			// it still finds the issue filed under the hidden copy's key.
+			r.NotEqual(before[0].SourceKey, after[0].SourceKey)
+			r.Equal([]string{after[0].SourceKey, before[0].SourceKey}, keys)
+		})
+	}
+}
+
+// The message identity stays stable when its account is renamed or merged.
+func TestMessageIdentitySurvivesSourceRenameAndMerge(t *testing.T) {
+	r, ctx := require.New(t), t.Context()
+	f := newPersonSweepApplyFixture(t, "identity-merge", false)
+	source, persist := newCommitmentTestConversation(t, f)
+	id := persist("message", "I will send the deck.", -time.Hour)
+	before, err := f.store.MessageIdentityContext(ctx, id)
+	r.NoError(err)
+	r.NoError(f.store.UpdateSourceIdentifier(ctx, source, "renamed@example.test"))
+	renamed, err := f.store.MessageIdentityContext(ctx, id)
+	r.NoError(err)
+	r.Equal(before, renamed)
+	original, err := f.store.GetSourceByID(source)
+	r.NoError(err)
+	into, err := f.store.GetOrCreateSource(original.SourceType, "merged@example.test")
+	r.NoError(err)
+	_, err = f.store.MergeSourcesContext(ctx, MergeSourcesRequest{FromSourceID: source, IntoSourceID: into.ID})
+	r.NoError(err)
+	after, err := f.store.MessageIdentityContext(ctx, id)
+	r.NoError(err)
+	r.Equal(before.Message, after.Message)
+	r.Equal(before.Conversation, after.Conversation)
+	r.Equal(into.ID, after.SourceID)
+}
+
+func TestGetPersonCommitment(t *testing.T) {
+	r, ctx := require.New(t), t.Context()
+	f := newPersonSweepApplyFixture(t, "get-promise", false)
+	_, persist := newCommitmentTestConversation(t, f)
+	id := persist("promise", "I will send the deck.", -time.Hour)
+	cfg, _ := commitmentTestConfig()
+	applyCommitmentTestSources(t, f, cfg.Commitments, nil)
+	items, err := f.store.ListPersonCommitmentsContext(ctx, f.personID, personFactLedgerNow, 0, 5, false)
+	r.NoError(err)
+	r.Len(items, 1)
+	item := items[0]
+	got, err := f.store.GetPersonCommitmentContext(ctx, item.ID, personFactLedgerNow)
+	r.NoError(err)
+	r.Equal(item, got)
+	_, err = f.store.GetPersonCommitmentContext(ctx, item.ID+10000, personFactLedgerNow)
+	r.ErrorIs(err, sql.ErrNoRows)
+	_, err = f.store.DecidePersonCommitmentContext(ctx, item.ID, LoopStateDone, nil, personFactLedgerNow)
+	r.NoError(err)
+	got, err = f.store.GetPersonCommitmentContext(ctx, item.ID, personFactLedgerNow)
+	r.NoError(err)
+	r.Equal(LoopStateDone, got.State)
+	r.Equal(item.SourceKey, got.SourceKey)
+	until := personFactLedgerNow.Add(time.Hour)
+	_, err = f.store.DecidePersonCommitmentContext(ctx, item.ID, LoopStateSnoozed, &until, personFactLedgerNow)
+	r.NoError(err)
+	got, err = f.store.GetPersonCommitmentContext(ctx, item.ID, personFactLedgerNow)
+	r.NoError(err)
+	r.Equal(LoopStateSnoozed, got.State)
+	got, err = f.store.GetPersonCommitmentContext(ctx, item.ID, until)
+	r.NoError(err)
+	r.Equal(LoopStateOpen, got.State)
+	_, err = f.store.db.ExecContext(ctx, f.store.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), "  ", id)
+	r.NoError(err)
+	_, err = f.store.GetPersonCommitmentContext(ctx, item.ID, personFactLedgerNow)
+	r.ErrorIs(err, sql.ErrNoRows)
+}
+
+func TestWalkOpenPersonCommitments(t *testing.T) {
+	r, ctx := require.New(t), t.Context()
+	f := newPersonSweepApplyFixture(t, "walk-promises", false)
+	_, persist := newCommitmentTestConversation(t, f)
+	for i := range 41 {
+		persist(fmt.Sprintf("promise-%d", i), fmt.Sprintf("I will send report %d.", i), -time.Hour+time.Duration(i)*time.Minute)
+	}
+	cfg, _ := commitmentTestConfig()
+	applyCommitmentTestSources(t, f, cfg.Commitments, nil)
+	var walked []PersonCommitment
+	err := f.store.WalkOpenPersonCommitments(ctx, personFactLedgerNow, func(c PersonCommitment) error { walked = append(walked, c); return nil })
+	r.NoError(err)
+	r.Len(walked, 41)
 }

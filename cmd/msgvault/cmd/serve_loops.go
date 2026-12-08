@@ -5,6 +5,7 @@ import (
 	"iter"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -13,6 +14,7 @@ import (
 // The daemon hands the API server this adapter instead of *store.Store, so
 // each loop read and write is forwarded for the open-loop routes to see it.
 var _ loops.Store = (*storeAPIAdapter)(nil)
+var _ api.MessageSourceStore = (*storeAPIAdapter)(nil)
 
 func (a *storeAPIAdapter) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
 	return a.store.LoopConversationsContext(ctx, q)
@@ -76,4 +78,12 @@ func (a *storeAPIAdapter) PersonCommitmentDiscoveryContext(ctx context.Context, 
 
 func (a *storeAPIAdapter) DecidePersonCommitmentContext(ctx context.Context, id int64, state string, until *time.Time, now time.Time) (store.PersonCommitment, error) {
 	return a.store.DecidePersonCommitmentContext(ctx, id, state, until, now)
+}
+
+func (a *storeAPIAdapter) MessageIdentityContext(ctx context.Context, messageID int64) (store.MessageIdentity, error) {
+	return a.store.MessageIdentityContext(ctx, messageID)
+}
+
+func (a *storeAPIAdapter) IncomingMessageAllowed(ctx context.Context, id int64) (bool, error) {
+	return a.store.IncomingMessageAllowed(ctx, id)
 }

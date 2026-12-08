@@ -37,9 +37,15 @@ type PersonCommitment struct {
 	Freshness       personfacts.FreshnessStatus `json:"freshness"`
 	State           string                      `json:"state"`
 	SnoozedUntil    *time.Time                  `json:"snoozed_until,omitempty"`
+	// SourceKey identifies the promise by its source message and quote, apart
+	// from the person and the archive row that hold it.
+	SourceKey string `json:"-"`
 	// citedMessageID is the message the citation names, which a source merge
 	// may since have hidden behind AnchorMessageID.
 	citedMessageID int64
+	// positioned is whether the quote repeated in its message when it was
+	// found, so its position tells it from another promise there.
+	positioned bool
 }
 
 const commitmentColumns = `id, person_id, target_key, owner_state, snoozed_until`
@@ -150,6 +156,46 @@ func (s *Store) listCommitmentsByFreshness(ctx context.Context, personID int64, 
 	})
 	result = append(result, stale[:min(len(stale), limit-len(result))]...)
 	return result, nil
+}
+
+// WalkOpenPersonCommitments visits all visible open commitments using the candidate cursor.
+func (s *Store) WalkOpenPersonCommitments(ctx context.Context, now time.Time, visit func(PersonCommitment) error) error {
+	const pageSize = 32
+	for _, fresh := range []bool{true, false} {
+		var after PersonCommitment
+		for {
+			candidates, err := s.loadCommitmentCandidates(ctx, 0, now, after, pageSize, fresh, false)
+			if err != nil {
+				return err
+			}
+			for _, candidate := range candidates {
+				c, visible, err := s.hydrateCommitmentCandidate(ctx, candidate, now)
+				if err != nil {
+					return err
+				}
+				if !visible {
+					continue
+				}
+				// File only the copy the list shows, so a merge's copies of one
+				// promise file once and a decided copy keeps the rest unfiled.
+				copies, err := s.commitmentCopies(ctx, c, now)
+				if err != nil {
+					return err
+				}
+				if slices.ContainsFunc(copies, func(other PersonCommitment) bool { return commitmentListsBefore(other, c) }) {
+					continue
+				}
+				if err := visit(c); err != nil {
+					return err
+				}
+			}
+			if len(candidates) < pageSize {
+				break
+			}
+			after = candidates[len(candidates)-1].commitment
+		}
+	}
+	return nil
 }
 
 // commitmentLatestClaimSQL selects column from the latest supported claim and
@@ -315,6 +361,8 @@ func (s *Store) hydrateCommitmentCandidate(ctx context.Context, candidate commit
 		return c, false, nil
 	}
 	c.Freshness = commitmentCitationFreshness(source, input, c, now)
+	c.SourceKey = peoplesweep.CommitmentSourceKey(c.PersonID, c.TargetKey, source, c.Quote, input.ContentSHA256, c.Start, c.End)
+	c.positioned = peoplesweep.CommitmentKeyHasPosition(c.PersonID, c.TargetKey, source, c.Quote, input.ContentSHA256, c.Start, c.End)
 	// Link the visible copy when the cited one is a hidden merge duplicate.
 	c.AnchorMessageID = source.MessageID
 	if c.State == LoopStateSnoozed && c.SnoozedUntil != nil && !c.SnoozedUntil.After(now) {
@@ -324,8 +372,9 @@ func (s *Store) hydrateCommitmentCandidate(ctx context.Context, candidate commit
 }
 
 // commitmentCopies returns the person's other visible promises that cite the
-// same quote in another copy of c's message. A source merge that hides one copy
-// behind another leaves a promise for each; they list and are decided as one.
+// same quote in another copy of c's message, at the same place when the quote
+// repeated there. A source merge that hides one copy behind another leaves a
+// promise for each; they list and are decided as one.
 func (s *Store) commitmentCopies(ctx context.Context, c PersonCommitment, now time.Time) ([]PersonCommitment, error) {
 	var candidates []commitmentCandidate
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
@@ -336,8 +385,8 @@ func (s *Store) commitmentCopies(ctx context.Context, c PersonCommitment, now ti
 			 JOIN person_fact_evidence e ON e.id = ce.evidence_id
 			 WHERE cl.person_id = person_commitments.person_id AND cl.target_kind = 'commitment'
 			 AND cl.target_key = person_commitments.target_key
-			 AND e.excerpt = ? AND e.span_start = ? AND e.span_end = ?)
-			ORDER BY id`, c.PersonID, c.ID, c.Quote, c.Start, c.End)
+			 AND e.excerpt = ?)
+			ORDER BY id`, c.PersonID, c.ID, c.Quote)
 		if err != nil {
 			return err
 		}
@@ -379,8 +428,11 @@ func (s *Store) commitmentCopies(ctx context.Context, c PersonCommitment, now ti
 		if err != nil {
 			return nil, err
 		}
+		// A quote that was unique when found matches wherever an edit moved
+		// it; a repeated one matches only at the same position.
+		samePlace := other.Start == c.Start && other.End == c.End
 		if visible && other.citedMessageID != c.citedMessageID && other.AnchorMessageID == c.AnchorMessageID && other.Direction == c.Direction &&
-			other.Quote == c.Quote && other.Start == c.Start && other.End == c.End {
+			other.Quote == c.Quote && (samePlace || !c.positioned && !other.positioned) {
 			copies = append(copies, other)
 		}
 	}
@@ -405,6 +457,80 @@ func commitmentCitationFreshness(source peoplesweep.CommitmentSource, input pers
 		return personfacts.StatusStale
 	}
 	return describePersonFactFreshness(personfacts.TargetRef{Kind: personfacts.TargetCommitment}, nil, &c.PromisedAt, now).Status
+}
+
+// GetPersonCommitmentContext returns one promise whose citation is still
+// visible, whatever its owner state; State reports whether it is open.
+func (s *Store) GetPersonCommitmentContext(ctx context.Context, id int64, now time.Time) (PersonCommitment, error) {
+	var candidate commitmentCandidate
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		c, err := scanPersonCommitment(tx.QueryRowContext(ctx, `SELECT `+commitmentColumns+` FROM person_commitments WHERE id = ?`, id))
+		if err != nil {
+			return err
+		}
+		candidate.commitment = c
+		return s.loadCommitmentCandidateEvidenceTx(ctx, tx, &candidate)
+	})
+	if err != nil {
+		return PersonCommitment{}, err
+	}
+	commitment, visible, err := s.hydrateCommitmentCandidate(ctx, candidate, now)
+	if err != nil {
+		return PersonCommitment{}, err
+	}
+	if !visible {
+		return PersonCommitment{}, sql.ErrNoRows
+	}
+	return commitment, nil
+}
+
+// PersonCommitmentFilingContext returns the copy that stands for promise id,
+// chosen as the list and WalkOpenPersonCommitments choose it, with the source
+// keys of all its copies, that copy's first. Copies a source merge leaves of
+// one promise share one filing, so an issue filed under any key stands.
+func (s *Store) PersonCommitmentFilingContext(ctx context.Context, id int64, now time.Time) (PersonCommitment, []string, error) {
+	c, err := s.GetPersonCommitmentContext(ctx, id, now)
+	if err != nil {
+		return PersonCommitment{}, nil, err
+	}
+	copies, err := s.commitmentCopies(ctx, c, now)
+	if err != nil {
+		return PersonCommitment{}, nil, err
+	}
+	group := append([]PersonCommitment{c}, copies...)
+	slices.SortFunc(group, func(a, b PersonCommitment) int {
+		switch {
+		case commitmentListsBefore(a, b):
+			return -1
+		case commitmentListsBefore(b, a):
+			return 1
+		}
+		return 0
+	})
+	keys := make([]string, 0, len(group))
+	for _, member := range group {
+		keys = append(keys, member.SourceKey)
+	}
+	// A person merge drops the absorbed person's promises, including one
+	// cited at a copy an account merge had hidden. That copy's key still
+	// names any issue filed for the promise.
+	hidden, err := s.mergedCopyIDs(ctx, group[0].AnchorMessageID)
+	if err != nil {
+		return PersonCommitment{}, nil, err
+	}
+	for _, id := range hidden {
+		source, ok, err := s.currentCommitmentSource(ctx, group[0].PersonID, id)
+		if err != nil {
+			return PersonCommitment{}, nil, err
+		}
+		if !ok || source.Direction != group[0].Direction {
+			continue
+		}
+		if key := peoplesweep.CommitmentCopySourceKey(source, group[0].Quote, group[0].Start, group[0].End); !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return group[0], keys, nil
 }
 
 func (s *Store) DecidePersonCommitmentContext(ctx context.Context, id int64, state string, until *time.Time, now time.Time) (PersonCommitment, error) {
@@ -631,9 +757,13 @@ func (s *Store) commitmentMessage(ctx context.Context, personID int64, conv Loop
 	hash := hex.EncodeToString(digest[:])
 	// The citation names the cited row and its archive time, not a provider
 	// ID, so a source merge or an IMAP rekey keeps saved promises and their
-	// decisions.
+	// decisions. The filing key reads the arrival identity the store keeps
+	// beside the row, which a merge or a rekey leaves unchanged.
 	var recorded requiredTimestamp
-	if err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT archived_at FROM messages WHERE id = ?`), cited).Scan(&recorded); err != nil {
+	var arrivalSource int64
+	var arrivalID string
+	if err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT m.archived_at, COALESCE(sm.original_source_id, m.source_id), `+messageArrivalIDSQL+`
+		FROM messages m`+messageArrivalJoinSQL+` WHERE m.id = ?`), cited).Scan(&recorded, &arrivalSource, &arrivalID); err != nil {
 		return peoplesweep.CommitmentSource{}, false, err
 	}
 	runes := []rune(body)
@@ -649,7 +779,7 @@ func (s *Store) commitmentMessage(ctx context.Context, personID int64, conv Loop
 		return peoplesweep.CommitmentSource{}, false, nil
 	}
 	runes = runes[first:]
-	return peoplesweep.CommitmentSource{ID: fmt.Sprintf("m%d", m.ID), MessageID: m.ID,
+	return peoplesweep.CommitmentSource{ID: fmt.Sprintf("m%d", m.ID), MessageID: m.ID, SourceID: arrivalSource, SourceMessageID: arrivalID,
 		Direction: direction, Text: string(runes), Start: int64(first), EventTime: m.OccurredAt.UTC(), RecordedTime: recorded.Time.UTC(),
 		SourceRef: personfacts.CommitmentMessageRefPrefix + strconv.FormatInt(cited, 10), SourceVersion: commitmentBodyVersionPrefix + hash, ContentSHA256: hash}, true, nil
 }
@@ -1081,4 +1211,64 @@ func (s *Store) commitmentBackfillMessages(ctx context.Context, personID, after,
 // its event or archive time, or a journal entry, is no older than cutoff.
 func commitmentInWindow(source peoplesweep.CommitmentSource, journalRecent bool, cutoff time.Time) bool {
 	return journalRecent || !source.EventTime.Before(cutoff) || !source.RecordedTime.Before(cutoff)
+}
+
+// PersonCommitmentSavedKeysContext finds keys of confirmed merge copies from
+// the saved citation, even when the current message no longer has text.
+func (s *Store) PersonCommitmentSavedKeysContext(ctx context.Context, id int64) ([]string, error) {
+	var candidate commitmentCandidate
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		c, err := scanPersonCommitment(tx.QueryRowContext(ctx, `SELECT `+commitmentColumns+` FROM person_commitments WHERE id = ?`, id))
+		if err != nil {
+			return err
+		}
+		candidate.commitment = c
+		return s.loadCommitmentCandidateEvidenceTx(ctx, tx, &candidate)
+	})
+	if err != nil {
+		return nil, err
+	}
+	c, input := candidate.commitment, candidate.promise.Input
+	messageID, _, ok := decodeCommitmentCitation(input.SourceRef, input.SourceVersion, input.RecordedTime)
+	if candidate.promise.ID == 0 || !ok {
+		return nil, sql.ErrNoRows
+	}
+	// Do not follow merge rows from an unrelated message that reused the cited ID.
+	saved := peoplesweep.CommitmentSource{Direction: c.Direction, RecordedTime: input.RecordedTime, SourceRef: input.SourceRef}
+	var recorded requiredTimestamp
+	err = s.db.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(sm.original_source_id, m.source_id), `+messageArrivalIDSQL+`, m.archived_at FROM messages m`+messageArrivalJoinSQL+` WHERE m.id = ?`), messageID).Scan(&saved.SourceID, &saved.SourceMessageID, &recorded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	keys := []string{peoplesweep.CommitmentSourceKey(c.PersonID, c.TargetKey, saved, c.Quote, input.ContentSHA256, c.Start, c.End)}
+	if !personFactPortableTime(recorded.Time).Equal(input.RecordedTime) {
+		return keys, nil
+	}
+	visible, err := s.visibleMergeCopy(ctx, messageID)
+	if err != nil {
+		return nil, err
+	}
+	copies, err := s.mergedCopyIDs(ctx, visible)
+	if err != nil {
+		return nil, err
+	}
+	copies = append(copies, visible)
+	positioned := peoplesweep.CommitmentKeyHasPosition(c.PersonID, c.TargetKey, saved, c.Quote, input.ContentSHA256, c.Start, c.End)
+	for _, copyID := range copies {
+		var source peoplesweep.CommitmentSource
+		var at requiredTimestamp
+		err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(sm.original_source_id, m.source_id), `+messageArrivalIDSQL+`, m.archived_at FROM messages m`+messageArrivalJoinSQL+` WHERE m.id = ?`), copyID).Scan(&source.SourceID, &source.SourceMessageID, &at)
+		if err != nil {
+			return nil, err
+		}
+		source.Direction, source.RecordedTime = c.Direction, at.Time
+		key := peoplesweep.CommitmentSavedCopySourceKey(source, c.Quote, input.ContentSHA256, c.Start, c.End, positioned)
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
 }

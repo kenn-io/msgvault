@@ -39,7 +39,7 @@
   if (messageID) {
     const search = new URLSearchParams(serializeExploreURLState({
       ...defaultExploreURLState,
-      selectedRow: recordingSelection(messageID),
+      selectedRow: recordingSelection(messageID, new URLSearchParams(window.location.search).get('source') ?? undefined),
     }));
     search.delete('mode');
     window.history.replaceState(window.history.state, '', `/?${search}${window.location.hash}`);

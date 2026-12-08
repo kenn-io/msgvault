@@ -134,16 +134,19 @@ func decodeCommitmentCitation(sourceRef, sourceVersion string, recorded time.Tim
 }
 
 // liveCitedMessages returns the coordinates each existing message answers to:
-// its current source and provider ID, and the ones it had before a source
-// merge moved it, since evidence recorded before the merge cites those.
+// its current source and provider ID, the ones it had before a source merge
+// moved it, and the first ID a later sync rekeyed, since evidence recorded
+// before the merge or the rekey cites those.
 func (s *Store) liveCitedMessages(
 	ctx context.Context, q SQLReader, messageIDs []int64,
 ) (map[int64][]citedMessage, error) {
 	query := `
 		SELECT m.id, m.source_id, COALESCE(m.source_message_id, ''),
-		       COALESCE(sm.original_source_id, 0), COALESCE(sm.original_message_id, ''), m.archived_at
+		       COALESCE(sm.original_source_id, 0), COALESCE(sm.original_message_id, ''), m.archived_at,
+		       COALESCE(mf.source_id, 0), COALESCE(mf.source_message_id, '')
 		FROM messages m
 		LEFT JOIN source_merge_messages sm ON sm.message_id = m.id
+		LEFT JOIN message_first_ids mf ON mf.message_id = m.id
 		WHERE m.id IN (` + placeholders(len(messageIDs)) + `)`
 	rows, err := q.QueryContext(ctx, s.dialect.Rebind(query), int64sToAny(messageIDs)...)
 	if err != nil {
@@ -153,15 +156,18 @@ func (s *Store) liveCitedMessages(
 	live := map[int64][]citedMessage{}
 	for rows.Next() {
 		var id int64
-		var current, original citedMessage
+		var current, original, first citedMessage
 		var archived requiredTimestamp
 		if err := rows.Scan(&id, &current.sourceID, &current.sourceMessageID,
-			&original.sourceID, &original.sourceMessageID, &archived); err != nil {
+			&original.sourceID, &original.sourceMessageID, &archived,
+			&first.sourceID, &first.sourceMessageID); err != nil {
 			return nil, fmt.Errorf("scan message cited by person fact evidence: %w", err)
 		}
 		live[id] = append(live[id], current, citedMessage{recorded: personFactPortableTime(archived.Time).UnixMicro()})
-		if original.sourceID != 0 {
-			live[id] = append(live[id], original)
+		for _, earlier := range []citedMessage{original, first} {
+			if earlier.sourceID != 0 {
+				live[id] = append(live[id], earlier)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

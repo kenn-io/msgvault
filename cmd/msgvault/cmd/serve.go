@@ -518,6 +518,15 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return reconcileCardDAVSchedulerJob(sched, cardDAVConfig, service, logger, name, state, upgradePending.Load)
 	})
 
+	agendaOrigin := loopAgendaOrigin(cfg.Server.PublicURL, cfg.Server.APIPort, apiListener.Addr())
+	if agendaOrigin == "" && cfg.Integrations.Kata.Enabled && cfg.Integrations.Kata.AutoAgenda {
+		logger.Warn("Hourly Kata filing is off until [server] public_url is set to the address browsers use for this server, or [server] api_port to a fixed port on a specific bind address")
+	}
+	loopAgenda := api.NewLoopAgenda(cfg.Integrations.Kata, s, agendaOrigin)
+	if err := registerLoopAgendaJob(sched, cfg.Integrations.Kata, loopAgenda, agendaOrigin); err != nil {
+		return fmt.Errorf("schedule loop agenda: %w", err)
+	}
+
 	// Add all scheduled accounts
 	count, errs := sched.AddAccountsFromConfig(cfg)
 	if len(errs) > 0 {
@@ -1178,6 +1187,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	var apiServer *api.Server
 	apiOpts := api.ServerOptions{
 		Config:         cfg,
+		LoopAgenda:     loopAgenda,
 		Store:          storeAdapter,
 		SavedViewStore: s,
 		Engine:         engine,

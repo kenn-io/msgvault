@@ -31,6 +31,7 @@
     onAnchorChange = undefined,
     start = undefined,
     end = undefined,
+    anchorSource = undefined,
     onOpenPerson = undefined,
     onOpenSettings = undefined,
     onOpenMeeting = undefined,
@@ -51,6 +52,10 @@
     start?: string;
     /** Upper UTC bound (RFC3339, exclusive) restricting the window. */
     end?: string;
+    /** Stable source identity a link gave the anchor: the window opens only
+     * while the anchor is still that message, never a replacement that
+     * reused its archive ID. */
+    anchorSource?: string;
   } = $props();
 
   const apiClient = untrack(() => client);
@@ -162,6 +167,10 @@
   let controller: AbortController | undefined;
   let generation = 0;
   let loadedWindow: { conversation: number; start?: string; end?: string } | undefined;
+  // The anchor a source identity named when the window loaded, and that
+  // identity: every later body request for the anchor carries it, even after
+  // the reader moves to another message in the thread.
+  let sourcedAnchor = { id: 0, source: '' };
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
   $effect(() => { if (error) return reportError(() => apiClient, () => 'message'); });
@@ -232,14 +241,42 @@
         },
         { ...apiClient, signal: requestController.signal },
       );
+      // The reader checked the linked message before opening its window;
+      // checking again after the window loads keeps a replacement that
+      // reused the archive ID in between from showing in its place.
+      const source = untrack(() => anchorSource);
+      const missingAnchor = response.status === 404 && typeof responseError === 'object' && responseError !== null &&
+        'error' in responseError && responseError.error === 'conversation_anchor_not_found';
+      const checked = (data || missingAnchor) && source
+        ? await generatedGetMessage({ id: requestedAnchor }, { source }, { ...apiClient, signal: requestController.signal })
+        : undefined;
       if (requestGeneration !== generation || requestController.signal.aborted) return;
       loading = false;
-      if (!data) {
-        messages = [];
-        loadedWindow = undefined;
-        error = errorMessage(responseError, `Could not load conversation (${response.status})`);
+      // A merge can hide the cited copy from the conversation window. Show
+      // that archived copy only after the same source and access checks pass.
+      if (!data && missingAnchor && checked?.data?.id === requestedAnchor) {
+        sourcedAnchor = { id: requestedAnchor, source: source! };
+        messages = [checked.data];
+        windowAnchorId = activeAnchor = requestedAnchor;
+        hasBefore = hasAfter = false;
+        total = 1;
+        loadedWindow = { conversation: requestedConversation, start: requestedStart, end: requestedEnd };
+        expanded.clear();
+        expanded.add(requestedAnchor);
+        loadingBodies.clear();
+        bodyErrors = {};
+        void revealAnchor(requestedAnchor);
         return;
       }
+      if (!data || (checked && checked.data?.id !== requestedAnchor)) {
+        messages = [];
+        loadedWindow = undefined;
+        error = checked && !checked.data
+          ? errorMessage(checked.error, `Could not load message (${checked.response.status})`)
+          : errorMessage(responseError, `Could not load conversation (${response.status})`);
+        return;
+      }
+      sourcedAnchor = source ? { id: requestedAnchor, source } : { id: 0, source: '' };
       messages = data.messages ?? [];
       windowAnchorId = data.anchor_id;
       activeAnchor = data.anchor_id;
@@ -362,7 +399,8 @@
       bodyErrors = rest;
     }
     try {
-      const { data, error: responseError, response } = await generatedGetMessage({ id }, apiClient);
+      const source = id === sourcedAnchor.id ? sourcedAnchor.source : undefined;
+      const { data, error: responseError, response } = await generatedGetMessage({ id }, source ? { source } : undefined, apiClient);
       if (requestGeneration !== generation) return;
       if (!data) {
         bodyErrors = {

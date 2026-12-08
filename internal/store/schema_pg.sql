@@ -1399,6 +1399,41 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE(source_id, source_message_id)
 );
 
+-- message_first_ids keeps the provider ID a message was first archived with,
+-- in that source, once a sync rekeys it (an IMAP move, a cross-mailbox dedup
+-- match or a Beeper re-anchor), so loop links, filing keys and promise
+-- citations still name it.
+CREATE TABLE IF NOT EXISTS message_first_ids (
+    message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    -- The source the ID belongs to; the row goes with its message.
+    source_id BIGINT NOT NULL,
+    source_message_id TEXT NOT NULL
+);
+-- A rekey keeps the first ID. Retiring a row to a msgvault-invalidated: ID
+-- keeps its real one; a retired ID is never kept, and rekeying a row retired
+-- before this table existed recovers the ID the Beeper retirement saved.
+CREATE OR REPLACE FUNCTION keep_message_first_id()
+RETURNS TRIGGER AS $$
+DECLARE
+    first_id TEXT := OLD.source_message_id;
+BEGIN
+    IF first_id LIKE 'msgvault-invalidated:%' THEN
+        first_id := CASE WHEN jsonb_typeof(OLD.metadata) = 'object'
+            THEN OLD.metadata->>'beeper_original_source_message_id' END;
+    END IF;
+    IF COALESCE(first_id, '') <> '' THEN
+        INSERT INTO message_first_ids (message_id, source_id, source_message_id)
+        VALUES (OLD.id, OLD.source_id, first_id)
+        ON CONFLICT (message_id) DO NOTHING;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_messages_first_id ON messages;
+CREATE TRIGGER trg_messages_first_id AFTER UPDATE OF source_message_id ON messages
+FOR EACH ROW WHEN (OLD.source_message_id IS NOT NULL AND OLD.source_message_id IS DISTINCT FROM NEW.source_message_id)
+EXECUTE FUNCTION keep_message_first_id();
+
 CREATE TABLE IF NOT EXISTS message_recipients (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

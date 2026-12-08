@@ -2311,6 +2311,8 @@ var exclusiveLockTables = []string{
 	// Per-source message counts are trigger-written by every message
 	// mutation, and the counts row cascades with its source.
 	"source_message_counts", "source_message_count_deltas",
+	// A message rekey writes its first provider ID by trigger.
+	"message_first_ids",
 	"collections", "collection_sources", "account_identities", "applied_migrations",
 	"source_merges", "source_settings", "source_merge_preserved_labels",
 	// Source merge takes the identity row before any archive writes, matching

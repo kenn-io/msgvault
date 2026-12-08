@@ -146,3 +146,64 @@ func TestApplyBeeperReanchorRecoversAbandonedRunningSync(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND status = 'running'`), beeperSrc.ID).Scan(&stillRunning))
 	assert.Equal(0, stillRunning)
 }
+
+// A re-anchor that retires rows and binds some to new live IDs keeps every
+// message's identity, so issue links, filing keys and promise citations still
+// find them. A row retired before first IDs were kept gets its identity back
+// from the ID the retirement saved, on upgrade or when it is rebound.
+func TestApplyBeeperReanchorKeepsMessageIdentities(t *testing.T) {
+	r, ctx := require.New(t), t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSourceContext(ctx, "beeper", "signal")
+	r.NoError(err)
+	conv, err := st.EnsureConversationWithTypeContext(ctx, src.ID, "!chat:beeper.local", "direct_chat", "Chat")
+	r.NoError(err)
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	var ids []int64
+	for i, key := range []string{"1", "2", "3"} {
+		id, err := st.UpsertMessageContext(ctx, &store.Message{
+			SourceID: src.ID, ConversationID: conv, SourceMessageID: key,
+			MessageType: "beeper", SentAt: sql.NullTime{Time: base.Add(time.Duration(i) * time.Minute), Valid: true},
+		})
+		r.NoError(err)
+		ids = append(ids, id)
+	}
+	identity := func(id int64) store.MessageIdentity {
+		t.Helper()
+		got, err := st.MessageIdentityContext(ctx, id)
+		r.NoError(err)
+		return got
+	}
+	before := []store.MessageIdentity{identity(ids[0]), identity(ids[1]), identity(ids[2])}
+	r.NoError(st.SetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(src.ID), "reanchor needed"))
+	_, err = st.ApplyBeeperReanchor(ctx, src.ID, store.BeeperReanchorApply{
+		Rekeys:        []store.BeeperMessageRekey{{MessageID: ids[1], NewSourceMessageID: "3"}, {MessageID: ids[2], NewSourceMessageID: "2"}},
+		SyncStateJSON: `{"chats":{"!chat:beeper.local":{"newest":"2","done":true}}}`,
+	})
+	r.NoError(err)
+	after := []store.MessageIdentity{identity(ids[0]), identity(ids[1]), identity(ids[2])}
+	assert.Equal(t, before, after)
+
+	forget := func() {
+		t.Helper()
+		_, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_first_ids WHERE message_id = ?`), ids[0])
+		r.NoError(err)
+	}
+	// The upgrade recovers the ID of a row retired before the table existed.
+	forget()
+	for _, query := range []string{
+		`DELETE FROM applied_migrations WHERE name = 'message_first_ids_v1'`,
+		`UPDATE archive_metadata SET value = '68' WHERE key = 'schema_version'`,
+	} {
+		_, err := st.DB().ExecContext(ctx, query)
+		r.NoError(err)
+	}
+	r.NoError(st.InitSchemaContext(ctx))
+	assert.Equal(t, before[0], identity(ids[0]))
+	// Rebinding such a row to a live ID recovers it too.
+	forget()
+	rekeyed, err := st.RekeyInvalidatedBeeperMessage(ctx, src.ID, ids[0], "1-live")
+	r.NoError(err)
+	r.True(rekeyed)
+	assert.Equal(t, before[0], identity(ids[0]))
+}

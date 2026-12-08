@@ -139,6 +139,53 @@ func TestLoopsListEmptyPromisePage(t *testing.T) {
 	assert.Equal(t, "No promises at offset 5.\nPromises checked since 2026-10-19.\n1 stored message could not be read, so a reply in it may have settled a loop.\nMore history remains. Run the list again to continue checking.\n", output)
 }
 
+func TestLoopsAgendaCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, response, output string
+		args                         []string
+		conflict                     bool
+	}{
+		{name: "agenda", path: "/api/v1/loops/commitments/c12/agenda", response: `{"issue":{"uid":"u","ref":"a","qualified_ref":"example#a","project":"example","title":"Reply","status":"open","revision":"1","web_url":"https://kata.example/a"},"replayed":true}`, output: "example#a https://kata.example/a (already filed)\n", args: []string{"agenda", "c12"}},
+		{name: "agenda_person_required", path: "/api/v1/loops/42/agenda", response: `{"error":"person_required","message":"link the contact to a person first"}`, args: []string{"agenda", "42"}, conflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if req.URL.Path == "/api/v1/health" {
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"status": "ok", "api_schema_version": api.APISchemaVersion}))
+					return
+				}
+				requests++
+				assert.Equal(t, tc.path, req.URL.Path)
+				assert.Equal(t, http.MethodPost, req.Method)
+				if tc.conflict {
+					w.WriteHeader(http.StatusConflict)
+				}
+				_, err := w.Write([]byte(tc.response))
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+			ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+			command := newLoopsCommand()
+			var stdout, stderr bytes.Buffer
+			command.SetOut(&stdout)
+			command.SetErr(&stderr)
+			command.SetArgs(tc.args)
+			command.SetContext(ctx)
+			err := command.Execute()
+			assert.Equal(t, 1, requests)
+			if tc.conflict {
+				require.ErrorContains(t, err, "link the contact to a person first")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.output, stdout.String())
+			assert.Empty(t, stderr.String())
+		})
+	}
+}
+
 func TestWriteLoopsLayout(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

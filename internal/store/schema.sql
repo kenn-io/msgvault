@@ -1494,6 +1494,33 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE(source_id, source_message_id)
 );
 
+-- message_first_ids keeps the provider ID a message was first archived with,
+-- in that source, once a sync rekeys it (an IMAP move, a cross-mailbox dedup
+-- match or a Beeper re-anchor), so loop links, filing keys and promise
+-- citations still name it.
+CREATE TABLE IF NOT EXISTS message_first_ids (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    -- The source the ID belongs to; the row goes with its message.
+    source_id INTEGER NOT NULL,
+    source_message_id TEXT NOT NULL
+);
+-- A rekey keeps the first ID. Retiring a row to a msgvault-invalidated: ID
+-- keeps its real one; a retired ID is never kept, and rekeying a row retired
+-- before this table existed recovers the ID the Beeper retirement saved.
+CREATE TRIGGER IF NOT EXISTS trg_messages_first_id
+AFTER UPDATE OF source_message_id ON messages
+WHEN OLD.source_message_id IS NOT NULL AND OLD.source_message_id IS NOT NEW.source_message_id
+BEGIN
+    INSERT OR IGNORE INTO message_first_ids (message_id, source_id, source_message_id)
+    SELECT OLD.id, OLD.source_id, first_id FROM (
+        SELECT CASE
+            WHEN OLD.source_message_id NOT LIKE 'msgvault-invalidated:%' THEN OLD.source_message_id
+            WHEN json_valid(OLD.metadata) AND json_type(OLD.metadata) = 'object'
+                THEN json_extract(OLD.metadata, '$.beeper_original_source_message_id')
+        END AS first_id
+    ) WHERE COALESCE(first_id, '') <> '';
+END;
+
 -- Message recipients (To/Cc/Bcc for email, participants for group messages)
 CREATE TABLE IF NOT EXISTS message_recipients (
     id INTEGER PRIMARY KEY,

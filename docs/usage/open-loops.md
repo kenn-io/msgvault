@@ -33,6 +33,30 @@ background and later requests reuse completed work. If the daemon stops or the
 background pass reaches its time limit, a later incomplete request starts
 another pass.
 
+## File obligations in Kata
+
+With [Kata enabled](../configuration.md#integrationskata), you can file an open promise or a reply you owe to a linked contact as an issue in the default Kata project, with its message ID or promise ID:
+
+```bash
+msgvault loops agenda 4521
+msgvault loops agenda c12 --json
+```
+
+Each issue quotes its source message and links to it. Members of the Kata project can read these quotes even without access to msgvault. A promise's title uses its cited quote, never the model's summary. Only a promise's due date becomes a Kata deadline; reply loops have no reply-by date. A later obligation for the same person in the same conversation becomes a child of an earlier open issue. Obligations from the same message stay separate.
+
+Set `auto_agenda = true` in `[integrations.kata]` to file open obligations each hour. The first pass files the backlog, oldest first; later passes continue if time runs out. Manual filing links through the address you reached the daemon at. Hourly filing uses `[server] public_url`, or the listener address when `[server] api_port` is fixed. It is off until one of those is set, and for listeners on every interface until `public_url` is set. Links work while the message remains archived. Changes to Kata or `auto_agenda` take effect after a daemon restart.
+
+Each issue carries these metadata keys:
+
+- `msgvault.person`: the person’s vCard UID.
+- `msgvault.conversation`: the conversation ID.
+- `msgvault.thread`: an archive-scoped parent marker for the conversation and the person’s contact card, so a follow-up still nests after the person is merged into another.
+- `msgvault.source_time`: the source message time used to find an earlier parent.
+- `deadline_on`: the promise’s due date, when present, recorded once at filing and not updated afterward.
+
+Filing the same obligation again returns its existing issue, including when that issue is closed. Complete issues in Kata.
+If you file a later item by hand before an earlier one, the earlier item stays at the top level.
+
 ## What counts as a loop
 
 A loop starts with a message that asks something and has no answer yet:

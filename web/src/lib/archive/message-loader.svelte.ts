@@ -10,7 +10,7 @@ export class ArchiveMessageLoader {
 
   constructor(private readonly messages?: { mismatchedID: string; invalidConversation: string; missing: string; failed: string }, private readonly validateMessage?: (detail: MessageDetail) => string | undefined) {}
 
-  async load(client: APIClient, id?: number): Promise<MessageDetail | undefined> {
+  async load(client: APIClient, id?: number, source?: string): Promise<MessageDetail | undefined> {
     this.cancel();
     this.detail = undefined;
     this.missing = false;
@@ -19,7 +19,7 @@ export class ArchiveMessageLoader {
     const controller = new AbortController();
     this.controller = controller;
     try {
-      const { data, error, response } = await getMessage({ id }, { ...client, signal: controller.signal });
+      const { data, error, response } = await getMessage({ id }, source ? { source } : undefined, { ...client, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (data && data.id === id) {
         this.error = this.validateMessage?.(data) || '';

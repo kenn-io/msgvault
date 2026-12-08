@@ -7737,6 +7737,24 @@ func (l LocalEmbeddingsStatus) Validate() error {
 	return errors
 }
 
+type LoopAgendaResponse struct {
+	Issue    KataIssueReceipt `json:"issue"`
+	Replayed bool             `json:"replayed"`
+}
+
+func (l LoopAgendaResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(l.Issue).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Issue", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type LoopCommitment struct {
 	Direction    LoopCommitmentDirection `json:"direction" validate:"required"`
 	DueOn        *string                 `json:"due_on,omitzero"`

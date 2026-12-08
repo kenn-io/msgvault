@@ -2789,6 +2789,10 @@ func copySourceMergeLifecycle(ctx context.Context, tx *sql.Tx) error {
 				))`,
 		},
 		{
+			table: "message_first_ids",
+			where: `message_id IN (SELECT id FROM selected_messages)`,
+		},
+		{
 			table: "source_merge_conversations",
 			where: `conversation_id IN (SELECT id FROM conversations)
 				AND original_source_id IN (SELECT id FROM sources)

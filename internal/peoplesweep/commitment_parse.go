@@ -26,16 +26,22 @@ const (
 // CommitmentSource is a scoped, participant-verified source. Start is an
 // original-body rune coordinate, never an offset in a generated excerpt.
 type CommitmentSource struct {
-	RecordedTime  time.Time `json:"-"`
-	ID            string    `json:"id"`
-	MessageID     int64     `json:"-"`
-	Direction     string    `json:"direction"`
-	Text          string    `json:"text"`
-	Start         int64     `json:"start"`
-	EventTime     time.Time `json:"event_time"`
-	SourceRef     string    `json:"-"`
-	SourceVersion string    `json:"-"`
-	ContentSHA256 string    `json:"-"`
+	// SourceID and SourceMessageID are the arrival identity the filing key
+	// reads: the account and provider ID the message first arrived with, which
+	// a source merge or a rekey leaves unchanged. The promise's own target key
+	// cites the row, not these.
+	SourceID        int64     `json:"-"`
+	SourceMessageID string    `json:"-"`
+	RecordedTime    time.Time `json:"-"`
+	ID              string    `json:"id"`
+	MessageID       int64     `json:"-"`
+	Direction       string    `json:"direction"`
+	Text            string    `json:"text"`
+	Start           int64     `json:"start"`
+	EventTime       time.Time `json:"event_time"`
+	SourceRef       string    `json:"-"`
+	SourceVersion   string    `json:"-"`
+	ContentSHA256   string    `json:"-"`
 }
 
 type CommitmentWindow struct {
@@ -115,10 +121,7 @@ func ParseCommitments(output jsontext.Value, window CommitmentWindow) (ParsedCom
 			}
 		}
 		// Human-readable wording is deliberately absent from identity.
-		hash, start, end := source.ContentSHA256, promise.Start, promise.End
-		if !CommitmentQuoteRepeated(source.Text, promise.Quote) {
-			hash, start, end = "", 0, 0
-		}
+		hash, start, end := commitmentSpanIdentity(source, promise.Quote, promise.Start, promise.End)
 		promise.TargetKey = commitmentTargetKey(window.PersonID, source, promise.Quote, hash, start, end)
 		if !seen[promise.TargetKey] {
 			seen[promise.TargetKey] = true
@@ -136,6 +139,59 @@ func CommitmentQuoteRepeated(text, quote string) bool {
 	}
 	first := strings.Index(text, quote)
 	return first >= 0 && strings.Contains(text[first+1:], quote)
+}
+
+// commitmentSpanIdentity keeps a quote's position in identity only when the
+// quote repeats in its source, so a unique quote keeps its identity when it moves.
+func commitmentSpanIdentity(source CommitmentSource, quote string, start, end int64) (string, int64, int64) {
+	if !CommitmentQuoteRepeated(source.Text, quote) {
+		return "", 0, 0
+	}
+	return source.ContentSHA256, start, end
+}
+
+// CommitmentSourceKey identifies a saved promise by its source message and
+// quote, leaving out the person and the archive row, so the same promise keeps
+// its key across person merges and row reuse while a changed quote, a
+// replacement message or a separate arrival gets a new one. targetKey,
+// savedHash, start and end come from the saved citation: its position joins
+// the key only when the quote repeated at extraction, so later edits to the
+// message never change the key of a promise that is already filed.
+func CommitmentSourceKey(personID int64, targetKey string, source CommitmentSource, quote, savedHash string, start, end int64) string {
+	if !CommitmentKeyHasPosition(personID, targetKey, source, quote, savedHash, start, end) {
+		savedHash, start, end = "", 0, 0
+	}
+	return commitmentSourceIdentity(source, quote, savedHash, start, end)
+}
+
+// CommitmentKeyHasPosition reports whether a saved promise's quote repeated
+// in its message when it was found, so its position is part of its identity.
+// Its arguments are CommitmentSourceKey's.
+func CommitmentKeyHasPosition(personID int64, targetKey string, source CommitmentSource, quote, savedHash string, start, end int64) bool {
+	return savedHash != "" && commitmentTargetKey(personID, source, quote, savedHash, start, end) == targetKey
+}
+
+// CommitmentSavedCopySourceKey derives a confirmed copy's key using the
+// saved citation's position identity, without reading current message text.
+func CommitmentSavedCopySourceKey(source CommitmentSource, quote, savedHash string, start, end int64, positioned bool) string {
+	if !positioned {
+		savedHash, start, end = "", 0, 0
+	}
+	return commitmentSourceIdentity(source, quote, savedHash, start, end)
+}
+
+// CommitmentCopySourceKey is the key a promise of quote citing source was
+// saved under, for a copy whose saved citation is gone: as at extraction, its
+// position joins the key only when the quote repeats in the source.
+func CommitmentCopySourceKey(source CommitmentSource, quote string, start, end int64) string {
+	hash, start, end := commitmentSpanIdentity(source, quote, start, end)
+	return commitmentSourceIdentity(source, quote, hash, start, end)
+}
+
+func commitmentSourceIdentity(source CommitmentSource, quote, hash string, start, end int64) string {
+	identity := fmt.Sprintf("%s/%d/%q/%s/%s/%d/%d/%q", source.Direction, source.SourceID, source.SourceMessageID, source.RecordedTime.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), hash, start, end, quote)
+	digest := sha256.Sum256([]byte(identity))
+	return hex.EncodeToString(digest[:])
 }
 
 func commitmentTargetKey(personID int64, source CommitmentSource, quote, hash string, start, end int64) string {

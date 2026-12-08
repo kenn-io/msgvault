@@ -219,3 +219,59 @@ func TestParseCommitmentsKeepsOverlappingCitations(t *testing.T) {
 	assert.Equal(t, "Send draft", parsed.Promises[0].Summary)
 	assert.Equal(t, "Call", parsed.Promises[1].Summary)
 }
+
+// savedCommitmentSourceKey files a promise extracted from source as
+// ParseCommitments saves it, and keys it against current.
+func savedCommitmentSourceKey(source, current CommitmentSource, quote string, start, end int64) string {
+	hash, keyStart, keyEnd := commitmentSpanIdentity(source, quote, start, end)
+	target := commitmentTargetKey(7, source, quote, hash, keyStart, keyEnd)
+	return CommitmentSourceKey(7, target, current, quote, source.ContentSHA256, start, end)
+}
+
+func TestCommitmentSourceKey(t *testing.T) {
+	recorded := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	const quote = "I will send the draft."
+	source := CommitmentSource{SourceID: 3, SourceMessageID: "<a@example.test>", RecordedTime: recorded, MessageID: 10,
+		Direction: CommitmentOwedBy, Text: "Thanks. " + quote, ContentSHA256: "content-a"}
+	key := savedCommitmentSourceKey(source, source, quote, 8, 30)
+
+	// The archive row, the person, and a unique quote's position stay out of the key.
+	moved := source
+	moved.MessageID, moved.Text, moved.ContentSHA256 = 99, "Hello there, thanks. "+quote, "content-b"
+	assert.Equal(t, key, savedCommitmentSourceKey(moved, moved, quote, 21, 43))
+	// An edit that makes the saved quote repeat keeps its key.
+	repeated := source
+	repeated.Text, repeated.ContentSHA256 = source.Text+" "+quote, "content-c"
+	assert.Equal(t, key, savedCommitmentSourceKey(source, repeated, quote, 8, 30))
+
+	// Different wording, a replacement message, and a separate arrival each get their own key.
+	assert.NotEqual(t, key, savedCommitmentSourceKey(source, source, "I will send the deck.", 8, 29))
+	replacement := source
+	replacement.SourceMessageID = "<b@example.test>"
+	assert.NotEqual(t, key, savedCommitmentSourceKey(replacement, replacement, quote, 8, 30))
+	arrival := source
+	arrival.SourceID, arrival.RecordedTime = 4, recorded.Add(time.Minute)
+	assert.NotEqual(t, key, savedCommitmentSourceKey(arrival, arrival, quote, 8, 30))
+	owed := source
+	owed.Direction = CommitmentOwedTo
+	assert.NotEqual(t, key, savedCommitmentSourceKey(owed, owed, quote, 8, 30))
+
+	// A quote that repeats in its message keeps its position, so each copy is its own promise.
+	twice := source
+	twice.Text = quote + " " + quote
+	firstCopy, secondCopy := savedCommitmentSourceKey(twice, twice, quote, 0, 22), savedCommitmentSourceKey(twice, twice, quote, 23, 45)
+	assert.NotEqual(t, firstCopy, secondCopy)
+	// An unrelated edit to that message keeps both keys.
+	edited := twice
+	edited.Text, edited.ContentSHA256 = twice.Text+" Thanks!", "content-d"
+	assert.Equal(t, firstCopy, savedCommitmentSourceKey(twice, edited, quote, 0, 22))
+	assert.Equal(t, secondCopy, savedCommitmentSourceKey(twice, edited, quote, 23, 45))
+}
+
+// Kata stores this key in each promise's filing marker, so changing its
+// encoding refiles every promise. A deliberate change needs a new key version.
+func TestCommitmentSourceKeyEncoding(t *testing.T) {
+	source := CommitmentSource{SourceID: 3, SourceMessageID: "<a@example.test>", RecordedTime: time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC),
+		Direction: CommitmentOwedBy, Text: "Thanks. I will send the draft.", ContentSHA256: "content-a"}
+	assert.Equal(t, "eaf320c040dc5fcd5742f1f90999f6abb711c9ad270312e58d731b7a24a7a59e", savedCommitmentSourceKey(source, source, "I will send the draft.", 8, 30))
+}

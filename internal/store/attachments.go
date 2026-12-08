@@ -2,11 +2,16 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 )
@@ -801,4 +806,165 @@ func (s *Store) ListDiscordAttachmentMessages(ctx context.Context, sourceID int6
 // importer part key, excluding attachments preserved from a merged source.
 func (s *Store) MessageAttachmentsByPartKeyContext(ctx context.Context, messageID int64, partKey string) ([]AttachmentRef, error) {
 	return s.messageAttachmentsWhere(ctx, messageID, `source_part_key = ? AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_attachments spa WHERE spa.attachment_id = attachments.id)`, partKey)
+}
+
+// MessageIdentity names a message and its conversation by the account row
+// they came from and the provider's own IDs, which a reused archive row ID
+// does not share. The account row stays when reauthorization changes its
+// identifier, and a source merge, an IMAP move or another sync rekey keeps the
+// provider ID the message arrived with.
+type MessageIdentity struct {
+	// Message adds the archive arrival time, so a replacement copy of a
+	// message gets its own identity.
+	Message      string
+	Conversation string
+	// SourceID is the source that holds the message now, for access checks.
+	SourceID int64
+}
+
+// messageArrivalJoinSQL joins, for messages m, the merge (sm) and first-ID
+// (mf) records that messageArrivalIDSQL reads.
+const messageArrivalJoinSQL = `
+		LEFT JOIN source_merge_messages sm ON sm.message_id = m.id
+		LEFT JOIN message_first_ids mf ON mf.message_id = m.id AND mf.source_id = COALESCE(sm.original_source_id, m.source_id)`
+
+// messageArrivalIDSQL is the provider ID message m arrived with in the source
+// it was first archived from: its ID before a later sync rekeyed it there, the
+// ID a source merge kept, or its current ID.
+const messageArrivalIDSQL = `COALESCE(mf.source_message_id, CASE WHEN sm.message_id IS NULL THEN COALESCE(m.source_message_id, '') ELSE COALESCE(sm.original_message_id, '') END)`
+
+// MessageIdentityContext returns the source identities of a message and its conversation.
+func (s *Store) MessageIdentityContext(ctx context.Context, messageID int64) (MessageIdentity, error) {
+	var sourceType, sourceMessageID, sourceConversationID string
+	var origin, sourceID, conversationID int64
+	var archived requiredTimestamp
+	// A merged message keeps the source and provider IDs it was archived
+	// with; source_merge_conversations keeps its conversation's.
+	err := s.db.QueryRowContext(ctx, s.Rebind(`
+		SELECT src.source_type, src.id, m.source_id, `+messageArrivalIDSQL+`,
+			m.archived_at, c.id,
+			CASE WHEN sm.message_id IS NULL THEN COALESCE(c.source_conversation_id, '') ELSE COALESCE((
+				SELECT smc.original_conversation_id FROM source_merge_conversations smc
+				WHERE smc.destination_conversation_id = m.conversation_id AND smc.original_source_id = sm.original_source_id
+				ORDER BY smc.conversation_id LIMIT 1), c.source_conversation_id, '') END
+		FROM messages m`+messageArrivalJoinSQL+`
+		JOIN sources src ON src.id = COALESCE(sm.original_source_id, m.source_id)
+		JOIN conversations c ON c.id = m.conversation_id
+		WHERE m.id = ?`), messageID).Scan(&sourceType, &origin, &sourceID, &sourceMessageID, &archived, &conversationID, &sourceConversationID)
+	if err != nil {
+		return MessageIdentity{}, fmt.Errorf("identity of message %d: %w", messageID, err)
+	}
+	// A provider that gives no ID leaves only the archive row to tell items apart.
+	message := fmt.Sprintf("%q/source %d/%q/%s", sourceType, origin, sourceMessageID, archived.Time.UTC().Format(time.RFC3339Nano))
+	if sourceMessageID == "" {
+		message += fmt.Sprintf("/row %d", messageID)
+	}
+	return MessageIdentity{Message: identityDigest(message), Conversation: conversationIdentity(sourceType, origin, sourceConversationID, conversationID), SourceID: sourceID}, nil
+}
+
+func conversationIdentity(sourceType string, origin int64, sourceConversationID string, conversationID int64) string {
+	conversation := fmt.Sprintf("%q/source %d/%q", sourceType, origin, sourceConversationID)
+	if sourceConversationID == "" {
+		conversation += fmt.Sprintf("/row %d", conversationID)
+	}
+	return identityDigest(conversation)
+}
+
+// MergedCopyIdentitiesContext returns the message identities of the hidden
+// duplicates a source merge folded into messageID, following later merges
+// that hid an earlier survivor in turn. Copies a merge did not confirm as
+// duplicates are not included.
+func (s *Store) MergedCopyIdentitiesContext(ctx context.Context, messageID int64) ([]string, error) {
+	ids, err := s.mergedCopyIDs(ctx, messageID)
+	if err != nil {
+		return nil, err
+	}
+	identities := make([]string, 0, len(ids))
+	for _, id := range ids {
+		identity, err := s.MessageIdentityContext(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		identities = append(identities, identity.Message)
+	}
+	return identities, nil
+}
+
+// mergedCopyIDs returns the hidden duplicates a source merge folded into
+// messageID, following later merges that hid an earlier survivor in turn.
+func (s *Store) mergedCopyIDs(ctx context.Context, messageID int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`WITH RECURSIVE copies(id, depth) AS (
+			SELECT CAST(? AS BIGINT), 0
+			UNION ALL
+			SELECT sm.message_id, copies.depth + 1 FROM copies
+			JOIN source_merge_messages sm ON sm.survivor_message_id = copies.id AND sm.message_id <> copies.id
+			JOIN messages m ON m.id = sm.message_id
+			WHERE copies.depth < ? AND m.deleted_at IS NOT NULL AND m.deleted_from_source_at IS NULL
+		)
+		SELECT id FROM copies WHERE depth > 0 GROUP BY id ORDER BY id`), messageID, maxMergeCopyHops)
+	if err != nil {
+		return nil, fmt.Errorf("merged copies of message %d: %w", messageID, err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// ConversationThreadIdentitiesContext returns the source identity of a
+// conversation and of each conversation a source merge folded into it,
+// including those an earlier merge had folded into a merged one.
+func (s *Store) ConversationThreadIdentitiesContext(ctx context.Context, conversationID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`WITH RECURSIVE merged(conversation_id, original_source_id, original_conversation_id, depth) AS (
+			SELECT smc.conversation_id, smc.original_source_id, smc.original_conversation_id, 1
+			FROM source_merge_conversations smc WHERE smc.destination_conversation_id = ?
+			UNION ALL
+			SELECT smc.conversation_id, smc.original_source_id, smc.original_conversation_id, merged.depth + 1
+			FROM merged JOIN source_merge_conversations smc
+				ON smc.destination_conversation_id = merged.conversation_id AND smc.conversation_id <> merged.conversation_id
+			WHERE merged.depth < ?
+		)
+		SELECT src.source_type, src.id, COALESCE(c.source_conversation_id, '')
+		FROM conversations c JOIN sources src ON src.id = c.source_id WHERE c.id = ?
+		UNION ALL
+		SELECT src.source_type, src.id, COALESCE(merged.original_conversation_id, c.source_conversation_id, '')
+		FROM merged JOIN sources src ON src.id = merged.original_source_id
+		JOIN conversations c ON c.id = ?`), conversationID, maxMergeCopyHops, conversationID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("thread identities of conversation %d: %w", conversationID, err)
+	}
+	var identities []string
+	for rows.Next() {
+		var sourceType, sourceConversationID string
+		var origin int64
+		if err := rows.Scan(&sourceType, &origin, &sourceConversationID); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		identity := conversationIdentity(sourceType, origin, sourceConversationID, conversationID)
+		if !slices.Contains(identities, identity) {
+			identities = append(identities, identity)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if len(identities) == 0 {
+		return nil, fmt.Errorf("thread identities of conversation %d: %w", conversationID, sql.ErrNoRows)
+	}
+	return identities, nil
+}
+
+func identityDigest(identity string) string {
+	digest := sha256.Sum256([]byte(identity))
+	return hex.EncodeToString(digest[:])
 }

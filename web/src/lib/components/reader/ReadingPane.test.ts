@@ -42,6 +42,38 @@ function renderPane(row: EntryRow) {
 }
 
 describe('ReadingPane header', () => {
+  it('checks a linked message only while the thread opens on it', async () => {
+    const source = 'b'.repeat(64);
+    const linked = {
+      id: 42, conversation_id: 7, subject: 'Synthetic subject', message_type: 'email', from: 'alice@example.com',
+      to: ['bob@example.com'], sent_at: '2026-07-18T12:00:00Z', snippet: 'Preview', labels: [], has_attachments: false,
+      size_bytes: 10, body: 'Body', body_html: '', attachments: [], hidden_text_present: false, tab_title: 'Synthetic subject'
+    };
+    for (const [conversationAnchorId, want] of [[undefined, source], [43, '']] as const) {
+      const checks: string[] = [];
+      const fetchFn = vi.fn<typeof fetch>(async input => {
+        const url = new URL((input as Request).url);
+        if (url.pathname === '/api/v1/integrations/tasks/status') return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
+        if (url.pathname.endsWith('/tasks')) return Response.json({ error: 'not_found', message: 'none' }, { status: 404 });
+        if (url.pathname.startsWith('/api/v1/messages/')) {
+          checks.push(url.searchParams.get('source') ?? '');
+          return Response.json(linked);
+        }
+        return Response.json({ id: 7, anchor_id: Number(url.searchParams.get('anchor')), messages: [linked, { ...linked, id: 43 }], has_before: false, has_after: false, total: 2 });
+      });
+      const view = render(ReadingPane, {
+        props: {
+          client: createAPIClient(fetchFn), selection: { kind: 'archive', message: linked }, linkSource: source, conversationAnchorId,
+          predicate: {} satisfies ExplorePredicate
+        }
+      });
+      await waitFor(() => expect(fetchFn.mock.calls.some(([input]) => new URL((input as Request).url).pathname === '/api/v1/conversations/7')).toBe(true));
+      await waitFor(() => expect(checks.length).toBeGreaterThan(0));
+      expect(checks.includes(source)).toBe(want === source);
+      view.unmount();
+    }
+  });
+
   it('uses a plain title for a missing message selected by ID', () => {
     render(ReadingPane, {
       client: createAPIClient(vi.fn<typeof fetch>()),

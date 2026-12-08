@@ -59,6 +59,29 @@ func TestStoreAPIAdapterResolvesTaskMessageIdentity(t *testing.T) {
 	assertions.Equal(uid, identity.ArchiveUID)
 }
 
+// Issue links carry the message's source identity; the daemon's store
+// answers the check, so the link opens the message it was filed for.
+func TestStoreAPIAdapterOpensSourceCheckedMessageLinks(t *testing.T) {
+	f := storetest.New(t)
+	id := f.PersistEmail(storetest.EmailSpec{Thread: "linked", From: "alex@example.test", To: []string{storetest.OwnerAddress}, Subject: "Linked", Body: "Synthetic body.", SentAt: time.Now().UTC().Add(-time.Hour)})
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: f.Store}, Logger: slog.New(slog.DiscardHandler)})
+	get := func(source string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d?source=%s", id, source), nil))
+		return response
+	}
+	identity, err := f.Store.MessageIdentityContext(t.Context(), id)
+	require.NoError(t, err)
+	require.NotEmpty(t, identity.Message)
+	opened := get(identity.Message)
+	assert.Equal(t, http.StatusOK, opened.Code)
+	assert.Contains(t, opened.Body.String(), "Linked")
+	replaced := get(strings.Repeat("0", 64))
+	assert.Equal(t, http.StatusNotFound, replaced.Code)
+	assert.Contains(t, replaced.Body.String(), "no longer in the archive")
+}
+
 func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 	t.Helper()
 	require := require.New(t)

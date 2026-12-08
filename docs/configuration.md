@@ -1126,6 +1126,7 @@ setup, see [MCP Server](/docs/usage/chat/#streamablehttp-transport), or fetch
 | `cors_credentials` | `false` | Allow credentials in CORS requests |
 | `cors_max_age` | `0` | CORS preflight cache duration in seconds |
 | `trusted_proxies` | `[]` | IP addresses or CIDRs allowed to supply forwarded HTTPS/host headers |
+| `public_url` | — | Browser address for this server, such as `https://archive.example.ts.net`, at the site root without a path. Required for hourly Kata filing unless `api_port` is fixed and the server binds a specific address. |
 | `daemon_idle_timeout` | `20m` | Idle timeout for automatically started daemons; set to `"0s"` to disable |
 | `daemon_auto_restart` | `newer` | Local daemon restart policy when the CLI finds a different daemon binary version or an older API schema: `newer`, `never`, or `always` |
 | `hex_recording_max_bytes` | `4294967296` (4 GiB) | Server limit per streamed Hex WAV track; `0` uses the default. Independent of the recorder cap |
@@ -1301,6 +1302,7 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
+| `auto_agenda` | `false` | File open promises and replies in the default project hourly; requires a usable server address. Project members see excerpts; the first pass files the backlog. |
 | `endpoint` | — | Required when enabled: an explicit HTTPS URL, loopback HTTP URL, or Unix socket URL |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |

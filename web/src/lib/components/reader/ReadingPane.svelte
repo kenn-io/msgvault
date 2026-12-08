@@ -65,6 +65,7 @@
     anchorTitle = $bindable(''),
     conversationStart = undefined,
     conversationEnd = undefined,
+    linkSource = undefined,
     onConversationAnchorChange = undefined,
     onOpenPerson = undefined,
     onOpenSettings = undefined,
@@ -92,6 +93,9 @@
     conversationStart?: string;
     /** Upper UTC bound (RFC3339, exclusive) restricting the conversation window. */
     conversationEnd?: string;
+    /** Stable source identity a link gave the selected message, checked
+     * while the thread opens on that message. */
+    linkSource?: string;
     onConversationAnchorChange?: (anchorId: number) => void;
     onOpenSettings?: () => void;
     /** Opens the exact generated archive reference carried by meeting action evidence. */
@@ -236,6 +240,7 @@
         bind:anchorTitle
         start={conversationStart}
         end={conversationEnd}
+        anchorSource={archiveMessage && threadAnchorId === archiveMessage.id ? linkSource : undefined}
         onAnchorChange={(anchorId) => onConversationAnchorChange?.(anchorId)}
       />
     {:else if !selection}

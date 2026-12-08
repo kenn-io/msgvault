@@ -1889,6 +1889,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := s.runOnceMigration(ctx, "person_commitments_v1", 1, false, s.migratePersonCommitments); err != nil {
 		return fmt.Errorf("migrate commitments: %w", err)
 	}
+	if err := s.runOnceMigration(ctx, migrationMessageFirstIDs, 1, false, s.migrateMessageFirstIDs); err != nil {
+		return fmt.Errorf("migrate message first IDs: %w", err)
+	}
 	if err := s.runOnceMigration(
 		ctx, migrationPersonSweepAttemptBriefFailure, 1, false,
 		s.migratePersonSweepAttemptBriefFailure,

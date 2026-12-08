@@ -884,6 +884,11 @@ type GetGmailIDsByFilterQuery struct {
 	AggregateKey *string `json:"aggregate_key,omitempty"`
 }
 
+type GetMessageQuery struct {
+	// Source Stable source identity the message must still have, as written in links the daemon files; a replaced message returns 404
+	Source *string `json:"source,omitempty"`
+}
+
 type GetMessageInlinePartQuery struct {
 	// Cid Inline MIME Content-ID
 	Cid string `json:"cid" validate:"required"`

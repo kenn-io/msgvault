@@ -878,6 +878,12 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a number")
 		return
 	}
+	// A source link is checked before and after the read: a replacement that
+	// reused the row between the checks fails the second, so the response
+	// never shows it.
+	if !s.messageSourceMatches(w, r, id) {
+		return
+	}
 
 	if engine := s.queryEngineForContext(r.Context()); engine != nil {
 		qMsg, err := engine.GetMessage(r.Context(), id)
@@ -899,6 +905,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
 			detail.Readout = s.senderClass(r.Context(), id, detail.FromEmail, detail.SenderAuth)
 			detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
+			if !s.messageSourceMatches(w, r, id) {
+				return
+			}
 			writeJSON(w, http.StatusOK, detail)
 			return
 		}
@@ -951,7 +960,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	detail.Readout = s.senderClass(r.Context(), id, msg.FromEmail, detail.SenderAuth)
 	detail.Attachments = attachments
 	detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
-
+	if !s.messageSourceMatches(w, r, id) {
+		return
+	}
 	writeJSON(w, http.StatusOK, detail)
 }
 

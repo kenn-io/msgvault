@@ -30,7 +30,7 @@ request. A reply you owe lists after 24 hours, and a reply you are waiting on
 lists after 72 hours. Quiet conversations stay eligible at any age.
 The wording rules read English only.`,
 	}
-	group.AddCommand(newLoopsListCommand(), newLoopsDoneCommand(), newLoopsSnoozeCommand(), newLoopsReopenCommand())
+	group.AddCommand(newLoopsAgendaCommand(), newLoopsListCommand(), newLoopsDoneCommand(), newLoopsSnoozeCommand(), newLoopsReopenCommand())
 	return group
 }
 
@@ -420,4 +420,43 @@ func loopSubject(item generated.LoopItem) string {
 		return "(no subject)"
 	}
 	return subject
+}
+
+func newLoopsAgendaCommand() *cobra.Command {
+	var jsonOutput bool
+	command := &cobra.Command{Use: "agenda <message-id|cN>", Short: "File an open obligation in Kata", Args: cobra.ExactArgs(1)}
+	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
+	command.RunE = func(cmd *cobra.Command, args []string) error {
+		ref := args[0]
+		if strings.HasPrefix(ref, "c") {
+			if _, err := loops.ParseCommitmentID(ref); err != nil {
+				return usageErr(cmd, err)
+			}
+		} else if _, err := positivePersonCLIArg(cmd, ref, "message"); err != nil {
+			return err
+		}
+		return withLoopsClient(cmd, func(client *daemonclient.Client) error {
+			result, err := client.FileLoopAgenda(cmd.Context(), ref)
+			if err != nil {
+				return err
+			}
+			if jsonOutput {
+				return writeJSONOutput(cmd, result)
+			}
+			suffix := ""
+			if result.Replayed {
+				suffix += " (already filed)"
+			}
+			url := ""
+			if result.Issue.WebURL != nil {
+				url = *result.Issue.WebURL
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s%s\n", result.Issue.QualifiedRef, url, suffix)
+			if err != nil {
+				return fmt.Errorf("write filed loop: %w", err)
+			}
+			return nil
+		})
+	}
+	return command
 }

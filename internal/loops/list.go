@@ -251,6 +251,16 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 	return result, nil
 }
 
+// WalkOpen visits all open loops without the list response limit.
+func WalkOpen(ctx context.Context, st Store, now time.Time, visit func(Loop) error) error {
+	marks, err := st.LoopMarksContext(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = find(ctx, st, store.LoopQuery{}, now, marks, visit)
+	return err
+}
+
 // openQuestions applies exact decisions before choosing the visible anchor.
 // List and actions use the same selection, and each question must be past
 // its own grace period.
@@ -272,6 +282,11 @@ func openQuestions(loop Loop, marks map[int64]store.LoopMark, now time.Time) (Lo
 
 // ErrNotOpen reports a message that does not anchor an open loop.
 var ErrNotOpen = errors.New("message does not anchor an open loop")
+
+// Open returns the loop currently anchored at messageID.
+func Open(ctx context.Context, st Store, messageID int64, now time.Time) (Loop, error) {
+	return requireAnchor(ctx, st, messageID, nil, now)
+}
 
 // Done marks the loop anchored at messageID done. A caller that listed the
 // loop passes the questions the list showed, and only those are marked, so a

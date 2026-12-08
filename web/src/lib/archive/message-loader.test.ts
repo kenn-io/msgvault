@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createAPIClient } from '../api/client';
 import { ArchiveMessageLoader } from './message-loader.svelte';
+import { parseRecordingSelection, recordingSelection, recordingSource } from './recording-selection';
 
 describe('ArchiveMessageLoader', () => {
   it.each([
@@ -36,4 +37,15 @@ describe('ArchiveMessageLoader', () => {
     expect(loader.error).toBe('');
     loader.cancel();
   });
+  it('asks for the linked source identity', async () => {
+    const source = 'a'.repeat(64);
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ error: 'not_found', message: 'The original message is no longer in the archive' }, { status: 404 }));
+    const loader = new ArchiveMessageLoader();
+    const selection = recordingSelection(9, source);
+    expect(await loader.load(createAPIClient(fetchFn), parseRecordingSelection(selection), recordingSource(selection))).toBeUndefined();
+    expect(new URL((fetchFn.mock.calls[0][0] as Request).url).searchParams.get('source')).toBe(source);
+    expect(loader.missing).toBe(true);
+    expect(loader.error).toBe('The original message is no longer in the archive');
+  });
+
 });

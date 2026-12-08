@@ -92,6 +92,85 @@ describe('ConversationView', () => {
     }
   });
 
+  it('opens a linked message only while it is still the message the link named', async () => {
+    const source = 'a'.repeat(64);
+    for (const replaced of [true, false]) {
+      const checks: string[] = [];
+      const fetchFn = vi.fn<typeof fetch>(async input => {
+        const url = new URL((input as Request).url);
+        if (url.pathname === '/api/v1/messages/2') {
+          checks.push(url.searchParams.get('source') ?? '');
+          return replaced
+            ? Response.json({ error: 'not_found', message: 'The original message is no longer in the archive' }, { status: 404 })
+            : Response.json(message(2));
+        }
+        return Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: false, total: 2 });
+      });
+      const view = render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, anchorSource: source });
+      if (replaced) {
+        await screen.findByText('The original message is no longer in the archive');
+        expect(screen.queryByRole('article', { name: 'Message 2' })).toBeNull();
+      } else {
+        await screen.findByRole('article', { name: 'Message 2' });
+      }
+      expect(checks).toContain(source);
+      view.unmount();
+    }
+  });
+
+  it('renders the verified archived copy when its conversation anchor is hidden', async () => {
+    const source = 'a'.repeat(64);
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/messages/2') {
+        expect(url.searchParams.get('source')).toBe(source);
+        return Response.json(message(2));
+      }
+      return Response.json({ error: 'conversation_anchor_not_found', message: 'Anchor message is not in this conversation' }, { status: 404 });
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, anchorSource: source });
+    await screen.findByRole('article', { name: 'Message 2' });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not show a hidden anchor when the source check fails', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/messages/2') {
+        return Response.json({ error: 'not_found', message: 'The original message is no longer in the archive' }, { status: 404 });
+      }
+      return Response.json({ error: 'conversation_anchor_not_found', message: 'Anchor message is not in this conversation' }, { status: 404 });
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, anchorSource: 'a'.repeat(64) });
+    await screen.findByText('The original message is no longer in the archive');
+    expect(screen.queryByRole('article', { name: 'Message 2' })).toBeNull();
+  });
+
+  it('keeps checking a linked message whose body loads after the reader moves on', async () => {
+    const source = 'c'.repeat(64);
+    const requests: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/messages/2') {
+        requests.push(url.searchParams.get('source') ?? '');
+        // The window check passes, the first body load fails, a retry passes.
+        if (requests.length === 2) return Response.json({ error: 'internal', message: 'Temporary failure' }, { status: 500 });
+        return Response.json(message(2));
+      }
+      if (url.pathname === '/api/v1/messages/1') return Response.json(message(1));
+      return Response.json({ id: 7, anchor_id: 2, messages: [omittedMessage(1), omittedMessage(2)], has_before: false, has_after: false, total: 2 });
+    });
+    const client = createAPIClient(fetchFn);
+    const rendered = render(ConversationView, { client, conversationId: 7, anchorId: 2, titleAnchorId: 2, anchorSource: source });
+    await waitFor(() => expect(requests).toHaveLength(2));
+    // The reader moves to another message, which no longer names a source.
+    await rendered.rerender({ client, conversationId: 7, anchorId: 1, titleAnchorId: 1, anchorSource: undefined });
+    await fireEvent.click(await screen.findByRole('button', { name: /Collapse message 2/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Expand message 2/ }));
+    await waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests).toEqual([source, source, source]);
+  });
+
   it('loads the thread with the anchor expanded and the rest as one-line collapsed cards', async () => {
     const requests: Request[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
