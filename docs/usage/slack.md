@@ -257,10 +257,15 @@ importer finds replies with a day-granular `threads:replies` search sweep that
 resumes using a UTC watermark: because each reply is found by its **creation
 time**, the age of its thread does not matter. Because Slack publishes no
 maximum search-index delay, the importer also re-walks one oldest-due
-conversation's canonical history and threads per run. Continued scheduled runs
+conversation's canonical history per run, fetching only threads that gained a
+reply since the previous audit instead of rereading settled threads. Continued scheduled runs
 rotate across the workspace and eventually cover even a reply that search never
 indexes. Discovered replies and audits are archived canonically using
 `conversations.replies`.
+
+When Slack refuses access to a channel (`not_in_channel`), `sync-slack` and
+Sources name each refused channel and prompt you to add the connected account
+to it while syncing other channels.
 
 If a channel was excluded or unreadable while sweeps advanced, it recovers
 automatically when it returns: the importer runs a channel-scoped catch-up

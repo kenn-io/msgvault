@@ -138,12 +138,13 @@ test('address actions align with the first text line while details opens', async
   for (const expanded of [false, true]) {
     if (expanded) await summary.click();
     const positions = await row.evaluate(element => {
-      const text = document.createRange(); text.selectNodeContents(element.querySelector('summary')!);
-      const bounds = text.getBoundingClientRect();
-      return { text: bounds.top + bounds.height / 2, actions: [...element.querySelectorAll('button')].map(button => { const box = button.getBoundingClientRect(); return box.top + box.height / 2; }) };
+      const center = (box: DOMRect) => box.top + box.height / 2;
+      const text = document.createRange();
+      text.selectNodeContents(element.querySelector('.kit-copy-value__value')!);
+      return { chip: center(text.getClientRects()[0]), actions: [...element.querySelectorAll('.actions button')].map(button => center(button.getBoundingClientRect())) };
     });
-    expect(positions.actions).toHaveLength(2);
-    for (const center of positions.actions) expect(Math.abs(center - positions.text)).toBeLessThanOrEqual(2);
+    expect(positions.actions).toHaveLength(1);
+    for (const center of positions.actions) expect(Math.abs(center - positions.chip)).toBeLessThanOrEqual(2);
   }
 });
 
@@ -162,3 +163,95 @@ for (const width of [1440, 390]) {
     expect(Math.abs(labelBounds!.x - titleBounds!.x)).toBeLessThanOrEqual(1);
   });
 }
+
+test('linked addresses keep long values and unlink controls visible on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installDirectoryReviewArchive(page);
+  const address = 'long.linked.contact.address.for.display@example.com';
+  const visible = 'visible.linked@example.com';
+  await page.route(/\/api\/v1\/participants\/(?:701|702)$/, route => route.fulfill({ json: {
+    id: 701, display_label: 'Synthetic One', partial_label: false,
+    profile: person(7, 4, [701, 702], 'Synthetic One'),
+    identifiers: [
+      { type: 'email', value: visible, participant_id: 702, is_primary: false, provenance: 'participant_identifiers' },
+      { type: 'email', value: address, display_value: 'Alternate account', participant_id: 702, is_primary: true, provenance: 'participant_identifiers' },
+    ],
+    cluster: { canonical_id: 701, member_ids: [701, 702], edges: [{ participant_a: 701, participant_b: 702 }] },
+    activity_count: 3, file_count: 0, source_counts: [], first_at: '2026-01-01T00:00:00Z', last_at: '2026-01-01T00:00:00Z', cache_revision: 'synthetic',
+  } }));
+  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships', directoryPersonID: 7 })));
+  await page.getByRole('radio', { name: 'Details', exact: true }).click();
+  const group = page.getByRole('group', { name: 'Known addresses' });
+  await group.scrollIntoViewIfNeeded();
+  await expect(group.getByRole('button', { name: `Copy ${visible}` })).toBeInViewport();
+  const identity = group.getByRole('group', { name: 'Identity Alternate account', exact: true });
+  const row = identity.locator('xpath=ancestor::div[contains(@class, "detail-row")][1]');
+  await identity.locator('summary').click();
+  const copy = row.getByRole('button', { name: `Copy ${address}` });
+  await expect(copy).toHaveCount(1);
+  await expect(copy).toBeInViewport();
+  await expect(row.getByRole('button', { name: 'Unlink Alternate account' })).toBeInViewport();
+  const geometry = await row.evaluate(element => {
+    const value = element.querySelector('.kit-copy-value__value')!;
+    const text = value.getBoundingClientRect();
+    const title = element.querySelector('.kit-disclosure__title')!.getBoundingClientRect();
+    const labelText = document.createRange();
+    labelText.selectNodeContents(element.querySelector('.label')!);
+    const chevron = element.querySelector('.kit-disclosure__chevron path')!.getBoundingClientRect();
+    return { left: Math.abs(text.left - title.left), lines: text.height / parseFloat(getComputedStyle(value).lineHeight), right: element.querySelector('.kit-copy-value')!.getBoundingClientRect().right, viewport: window.innerWidth,
+      labelToChevron: Math.abs(labelText.getBoundingClientRect().left - chevron.left) };
+  });
+  expect(geometry.labelToChevron, 'the stacked label starts at the chevron').toBeLessThanOrEqual(1);
+  expect(geometry.lines, 'the revealed address reads in at most two lines').toBeLessThanOrEqual(2.1);
+  expect(geometry.left, 'its text lines up with the title').toBeLessThanOrEqual(1);
+  expect(geometry.right).toBeLessThanOrEqual(geometry.viewport);
+});
+
+test('copy feedback keeps contact rows in place across lengths and viewports', async ({ page }) => {
+  await installDirectoryReviewArchive(page);
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } }); });
+  for (const width of [390, 1440]) for (const length of ['short', 'long'] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    const emails = [length === 'short' ? 'person3@example.com' : 'long.synthetic.contact.address.for.testing@example.com', 'person4@example.com'];
+    const profile = emptyProfile({ ...person(7, 4, [701, 702], 'Synthetic One'), created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' });
+    profile.contact_points = emails.map((email, index) => ({ person_id: 7, identity_key: `synthetic-${index}`, address_kind: 'email' as const, original_value: email, normalized_value: email, normalization: 'email' as const, normalization_version: 1, envelope: { id: 11 + index, ordinal: index, source: 'user', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', vcard: {} } }));
+    await page.unroute('**/api/v1/people/7/profile');
+    await page.route('**/api/v1/people/7/profile', route => route.fulfill({ headers: { ETag: '"person-7-r4"' }, json: profile }));
+    await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships', directoryPersonID: 7 })));
+    await page.getByRole('radio', { name: 'Details', exact: true }).click();
+    const copy = page.getByRole('button', { name: `Copy ${emails[0]}` });
+    const row = page.locator('.detail-row').filter({ has: copy });
+    const next = page.getByRole('button', { name: `Copy ${emails[1]}` });
+    await expect(copy).toBeVisible();
+    const layout = async () => ({
+      lines: await copy.locator('.kit-copy-value__value').evaluate(element => Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight))),
+      chip: (await copy.boundingBox())!.width,
+      edit: (await row.getByText('Edit', { exact: true }).boundingBox())!,
+      next: (await next.boundingBox())!.y,
+    });
+    await page.mouse.move(0, 0);
+    const resting = await layout();
+    await copy.hover();
+    expect(await layout(), 'hover leaves the row in place').toEqual(resting);
+    await copy.click();
+    const feedback = copy.getByText('Copied', { exact: true });
+    await expect(feedback).toBeVisible();
+    expect(await layout(), 'Copied leaves the row in place').toEqual(resting);
+    if (length === 'long' && width === 390) {
+      const lines = await feedback.evaluate(element => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight));
+      expect(lines, 'Copied stays on one line').toBeLessThan(1.5);
+      const chip = (await copy.boundingBox())!;
+      expect(chip.x + chip.width).toBeLessThanOrEqual(width);
+      const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
+      expect(cue.y, 'Edit wraps below the long address').toBeGreaterThanOrEqual(chip.y + chip.height);
+      expect(Math.abs(cue.x - (await row.locator('.kit-copy-value__value').boundingBox())!.x), 'a wrapped Edit lines up with the value').toBeLessThanOrEqual(2);
+    }
+    if (length === 'long' && width === 1440) {
+      const cue = (await row.getByText('Edit', { exact: true }).boundingBox())!;
+      const chip = (await copy.boundingBox())!;
+      expect(cue.x - (chip.x + chip.width), 'Edit sits apart from the copy control').toBeGreaterThanOrEqual(4);
+      await page.mouse.click(cue.x + cue.width / 2, cue.y + cue.height / 2);
+      await expect(page.getByRole('button', { name: 'Save contact point' })).toBeVisible();
+    }
+  }
+});

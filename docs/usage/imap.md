@@ -301,10 +301,10 @@ recover memberships that the archive has never seen.
 
 ## Drafts
 
-You can create a new message or a reply in your IMAP Drafts folder, then review
-and send it from your usual mail app. msgvault never sends email. Draft creation
-stays disabled until an operator grants it for one exact IMAP source on the
-daemon host.
+You can create a new message, a reply, or a forward in your IMAP Drafts folder,
+then review and send it from your usual mail app. msgvault never sends email.
+Draft creation stays disabled until an operator grants it for one exact IMAP
+source on the daemon host.
 
 1. Find the source ID with `msgvault list-accounts`, and check the exact Drafts
     folder name with `msgvault list-folders <account>`.
@@ -424,8 +424,9 @@ provider configuration as draft creation, and policy changes take effect after
 you restart the daemon. Recovery uses the same policy after checking the
 delegated action grant. None of these commands sends mail.
 
-Editing supports plain-text drafts without attachments, and `--body=` sets an
-empty body. An edit keeps the From, To, Cc, Bcc, Reply-To, Subject,
+Editing supports plain-text drafts without attachments, as well as forwarded
+drafts created with `draft-forward` (where `--body` replaces only your note and
+keeps the quoted message and attachments); `--body=` sets an empty body. An edit keeps the From, To, Cc, Bcc, Reply-To, Subject,
 In-Reply-To, and References headers. msgvault appends one replacement, records
 the new revision, removes the exact old UID, and confirms that it is gone.
 
@@ -439,7 +440,8 @@ returns `already_discarded`.
 
 Before writing anything, msgvault rejects stale revisions, UIDVALIDITY changes,
 external moves, a missing `\Draft` flag, an existing `\Deleted` flag, or missing
-UIDPLUS. Edits also reject multipart drafts. If a source sync is running, the
+UIDPLUS. Edits also reject multipart drafts other than generated `draft-forward`
+drafts. If a source sync is running, the
 command returns `sync_active`; retry after the sync finishes.
 
 When the mailbox provides CONDSTORE metadata, msgvault guards its singleton

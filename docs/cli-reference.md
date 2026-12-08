@@ -210,7 +210,8 @@ while using the same HTTP API path as remote access:
    configured. It does not open SQLite inside the CLI process.
 4. When you pass both `--agent-url` and `--agent-token-file`, the CLI connects
    to a remote daemon as a restricted caller. You can run `search`,
-   `show-message`, `stats`, `mcp`, `calendar`, `draft-reply`, `draft-compose`,
+   `show-message`, `show-thread`, `stats`, `mcp`, `calendar`, `archive`,
+   `unarchive`, `draft-reply`, `draft-compose`,
    `draft-get`, `draft-edit`, `draft-delete`, and `draft-recover` with their
    required permissions, as described in
    [scoped archive reads](#scoped-archive-reads) and
@@ -1651,7 +1652,7 @@ stored evidence, duration fallbacks, and retained source deletions.
 
 ---
 
-### add-hex
+## add-hex
 
 Check a configured Hex meeting folder and register its recorder identity.
 
@@ -1665,7 +1666,7 @@ daemon's host. Re-registration resets remote upload receipts. Keep the daemon
 running for same-host scheduled capture, or keep `sync-hex <identifier> --watch`
 running on the remote recorder.
 
-### sync-hex
+## sync-hex
 
 Archive stopped Hex meetings, including partial and metadata-only records.
 
@@ -2571,8 +2572,9 @@ failure detail from the attachment row.
 
 ## add-calendar
 
-Authorize read-only Google Calendar access for an account and register its
-calendars for sync. If the account already has a Gmail token, re-consent bundles
+Authorize read-only calendar access for a Google account (or, with
+`--microsoft`, a Microsoft 365 or Outlook.com mailbox) and register its
+calendars for sync. For Google, if the account already has a Gmail token, re-consent bundles
 Gmail and Calendar so Gmail access is not dropped; keep both checked on the
 consent screen. You must enable the Calendar API on the OAuth project. By
 default, msgvault registers only owned or writable calendars.
@@ -3261,7 +3263,7 @@ behavior.
 ## import-messages
 
 Import many messages from a JSON Lines file. Each line is one request body of
-`POST /api/v1/import/message`:
+`POST /api/v1/import/message`, optionally with local files to attach:
 
 ```bash
 msgvault import-messages <file.jsonl>
@@ -3273,6 +3275,10 @@ with its line number and skipped, and the command then exits with an error
 after importing the rest. See
 [Messages from Any Source](usage/message-import.md#import-a-file-of-messages)
 for the line format.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--attachments-root` | The messages file's directory | The only directory attachment files are read from |
 
 ---
 
@@ -4859,6 +4865,10 @@ msgvault person directory --last-contact-after 2026-06-01 --cursor "<next_cursor
 |---|---|---|
 | `--query <text>` | absent | Lexical search over current curated names, contact points, and organizations |
 | `--address <text>` | absent | Literal, case-insensitive substring of current bound participant addresses/identifiers or curated contact points |
+| `--organization-id <id>` | absent | Scope to current employees of one saved organization by ID |
+| `--organization <text>` | absent | Filter by organization name |
+| `--category <name>` | absent | Filter by profile category |
+| `--contact-state <state>` | absent | Filter by contact state |
 | `--last-contact-after <date>` | absent | Inclusive lower bound, `YYYY-MM-DD` or RFC3339 |
 | `--last-contact-before <date>` | absent | Inclusive upper bound, `YYYY-MM-DD` or RFC3339 |
 | `--sort <order>` | `last_contact_desc` | `name`, `last_contact_desc`, `last_contact_asc`, `most_overdue`, or `next_due` |
@@ -5861,6 +5871,9 @@ msgvault mcp [flags]
 | `--http-allow-insecure` | `false` | Allow non-loopback HTTP binding without an effective inbound key. A configured key is still enforced; without one, use only behind a trusted network boundary or authenticated reverse proxy. |
 | `--http-allow-writes` | `false` | Expose native email tag edits, Saved View management, attachment export, deletion staging, and managed draft writes over StreamableHTTP. Profile, source, calendar, identity, CardDAV, and Kata writes also need their separate opt-ins; see [write controls](usage/chat.md#write-controls). Enable only for trusted, authenticated clients. |
 | `--allow-profile-writes` | `false` | Expose person promotion, display-name edits, and private Notes writes. HTTP also requires `--http-allow-writes`. |
+| `--allow-identity-decisions` | `false` | Expose identity match review decision tools (`accept_identity_match`, `reject_identity_match`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-identity-scoring` | `false` | Expose optional identity match scoring (`score_identity_matches`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-merges` | `false` | Expose confirmed saved-profile merges (`merge_person`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-sweep-writes` | `false` | On unreleased `main`, expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
@@ -5957,13 +5970,19 @@ msgvault daemon restart
 ```
 
 `start` launches the daemon in the background, `status` shows its recorded URL,
-PID, version, API schema, uptime, and lifetime, `stop` shuts it down, and
-`restart` stops and starts it again. When `[server].daemon_auto_restart = "newer"`,
+PID, version, API schema, uptime, lifetime, busy operation, and any sources
+with three or more consecutive sync failures (with failure duration, last
+success, and last error when the API key is available), `stop` shuts it down,
+and `restart` stops and starts it again. When `[server].daemon_auto_restart = "newer"`,
 starting a newer compatible binary replaces an older recorded daemon. A
 source-build CLI also replaces the release daemon it was built from or an
-earlier release, while a daemon from another source build of the same release
-keeps running and the command prints the restart command. If an incompatible
-daemon is running, the CLI reports it and asks you to stop it first.
+earlier release, and any daemon whose API schema is older than the CLI's is
+replaced automatically (including another source build of the same release)
+unless `daemon_auto_restart = "never"` or `daemon_auto_start = false`. A daemon
+from another source build with a compatible schema keeps running and the
+command prints the restart command. If an incompatible daemon is running and
+cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
+first.
 
 These lifecycle commands take no command-specific flags; they read `config.toml`
 and any [runtime environment overrides](configuration.md#environment-variables).
@@ -5984,10 +6003,12 @@ auto-started daemon, it keeps that daemon's idle lifetime and prints
 
 `[server].daemon_auto_restart` controls how local commands handle a version
 mismatch between the CLI and the recorded daemon. The default `newer` restarts
-older compatible daemons (and a source-build CLI replaces the release daemon it
-was built from or an earlier release, while leaving another source build of the
-same release running and printing the restart command). `never` leaves restarts
-to you or your supervisor, and `always` restarts on any version mismatch that is
+older compatible daemons (a source-build CLI replaces the release daemon it was
+built from or an earlier release, and any daemon with an older API schema is
+also replaced unless `daemon_auto_start = false`; another source build of the
+same release with a current schema keeps running and prints the restart
+command). `never` leaves restarts to you or your supervisor (and refuses an
+older API schema), and `always` restarts on any version mismatch that is
 safe for the current API schema. Whenever automatic replacement is skipped for
 an eligible daemon, the CLI prints both versions and `msgvault daemon restart`
 on stderr.
@@ -7081,10 +7102,11 @@ msgvault --agent-url https://archive.example.test \
 
 | Permission | Granted reads |
 |---|---|
-| `search.read` | Keyword search with snippets and body-match excerpts, metadata lists, fast search, aggregate counts, and domain search |
-| `message.read` | Message bodies and metadata, and containing threads |
+| `search.read` | Keyword search with snippets and body-match excerpts, metadata lists, fast search, aggregate counts, domain search, and the message change feed (`GET /api/v1/messages/changes` / MCP `list_changes`) |
+| `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`) |
 | `attachment.read` | Attachment metadata and stored bytes; message access alone does not grant bytes |
 | `stats.read` | Statistics within the granted sources; global database size is omitted |
+| `calendar.event.read` | Archived calendar events within granted calendar sources (`GET /api/v1/calendar/events` / MCP `list_calendar_events`), plus provider-derived event details in delegated calendar plans and write receipts |
 | `verification.read` | Reveals detected verification content alongside an existing read permission; grants no reads alone |
 
 See [detection rules and limits](api-server.md#verification-content).
@@ -7101,8 +7123,8 @@ accounts outside the grant, return `403 permission_denied` naming the missing
 permission, while messages, threads, or attachments outside the grant return the
 same `404` as missing items.
 
-`--agent-url` and `--agent-token-file` also work with `stats` and an `mcp` stdio
-server without local owner configuration. Supported MCP tools cover keyword
+`--agent-url` and `--agent-token-file` also work with `show-thread`, `stats`,
+`archive`, `unarchive`, and an `mcp` stdio server without local owner configuration. Supported MCP tools cover keyword
 search, message and thread reads, attachment reads, lists, aggregate, and stats.
 Multi-source metadata lists, fast search, aggregates, and stats keep exact
 per-call scopes, whereas deep body search requires a single source (pass
@@ -7127,10 +7149,11 @@ fails, it also reports `unverified` and the next owner search checks again. Each
 MCP attachment chunk is re-authorized on every call, including cached
 continuations.
 
-The delegated MCP catalog exposes a read tool only when the grant holds its
-permission. Draft and calendar tools are listed for every grant. The daemon
-checks each call against the token, and a denial names the permission the call
-needs.
+The delegated MCP catalog exposes read tools, `list_calendar_events`, and
+`archive_message` only when the grant holds their required permission. Draft
+and live Google Calendar control tools are listed by source family for every
+grant. The daemon checks each call against the token, and a denial names the
+permission the call needs.
 
 Sync, deletion, configuration, account and token administration, SQL, exports,
 people administration, and all other ungranted routes are rejected. Existing
@@ -7152,7 +7175,7 @@ msgvault agent-token issue --label <name> \
 | Flag | Description |
 |---|---|
 | `--label <name>` | (required) Human-readable name for the grant |
-| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-reply`, `draft-compose`, and `draft-get`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
+| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for archived calendar events (`GET /api/v1/calendar/events` and MCP `list_calendar_events`) and provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-reply`, `draft-compose`, and `draft-get`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
 | `--source-ids <ids>` | Comma-separated source IDs that the permissions apply to |
 | `--expires <expiry>` | Optional future RFC3339 timestamp or positive duration such as `24h`; the CLI clock converts a duration to absolute expiry |
 | `--sender <source-id>=<address>` | Restrict a source to one confirmed sender identity; repeat for multiple choices |

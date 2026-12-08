@@ -412,8 +412,16 @@ details on compression and storage layers.
 | `--after YYYY-MM-DD` | Only messages after this date |
 | `--before YYYY-MM-DD` | Only messages before this date |
 | `--query` | Gmail search query filter |
+| `--refresh-labels` | Refresh Gmail labels on already-archived messages without re-downloading MIME |
+| `--source-id N` | Target a specific account source by ID |
 | `--noresume` | Start fresh instead of resuming |
 | `--verbose` | Show detailed progress |
+
+To skip Gmail Spam and Trash on full and incremental syncs, set
+`gmail_skip_spam_trash = true` under `[[accounts]]` (see
+[Accounts](configuration.md#accounts)). To compare live Gmail message IDs
+against your archive without syncing, run
+[`msgvault diagnose-gmail-inventory --source-id N`](cli-reference.md#diagnose-gmail-inventory).
 
 ### Incremental sync
 
@@ -517,18 +525,23 @@ Document text search uses Docbank processing and its consent settings. See
 [Docbank configuration](https://msgvault.io/docs/configuration/#search-document-text-through-docbank)
 for the profile and setup steps.
 
-## Optional: Sync Google Calendar
+## Optional: Sync calendars
 
-To archive Calendar events alongside your email, authorize Calendar access and
+To archive calendar events alongside your email, authorize calendar access and
 run a calendar sync:
 
 ```bash
+# Google Calendar
 msgvault add-calendar you@gmail.com
 msgvault sync-calendar you@gmail.com
+
+# Microsoft 365 or Outlook.com (unreleased on main)
+msgvault add-calendar you@example.com --microsoft
+msgvault sync-calendar you@example.com
 ```
 
 Calendar sync is read-only. You can search events with
-`--message-type calendar_event`; see [Google Calendar](/docs/usage/calendar/)
+`--message-type calendar_event`; see [Calendars](/docs/usage/calendar/)
 for the full workflow, scheduled sync, and headless-server setup.
 
 ## Open the Web UI
@@ -539,7 +552,11 @@ Restart the daemon to keep the Web UI running until you stop it:
 msgvault daemon restart
 ```
 
-Open the URL it prints in your browser. If the analytical cache is missing or
+Open the URL it prints in your browser. On a new archive with no sources yet,
+Messages opens with **Add your first source** so you can connect Gmail,
+Microsoft 365/Outlook.com, or IMAP (with presets for Fastmail, iCloud, and
+Yahoo) directly in the browser, or open **Sources → Add source…** to import a
+local `.mbox` or `.pst` file. If the analytical cache is missing or
 stale, the daemon builds it during startup. With the default loopback bind, the
 daemon trusts the local browser. If you bind the daemon to another interface,
 you must configure an API key; the browser then shows a login screen and stores

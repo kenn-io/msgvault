@@ -358,6 +358,12 @@ func innerANNDistinctCount(t *testing.T, conn *sql.Conn, gen vector.GenerationID
 //     that contrast are asserted. (The default-side cap is a graph-dependent
 //     number well under the LIMIT, not literally 40 — the assertion is "<
 //     LIMIT", not an exact value, so the randomized HNSW build stays green.)
+//     The contrast is measured with hnsw.iterative_scan = off: pgvector 1.0
+//     turns iterative scans on by default, and they keep walking the graph
+//     past ef_search until the LIMIT is met, which hides the cap. Servers
+//     before 1.0, or ones that turn iterative scans off as pgvector's 1.0
+//     upgrade notes suggest, still apply it, so msgvault keeps raising
+//     ef_search.
 //  3. A wiring guard opens a connection through the real store path
 //     (store.OpenPostgresDB) and asserts SHOW hnsw.ef_search reports
 //     store.HNSWEfSearch, proving the GUC survives the full Open path (not
@@ -410,6 +416,14 @@ func TestBackend_Search_HNSWIndexPath_EfSearchContrast(t *testing.T) {
 	_, err = conn.ExecContext(ctx, "SET enable_sort = off")
 	require.NoError(
 		err, "penalize explicit sort")
+
+	// pgvector 1.0 defaults hnsw.iterative_scan to strict_order, which
+	// resumes the graph scan until the LIMIT is filled and so returns the
+	// full LIMIT even at ef_search=40. Turn it off so the scan stops at
+	// ef_search, the behavior store.HNSWEfSearch guards against.
+	_, err = conn.ExecContext(ctx, "SET hnsw.iterative_scan = off")
+	require.NoError(
+		err, "disable iterative index scans")
 
 	// (1) Prove the inner ANN subquery uses the HNSW index, not a Seq Scan.
 	_, err = conn.ExecContext(ctx, "SET hnsw.ef_search = 40")

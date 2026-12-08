@@ -719,6 +719,14 @@ func (s *Store) startSyncOnce(
 
 func (s *Store) recoverAbandonedSyncSource(ctx context.Context, sourceID int64) error {
 	return s.withoutSyncScope().withTxContext(ctx, func(tx *loggedTx) error {
+		// Reserve SQLite's writer lock before recoverAbandonedSyncSourceQueries
+		// reads sources; otherwise a concurrent writer turns its later UPDATEs
+		// into an immediate SQLITE_BUSY error without waiting on _busy_timeout.
+		if lockSQL := s.dialect.RowWriterLockSQL("sources", "updated_at"); lockSQL != "" {
+			if _, err := tx.ExecContext(ctx, lockSQL, sourceID); err != nil {
+				return fmt.Errorf("lock source row: %w", err)
+			}
+		}
 		return s.recoverAbandonedSyncSourceQueries(ctx, tx, sourceID, s.dialect.Now())
 	})
 }

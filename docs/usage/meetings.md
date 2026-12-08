@@ -1324,7 +1324,9 @@ Audio is off by default. Set `recordings = true` to retain `system.wav` and
 - The recorder and daemon default to 4 GiB per track. Raise
   `recording_max_bytes` and `[server].hex_recording_max_bytes` together if needed.
 - Source paths and filenames stay on the recorder. `--full` reoffers text and
-  audio after an archive rollback; re-running `add-hex` resets upload receipts.
+  audio after an archive rollback; `--limit <n>` caps meetings per run and
+  `--after YYYY-MM-DD` skips meetings started before that UTC date; re-running
+  `add-hex` resets upload receipts.
 
 ## Muesli
 

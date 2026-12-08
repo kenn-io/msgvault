@@ -266,10 +266,11 @@ msgvault import-emlx ~/Library/Mail/
 msgvault import-emlx me@gmail.com ~/Downloads/mail-2009/Mail/
 ```
 
-When you run `import-emlx` with no arguments, it reads
-`~/Library/Accounts/Accounts4.sqlite` to map Apple Mail directory GUIDs to
-email addresses and imports every account it finds. To limit auto-discovery to
-specific accounts, pass `--account`.
+When you run `import-emlx` with no arguments, it opens
+`~/Library/Accounts/Accounts4.sqlite` read-only to map Apple Mail directory
+GUIDs to email addresses and imports every account it finds. A missing or wrong
+`--accounts-db` path fails immediately instead of creating an empty database
+file. To limit auto-discovery to specific accounts, pass `--account`.
 
 Your mail directory needs to be an Apple Mail mailbox tree with `.mbox` or
 `.imapmbox` directories, each containing a `Messages/` subdirectory of `.emlx`
@@ -456,10 +457,16 @@ and still skips unchanged files.
 
 Imports resume by default. If a run is interrupted by Ctrl+C, a power loss, or
 an error, run the same command again to pick up from the last checkpoint. MBOX
-imports reread the file or every ZIP member and skip mail already archived.
+imports reread the file or every ZIP member and skip mail already archived, so
+reordered or extended exports add only new messages without duplicating
+identical MIME copies; if an earlier release's interrupted ZIP import is
+followed by a changed ZIP, rerun once with `--no-resume`.
 Apple Mail (EMLX) imports always revisit every file and rely on file receipts
 rather than a checkpoint position to skip completed work. To discard saved
-progress and start fresh, pass `--no-resume`.
+progress and start fresh, pass `--no-resume`. You can also import `.mbox` and
+`.pst` files from the browser under **Sources → Add source… → Import a mail
+file** (including **Look in Downloads**); see
+[Web UI Sources](../web-ui.md#sources-and-sync-status).
 
 When an import finishes, msgvault prints a completion summary:
 

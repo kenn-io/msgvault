@@ -182,7 +182,10 @@ file the first time msgvault uses the profile. Custom local gateways can use
 `--custom`, and their synthetic check still calls the configured endpoint.
 
 msgvault supports four HTTP protocols: `openai_chat`, `openai_responses`,
-`anthropic_messages`, and `google_generate_content`. A gateway uses whichever
+`anthropic_messages`, and `google_generate_content`. When OpenAI rejects the
+person-fact schema in strict structured-output mode during `person provider add`,
+setup falls back to `json_object` output while msgvault continues validating the
+schema locally. A gateway uses whichever
 protocol it exposes, and a provider name is only your profile label. A gateway
 may forward data to another operator; review the full routing path and its
 privacy terms. Use subscription and logged-in endpoints only as their terms
@@ -255,7 +258,12 @@ msgvault person sweep history --person 7 --limit 10 --json
 ```
 
 Each run processes a bounded number of tracked people. `--limit` defaults to
-25, reduced to the configured work-batch size when that is smaller. The daemon
+25, reduced to the configured work-batch size when that is smaller. Passing
+`--person <id>` reconciles only that tracked person, and
+`--if-fingerprint <fp>` refuses the run if the configured provider fingerprint
+changed since you inspected it. If a reasoning model's answers are cut off,
+raise `[people.sweep] extraction_max_output_tokens` (default `4096`, up to
+`32768`, keeping `max_output_tokens_per_person` at least as large). The daemon
 also runs sweeps on the configured schedule; see
 [people sweep configuration](/docs/configuration/#people-sweep-inference) for
 source, input, timing, and budget controls.
@@ -325,8 +333,10 @@ If a fact looks unsupported, check `evidence-status` before changing it. A
 deleted, edited, or reassigned source can invalidate earlier support, and the
 ledger keeps that history while the resolver updates eligible automatic values.
 When a message is permanently deleted, for example by `remove-account`, `gc`,
-or deleting dedup-hidden copies, evidence quoting it keeps its record but loses
-the quoted text and source link. The next sweep of that person marks the
-evidence unsupported.
+purging a channel, or deleting dedup-hidden copies, evidence quoting it keeps
+its record but loses the quoted text and source link (an archive upgrade also
+erases text left behind by earlier deletions). The Web UI displays such
+evidence as **Excerpt unavailable**, and the next sweep of that person marks
+the evidence unsupported.
 Make corrections directly in the current profile field; the history explains
 how it reached that state.

@@ -42,8 +42,10 @@ identity details and run `msgvault person track 7`. Then run
 `msgvault person facts catalog` to see which fields automation can maintain;
 configuration uses the catalog's **key**, not its slug.
 
-Review the provider's retention and training terms, then add the provider
-configuration to `config.toml` on the daemon host. The example below requests
+Review the provider's retention and training terms, then configure the provider
+either in the Web UI under **Settings → People** (**People lookups** and
+**Providers**, where Exa and Sixtyfour policies and write-only API keys can be
+created and edited) or in `config.toml` on the daemon host. The example below requests
 only the shipped `location` field from Exa. Replace the posture strings with
 your explicit assessment; msgvault records these assertions, and it does not
 establish the provider's terms.
@@ -105,7 +107,11 @@ msgvault person enrichment profiles --json
 msgvault person enrichment status --json
 ```
 
-Review the full policy and copy the intended profile's fingerprint. Then grant
+Review the full policy and copy the intended profile's fingerprint. Owner MCP
+sessions can also read existing enrichment policy with `get_enrichment_policy`
+and, when `--allow-enrichment-settings-writes` is enabled, request approved
+changes to enabled state and numeric limits with `update_enrichment_policy`
+(see [MCP write controls](chat.md#write-controls)). Then grant
 consent and run a lookup for one person with a unique operation key:
 
 ```bash

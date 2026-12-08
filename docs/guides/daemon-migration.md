@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-08-30
+last_edited: "2026-12-08"
 title: Daemon Migration Guide
 description: What changes when CLI commands route through the msgvault daemon, and how to adapt scripts, environment variables, and workflows.
 ---
@@ -16,7 +16,7 @@ Starting in release 0.17.0, msgvault CLI commands that touch the archive no long
 | Local vs remote | Different code paths and capabilities | Identical behavior; `[remote].url` selects which daemon answers |
 | Long-running daemon + CLI | CLI could bypass a running `msgvault serve` | The running daemon owns the archive; the CLI always goes through it |
 
-Your archive format stays the same: plain SQLite plus Parquet under `~/.msgvault/`. Like most releases, 0.17.0 adds schema migrations relative to 0.16.x (new `messages` columns). Those migrations run automatically the first time the daemon starts on the upgraded binary, which is part of why first startup on a large archive can take longer than usual. If you want a safety net, back up `msgvault.db` before upgrading.
+Your archive format stays the same: plain SQLite plus Parquet under `~/.msgvault/`. Like most releases, newer builds can add schema migrations and one-time upgrade work. Pending archive upgrades run automatically in the background after the daemon opens its HTTP listener, so `/health` and saved-message reads answer immediately while the upgrade holds the archive write gate and pauses CardDAV sync and publishing until it finishes. If you want a safety net, back up `msgvault.db` before upgrading.
 
 ## What you see in the terminal
 
@@ -26,7 +26,7 @@ The first archive-access command after upgrading starts a background daemon and 
 Starting local msgvault daemon (pid 51234). Logs: ~/.msgvault/serve.log
 ```
 
-If startup takes longer than about 2 seconds (for example, when a large archive runs migrations), the CLI prints a first progress report after about 2 seconds and reports progress about every 10 seconds until the daemon is ready, then runs your command as usual. The daemon stays alive for 20 minutes after the last request (`[server].daemon_idle_timeout`, or `"0s"` to disable) and then exits on its own. The next command starts it again.
+If startup takes longer than about 2 seconds, the CLI prints a first progress report after about 2 seconds and reports progress about every 10 seconds until the daemon is ready, then runs your command as usual. Background archive upgrades that continue after the HTTP listener opens hold the `"archive upgrade"` mutation gate while health checks and saved-message reads keep answering; if an upgrade fails, the daemon retries every minute. The daemon stays alive for 20 minutes after the last request (`[server].daemon_idle_timeout`, or `"0s"` to disable) and then exits on its own. The next command starts it again.
 
 If the SQLite archive lacks the From-address index, startup builds it once. Large archives may take several minutes. The daemon logs `building index` and `built index` for `idx_message_recipients_email_from` in `serve.log`.
 
@@ -37,7 +37,7 @@ Command output stays the same. Syncs, imports, and other long operations stream 
 Use the `daemon` subcommands to inspect or control the background process:
 
 ```bash
-msgvault daemon status   # URL, pid, version, API schema, uptime
+msgvault daemon status   # URL, pid, version, API schema, uptime, failing sources, busy operation
 msgvault daemon start    # start the background daemon explicitly
 msgvault daemon stop     # stop it
 msgvault daemon restart  # stop + start
@@ -46,7 +46,7 @@ msgvault serve           # foreground server (Docker/NAS; never idle-stops)
 
 Auto-start handles day-to-day use, and you rarely need these commands. Run `daemon restart` whenever the daemon needs to pick up a new binary, an edited `config.toml`, or updated environment variables.
 
-When you upgrade the msgvault binary, the CLI notices that the running daemon is older and restarts it automatically before running your command. That behavior comes from the default `[server].daemon_auto_restart = "newer"`. Set `"never"` if a supervisor such as systemd or Docker owns the daemon lifecycle, or `"always"` to restart on any version difference. If a supervisor runs `msgvault serve`, also set `[server].daemon_auto_start = false` so a CLI command never starts a competing daemon before the supervisor does.
+When you upgrade the msgvault binary, the CLI checks the running daemon's version and API schema and replaces an older local daemon automatically before running your command. Under the default `[server].daemon_auto_restart = "newer"`, any local daemon with an older binary version or an older API schema is restarted automatically — including one from another source build of the same release. Set `"never"` if a supervisor such as systemd or Docker owns the daemon lifecycle, or `"always"` to restart on any version difference. When `daemon_auto_restart = "never"` (or when talking to a `[remote]` or `--agent-url` daemon), an older API schema is refused before any archive request so you upgrade the daemon first. If a supervisor runs `msgvault serve`, also set `[server].daemon_auto_start = false` so a CLI command never starts a competing daemon before the supervisor does.
 
 ## One writer, visible waits
 
@@ -56,7 +56,7 @@ The daemon serializes mutating operations. While a sync, import, embeddings buil
 Waiting: msgvault embeddings build has been running for 42m (Ctrl+C to cancel).
 ```
 
-Read-only commands, including searches, stats, the TUI, `logs`, `list-deletions`, `embeddings list`, and SQL `query`, are exempt and run immediately even while a long operation holds the archive.
+Read-only commands, including searches, `find-chat`, stats, the TUI, `logs`, `list-deletions`, `embeddings list`, and SQL `query`, are exempt and run immediately even while a long operation holds the archive.
 
 Scheduled work yields to you. If the daemon is partway through a scheduled sync or embedding pass when you run a command, the scheduled job checkpoints, steps aside within a few seconds, and resumes at its next scheduled run. Your interactive command does not queue behind background jobs.
 
@@ -131,7 +131,7 @@ You edited `[server].api_key` after the daemon started. Run `msgvault daemon res
 For reads, yes. The archive remains standard SQLite. Avoid external writes while the daemon is running. The daemon is the write owner.
 
 **How do I see what the daemon is doing?**
-Run `msgvault logs` (with `--follow`, `--level`, and `--grep`) to read the selected daemon's logs, including a remote daemon's logs, and `msgvault daemon status` to check version, uptime, and vector-search state.
+Run `msgvault logs` (with `--follow`, `--level`, and `--grep`) to read the selected daemon's logs, including a remote daemon's logs, and `msgvault daemon status` to check version, uptime, vector-search state, busy operations, and any sources with three or more consecutive sync failures.
 
 **Something is off after upgrading. What is the first thing to try?**
 Run `msgvault daemon restart`. It re-reads config, picks up the current binary and environment, and re-registers the runtime record. See [Troubleshooting](/docs/troubleshooting/) for more.

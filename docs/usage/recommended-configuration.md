@@ -123,8 +123,14 @@ request_timeout = "1m0s"
 To switch text search to the shared local server, run
 `msgvault setup providers --local-embeddings`. Keeping the same Nomic message
 recipe preserves your existing index, while switching to another model requires
-a full rebuild. See [local embedding setup](vector-search.md) for separate
-document-vector and person-consent behavior.
+a full rebuild. To move text search (and visual search when using
+`gemini-embedding-2` at 1024 dimensions without Voyage still-GIF support) to an
+existing Kit embedding server in one step, run
+`msgvault setup providers --embedding-server URL --embedding-model MODEL --embedding-dimensions N`.
+Run with `--dry-run` first to preview the move before supplying any required
+`--retention-posture` and `--training-posture` flags for people search. See
+[local embedding setup](vector-search.md) and
+[`setup providers`](../cli-reference.md#setup-providers).
 
 ### `[vector]` and `[vector.embeddings]`
 
@@ -161,11 +167,11 @@ for the build and search workflow.
 
 ### `[vector.multimodal]`
 
-The visual lane needs a capability manifest from an authenticated probe of
-Voyage using private synthetic fixtures. To run the probe, supply four seed
-files: a WebP and an MP4, each with a contrasting variant. Enabling the lane
-without the manifest makes the daemon refuse every vector lane, so setup writes
-only the schedule until the manifest exists:
+For `provider = "voyage"`, the visual lane needs a capability manifest from an
+authenticated probe of Voyage using private synthetic fixtures. To run the
+probe, supply four seed files: a WebP and an MP4, each with a contrasting
+variant. Enabling Voyage without the manifest makes the daemon refuse every
+vector lane, so setup writes only the schedule until the manifest exists:
 
 ```bash
 msgvault multimodal probe --seeds <private-seed-dir> --out ~/.msgvault/voyage-capabilities.json --yes
@@ -173,6 +179,10 @@ msgvault setup providers        # now enables [vector.multimodal] with that mani
 msgvault daemon restart
 msgvault multimodal build --yes # consent to exactly that capability profile
 ```
+
+`provider = "kit"` and `provider = "vertex"` do not require a capability
+manifest or probe; once configured in `[vector.multimodal]`,
+`msgvault setup providers` enables them directly.
 
 ### `[people.sweep]`
 
@@ -262,10 +272,11 @@ key, it upgrades only the lanes that are still unset. A configured lane keeps
 its model, because switching the embedding policy invalidates the index and is
 your call.
 
-If visual search is already enabled and `capabilities_file` is unset, setup
+If Voyage visual search is already enabled and `capabilities_file` is unset, setup
 validates `<home>/voyage-capabilities.json` and offers to save that path without
 replacing an explicit custom path. Status stays pending until the path is saved
-and the remaining consent and readiness checks pass.
+and the remaining consent and readiness checks pass. `kit` and `vertex` visual
+lanes do not use `capabilities_file`.
 
 When setup enables a disabled lane, it preserves saved retention and training
 postures and fills in defaults only for unset values. To replace the
