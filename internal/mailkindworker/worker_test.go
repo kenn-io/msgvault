@@ -112,9 +112,9 @@ func TestMailKindWorkerPreflightSendsNothing(t *testing.T) {
 
 func TestMailKindWorkerMixedFormatsExcludeHTMLHistory(t *testing.T) {
 	for _, tc := range []struct{ name, html, excerpt string }{
-		{"authored and omitted", `<p>Current purchase note</p><blockquote>Private history</blockquote><div class="gmail_signature">Private signature</div>`, "Current purchase note"},
+		{"authored and omitted", `<p>Current purchase note</p><blockquote>Private history</blockquote><div class="gmail_signature">Private signature</div>`, "[other] purchase [other]"},
 		{"all omitted", `<div class="gmail_quote">Private history</div><div class="gmail_signature">Private signature</div>`, ""},
-		{"nested outlook reply", `<div><p>Current purchase note</p><div><div id="divRplyFwdMsg">From: Sender</div></div><p>Private history</p></div><p>Private signature</p>`, "Current purchase note"},
+		{"nested outlook reply", `<div><p>Current purchase note</p><div><div id="divRplyFwdMsg">From: Sender</div></div><p>Private history</p></div><p>Private signature</p>`, "[other] purchase [other]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, cfg, _, id := mailKindFixture(t, true)
@@ -155,11 +155,11 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 	for _, failure := range []string{"HTTP 400", "malformed", "cancel"} {
 		t.Run(failure, func(t *testing.T) {
 			st, cfg, _, first := mailKindFixture(t, true)
-			_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Purchase B", "Second paid notice")
+			_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Invoice", "Second paid notice")
 			require.NoError(t, err)
-			_, third, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "third", "Purchase C", "Third paid notice")
+			_, third, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "third", "Receipt", "Third paid notice")
 			require.NoError(t, err)
-			_, fourth, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "fourth", "Purchase D", "Fourth paid notice")
+			_, fourth, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "fourth", "Shipment", "Fourth paid notice")
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -174,7 +174,7 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 					return
 				}
 				seen = append(seen, request.State.Subject)
-				if fail && request.State.Subject == "Purchase B" {
+				if fail && request.State.Subject == "invoice" {
 					switch failure {
 					case "HTTP 400":
 						w.WriteHeader(http.StatusBadRequest)
@@ -193,7 +193,7 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 			counts, err := worker.Run(ctx, 3, nil)
 			require.Error(t, err)
 			assert.Equal(t, 1, counts.Labeled)
-			assert.Equal(t, []string{"Purchase summary", "Purchase B"}, seen)
+			assert.Equal(t, []string{"purchase [other]", "invoice"}, seen)
 			assert.Equal(t, 1, labelCount(t, st, first))
 			assert.Zero(t, labelCount(t, st, second))
 			assert.Zero(t, labelCount(t, st, third))
@@ -203,13 +203,13 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 			counts, err = worker.Run(t.Context(), 2, nil)
 			require.NoError(t, err)
 			assert.Equal(t, 2, counts.Labeled)
-			assert.Equal(t, []string{"Purchase B", "Purchase C"}, seen)
+			assert.Equal(t, []string{"invoice", "receipt"}, seen)
 			assert.Zero(t, labelCount(t, st, fourth), "retry remains bounded")
 			seen = nil
 			counts, err = worker.Run(t.Context(), 1, nil)
 			require.NoError(t, err)
 			assert.Equal(t, 1, counts.Labeled)
-			assert.Equal(t, []string{"Purchase D"}, seen)
+			assert.Equal(t, []string{"shipment"}, seen)
 			counts, err = worker.Run(t.Context(), 3, nil)
 			require.NoError(t, err)
 			assert.Zero(t, counts.Requests)
@@ -341,7 +341,7 @@ func TestMailKindWorkerRejectsChangedEvidenceBeforeCompletion(t *testing.T) {
 	for _, belowThreshold := range []bool{false, true} {
 		t.Run(strconv.FormatBool(belowThreshold), func(t *testing.T) {
 			st, cfg, _, first := mailKindFixture(t, true)
-			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "changed", "Purchase B", "Old body")
+			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "changed", "Invoice", "Old body")
 			require.NoError(t, err)
 			change := true
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +352,7 @@ func TestMailKindWorkerRejectsChangedEvidenceBeforeCompletion(t *testing.T) {
 					return
 				}
 				response := acceptedMailKind
-				if change && request.State.Subject == "Purchase B" {
+				if change && request.State.Subject == "invoice" {
 					assert.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Changed body", Valid: true}, sql.NullString{}))
 					if belowThreshold {
 						response = strings.Replace(response, `"noul":0.95`, `"noul":0.5`, 1)
@@ -548,11 +548,11 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 		{"harmless attachment name", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `INSERT INTO attachments (message_id, filename, mime_type, storage_path) VALUES (?, 'receipt.png', 'image/png', 'fixture')`, id)
-		}, "Purchase summary", "Your purchase has been paid."},
+		}, "purchase [other]", "[other] purchase [other] paid"},
 		{"subject masking", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET subject = 'Order 48291377 for alice@example.test' WHERE id = ?`, id)
-		}, "Order [digits] for [local]@example.test", "Your purchase has been paid."},
+		}, "order [other]", "[other] purchase [other] paid"},
 		{"credential split across HTML blocks", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
@@ -562,11 +562,11 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
 				sql.NullString{String: `<div>Your order</div><div>ships today</div>`, Valid: true}))
-		}, "Purchase summary", "Your order ships today"},
+		}, "purchase [other]", "[other] order ships today"},
 		{"control characters inside an address and digits", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET subject = ? WHERE id = ?`, "Order 12\x0134 for alice@\x01example.test", id)
-		}, "Order [digits] for [local]@example.test", "Your purchase has been paid."},
+		}, "order [other]", "[other] purchase [other] paid"},
 		{"secret cue without a code", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET subject = 'Keep your backup codes safe' WHERE id = ?`, id)
@@ -595,16 +595,16 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 		{"split digits are masked", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Call 555 123 4567 about delivery.", Valid: true}, sql.NullString{}))
-		}, "Purchase summary", "Call [digits] about delivery."},
+		}, "purchase [other]", "[other] delivery"},
 		{"link wrapped over three lines", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Track https://shop.example/r?t=AbCd\nEfGhIjKl\nMnOpQrSt today.", Valid: true}, sql.NullString{}))
-		}, "Purchase summary", "Track [url] today."},
+		}, "purchase [other]", "[other] today"},
 		{"body trimming", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{}, sql.NullString{String: `<div>Paid, thanks.</div><div>-- <br>Alice Example</div>` +
 				`<div><b>From:</b> Sam<br><b>Sent:</b> Monday, December 1, 2026 10:00 AM<br><b>Subject:</b> Invoice</div><div>Private quoted history</div>`, Valid: true}))
-		}, "Purchase summary", "Paid, thanks."},
+		}, "purchase [other]", "paid [other]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, cfg, sourceID, id := mailKindFixture(t, true)

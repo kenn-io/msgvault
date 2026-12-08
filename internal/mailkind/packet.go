@@ -36,7 +36,7 @@ type disclosure int
 
 const (
 	localOnly disclosure = iota // credential check and evidence token only
-	masked                      // sent after quote and signature trimming and masking
+	tokenized                   // sent after quote and signature trimming and tokenization
 	derived                     // sent only as a derived value: sender domain, MIME type counts
 )
 
@@ -53,16 +53,16 @@ const maxFieldValues = 1000
 
 // evidenceFields lists every text field of in. The local credential check
 // reads all of them, so a hit in any field makes the message ineligible,
-// and only masked and derived fields reach the packet.
+// and only tokenized and derived fields reach the packet.
 func (in Input) evidenceFields() []evidenceField {
 	one := func(value string) []string { return []string{value} }
 	return []evidenceField{
 		{"MessageType", one(in.MessageType), localOnly},
 		{"ConversationType", one(in.ConversationType), localOnly},
-		{"Subject", one(in.Subject), masked},
+		{"Subject", one(in.Subject), tokenized},
 		{"Snippet", one(in.Snippet), localOnly},
-		{"BodyText", one(in.BodyText), masked},
-		{"BodyHTML", one(in.BodyHTML), masked},
+		{"BodyText", one(in.BodyText), tokenized},
+		{"BodyHTML", one(in.BodyHTML), tokenized},
 		{"ConversationTitle", one(in.ConversationTitle), localOnly},
 		{"SenderName", one(in.SenderName), localOnly},
 		{"SenderEmail", one(in.SenderEmail), derived},
@@ -148,23 +148,14 @@ func BuildPacket(in Input) (Packet, bool) {
 			authored.WriteString(body[segment.Start:segment.End])
 		}
 	}
-	// The outbound stages run in order; see outbound.go.
-	subject, excerpt := outboundNormalize(in.Subject), outboundNormalize(authored.String())
-	maskedSubject, subjectClean := boundedMasked(subject, 256)
-	maskedExcerpt, excerptClean := boundedMasked(excerpt, 1500)
-	if !subjectClean || !excerptClean {
-		return Packet{}, false
-	}
+	subject, subjectWords := tokenize(in.Subject, 256)
+	excerpt, excerptWords := tokenize(authored.String(), 1500)
 	packet := Packet{SchemaVersion: PacketSchema, SenderDomain: registrableDomain(senderDomain(in.SenderEmail)),
-		Subject: maskedSubject, Excerpt: maskedExcerpt, Attachments: map[string]int{}}
+		Subject: subject, Excerpt: excerpt, Attachments: map[string]int{}}
 	for _, value := range in.AttachmentMIMETypes {
 		packet.Attachments[packetMIMEType(value)]++
 	}
-	if outboundHasCredential(packet, subject, excerpt) || !outboundClean(packet) {
-		return Packet{}, false
-	}
-
-	return packet, packet.Subject != "" || packet.Excerpt != ""
+	return packet, subjectWords || excerptWords
 }
 
 func senderDomain(value string) string {
@@ -223,8 +214,7 @@ func htmlText(body string) (string, bool) {
 		block := n.Type == html.ElementNode && slices.Contains(htmlBlocks, n.Data)
 		if n.Type == html.ElementNode {
 			// Raw-text elements hold markup or fallbacks a reader does not see.
-			omit := slices.Contains([]string{"head", "iframe", "noembed", "noframes", "noscript", "plaintext", "script", "style",
-				"template", "title", "xmp"}, n.Data)
+			omit := slices.Contains([]string{"head", "noscript", "script", "style", "template", "title"}, n.Data)
 			quote := n.Data == "blockquote"
 			for _, attr := range n.Attr {
 				for class := range strings.FieldsSeq(attr.Val) {

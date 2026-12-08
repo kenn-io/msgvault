@@ -55,7 +55,7 @@ func TestMailKindRunThroughGeneratedClient(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		assert.Equal(t, "Your purchase has been paid.", request.State.Excerpt)
+		assert.Equal(t, "[other] purchase [other] paid", request.State.Excerpt)
 		if requests.Load() == 2 {
 			gate.StartDrain() // Provider dispatch succeeds; the subsequent local write must be refused.
 		}
