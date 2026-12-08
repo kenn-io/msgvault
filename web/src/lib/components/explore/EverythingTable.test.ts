@@ -50,6 +50,26 @@ describe('EverythingTable', () => {
     }
   });
 
+  it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
+    const onTimeSort = vi.fn();
+    const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
+    const header = within(wide.container).getByRole('columnheader', { name: /Time/ });
+    expect(header.getAttribute('aria-sort')).toBe('ascending');
+    await fireEvent.click(within(header).getByRole('button'));
+    expect(onTimeSort).toHaveBeenCalledOnce();
+    wide.unmount();
+
+    const originalMatchMedia = window.matchMedia;
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...originalMatchMedia(query), matches: query === MEDIA.compact }));
+    try {
+      const phone = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
+      await waitFor(() => expect(phone.container.querySelector('.header-cell--time')?.classList.contains('kit-sr-only')).toBe(true));
+      expect(within(phone.container).queryByRole('button', { name: /Time/ })).toBeNull();
+    } finally {
+      media.mockRestore();
+    }
+  });
+
   it('shows provider status unless single-value filters already state it', async () => {
     const email = row(1, { kind: 'email', inbox_state: 'inbox', read_state: 'unread' });
     const selection = new ExploreSelectionState();

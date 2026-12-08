@@ -446,9 +446,9 @@
         />
       </span>{/if}
       {#each visibleColumns as column (column)}
-        {#if column === 'time' && onTimeSort}
+        {#if column === 'time' && onTimeSort && !compact.current}
           <!-- kit-ui-check-ignore: the virtualized div grid owns focus and deep restoration; kit TableHeaderCell renders a <th> and needs kit Table. -->
-          <span role="columnheader" class={['header-cell', 'header-cell--time', compact.current && 'kit-sr-only']} aria-sort={timeSort === 'asc' ? 'ascending' : 'descending'}>
+          <span role="columnheader" class={['header-cell', 'header-cell--time']} aria-sort={timeSort === 'asc' ? 'ascending' : 'descending'}>
             <button
               type="button"
               class="header-sort"

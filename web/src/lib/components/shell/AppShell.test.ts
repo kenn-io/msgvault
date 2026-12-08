@@ -3035,10 +3035,17 @@ describe('AppShell', () => {
 
       const timeHeader = within(main).getByRole('columnheader', { name: /Time/ });
       expect(timeHeader.getAttribute('aria-sort')).toBe('ascending');
+      expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('Showing oldest first.');
       await fireEvent.click(within(timeHeader).getByRole('button'));
       expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'desc' }]);
+      await waitFor(() => expect(screen.getByRole('status', { name: 'Sort status' }).textContent).toBe('Showing newest first.'));
       await waitFor(() => expect(sorts.at(-1)).toEqual([{ field: 'occurred_at', direction: 'desc' }]));
       expect(timeHeader.getAttribute('aria-sort')).toBe('descending');
+
+      state.commitNavigation({ presentation: 'timeline' });
+      const timeline = await screen.findByRole('region', { name: 'Canonical activity timeline' });
+      await fireEvent.click(within(within(timeline).getByRole('columnheader', { name: /Time/ })).getByRole('button'));
+      expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
     } finally {
       rendered.unmount();
       state.destroy();

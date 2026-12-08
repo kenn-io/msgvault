@@ -702,6 +702,7 @@
     if (direction === timeSort) return;
     commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, scrollAnchor: null });
   }
+  const timeSortToggle = $derived(scope || relevanceRanked ? undefined : () => commitTimeSort(timeSort === 'asc' ? 'desc' : 'asc'));
 </script>
 
 <svelte:element this={scope ? 'div' : 'main'} class="everything-workspace" aria-label={scope ? undefined : 'Messages'}>
@@ -892,6 +893,8 @@
                   session.visibleLexicalRowKeys = rowKeys;
                 }}
                 onRetry={loader.retry}
+                {timeSort}
+                onTimeSort={timeSortToggle}
               />
             {:else}
               <EverythingTable
@@ -923,7 +926,7 @@
                 }}
                 onRetry={loader.retry}
                 {timeSort}
-                onTimeSort={scope || relevanceRanked ? undefined : () => commitTimeSort(timeSort === 'asc' ? 'desc' : 'asc')}
+                onTimeSort={timeSortToggle}
               />
             {/if}
             {#if !scope}<SelectionBar

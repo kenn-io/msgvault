@@ -689,6 +689,16 @@
       }
     });
   });
+  // Announce every Messages order change: the Sort menu, the Time header, r, and Back or Forward.
+  let previousTimeSort = untrack(() => exploreState.current.sort[0]?.direction ?? 'desc');
+  $effect(() => {
+    const direction = exploreState.current.sort[0]?.direction ?? 'desc';
+    untrack(() => {
+      if (direction === previousTimeSort) return;
+      previousTimeSort = direction;
+      sortNotice = direction === 'asc' ? 'Showing oldest first.' : 'Showing newest first.';
+    });
+  });
   const selectedAttachmentID = $derived(parseAttachmentSelection(exploreState.current.selectedRow));
   const readingTargetKey = $derived(archiveMeetingID !== undefined ? archiveReturnSelection : selectedAttachmentID === undefined ? exploreState.current.selectedRow : null);
   const apiSelection = $derived.by((): APIExploreSelection | undefined => {
@@ -1023,7 +1033,6 @@
     }
     const direction = current.sort[0]?.direction === 'asc' ? 'desc' : 'asc';
     commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, scrollAnchor: null });
-    sortNotice = direction === 'asc' ? 'Showing oldest first.' : 'Showing newest first.';
   }
   function navigateReader(delta: number, { state, loader: { rows }, openRow: open }: MessagesTable = personMessages ?? { state: exploreState, loader, openRow, resultsWidth }): void {
     if (!state.current.selectedRow || rows.length === 0) return;
