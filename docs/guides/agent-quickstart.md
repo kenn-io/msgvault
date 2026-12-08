@@ -69,8 +69,9 @@ quickstart as `workflow` along with every [agent skill](../guides/agent-skills.m
 The tool works in every session, including delegated ones, and reads no archive
 data.
 
-In owner sessions, use `list_changes` with a cursor to follow filtered message
-changes.
+In owner sessions — or delegated sessions granted `search.read` — use
+`list_changes` with a cursor to follow filtered message changes within the
+session's authorized sources.
 
 ## Find people and read conversations
 
@@ -193,11 +194,13 @@ restricted SQL limits are covered in the
 
 ## Prepare a draft
 
-When the user asks for a reply, call `draft_reply` with `message_id` and `body`.
-Call `draft_get` with `draft_id` to read the draft and its current revision;
+When the user asks for a reply, call `draft_reply` with `message_id` and `body`;
+call `draft_compose` for a new IMAP, Gmail, Beeper, or local chat draft, or
+`draft_forward` to forward an archived email with its attachments on IMAP or
+Gmail. Call `draft_get` with `draft_id` to read the draft and its current revision;
 `draft_edit` takes `draft_id`, `revision`, and the updated `body`. Creating and
 editing drafts never sends messages. The user reviews and sends each draft in
-their mail provider. Draft availability depends on source opt-ins, sender
+their mail or chat client. Draft availability depends on source opt-ins, sender
 identity, and grants; see [draft tools](../usage/chat.md#draft-tools).
 
 Check the draft receipt before handing it back to the user. `sensitive_content`

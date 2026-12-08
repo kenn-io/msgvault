@@ -82,6 +82,7 @@ msgvault supports a local subset of Gmail-like search syntax.
 | `smaller:` | Maximum size | `smaller:1M` |
 | `message_type:` | Stored message type | `message_type:teams`, `message_type=calendar_event` |
 | `conversation_id:` | Local conversation ID | `conversation_id:123` |
+| `include:cold` | Include cold large chat rooms (lexical search only) | `include:cold release` |
 
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
 
@@ -106,7 +107,7 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 ### Domain search
 
-`from:` matches full email addresses exactly, domains by suffix, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match.
+`from:` matches full email addresses exactly, domains by suffix, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
 
 The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
 
@@ -176,7 +177,7 @@ To pick one copy of specific chats:
    msgvault find-chat "Example Group" --json
    ```
 
-   Each result includes a `conversation_id`, along with `source_type` and `source_identifier` to show which source it came from. A matching title does not prove two results are the same chat, so check their messages if you are unsure. If `has_more` is true, raise `--limit` (up to 100), narrow the name, or pass `--source-id`.
+   Each result includes a `conversation_id`, along with `source_type` and `source_identifier` to show which source it came from. `find-chat` answers immediately even while an import or another daemon operation holds the archive. A matching title does not prove two results are the same chat, so check their messages if you are unsure. If `has_more` is true, raise `--limit` (up to 100), narrow the name, or pass `--source-id`.
 
 2. Search the copies you chose. Repeated `conversation_id:` filters match any of the listed conversations:
 
@@ -297,7 +298,7 @@ msgvault show 42 --body-only --strip-quoted
 msgvault show-thread 7
 ```
 
-`filename:` matches case-insensitive literal substrings, including `%` and `_`, and searches filenames rather than document contents. Repeating it requires every value to match an attachment on the message. Filename filters require daemon API schema 3.14.0 or newer.
+`filename:` matches case-insensitive literal substrings, including `%` and `_`, and searches filenames rather than document contents. Repeating it requires every value to match an attachment on the message.
 
 `show-thread` takes a message ID as the conversation anchor, shows up to 100 archived messages in chronological order, strips quoted history, and reports truncation on stderr. Raise `--limit` up to 500, use `--offset` for later pages, or add `--json` for structured output; see the [CLI reference](../cli-reference.md#show-thread) for the exact contract. The shorter reading view preserves complete URLs and uncertain wrapped headers.
 
@@ -305,7 +306,7 @@ msgvault show-thread 7
 
 The same `msgvault search` command supports semantic search when the selected local daemon or remote server has `[vector]` configured with an embedding endpoint. Pass `--mode vector` for pure semantic search, or `--mode hybrid` to fuse BM25 and vector ranking. See [Vector Search](/docs/usage/vector-search/) for setup, initial embedding, and incremental update workflows.
 
-Choose `fts` (the default) when you know the words or an exact phrase, `vector` when you remember the meaning but not the wording, and `hybrid` when both clues matter. Vector and hybrid search require a usable active embedding generation on the selected daemon. Filter-only queries use FTS.
+Choose `fts` (the default) when you know the words or an exact phrase, `vector` when you remember the meaning but not the wording, and `hybrid` when both clues matter. Vector and hybrid search require a usable active embedding generation on the selected daemon and reject `include:cold` (HTTP 400 `include_cold_lexical_only`). Filter-only queries use FTS. Over HTTP, `GET /api/v1/search?mode=auto` runs hybrid search when ready and falls back to FTS in the same response otherwise (including for `include:cold`); see [API search modes](../api-server.md#get-apiv1search).
 
 ```bash
 msgvault search 'how did we decide the project budget after:2026-01-01' --mode hybrid --snippet

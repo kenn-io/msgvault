@@ -148,7 +148,8 @@ workflow, one per line, then click **Add to table**, **Update**, and **Save**.
 
 !!! note
     By default, msgvault requests `gmail.readonly` and `gmail.modify`. Sync
-    reads mail, and `gmail.modify` allows later trash-based deletion. The first
+    reads mail, and `gmail.modify` allows later trash-based deletion, label
+    edits, `archive`/`unarchive`, and opt-in Gmail drafts (`[[gmail.drafts]]`). The first
     time you run `delete-staged --permanent`, msgvault prompts for full
     `https://mail.google.com/` access for batch deletion. Read
     [Read-Only Access](#read-only-access) before changing an account that
@@ -295,7 +296,8 @@ msgvault add-account you@gmail.com --readonly
 ```
 
 With a read-only grant, you can sync, search, use the TUI, and read or preview
-tags. Deletion and tag edits require write access.
+tags. Deletion, tag edits, `archive`/`unarchive`, and Gmail drafts require
+write access.
 
 If you run `--readonly` on an account that is already read-only, msgvault does
 nothing and reuses the existing token. If you run a plain `add-account` on a
@@ -676,7 +678,7 @@ name to switch apps, or pass `--oauth-app ""` to switch back to `[microsoft]`.
 msgvault stores named app tokens under `tokens/microsoft-apps/` in directories
 keyed by client ID. Switching apps or changing a named app's `client_id` leaves
 the previous token on disk until you remove the account or delete that token.
-Teams, contacts, and the Web add-source template use `[microsoft]`.
+Teams, contacts, Microsoft calendars, and the Web add-source template use `[microsoft]`.
 
 If you change the default `[microsoft].client_id`, re-run `add-o365` for every
 mailbox that uses the default app.
@@ -712,7 +714,7 @@ msgvault add-o365 you@outlook.com --headless
 ```
 
 msgvault prints a Microsoft URL and a code. Open the URL on any device and enter
-the code. `add-teams` accepts the same flag.
+the code. `add-teams` and `add-calendar <email> --microsoft` accept the same flag.
 
 Personal accounts (hotmail.com, outlook.com, live.com, msn.com) connect to
 `outlook.office.com`, and organizational accounts (company Microsoft 365) connect
@@ -808,7 +810,8 @@ msgvault add-o365 you@outlook.com --headless
 ```
 
 For Graph mail, add `--graph`. For Teams, run
-`msgvault add-teams you@example.com --headless`. Open the printed Microsoft URL
+`msgvault add-teams you@example.com --headless`; for Microsoft calendars, run
+`msgvault add-calendar you@example.com --microsoft --headless`. Open the printed Microsoft URL
 on another device, enter the code, and finish signing in; msgvault saves the
 token on the server.
 

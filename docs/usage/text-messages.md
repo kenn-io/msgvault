@@ -597,8 +597,10 @@ Texts mode is only available once you have imported text data. See the
 
 You can safely run any importer on this page multiple times. Rerunning the same
 source import does not create duplicates within that source. Different formats
-that do not share source IDs, such as an iMazing CSV and `chat.db`, can still
-overlap.
+that do not share source IDs, such as an iMazing CSV and `chat.db` (or Facebook
+Messenger JSON and HTML exports), can still overlap, and importing a wider
+Messenger export into an archive created by an older version can also create
+duplicate messages.
 
 ## Resumable imports
 
@@ -737,7 +739,7 @@ msgvault import-line --me u0123456789abcdef0123456789abcdef ./Messages
 
 Photos, videos, files, stickers, calls, and system notices such as joins and unsent messages are counted in the import summary and skipped: the phone's store holds no media bytes, and the other kinds carry no text. Sends that never completed have no message id and are skipped too.
 
-A later backup adds the messages the archive lacks and leaves archived messages unchanged. Messages are keyed by chat and LINE message id. An interrupted import resumes after the last completed chat when `Line.sqlite` has the same path and the message store, group store, and their write-ahead logs have the same contents. A change to any of those files restarts the scan. Use `--no-resume` to scan every chat again, or `--limit N` to cap the messages added in one run.
+A later backup adds the messages the archive lacks and leaves archived messages unchanged. Messages are keyed by chat and LINE message id. An interrupted import resumes after the last completed chat when `Line.sqlite` has the same path and the message store, group store, and their write-ahead logs have the same contents. A change to any of those files restarts the scan. Use `--no-resume` to scan every chat again, `--limit N` to cap the messages added in one run, or `--no-default-identity` to skip auto-confirming your LINE user ID as the source's "me" identity.
 
 Encrypted backups are not supported; decrypt or re-make the backup without a password first. LINE for Mac and LINE for Windows keep their own stores and are not read.
 

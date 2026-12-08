@@ -1,15 +1,19 @@
 ---
-last_edited: "2026-11-19"
+last_edited: "2026-12-08"
 title: Frequently asked questions
 description: Common questions about msgvault, Gmail API safety, and what the tool can and cannot do.
 ---
 
 <p class="faq-question">Can msgvault send email or prepare a reply?</p>
 
-msgvault never sends email. For an IMAP source, an operator can grant access to
-one exact Drafts folder, and `draft-reply` can then create a plain-text reply
-draft for you to review and send in your usual mail app. That grant is off by
-default. See [IMAP drafts](usage/imap.md#drafts).
+msgvault never sends email or chat messages. Operators can opt in to managed
+drafts for IMAP (`[[imap.drafts]]`), Gmail (`[[gmail.drafts]]`), Beeper
+(`[[beeper.drafts]]`), or local chat drafts so you can review and send them in
+your usual client. Mail drafts support `draft-reply`, `draft-compose`,
+`draft-forward` (preserving attachments), `draft-get`, `draft-edit`, and
+`draft-delete`, plus `draft-recover` on IMAP. Draft grants are off by default;
+see [IMAP drafts](usage/imap.md#drafts) and
+[draft commands](cli-reference.md#draft-reply).
 
 Gmail authorization requests `gmail.modify` by default for archive and deletion
 workflows. If you want read-only access instead, run `add-account --readonly`.
@@ -79,16 +83,19 @@ that archive lives on your own server instead. See
 
 <p class="faq-question">Can I use msgvault with non-Gmail accounts?</p>
 
-Yes. You can sync any standard IMAP server, Microsoft 365 mail and Teams,
-Discord guilds, Slack workspaces, Beeper Desktop chats, Google Calendar, and
-supported meeting note services. You can also import email from PST, MBOX,
-MailMate-style EML directories, or Apple Mail, and import chats or texts from
-WhatsApp, Signal, iMessage, Google Voice, Facebook Messenger, and SMS Backup & Restore.
-Everything shares the same Web UI, search, TUI, MCP, REST API, and export tools.
-See [Setup Guide](/docs/setup/#add-an-imap-account),
-[Importing Local Email](/docs/usage/importing/),
-[Text Messages](/docs/usage/text-messages/), and
-[Discord](/docs/usage/discord/) or [Slack](/docs/usage/slack/).
+Yes. You can sync any standard IMAP server, Microsoft 365 mail, Teams, and
+calendars, Discord guilds, Slack workspaces, Matrix homeservers, Beeper Desktop
+chats, Telegram accounts, Inline, Chatwoot, Meta pages and inboxes, Google
+Calendar, feeds, and supported meeting note services. You can also import email
+from PST, MBOX, Maildir, MailMate-style EML directories, or Apple Mail; import
+chats or exports from WhatsApp, Signal, iMessage, Google Voice, Facebook
+Messenger, Telegram, LINE, Reddit, LinkedIn, TikTok, X, and SMS Backup &
+Restore; or ingest custom JSONL files with `import-messages`. Everything shares
+the same Web UI, search, TUI, MCP, REST API, and export tools. See
+[Choose a source](/docs/guides/sources/),
+[Setup Guide](/docs/setup/#add-an-imap-account),
+[Importing Local Email](/docs/usage/importing/), and
+[Text Messages](/docs/usage/text-messages/).
 
 <p class="faq-question">Can msgvault archive Discord direct messages?</p>
 
@@ -107,8 +114,9 @@ Messages from other people are not in the package. See
 Only if you explicitly run the full deletion workflow. Staging messages for
 deletion in the Web UI or TUI does not touch Gmail or your IMAP provider.
 Starting in v0.20.0, remote deletion stays permanently opt-in: you can enable it
-durably in the invoking CLI with `[deletion] remote_enabled = true` or for a
-single command with `MSGVAULT_ENABLE_REMOTE_DELETE=1`. Both opt-in mechanisms
+durably in the invoking CLI with `[deletion] remote_enabled = true` (or on the
+daemon host through **Settings → Advanced → Allow deletion from the source
+server**) or for a single command with `MSGVAULT_ENABLE_REMOTE_DELETE=1`. Both opt-in mechanisms
 are permanent, and there is no planned automatic removal of the guardrail. A
 remote daemon's own `[deletion]`
 section does not set policy for a command invoked elsewhere.

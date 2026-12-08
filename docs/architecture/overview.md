@@ -137,7 +137,11 @@ failure does not erase archived messages. Index generations track which
 embedding model, policy, and scope produced vectors; incompatible generations
 report stale state rather than silently serving a different search mode.
 
-During startup, the API becomes reachable before analytics maintenance finishes.
+During startup, the API becomes reachable before background archive upgrades
+and analytics maintenance finish, serving `/health` and saved-message reads
+while archive upgrades hold the mutation gate and pause CardDAV writes.
+`/health` stays HTTP 200 and reports `"status": "degraded"` when any source has
+failed three or more consecutive syncs.
 With the automatic analytics engine, eligible queries can use live SQL until
 DuckDB is ready. Cache-dependent routes can return a structured `503` with
 readiness information. An explicitly selected DuckDB engine waits for its

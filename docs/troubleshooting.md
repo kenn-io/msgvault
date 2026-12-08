@@ -211,6 +211,8 @@ services:
 
    Discord does not require a separate initial manual sync, because its first scheduled run backfills history and checkpoints progress. Register the guild with `add-discord` first, and use its exact guild ID (not its display name) as the `[[accounts]].email` value.
 
+5. Check for repeated failures: once a source fails three or more syncs in a row, `/health` reports `"status": "degraded"`, `msgvault daemon status` prints the failing source and its last error, and Sources shows how long it has been failing. Set `[sync] alert_command` to run a notification command on failure and recovery transitions; see [Sync failure alerts](/docs/configuration/#sync-failure-alerts).
+
 ### "No source found for email"
 
 The account isn't registered in the database. Re-export the token from your local machine:
@@ -315,6 +317,23 @@ proxy and configure that proxy in `server.trusted_proxies`. Do not trust a whole
 client network merely to suppress the warning. See [Web UI: Remote access and
 HTTPS](/docs/web-ui/#remote-access-and-https).
 
+### CLI refuses an older remote or supervised daemon
+
+The CLI requires a daemon whose API schema is at least the CLI's own version. A local background daemon with default settings restarts automatically on upgrade; for a `[remote]` server, `--agent-url` daemon, or a local daemon with `[server] daemon_auto_restart = "never"`, upgrade and restart the daemon before or together with the CLI.
+
+### Archive upgrade holds writes or pauses CardDAV
+
+After upgrading, the daemon opens its HTTP server and serves `/health` and saved messages while pending archive upgrades finish in the background. Mutating commands wait on `"archive upgrade"`, and CardDAV sync and mutations pause with HTTP 503 (`carddav_paused_for_upgrade`) until the upgrade finishes. If an upgrade fails, check `msgvault logs`; the daemon retries once a minute.
+
+### Windows token lock permission errors after saving a credential
+
+Earlier releases stripped inherited permissions from sibling `.json.lock` files in the Windows token directory when saving a provider credential, server API key, or default CardDAV login. Re-saving any of those credentials on a current release restores an inheritable owner-only ACL on the token directory and its lock files.
+
+### Diagnosing missing messages or FTS drift
+
+- Compare live Gmail message IDs against an archived Gmail source without syncing: [`msgvault diagnose-gmail-inventory --source-id <id>`](/docs/cli-reference/#diagnose-gmail-inventory).
+- Check stored full-text search documents against archived messages on SQLite or PostgreSQL without printing message content: [`msgvault doctor fts`](/docs/cli-reference/#doctor-fts).
+
 ### Port already in use
 
 Another process is using the configured port. Stop the other process, or change `api_port` in your `[server]` config:
@@ -379,4 +398,4 @@ Log files are stored in `<data_dir>/logs/` by default. Run `msgvault logs --path
 
 ## Get help
 
-Ask for help on the [msgvault Discord server](https://discord.gg/fDnmxB8Wkq) or [open an issue on GitHub](https://github.com/kenn-io/msgvault/issues).
+Ask for help on the [msgvault Discord server](https://discord.gg/fDnmxB8Wkq) or [open an issue on GitHub](https://github.com/kenn-io/msgvault/issues). Include `msgvault version --json` output when filing a bug report.

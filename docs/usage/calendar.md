@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-25"
+last_edited: "2026-12-08"
 title: Calendars
 description: Archive Google Calendar and Microsoft 365 calendar events alongside your email, with full-text and semantic search over meetings, organizers, and attendees.
 ---
@@ -17,8 +17,9 @@ events if you opt in to write consent and source permissions.
 
 ## List archived events
 
-You can list archived events across Google Calendar syncs, imported iCalendar
-files, and invitations extracted from archived email. To import an iCalendar
+You can list archived events across Google Calendar and Microsoft 365/Outlook.com
+calendar syncs, imported iCalendar files, and invitations extracted from archived
+email. To import an iCalendar
 file, run `msgvault import-ics calendar.ics --identifier personal-calendar`;
 see the [import reference](../cli-reference.md#import-ics) for details.
 
@@ -57,9 +58,12 @@ series under `unexpandable`. Because long-running series count steps from their
 start, a narrower window may not reduce the work. A narrower window also
 doesn't reduce the number of open-ended series.
 
-This archive read requires daemon API schema 3.35.0 or newer and owner access.
-For `--account`, `--dry-run`, `--read-only`, and `--send-updates`, use the live
-commands below. See the
+Owner callers and delegated agent tokens with `calendar.event.read` can read
+archived events through `msgvault calendar events`, `GET /api/v1/calendar/events`,
+or the MCP `list_calendar_events` tool. Delegated calls are limited to the
+grant's calendar sources and mask verification codes in subjects and attendees
+unless `verification.read` is also granted. For `--account`, `--dry-run`,
+`--read-only`, and `--send-updates`, use the live commands below. See the
 [CLI reference](https://msgvault.io/docs/cli-reference/#calendar) for the
 command contract.
 
@@ -329,10 +333,13 @@ unavailable calendar as free time.
 
 The [HTTP API](../api-server.md#calendar-control) and
 [MCP tools](chat.md#calendar-control) run the same daemon checks and archive
-path. Delegated grants apply to the exact calendar source identity `gcal` plus
-`account-email/calendar-id`: `calendar.read` permits availability,
-`calendar.event.read` permits provider-derived event details in delegated plans
-and write receipts, `calendar.write` permits event changes, and
+path. Delegated grants apply to the exact calendar source identity (`gcal` plus
+`account-email/calendar-id` for live Google Calendar controls, or granted
+calendar sources for archived event reads): `calendar.read` permits availability,
+`calendar.event.read` permits reading archived calendar events (`GET /api/v1/calendar/events`
+and MCP `list_calendar_events`, masking verification codes unless
+`verification.read` is also granted) as well as provider-derived event details
+in delegated plans and write receipts, `calendar.write` permits event changes, and
 `calendar.invite` also permits guest changes. None of these permissions
 implies the others. Write-only grants still receive live validation results,
 which can reveal timing constraints even when event details are hidden.

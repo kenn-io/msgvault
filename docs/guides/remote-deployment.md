@@ -249,7 +249,7 @@ api_key = "YOUR_API_KEY"
 allow_insecure = true
 ```
 
-With `[remote]` set, HTTP-backed CLI commands use the remote API automatically. This covers `sync`, `sync-full`, `verify`, `search` in FTS mode, `query`, `stats`, `list-accounts`, `list-senders`, `list-domains`, `list-labels`, `identity` subcommands, `collection` subcommands, `show-message`, `export-eml`, `export-attachment`, `export-attachments`, `rebuild-fts`, `build-cache`, `cache-stats`, and `tui`.
+With `[remote]` set, HTTP-backed CLI commands use the remote API automatically. This covers `sync`, `sync-full`, `verify`, `search` (`fts`, `vector`, and `hybrid` modes), `query`, `stats`, `list-accounts`, `list-senders`, `list-domains`, `list-labels`, `identity` subcommands, `collection` subcommands, `show-message`, `export-eml`, `export-attachment`, `export-attachments`, `rebuild-fts`, `build-cache`, `cache-stats`, and `tui`.
 
 Pass `--local` only when you want a command to talk to this machine's local background daemon instead of the configured remote.
 
@@ -380,7 +380,7 @@ docker-compose up -d
 docker-compose down
 ```
 
-`restart` does not check the registry or replace the image. Generated bundles set `pull_policy: always`, so `up -d` checks the configured tag in GHCR. A version-pinned service stays on that version until you edit `image`. Back up before upgrading and keep client and daemon versions compatible, then run `pull` followed by `up -d` to deploy the selected image.
+`restart` does not check the registry or replace the image. Generated bundles set `pull_policy: always`, so `up -d` checks the configured tag in GHCR. A version-pinned service stays on that version until you edit `image`. Back up before upgrading, then run `pull` followed by `up -d` to deploy the selected image. Upgrade remote servers before or together with the CLIs that talk to them: the CLI refuses any remote daemon whose API schema version is older than the CLI's own schema (or has a different major version) before sending archive requests.
 
 Bundles generated before `pull_policy: always` was added are not rewritten automatically. For existing installations, regenerate the bundle, add `pull_policy: always` to the service manually, or continue updating explicitly with `docker compose pull` followed by `docker compose up -d`.
 
@@ -392,6 +392,14 @@ The container includes a health check that polls `/health` every 30 seconds:
 docker inspect --format='{{.State.Health.Status}}' msgvault
 # Returns: healthy, unhealthy, or starting
 ```
+
+`/health` returns HTTP 200 with `"status": "degraded"` whenever a source has
+failed three or more syncs in a row, keeping container liveness checks healthy
+while alerting monitors. Authenticated owner checks against `/api/v1/health`
+and `msgvault daemon status` list each failing source and its last error; set
+`[sync] alert_command` in `config.toml` to trigger a notification command on
+failure and recovery transitions (see
+[Sync failure alerts](/docs/configuration/#sync-failure-alerts)).
 
 ### Backups
 
@@ -451,6 +459,13 @@ Scheduled syncs and the public sync API run incremental syncs. Run a full sync f
 ```bash
 docker exec msgvault msgvault sync-full you@gmail.com
 ```
+
+### CLI refuses an older remote daemon
+
+If a CLI command stops before reaching the archive with an error that the
+daemon's API schema version is older than the CLI's API schema, upgrade and
+restart the remote server first (`docker-compose pull && docker-compose up -d`)
+so the server is at the CLI's version or newer.
 
 ### Account not syncing after import
 

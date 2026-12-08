@@ -97,6 +97,24 @@ never scan or rebuild the archive. See
 [ranking and maintenance](architecture/search-ranking.md#filename-suggestions)
 and [CLI usage](cli-reference.md#typo-tolerant-filenames).
 
+### Archived calendar events
+
+**Endpoint:** `GET /api/v1/calendar/events`
+
+Lists expanded archived calendar occurrences across synced Google and Microsoft
+365/Outlook.com calendars, imported `.ics` files, and email invitations without
+contacting upstream providers. Accepts required RFC3339 `from` and `to` bounds
+(`to` must be after `from`). Hard query caps (such as too many recurring series
+or exceptions overlapping the window) return `400 query_too_broad`. When
+recurrence expansion hits its per-series or request step limits, the endpoint
+returns HTTP `200` with completed occurrences and lists incomplete series under
+`unexpandable`; inspect `unexpandable` to confirm completeness. Requires owner
+authentication or a delegated agent token with `calendar.event.read`, which
+limits results to the grant's calendar sources (with optional delegated
+`account`, `collection`, `source_id`, or `source_ids` narrowing) and masks
+verification codes in subjects and attendees unless `verification.read` is also
+granted.
+
 ### Calendar control
 
 Call `POST /api/v1/calendar/control` with one strict JSON object containing
@@ -204,7 +222,11 @@ Schema 5.49.0 adds message archiving and incoming sender restrictions for delega
 
 Schema 5.48.0 adds exact organization scope to Directory and semantic person searches, and matches current saved organization names in organization lists.
 
-Schema 5.44.0 adds `GET /api/v1/mail-files`, which lists `.mbox` and `.pst` files in the daemon user's Downloads folder and in `Downloads/Takeout*/Mail/`, with their sizes.
+Schema 5.46.0 adds `accelerator`, `took_ms`, and phase `timings` to `GET /api/v1/search/similar` responses and structured phase-timing `details` to `503` deadline and cancellation errors (`embedding_timeout`, `query_timeout`, `query_canceled`) on semantic and similar-message search.
+
+Schema 5.45.0 adds `GET /api/v1/mail-files`, which lists `.mbox` and `.pst` files in the daemon user's Downloads folder and in `Downloads/Takeout*/Mail/`, with their sizes.
+
+Schema 5.44.0 adds collection membership lookup and empty semantic collection scopes.
 
 Schema 5.42.0 adds `mode=auto` to `GET /api/v1/search`, which runs hybrid search when vector search is ready and falls back to full-text search in the same HTTP 200 response with `mode: "fts"` and `fallback_reason` otherwise.
 
@@ -2783,6 +2805,24 @@ that signal (BM25 missed it or the ANN pool did not include it).
 nothing to fuse. `subject_boosted` is `true` when the subject-line boost was
 applied.
 
+#### Similar message search
+
+**Endpoint:** `GET /api/v1/search/similar`
+
+Finds nearest-neighbor messages to a seed `message_id` (required integer) using
+the active vector index, excluding the seed itself. Optional query parameters:
+`limit` (default `20`, capped at `[vector.search].max_page_size_hybrid`),
+`account`, `account_scopes`, `message_type`, `after`, `before` (RFC3339 or
+`YYYY-MM-DD`), and `has_attachment` (boolean). Success responses include
+`accelerator`, `took_ms`, and `timings` (`seed_lookup_ms`, `retrieval_ms`,
+`hydration_ms`).
+
+Semantic (`GET /api/v1/search` in `vector`/`hybrid` mode) and similar-message
+searches return HTTP `503` with typed error codes `embedding_timeout`,
+`query_timeout`, or `query_canceled` and privacy-safe `details` (`phase`,
+`accelerator`, `cancellation_origin`, `took_ms`, and per-phase timings) when a
+deadline expires or the caller cancels.
+
 See [Searching](/docs/usage/searching/) for the full query syntax reference and
 [Vector Search](/docs/usage/vector-search/) for vector and hybrid setup.
 
@@ -3965,10 +4005,12 @@ The server is built for local use by default:
 
 Agent requests authenticate with `X-Msgvault-Agent-Token` instead of the owner
 key. Before serving supported archive reads, the daemon checks `search.read`,
-`message.read`, `attachment.read`, or `stats.read` alongside the live source
+`message.read`, `attachment.read`, `stats.read`, or `calendar.event.read`
+alongside the live source
 identity. Unscoped reads return only granted sources, and explicit accounts,
 collections, and source ID sets must fit entirely inside the grant. The
-message change feed requires `search.read` and applies the same source scope. A missing
+message change feed requires `search.read` and applies the same source scope;
+`GET /api/v1/calendar/events` requires `calendar.event.read`. A missing
 permission or an account selector outside the grant returns
 `403 permission_denied` naming the permission, while a message, thread, or
 attachment outside the grant returns the same `404` as a missing one. At most
@@ -4049,7 +4091,9 @@ See the [Configuration](/docs/configuration/) page for the full config file refe
 ## Local embedding setup
 
 Call `GET /api/v1/embeddings/local` to inspect the selected provider, download
-size, and setup progress. `host` names the daemon host for remote browsers and
+size, and setup progress. When msgvault follows a shared embedding server
+recorded by another app, `provider` is `"server"` and `server` reports that
+server's host and path. `host` names the daemon host for remote browsers and
 is empty on loopback addresses. `running` indicates an active setup, `phase` is
 `idle`, `downloading`, or `indexing`, `done_bytes` and `total_bytes` track
 download progress, and `error` reports a failed setup's explanation for the
