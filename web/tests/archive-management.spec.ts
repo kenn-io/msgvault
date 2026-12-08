@@ -61,7 +61,6 @@ for (const workspace of ['Sources', 'Staged deletions']) {
 test('source commands fit their text and match their labels', async ({ page }) => {
   await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
   await page.route('**/api/v1/carddav/connections', route => route.fulfill({ json: { connections: [] } }));
-  await page.route('**/api/v1/settings', route => route.fulfill({ json: { settings: [] } }));
   await page.route('**/api/v1/sources/status', route => route.fulfill({ json: { sources: [
     { id: 1, source_type: 'imap', identifier: 'archive@example.com', display_name: 'Archive', can_sync: false, scheduled: false, sync_unavailable_reason: 'scheduler_unavailable' },
     { id: 2, source_type: 'beeper', identifier: 'a', display_name: 'Signal', can_sync: false, scheduled: false, sync_unavailable_reason: 'reanchor_required' }
