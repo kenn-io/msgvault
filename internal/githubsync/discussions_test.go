@@ -106,3 +106,28 @@ func TestDiscussionDiscoveryKeepsEarlierPageOnError(t *testing.T) {
 	require.Len(t, refs, 1)
 	assert.Equal(t, "D1", refs[0].key())
 }
+
+func TestDiscussionOverflowReplies(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		if strings.Contains(request.Query, "... on DiscussionComment") {
+			assert.Equal(t, "next", request.Variables["after"])
+			fmt.Fprint(w, `{"data":{"node":{"replies":{"nodes":[{"id":"C2","body":"overflow"}],"pageInfo":{}}}}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"node":{"id":"D1","comments":{"nodes":[{"id":"C1","replies":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}],"pageInfo":{}}}}}`)
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	_, messages, err := (&Client{api: api}).discussion(t.Context(), &threadState{NodeID: "D1", Discussion: true})
+	require.NoError(t, err)
+	require.Len(t, messages, 3)
+	assert.Equal(t, "discussion_comment:C2", messages[2].key)
+	assert.Equal(t, "overflow", messages[2].body)
+}

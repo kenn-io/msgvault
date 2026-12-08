@@ -221,7 +221,7 @@ func TestArchiveRenamedAccount(t *testing.T) {
 	source, err := st.GetOrCreateSourceContext(t.Context(), SourceType, "1")
 	require.NoError(t, err)
 	thread := threadState{RepoID: 123, Number: 7}
-	messages := []threadMessage{{key: "one", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("old")}}, {key: "two", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("new")}}, {key: "three", sender: &github.User{ID: github.Ptr(int64(3)), Login: github.Ptr("old")}}, {key: "deleted", sender: &github.User{ID: github.Ptr(int64(4))}}}
+	messages := []threadMessage{{key: "one", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("old")}}, {key: "two", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("new")}}, {key: "three", sender: &github.User{ID: github.Ptr(int64(3)), Login: github.Ptr("old")}}, {key: "deleted", sender: &github.User{ID: github.Ptr(int64(4))}}, {key: "bot", sender: &github.User{Login: github.Ptr("Helper[bot]"), Type: github.Ptr("Bot")}}}
 	for i := range messages {
 		messages[i].kind = "github_comment"
 		messages[i].sent = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -235,7 +235,7 @@ func TestArchiveRenamedAccount(t *testing.T) {
 	assert.NotZero(t, old)
 	assert.NotZero(t, newID)
 	assert.NotEqual(t, old, newID)
-	known, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"deleted", "three"})
+	known, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"deleted", "three", "bot"})
 	require.NoError(t, err)
 	var sender sql.NullInt64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["deleted"]).Scan(&sender))
@@ -244,6 +244,10 @@ func TestArchiveRenamedAccount(t *testing.T) {
 	assert.Equal(t, sql.NullInt64{Int64: ghost, Valid: true}, sender)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["three"]).Scan(&sender))
 	assert.Equal(t, sql.NullInt64{Int64: old, Valid: true}, sender)
+	bot, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "helper[bot]")
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["bot"]).Scan(&sender))
+	assert.Equal(t, sql.NullInt64{Int64: bot, Valid: true}, sender)
 }
 
 func TestSyncThreadSkipsFutureVersion(t *testing.T) {
