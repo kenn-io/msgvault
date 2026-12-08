@@ -133,7 +133,7 @@
             </li>
           {/each}
         </ul>
-        {#if pst}<p class="causes">To retry what the PST import left out, import the PST again with --no-resume and no --skip-folder.</p>{/if}
+        {#if pst}<p class="retry">To retry what the PST import left out, import the PST again with <code>--no-resume</code> and no <code>--skip-folder</code>.</p>{/if}
         {#if unresolved.remote_images_off && !unresolved.groups.some(group => group.cause === 'attachments')}<p class="causes">{imagesHint}</p>{/if}
       </section>
     {/if}
@@ -258,8 +258,15 @@
     padding: 0;
     list-style: none;
   }
-  .causes {
+  .causes,
+  .retry {
     font-size: var(--font-size-sm);
+  }
+  .retry {
+    margin: 0;
+  }
+  .retry code {
+    white-space: nowrap;
   }
   #unresolved-heading {
     color: var(--status-warning-ink);
