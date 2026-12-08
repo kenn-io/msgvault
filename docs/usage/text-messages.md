@@ -24,7 +24,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup (unreleased on `main`) |
 | [X DMs](#import-x) | Extracted X account archive |
-| [IRC](#import-weechat) | WeeChat logger directory |
+| [IRC](#import-weechat) | WeeChat logger directory (unreleased on `main`) |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
 | [Slackdump](/docs/usage/slack/#import-a-slackdump-export) | Export directory or ZIP |
@@ -804,7 +804,7 @@ skip recording the source account as a default identity, pass
 
 ## import-weechat
 
-Use `import-weechat` to import IRC channels and private messages from the logs
+Available on `main`, unreleased. Use `import-weechat` to import IRC channels and private messages from the logs
 that [WeeChat](https://weechat.org/)'s logger plugin writes:
 
 ```bash
@@ -818,7 +818,9 @@ log format, where each line is a timestamp, a prefix, and the message,
 separated by tabs. Logs in subdirectories, rotated or compressed logs, and logs
 with a customized time format or customized join, quit, network, error, or
 action prefixes are not read. Logs of other plugins and IRC server buffers are
-ignored.
+ignored. A network whose name holds dots, such as `irc.example.org`, is told
+from its buffers by its server buffer's log, `irc.server.irc.example.org.weechatlog`,
+so keep that log in the directory.
 
 Each network becomes its own account, each channel or private-message buffer a
 conversation, and each chat line or `/me` action one message. An action keeps
@@ -829,7 +831,7 @@ are identified per network without their case or channel-status prefix (`@`,
 `+`, and so on), so the same nick on two networks stays two participants.
 
 IRC logs do not say which nick is yours. Pass `--me` once for every nick you
-have used; messages from those nicks are marked as sent by you on every
+have used, one nick per `--me`; messages from those nicks are marked as sent by you on every
 imported network. Naming another nick on a later run also marks its messages
 that are already archived. You are a member of every imported conversation;
 where none of your nicks spoke, the first `--me` nick stands for you.

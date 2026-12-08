@@ -80,7 +80,8 @@ func runImportWeechat(cmd *cobra.Command, opts weechat.ImportOptions) error {
 		return importErr
 	}
 	// The importer confirms the --me nicks itself; a network name is not an
-	// address, so no default identity is added here.
+	// address, so no default identity is added here. The import committed:
+	// a stop request that lands now must not skip the migration that follows.
 	migrationErr := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), st, state)
 	cacheErr := rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "WeeChat IRC import: %d logs on %d networks\n  Messages: %d added, %d already archived\n  Skipped:  %d joins, parts and notices, %d malformed lines\n",

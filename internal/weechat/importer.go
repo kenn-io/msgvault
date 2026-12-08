@@ -57,8 +57,8 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (*ImportSu
 	me := map[string]bool{}
 	for _, nick := range opts.Me {
 		nick = nickKey(nick)
-		if nick == "" {
-			return summary, errors.New("weechat: --me must name an IRC nick")
+		if nick == "" || strings.ContainsAny(nick, ", \t") {
+			return summary, fmt.Errorf("weechat: --me must name one IRC nick, got %q", nick)
 		}
 		me[nick] = true
 	}
@@ -69,10 +69,16 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (*ImportSu
 	if err != nil {
 		return summary, fmt.Errorf("weechat: read log directory: %w", err)
 	}
+	var servers []string
+	for _, entry := range entries {
+		if server, ok := ServerLogName(entry.Name()); ok {
+			servers = append(servers, server)
+		}
+	}
 	var networks []string
 	logs := map[string][]logFile{}
 	for _, entry := range entries {
-		network, buffer, ok := ParseLogName(entry.Name())
+		network, buffer, ok := ParseLogName(entry.Name(), servers)
 		if !ok || entry.IsDir() {
 			continue
 		}
@@ -85,7 +91,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (*ImportSu
 		return summary, fmt.Errorf("weechat: no irc.<network>.<buffer>.weechatlog files in %s", opts.LogDir)
 	}
 	for _, network := range networks {
-		if err := importNetwork(ctx, st, network, logs[network], me, nickKey(opts.Me[0]), opts, summary); err != nil {
+		if err := importNetwork(ctx, st, network, logs[network], me, strings.TrimLeft(strings.TrimSpace(opts.Me[0]), nickModes), opts, summary); err != nil {
 			return summary, err
 		}
 	}
@@ -150,7 +156,7 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 	}
 	// The logs are the owner's view, so the owner belongs to every
 	// conversation, under the first --me nick where none of them spoke.
-	ownerID, err := resolve(owner, "")
+	ownerID, err := resolve(owner, owner)
 	if err != nil {
 		return err
 	}
@@ -184,23 +190,27 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 				fromMe := me[nickKey(line.Nick)]
 				chat := conversation
 				chat.Participants = []store.ConversationParticipantRef{{ParticipantID: sender, Role: "member"}}
-				if !fromMe {
-					chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: ownerID, Role: "member"})
-				}
 				recipients := []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, DisplayNames: []string{line.Nick}}}
+				// A private chat has two sides, so a line not from the buffer's
+				// nick is the owner's, confirmed by --me yet or not.
+				other, otherName := ownerID, owner
+				if fromMe {
+					other = sender // the owner is already there, under this nick
+				}
 				if chat.ConversationType == "direct_chat" {
 					peer, err := resolve(file.buffer, "")
 					if err != nil {
 						return err
 					}
 					if peer != sender {
-						chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: peer, Role: "member"})
+						other, otherName = peer, file.buffer
+					} else if fromMe {
+						otherName = line.Nick // a query with one of the owner's own nicks
 					}
-					to, name := ownerID, owner
-					if fromMe {
-						to, name = peer, file.buffer
-					}
-					recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{to}, DisplayNames: []string{name}})
+					recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{other}, DisplayNames: []string{otherName}})
+				}
+				if other != sender {
+					chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: other, Role: "member"})
 				}
 				snippet := textutil.PrefixRunes(line.Text, 200)
 				batch = append(batch, &store.MessagePersistData{
@@ -242,6 +252,12 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 		}
 		if err != nil {
 			return fmt.Errorf("weechat: %s: %w", filepath.Base(file.path), err)
+		}
+		// A peer who never spoke is known by the buffer's name alone.
+		if peer, ok := participants[nickKey(file.buffer)]; ok && !peer.named && conversation.ConversationType == "direct_chat" {
+			if _, err := resolve(file.buffer, file.buffer); err != nil {
+				return fmt.Errorf("weechat: %s: %w", filepath.Base(file.path), err)
+			}
 		}
 		summary.Files++
 		opts.Logger.Info("weechat: log imported", "network", network, "buffer", file.buffer)

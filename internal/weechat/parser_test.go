@@ -12,11 +12,16 @@ import (
 )
 
 func TestParseLogName(t *testing.T) {
+	networks := []string{"example", "irc.example.org", "irc"}
 	for _, tc := range []struct {
 		name, network, buffer string
 		ok                    bool
 	}{
 		{"irc.example.#chat.weechatlog", "example", "#chat", true},
+		{"irc.irc.example.org.#chat.weechatlog", "irc.example.org", "#chat", true},
+		{"irc.irc.example.org.alex.weechatlog", "irc.example.org", "alex", true},
+		{"irc.net.example.com.#chat.dev.weechatlog", "net.example.com", "#chat.dev", true},
+		{"irc.unknown.alex.weechatlog", "unknown", "alex", true},
 		{"irc.example.#chat.dev.weechatlog", "example", "#chat.dev", true},
 		{"irc.example.alex.weechatlog", "example", "alex", true},
 		{"irc.server.example.weechatlog", "", "", false},
@@ -26,7 +31,7 @@ func TestParseLogName(t *testing.T) {
 		{"irc.example.#chat.weechatlog.1.gz", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			network, buffer, ok := ParseLogName(tc.name)
+			network, buffer, ok := ParseLogName(tc.name, networks)
 			assert.Equal(t, tc.ok, ok)
 			assert.Equal(t, tc.network, network)
 			assert.Equal(t, tc.buffer, buffer)
@@ -134,6 +139,23 @@ func TestReadLogLeavesAnUnfinishedLastLine(t *testing.T) {
 	lines, _ = readAll(t, done+"2024-01-02 03:04:06\tblake\thello\n", "UTC")
 	require.Len(t, lines, 2)
 	assert.Equal("hello", lines[1].Text)
+}
+
+func TestReadLogCountsIdenticalLinesAcrossARepeatedHour(t *testing.T) {
+	// Clocks go back: 01:30 is logged twice, an hour apart.
+	log := "2024-11-03 01:30:00\talex\tsame\n" +
+		"2024-11-03 01:59:59\tblake\tlater\n" +
+		"2024-11-03 01:30:00\talex\tsame\n" +
+		"2024-11-03 05:00:00\tblake\tmuch later\n"
+	lines, _ := readAll(t, log, "America/New_York")
+	require.Len(t, lines, 4)
+	assert.NotEqual(t, lines[0].ID, lines[2].ID)
+}
+
+func TestReadLogReplacesNULBytes(t *testing.T) {
+	lines, _ := readAll(t, "2024-01-02 03:04:05\talex\ta\x00b\n", "UTC")
+	require.Len(t, lines, 1)
+	assert.Equal(t, "a\ufffdb", lines[0].Text)
 }
 
 func TestReadLogReadsWallClockInZone(t *testing.T) {

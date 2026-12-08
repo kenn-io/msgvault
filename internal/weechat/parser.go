@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -28,20 +30,51 @@ const (
 // changes, and errors.
 var eventPrefixes = map[string]bool{"-->": true, "<--": true, "--": true, "=!=": true, "<-->": true}
 
+// ServerLogName returns the network a server buffer's log,
+// irc.server.<network>.weechatlog, belongs to. Server buffers hold no
+// conversation and are not imported; they name the networks.
+func ServerLogName(name string) (network string, ok bool) {
+	rest, found := strings.CutPrefix(name, logPrefix+"server.")
+	if !found {
+		return "", false
+	}
+	network, found = strings.CutSuffix(rest, logSuffix)
+	return network, found && network != ""
+}
+
 // ParseLogName splits a logger file name, irc.<network>.<buffer>.weechatlog,
-// into its network and buffer. Server buffers (irc.server.<network>) hold no
-// conversation and are not logs to import.
-func ParseLogName(name string) (network, buffer string, ok bool) {
+// into its network and buffer. A network name may hold dots: it is the
+// longest of networks that the name starts with, else what precedes the
+// first channel name, else what precedes the first dot.
+func ParseLogName(name string, networks []string) (network, buffer string, ok bool) {
 	rest, found := strings.CutPrefix(name, logPrefix)
 	if !found {
 		return "", "", false
 	}
 	rest, found = strings.CutSuffix(rest, logSuffix)
-	if !found {
+	if !found || strings.HasPrefix(rest, "server.") {
 		return "", "", false
 	}
-	network, buffer, found = strings.Cut(rest, ".")
-	if !found || network == "" || buffer == "" || network == "server" {
+	for _, known := range networks {
+		if len(known) > len(network) && strings.HasPrefix(rest, known+".") {
+			network = known
+		}
+	}
+	if network == "" {
+		cut := strings.Index(rest, ".")
+		for i := 0; i+1 < len(rest); i++ {
+			if rest[i] == '.' && IsChannel(rest[i+1:]) {
+				cut = i
+				break
+			}
+		}
+		if cut < 0 {
+			return "", "", false
+		}
+		network = rest[:cut]
+	}
+	buffer = rest[len(network)+1:]
+	if network == "" || buffer == "" {
 		return "", "", false
 	}
 	return network, buffer, true
@@ -72,6 +105,10 @@ type Stats struct {
 	Malformed int64
 }
 
+// sameSecondWindow is how far back, in logged wall-clock time, ReadLog still
+// counts identical lines: more than the hour that repeats when clocks go back.
+const sameSecondWindow = 2 * time.Hour
+
 // ReadLog calls yield for each chat line of one buffer's log, in file order.
 // A line without a timestamp continues the message before it.
 func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time.Location, yield func(Line) error) (Stats, error) {
@@ -79,6 +116,12 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 	var stamp, prefix, text string
 	open := false
 	seen := map[string]int{}
+	type counted struct {
+		wall time.Time
+		key  string
+	}
+	var recent []counted
+	var latest time.Time
 	emit := func() error {
 		if !open {
 			return nil
@@ -98,6 +141,19 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 		key := strings.Replace(stamp, " ", "T", 1) + "/" + hex.EncodeToString(sum[:])[:12]
 		n := seen[key]
 		seen[key] = n + 1
+		if n == 0 {
+			wall, _ := time.Parse(timeLayout, stamp) // localTime read it above
+			recent = append(recent, counted{wall: wall, key: key})
+			if wall.After(latest) {
+				latest = wall
+			}
+			drop := 0
+			for drop < len(recent) && latest.Sub(recent[drop].wall) > sameSecondWindow {
+				delete(seen, recent[drop].key)
+				drop++
+			}
+			recent = recent[drop:]
+		}
 		return yield(Line{
 			ID:     fmt.Sprintf("irc:%s/%s/%s/%d", network, buffer, key, n),
 			SentAt: sent, Nick: nick, Text: body,
@@ -123,7 +179,7 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 			return stats, nil
 		}
 		if raw != "" {
-			line := strings.ToValidUTF8(strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r"), "�")
+			line := textutil.ReplaceNUL(strings.ToValidUTF8(strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r"), "�"))
 			if hasTimestamp(line) {
 				if err := emit(); err != nil {
 					return stats, err

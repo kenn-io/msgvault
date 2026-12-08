@@ -139,6 +139,32 @@ func TestImportIncomingOnlyQueryIncludesTheOwner(t *testing.T) {
 	assert.Equal(0, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
 }
 
+func TestImportAddressesTheOwnersQueryLinesBeforeTheNickIsNamed(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte("2024-01-02 04:00:00\talex_\tare you there?\n"))
+	toCasey := `SELECT count(*) FROM message_recipients mr
+		JOIN participant_identifiers pi ON pi.participant_id = mr.participant_id
+		WHERE mr.recipient_type = 'to' AND pi.identifier_value = 'example:casey'`
+	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC}
+
+	_, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, count(t, st, toCasey))
+	assert.Equal(2, count(t, st, "SELECT count(*) FROM conversation_participants"))
+	assert.Equal(0, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+
+	// Naming the nick later claims the message; it was already addressed.
+	opts.Me = []string{"alex", "alex_"}
+	_, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+	assert.Equal(1, count(t, st, toCasey))
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'"))
+}
+
 func TestImportOwnershipFollowsConfirmedNicks(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -165,20 +191,54 @@ func TestImportWaitsForAnUnfinishedLine(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	dir := t.TempDir()
-	path := filepath.Join(dir, "irc.example.#chat.weechatlog")
 	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC}
 
-	require.NoError(os.WriteFile(path, []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\thi al"), 0o600))
+	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\thi al"))
 	summary, err := Import(t.Context(), st, opts)
 	require.NoError(err)
 	assert.EqualValues(1, summary.MessagesAdded)
 
-	require.NoError(os.WriteFile(path, []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\thi alex\n"), 0o600))
+	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\thi alex\n"))
 	summary, err = Import(t.Context(), st, opts)
 	require.NoError(err)
 	assert.EqualValues(1, summary.MessagesAdded)
 	assert.Equal(2, count(t, st, "SELECT count(*) FROM messages"))
 	assert.Equal(1, count(t, st, "SELECT count(*) FROM messages WHERE snippet = 'hi alex'"))
+}
+
+func TestImportReadsNetworkNamesWithDots(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "irc.server.irc.example.org.weechatlog", []byte("2024-01-02 03:04:00\t--\tWelcome\n"))
+	testutil.WriteFile(t, dir, "irc.irc.example.org.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n"))
+	testutil.WriteFile(t, dir, "irc.irc.example.org.casey.weechatlog", []byte("2024-01-02 04:00:05\tCasey\tping\n"))
+
+	summary, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC})
+	require.NoError(err)
+	assert.Equal(1, summary.Networks)
+	sources, err := st.ListSourcesContext(t.Context(), SourceType)
+	require.NoError(err)
+	require.Len(sources, 1)
+	assert.Equal("irc.example.org", sources[0].Identifier)
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM conversations WHERE conversation_type = 'channel' AND title = '#chat'"))
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM conversations WHERE conversation_type = 'direct_chat' AND title = 'casey'"))
+}
+
+func TestImportNamesTheOwnerAndASilentPeer(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\tblake\thello\n"))
+	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte("2024-01-02 04:00:00\tAlex\tare you there?\n"))
+
+	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"Alex"}, Location: time.UTC})
+	require.NoError(err)
+	assert.Equal(0, count(t, st, "SELECT count(*) FROM participants WHERE COALESCE(display_name, '') = ''"))
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM participants WHERE display_name = 'Alex'"))
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM participants WHERE display_name = 'casey'"))
 }
 
 func TestImportRejectsUnusableInput(t *testing.T) {
@@ -190,7 +250,8 @@ func TestImportRejectsUnusableInput(t *testing.T) {
 		want string
 	}{
 		{"no nick", ImportOptions{LogDir: empty, Location: time.UTC}, "--me is required"},
-		{"mode prefix only", ImportOptions{LogDir: empty, Me: []string{"@"}, Location: time.UTC}, "--me must name an IRC nick"},
+		{"mode prefix only", ImportOptions{LogDir: empty, Me: []string{"@"}, Location: time.UTC}, "--me must name one IRC nick"},
+		{"two nicks in one", ImportOptions{LogDir: empty, Me: []string{"alex,alex_"}, Location: time.UTC}, "--me must name one IRC nick"},
 		{"no time zone", ImportOptions{LogDir: empty, Me: []string{"alex"}}, "time zone is required"},
 		{"no logs", ImportOptions{LogDir: empty, Me: []string{"alex"}, Location: time.UTC}, "no irc.<network>.<buffer>.weechatlog files"},
 		{"no directory", ImportOptions{LogDir: filepath.Join(empty, "missing"), Me: []string{"alex"}, Location: time.UTC}, "read log directory"},

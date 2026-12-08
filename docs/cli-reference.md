@@ -7289,7 +7289,7 @@ for supported layouts, evidence, limits, and replay behavior.
 
 ## import-weechat
 
-Import IRC channels and private messages from a WeeChat logger directory.
+Available on `main`, unreleased. Import IRC channels and private messages from a WeeChat logger directory.
 
 ```bash
 msgvault import-weechat <log-dir> --me <nick>
