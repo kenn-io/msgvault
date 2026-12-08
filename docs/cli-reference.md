@@ -3263,7 +3263,7 @@ behavior.
 ## import-messages
 
 Import many messages from a JSON Lines file. Each line is one request body of
-`POST /api/v1/import/message`:
+`POST /api/v1/import/message`, optionally with local files to attach:
 
 ```bash
 msgvault import-messages <file.jsonl>
@@ -3275,6 +3275,10 @@ with its line number and skipped, and the command then exits with an error
 after importing the rest. See
 [Messages from Any Source](usage/message-import.md#import-a-file-of-messages)
 for the line format.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--attachments-root` | The messages file's directory | The only directory attachment files are read from |
 
 ---
 
