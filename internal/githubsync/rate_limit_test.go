@@ -25,20 +25,20 @@ func TestSyncRateLimitRetriesUncheckedThread(t *testing.T) {
 		case "/graphql":
 			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
 		case "/users/author/events":
-			_, _ = fmt.Fprint(w, `[{"id":"11","type":"IssuesEvent","repo":{"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}},{"id":"10","type":"IssuesEvent","repo":{"name":"example/repo"},"payload":{"action":"opened","issue":{"number":8}}}]`)
-		case "/repos/example/repo/issues/7", "/repos/example/repo/issues/8":
+			_, _ = fmt.Fprint(w, `[{"id":"11","type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}},{"id":"10","type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":8}}}]`)
+		case "/repositories/123/issues/7", "/repositories/123/issues/8":
 			order = append(order, r.URL.Path)
-			if r.URL.Path == "/repos/example/repo/issues/8" && failed {
+			if r.URL.Path == "/repositories/123/issues/8" && failed {
 				w.Header().Set("X-RateLimit-Remaining", "0")
 				http.Error(w, "rate limited", http.StatusForbidden)
 				return
 			}
-			if r.URL.Path == "/repos/example/repo/issues/7" {
+			if r.URL.Path == "/repositories/123/issues/7" {
 				_, _ = fmt.Fprint(w, `{"id":7,"number":7,"title":"First","user":{"login":"author"}}`)
 			} else {
 				_, _ = fmt.Fprint(w, `{"id":8,"number":8,"title":"Second","user":{"login":"author"}}`)
 			}
-		case "/repos/example/repo/issues/7/timeline", "/repos/example/repo/issues/8/timeline":
+		case "/repositories/123/issues/7/timeline", "/repositories/123/issues/8/timeline":
 			_, _ = fmt.Fprint(w, `[]`)
 		default:
 			http.NotFound(w, r)
@@ -66,7 +66,7 @@ func TestSyncRateLimitRetriesUncheckedThread(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, summary.Added)
 	require.NotEmpty(t, order)
-	assert.Equal(t, "/repos/example/repo/issues/8", order[0])
+	assert.Equal(t, "/repositories/123/issues/8", order[0])
 }
 
 func TestGraphQLRateLimitDoesNotBlockREST(t *testing.T) {
@@ -75,12 +75,12 @@ func TestGraphQLRateLimitDoesNotBlockREST(t *testing.T) {
 		case "/user":
 			fmt.Fprint(w, `{"id":1,"login":"author"}`)
 		case "/users/author/events":
-			fmt.Fprint(w, `[{"type":"IssuesEvent","repo":{"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}}]`)
+			fmt.Fprint(w, `[{"type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}}]`)
 		case "/graphql":
 			fmt.Fprint(w, `{"errors":[{"type":"RATE_LIMITED","message":"limited"}]}`)
-		case "/repos/example/repo/issues/7":
+		case "/repositories/123/issues/7":
 			fmt.Fprint(w, `{"id":7,"title":"Issue","user":{"id":1,"login":"author"}}`)
-		case "/repos/example/repo/issues/7/timeline":
+		case "/repositories/123/issues/7/timeline":
 			fmt.Fprint(w, `[]`)
 		default:
 			http.NotFound(w, r)

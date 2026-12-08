@@ -3,23 +3,16 @@ package githubsync
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/go-github/v88/github"
 )
 
-var errThreadIdentityChanged = errors.New("GitHub thread identity changed")
-
 func (c *Client) thread(ctx context.Context, state *threadState) (string, string, []threadMessage, bool, error) {
-	parts := strings.Split(state.Repo, "/")
-	if len(parts) != 2 {
-		return "", "", nil, false, fmt.Errorf("invalid repository %q", state.Repo)
-	}
-	owner, repo := parts[0], parts[1]
 	pullETag := state.PullETag
-	issuePath := fmt.Sprintf("repos/%s/%s/issues/%d", owner, repo, state.Number)
+	base := fmt.Sprintf("repositories/%d", state.RepoID)
+	issuePath := fmt.Sprintf("%s/issues/%d", base, state.Number)
 	raw, etag, unchanged, err := c.getRaw(ctx, issuePath, state.ETag)
 	if err != nil {
 		return "", "", nil, false, err
@@ -29,7 +22,7 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 			return "", state.ETag, nil, true, nil
 		}
 		// Inline review comments may not change the issue validator; check the PR separately.
-		_, newPullETag, pullUnchanged, err := c.getRaw(ctx, fmt.Sprintf("repos/%s/%s/pulls/%d", owner, repo, state.Number), state.PullETag)
+		_, newPullETag, pullUnchanged, err := c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, state.Number), state.PullETag)
 		if err != nil {
 			return "", "", nil, false, err
 		}
@@ -47,11 +40,8 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 	if err := json.Unmarshal(raw, &issue); err != nil {
 		return "", "", nil, false, err
 	}
-	if state.OpeningID != 0 && state.OpeningID != issue.GetID() {
-		return "", "", nil, false, errThreadIdentityChanged
-	}
 	messages := []threadMessage{{key: fmt.Sprintf("issue:%d", issue.GetID()), kind: "github_thread", body: issue.GetBody(), sender: issue.User, sent: issue.GetCreatedAt().Time, raw: raw}}
-	err = c.eachPage(ctx, fmt.Sprintf("repos/%s/%s/issues/%d/timeline", owner, repo, state.Number), func(rows []json.RawMessage) error {
+	err = c.eachPage(ctx, fmt.Sprintf("%s/issues/%d/timeline", base, state.Number), func(rows []json.RawMessage) error {
 		for _, row := range rows {
 			var entry github.Timeline
 			if err := json.Unmarshal(row, &entry); err != nil {
@@ -91,7 +81,7 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 		return "", "", nil, false, err
 	}
 	if issue.IsPullRequest() {
-		err = c.eachPage(ctx, fmt.Sprintf("repos/%s/%s/pulls/%d/comments", owner, repo, state.Number), func(rows []json.RawMessage) error {
+		err = c.eachPage(ctx, fmt.Sprintf("%s/pulls/%d/comments", base, state.Number), func(rows []json.RawMessage) error {
 			for _, row := range rows {
 				var comment github.PullRequestComment
 				if err := json.Unmarshal(row, &comment); err != nil {
@@ -105,8 +95,11 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 			return "", "", nil, false, err
 		}
 	}
-	state.OpeningID = issue.GetID()
 	state.PullRequest = issue.IsPullRequest()
 	state.PullETag = pullETag
-	return fmt.Sprintf("%s#%d %s", state.Repo, state.Number, issue.GetTitle()), etag, messages, false, nil
+	repo := strings.TrimPrefix(issue.GetRepositoryURL(), "https://api.github.com/repos/")
+	if repo == "" {
+		repo = fmt.Sprintf("%d", state.RepoID)
+	}
+	return fmt.Sprintf("%s#%d %s", repo, state.Number, issue.GetTitle()), etag, messages, false, nil
 }

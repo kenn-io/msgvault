@@ -55,7 +55,7 @@ func classify(err error) failure {
 
 func gone(err error) bool {
 	var response *github.ErrorResponse
-	return errors.Is(err, errDiscussionGone) || errors.Is(err, errThreadIdentityChanged) || (errors.As(err, &response) && response.Response != nil &&
+	return errors.Is(err, errDiscussionGone) || (errors.As(err, &response) && response.Response != nil &&
 		(response.Response.StatusCode == http.StatusNotFound || response.Response.StatusCode == http.StatusGone))
 }
 
@@ -86,9 +86,6 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		// Record the outcome even when the caller has cancelled.
 		cleanup := context.WithoutCancel(ctx)
 		checkpoint.MessagesAdded = int64(summary.Added)
-		if errors.Is(retErr, jobctx.ErrYieldedToWaiter) {
-			retErr = nil
-		}
 		if ctx.Err() != nil {
 			retErr = errors.Join(retErr, ctx.Err(), st.InterruptSyncWithCheckpoint(cleanup, run, ctx.Err(), checkpoint))
 			return
@@ -115,7 +112,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	var restLimited, graphLimited bool
 	add := func(found []threadState) error {
 		for _, thread := range found {
-			if (thread.Discussion && thread.NodeID == "") || (!thread.Discussion && (thread.Repo == "" || thread.Number <= 0)) {
+			if (thread.Discussion && thread.NodeID == "") || (!thread.Discussion && (thread.RepoID <= 0 || thread.Number <= 0)) {
 				continue
 			}
 			if known[thread.key()] {
@@ -136,6 +133,9 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	}
 	if discoveryErr != nil {
 		if classify(discoveryErr) == stop {
+			if errors.Is(discoveryErr, jobctx.ErrYieldedToWaiter) {
+				return summary, nil
+			}
 			return summary, discoveryErr
 		}
 		restLimited = classify(discoveryErr) == limited
@@ -147,6 +147,9 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	}
 	if discoveryErr != nil {
 		if classify(discoveryErr) == stop {
+			if errors.Is(discoveryErr, jobctx.ErrYieldedToWaiter) {
+				return summary, collected
+			}
 			return summary, errors.Join(collected, discoveryErr)
 		}
 		graphLimited = classify(discoveryErr) == limited
@@ -173,7 +176,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 			return summary, errors.Join(collected, err)
 		}
 		if jobctx.PreemptionRequested(ctx) {
-			return summary, jobctx.ErrYieldedToWaiter
+			return summary, collected
 		}
 		if thread.FutureVersion {
 			summary.Skipped++
@@ -194,6 +197,9 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		if err != nil {
 			switch classify(err) {
 			case stop:
+				if errors.Is(err, jobctx.ErrYieldedToWaiter) {
+					return summary, collected
+				}
 				return summary, errors.Join(collected, err)
 			case limited:
 				if thread.Discussion {
@@ -210,14 +216,24 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 					summary.Failed++
 					collected = errors.Join(collected, fmt.Errorf("fetch %s: %w", thread.key(), err))
 				}
-				slog.Warn("skipping GitHub thread", "thread", thread.key(), "error", err)
-				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
+				slog.Warn("unable to fetch GitHub thread", "thread", thread.key(), "error", err)
+				status := store.SyncRunItemStatusError
+				if gone(err) {
+					status = store.SyncRunItemStatusSkipped
+				}
+				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: status, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
+				if !gone(err) {
+					continue
+				}
 			}
 		} else if !unchanged {
 			n, archiveErr := archiveMessages(ctx, st, writer, source.ID, thread, title, messages)
 			summary.Added += n
 			if archiveErr != nil {
 				if classify(archiveErr) == stop {
+					if errors.Is(archiveErr, jobctx.ErrYieldedToWaiter) {
+						return summary, collected
+					}
 					return summary, errors.Join(collected, archiveErr)
 				}
 				summary.Failed++

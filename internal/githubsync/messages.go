@@ -1,6 +1,7 @@
 package githubsync
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -47,7 +48,9 @@ func archiveMessages(ctx context.Context, st *store.Store, writer *messageimport
 			return added, err
 		}
 		var payload any
-		if err := json.Unmarshal(raw, &payload); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&payload); err != nil {
 			return added, err
 		}
 		write, err := writer.Write(ctx, messageimport.ImportedMessage{

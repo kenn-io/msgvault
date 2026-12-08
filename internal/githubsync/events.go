@@ -4,14 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/google/go-github/v88/github"
 	"go.kenn.io/msgvault/internal/jobctx"
 )
 
 type threadRef struct {
-	Repo   string
+	RepoID int64
 	Number int
 }
 
@@ -47,11 +46,11 @@ func eventThread(event *github.Event) (threadRef, bool, error) {
 	case *github.PullRequestReviewCommentEvent:
 		number = value.GetPullRequest().GetNumber()
 	}
-	repo := strings.ToLower(event.GetRepo().GetName())
-	if number <= 0 || len(strings.Split(repo, "/")) != 2 {
+	repoID := event.GetRepo().GetID()
+	if number <= 0 || repoID <= 0 {
 		return threadRef{}, false, fmt.Errorf("invalid thread in %s", event.GetType())
 	}
-	return threadRef{Repo: repo, Number: number}, true, nil
+	return threadRef{RepoID: repoID, Number: number}, true, nil
 }
 
 // discoverEvents reads the bounded activity feed on every run.
@@ -72,7 +71,7 @@ func (c *Client) discoverEvents(ctx context.Context, login string) ([]threadStat
 				continue
 			}
 			if ok {
-				result = append(result, threadState{Repo: ref.Repo, Number: ref.Number})
+				result = append(result, threadState{RepoID: ref.RepoID, Number: ref.Number})
 			}
 		}
 		if response.NextPage == 0 {

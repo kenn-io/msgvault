@@ -19,11 +19,11 @@ func TestEventThread(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			raw := json.RawMessage(tc.payload)
-			event := &github.Event{Type: &tc.kind, Repo: &github.Repository{Name: github.Ptr("Example/Repo")}, RawPayload: &raw}
+			event := &github.Event{Type: &tc.kind, Repo: &github.Repository{ID: github.Ptr(int64(123)), Name: github.Ptr("Example/Repo")}, RawPayload: &raw}
 			ref, ok, err := eventThread(event)
 			require.NoError(t, err)
 			require.True(t, ok)
-			assert.Equal(t, threadRef{Repo: "example/repo", Number: 7}, ref)
+			assert.Equal(t, threadRef{RepoID: 123, Number: 7}, ref)
 		})
 	}
 }

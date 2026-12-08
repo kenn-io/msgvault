@@ -17,6 +17,7 @@ const SourceType = "github"
 type threadState struct {
 	ID            int64      `json:"-"`
 	Repo          string     `json:"-"`
+	RepoID        int64      `json:"-"`
 	Number        int        `json:"-"`
 	NodeID        string     `json:"-"`
 	Discussion    bool       `json:"-"`
@@ -24,7 +25,6 @@ type threadState struct {
 	ETag          string     `json:"etag,omitempty"`
 	PullETag      string     `json:"pull_etag,omitempty"`
 	PullRequest   bool       `json:"pull_request,omitempty"`
-	OpeningID     int64      `json:"opening_id,omitempty"`
 	CheckedAt     *time.Time `json:"checked_at,omitempty"`
 }
 
@@ -32,7 +32,7 @@ func (t threadState) key() string {
 	if t.Discussion {
 		return t.NodeID
 	}
-	return fmt.Sprintf("%s#%d", t.Repo, t.Number)
+	return fmt.Sprintf("%d#%d", t.RepoID, t.Number)
 }
 
 func saveThread(ctx context.Context, st *store.Store, sourceID int64, state threadState) error {
@@ -79,13 +79,15 @@ func followedThreads(ctx context.Context, st *store.Store, sourceID int64) ([]th
 	for _, id := range ids {
 		var state threadState
 		if parts := strings.Split(id, "#"); len(parts) == 2 {
-			state.Repo = parts[0]
-			state.Number, err = strconv.Atoi(parts[1])
+			state.RepoID, err = strconv.ParseInt(parts[0], 10, 64)
+			if err == nil {
+				state.Number, err = strconv.Atoi(parts[1])
+			}
 		} else {
 			state.NodeID = id
 			state.Discussion = true
 		}
-		if err != nil || (!state.Discussion && state.Number <= 0) || (state.Discussion && state.NodeID == "") {
+		if err != nil || (!state.Discussion && (state.RepoID <= 0 || state.Number <= 0)) || (state.Discussion && state.NodeID == "") {
 			return nil, fmt.Errorf("invalid GitHub thread %q", id)
 		}
 		state.ID, err = st.EnsureConversationWithTypeContext(ctx, sourceID, id, "github_thread", "")
