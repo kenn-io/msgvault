@@ -132,12 +132,19 @@ test('host theme overrides kit.app tokens in light and dark modes while high con
   await expect(page.locator('body')).toHaveCSS('color', 'rgb(255, 255, 255)');
   await root.evaluate((el) => el.classList.remove('high-contrast'));
 
+  // Capture the unthemed dark background before switching to Slate.
+  await page.evaluate(() => {
+    (globalThis as unknown as { __setHostThemeChoice__: (next: unknown) => void }).__setHostThemeChoice__(null);
+  });
+  await expect(root).not.toHaveAttribute('data-kit-theme');
+  const unthemedBackground = await page.locator('body').evaluate((el) => getComputedStyle(el).backgroundColor);
+
   // Switching live to a built-in workspace theme from themes.css applies its palette.
   await page.evaluate(() => {
     (globalThis as unknown as { __setHostThemeChoice__: (next: unknown) => void }).__setHostThemeChoice__('slate');
   });
   await expect(root).toHaveAttribute('data-kit-theme', 'slate');
-  await expect(page.locator('body')).toHaveCSS('background-color', await backgroundColor(page.locator('body'), 'var(--bg-primary)'));
+  await expect(page.locator('body')).not.toHaveCSS('background-color', unthemedBackground);
   await expect(current).toHaveCSS('background-color', 'rgb(50, 58, 72)');
   await expect(page.locator('.data-row--inspected')).toHaveCSS('background-color', 'rgb(50, 58, 72)');
 });
