@@ -155,7 +155,7 @@ func TestRearmAnchorFallsBackToKnownChats(t *testing.T) {
 
 	state := NewSyncState()
 	state.EnsureChat("!e2e:beeper.local").Done = true
-	imp.rearmAnchors(t.Context(), nil, state)
+	imp.rearmAnchors(t.Context(), "signal", nil, state)
 	require.NotEmpty(state.Anchors, "re-arm must probe chats known from state when none were enumerated")
 	require.Equal("!e2e:beeper.local", state.Anchors[0].ChatID)
 }

@@ -238,6 +238,11 @@ func (imp *Importer) Reanchor(ctx context.Context, opts ReanchorOptions) (*Reanc
 		if err != nil {
 			return nil, err
 		}
+		if chatReport.chatState != nil {
+			if liveChat, ok := liveChats[conv.SourceConversationID]; ok {
+				chatReport.chatState.Merged = isMergeContainer(&liveChat)
+			}
+		}
 		switch chatReport.Status {
 		case ReanchorChatMatched:
 			report.MatchedChats++
@@ -332,19 +337,21 @@ func (imp *Importer) planChatReanchor(
 	}
 
 	// Verify chat existence by exact stable chat ID (never by chat title).
-	_, existsLive := liveChats[chatID]
+	liveChat, existsLive := liveChats[chatID]
 	if !existsLive {
 		detail, err := imp.client.GetChat(ctx, chatID)
 		switch {
 		case err == nil && detail != nil && detail.ID == chatID:
 			existsLive = true
-			liveChats[chatID] = *detail
+			liveChat = *detail
+			liveChats[chatID] = liveChat
 		case errors.Is(err, ErrNotFound):
 			existsLive = false
 		case err != nil:
 			return report, fmt.Errorf("probe live beeper chat %q: %w", chatID, err)
 		}
 	}
+	merged := isMergeContainer(&liveChat)
 
 	if !existsLive {
 		if hasResolution {
@@ -375,7 +382,7 @@ func (imp *Importer) planChatReanchor(
 			case AnchorResolutionMessage:
 				return report, fmt.Errorf("chat %q has no archived messages to bind to live message %q", chatID, resolution.LiveMessageID)
 			case AnchorResolutionKeepHistory:
-				return imp.keepHistoryNoArchiveReport(ctx, chatID, report, maxPages)
+				return imp.keepHistoryNoArchiveReport(ctx, chatID, merged, accountID, report, maxPages)
 			case AnchorResolutionBackfill:
 				// Falls through to default backfill state below.
 			}
@@ -398,9 +405,9 @@ func (imp *Importer) planChatReanchor(
 			case AnchorResolutionMessage:
 				return report, fmt.Errorf("archived messages in chat %q have no timestamps to bind live message %q; pass --anchor %s=keep-history or --anchor %s=backfill", chatID, resolution.LiveMessageID, chatID, chatID)
 			case AnchorResolutionKeepHistory:
-				return imp.keepHistoryNoArchiveReport(ctx, chatID, report, maxPages)
+				return imp.keepHistoryNoArchiveReport(ctx, chatID, merged, accountID, report, maxPages)
 			case AnchorResolutionBackfill:
-				return imp.backfillNoTimestampReport(ctx, chatID, report)
+				return imp.backfillNoTimestampReport(ctx, chatID, merged, accountID, report)
 			}
 		}
 		report.Status = ReanchorChatUnresolved
@@ -450,7 +457,7 @@ func (imp *Importer) planChatReanchor(
 		}
 	}
 
-	scan, err := imp.scanLiveOverlapWindow(ctx, chatID, oldestArchived, newestArchived, maxPages)
+	scan, err := imp.scanLiveOverlapWindow(ctx, chatID, merged, accountID, oldestArchived, newestArchived, maxPages)
 	if err != nil {
 		return report, fmt.Errorf("scan live overlap window for chat %q: %w", chatID, err)
 	}
@@ -463,7 +470,7 @@ func (imp *Importer) planChatReanchor(
 
 	if hasResolution {
 		return imp.applyOperatorResolution(
-			ctx, sourceID, accountID, conv, prevCS, report,
+			ctx, sourceID, accountID, merged, conv, prevCS, report,
 			archivedEv, coreCount, boundaryTruncated, missingRawEvidence,
 			scan, matches, resolution,
 		)
@@ -654,6 +661,7 @@ func (imp *Importer) applyOperatorResolution(
 	ctx context.Context,
 	sourceID int64,
 	accountID string,
+	merged bool,
 	conv store.BeeperReanchorConversation,
 	prevCS *ChatState,
 	report ReanchorChatReport,
@@ -699,6 +707,9 @@ func (imp *Importer) applyOperatorResolution(
 			fetched, err := imp.client.GetMessage(ctx, chatID, res.LiveMessageID)
 			if err != nil {
 				return report, fmt.Errorf("verify live anchor message %q in chat %q: %w", res.LiveMessageID, chatID, err)
+			}
+			if !messageBelongsToAccount(merged, accountID, fetched) {
+				return report, fmt.Errorf("live message %q in merged chat %q belongs to account %q, not %q", res.LiveMessageID, chatID, fetched.AccountID, accountID)
 			}
 			if !persistsMessageRow(fetched) {
 				return report, fmt.Errorf("live message %q in chat %q is a reaction, tombstone, or hidden event and cannot anchor the chat", res.LiveMessageID, chatID)
@@ -792,7 +803,7 @@ func (imp *Importer) applyOperatorResolution(
 	}
 }
 
-func (imp *Importer) keepHistoryNoArchiveReport(ctx context.Context, chatID string, report ReanchorChatReport, maxPages int) (ReanchorChatReport, error) {
+func (imp *Importer) keepHistoryNoArchiveReport(ctx context.Context, chatID string, merged bool, accountID string, report ReanchorChatReport, maxPages int) (ReanchorChatReport, error) {
 	cursor, direction := "", ""
 	seen := make(map[string]struct{})
 	var headCursor string
@@ -825,7 +836,7 @@ func (imp *Importer) keepHistoryNoArchiveReport(ctx context.Context, chatID stri
 			if m.Timestamp.After(headTimestamp) {
 				headTimestamp = m.Timestamp
 			}
-			if !persistsMessageRow(m) {
+			if !messageBelongsToAccount(merged, accountID, m) || !persistsMessageRow(m) {
 				continue
 			}
 			report.LiveScanned++
@@ -846,7 +857,7 @@ func (imp *Importer) keepHistoryNoArchiveReport(ctx context.Context, chatID stri
 	return keepHistoryChatReport(chatID, report, headCursor, headTimestamp, headMsg, reachedEnd), nil
 }
 
-func (imp *Importer) backfillNoTimestampReport(ctx context.Context, chatID string, report ReanchorChatReport) (ReanchorChatReport, error) {
+func (imp *Importer) backfillNoTimestampReport(ctx context.Context, chatID string, merged bool, accountID string, report ReanchorChatReport) (ReanchorChatReport, error) {
 	page, err := imp.client.ListMessagesPage(ctx, chatID, "", "")
 	if err != nil {
 		return report, fmt.Errorf("scan live head for chat %q: %w", chatID, err)
@@ -854,7 +865,7 @@ func (imp *Importer) backfillNoTimestampReport(ctx context.Context, chatID strin
 	var headMsg *Message
 	for i := range page.Items {
 		m := &page.Items[i]
-		if !persistsMessageRow(m) {
+		if !messageBelongsToAccount(merged, accountID, m) || !persistsMessageRow(m) {
 			continue
 		}
 		report.LiveScanned++
@@ -924,6 +935,8 @@ type liveOverlapScan struct {
 func (imp *Importer) scanLiveOverlapWindow(
 	ctx context.Context,
 	chatID string,
+	merged bool,
+	accountID string,
 	oldestArchived time.Time,
 	newestArchived time.Time,
 	maxPages int,
@@ -966,16 +979,19 @@ func (imp *Importer) scanLiveOverlapWindow(
 			if !persistsMessageRow(m) {
 				continue
 			}
-			scan.messages = append(scan.messages, *m)
-			if scan.headMessage == nil || m.Timestamp.After(scan.headMessage.Timestamp) {
-				cp := *m
-				scan.headMessage = &cp
-			}
 			if !m.Timestamp.After(upperBound) {
 				scan.reachedArchiveRange = true
 			}
 			if m.Timestamp.Before(lowerBound) {
 				passedOldestArchived = true
+			}
+			if !messageBelongsToAccount(merged, accountID, m) {
+				continue
+			}
+			scan.messages = append(scan.messages, *m)
+			if scan.headMessage == nil || m.Timestamp.After(scan.headMessage.Timestamp) {
+				cp := *m
+				scan.headMessage = &cp
 			}
 		}
 		recent.add(pageIDs)
@@ -1031,6 +1047,9 @@ func buildArchivedEvidence(accountID, chatID string, row *store.BeeperArchivedMe
 		var rawMsg Message
 		if err := json.Unmarshal(row.Raw, &rawMsg); err == nil {
 			ev.hasRaw = true
+			if cid := strings.TrimSpace(rawMsg.ChatID); cid != "" {
+				ev.chatID = cid
+			}
 			if acct := strings.TrimSpace(rawMsg.AccountID); acct != "" {
 				ev.accountID = acct
 			}
