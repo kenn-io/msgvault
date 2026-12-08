@@ -152,6 +152,15 @@ func TestReadLogCountsIdenticalLinesAcrossARepeatedHour(t *testing.T) {
 	assert.NotEqual(t, lines[0].ID, lines[2].ID)
 }
 
+func TestReadLogCountsIdenticalLinesAcrossAClockSetBack(t *testing.T) {
+	log := "2024-01-02 00:00:00\talex\tsame\n" +
+		"2024-01-02 03:01:00\tblake\tlater\n" +
+		"2024-01-02 00:00:00\talex\tsame\n"
+	lines, _ := readAll(t, log, "UTC")
+	require.Len(t, lines, 3)
+	assert.NotEqual(t, lines[0].ID, lines[2].ID)
+}
+
 func TestReadLogReplacesNULBytes(t *testing.T) {
 	lines, _ := readAll(t, "2024-01-02 03:04:05\talex\ta\x00b\n", "UTC")
 	require.Len(t, lines, 1)

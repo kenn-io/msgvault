@@ -105,9 +105,14 @@ type Stats struct {
 	Malformed int64
 }
 
-// sameSecondWindow is how far back, in logged wall-clock time, ReadLog still
-// counts identical lines: more than the hour that repeats when clocks go back.
-const sameSecondWindow = 2 * time.Hour
+// lineKey is what makes two chat lines of a buffer the same: the logged
+// second and the first six bytes of the digest of nick and text, the part of
+// the digest a message ID carries. It stands for that part of the ID in 16
+// bytes, since ReadLog keeps one for every message of a log.
+type lineKey struct {
+	second int64
+	digest [6]byte
+}
 
 // ReadLog calls yield for each chat line of one buffer's log, in file order.
 // A line without a timestamp continues the message before it.
@@ -115,13 +120,7 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 	var stats Stats
 	var stamp, prefix, text string
 	open := false
-	seen := map[string]int{}
-	type counted struct {
-		wall time.Time
-		key  string
-	}
-	var recent []counted
-	var latest time.Time
+	seen := map[lineKey]int32{}
 	emit := func() error {
 		if !open {
 			return nil
@@ -139,21 +138,11 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 		}
 		sum := sha1.Sum([]byte(nick + "\x00" + body)) //nolint:gosec // See the import.
 		key := strings.Replace(stamp, " ", "T", 1) + "/" + hex.EncodeToString(sum[:])[:12]
-		n := seen[key]
-		seen[key] = n + 1
-		if n == 0 {
-			wall, _ := time.Parse(timeLayout, stamp) // localTime read it above
-			recent = append(recent, counted{wall: wall, key: key})
-			if wall.After(latest) {
-				latest = wall
-			}
-			drop := 0
-			for drop < len(recent) && latest.Sub(recent[drop].wall) > sameSecondWindow {
-				delete(seen, recent[drop].key)
-				drop++
-			}
-			recent = recent[drop:]
-		}
+		wall, _ := time.Parse(timeLayout, stamp) // localTime read it above
+		counted := lineKey{second: wall.Unix()}
+		copy(counted.digest[:], sum[:])
+		n := seen[counted]
+		seen[counted] = n + 1
 		return yield(Line{
 			ID:     fmt.Sprintf("irc:%s/%s/%s/%d", network, buffer, key, n),
 			SentAt: sent, Nick: nick, Text: body,
