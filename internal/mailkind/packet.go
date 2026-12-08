@@ -1,9 +1,7 @@
 package mailkind
 
 import (
-	"mime"
 	"net/mail"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -150,47 +148,19 @@ func BuildPacket(in Input) (Packet, bool) {
 			authored.WriteString(body[segment.Start:segment.End])
 		}
 	}
-	excerpt := authored.String()
-
-	packet := Packet{SchemaVersion: PacketSchema, SenderDomain: senderDomain(in.SenderEmail),
-		Subject: boundedMasked(in.Subject, 256), Excerpt: boundedMasked(excerpt, 1500),
+	// The outbound stages run in order; see outbound.go.
+	subject, excerpt := outboundNormalize(in.Subject), outboundNormalize(authored.String())
+	packet := Packet{SchemaVersion: PacketSchema, SenderDomain: registrableDomain(senderDomain(in.SenderEmail)),
+		Subject: boundedMasked(subject, 256), Excerpt: boundedMasked(excerpt, 1500),
 		Attachments: map[string]int{}}
 	for _, value := range in.AttachmentMIMETypes {
-		mediaType, _, err := mime.ParseMediaType(value)
-		if err != nil || len(mediaType) > 127 || !strings.Contains(mediaType, "/") {
-			mediaType = "application/octet-stream"
-		}
-		packet.Attachments[strings.ToLower(mediaType)]++
+		packet.Attachments[packetMIMEType(value)]++
 	}
-	if outboundHasCredential(packet, in.Subject, excerpt) {
+	if outboundHasCredential(packet, subject, excerpt) || !outboundClean(packet) {
 		return Packet{}, false
 	}
 
 	return packet, packet.Subject != "" || packet.Excerpt != ""
-}
-
-// outboundHasCredential repeats the credential check on what the request
-// carries. HTML layout, quote and signature trimming, and whitespace joining
-// can bring a cue and a code together that the raw inputs kept apart, so the
-// check reads the outbound text before masking and shortening, and the final
-// packet strings.
-func outboundHasCredential(packet Packet, subject, excerpt string) bool {
-	values := []string{packet.SenderDomain, packet.Subject, packet.Excerpt}
-	for mediaType := range packet.Attachments {
-		values = append(values, mediaType)
-	}
-	return verification.Is(verification.Content{Subject: outboundText(subject), Text: outboundText(excerpt), Filenames: values})
-}
-
-// outboundText is value as the packet carries it before masking and shortening.
-func outboundText(value string) string {
-	var b strings.Builder
-	for _, r := range strings.ToValidUTF8(value, "") {
-		if !unicode.IsControl(r) || unicode.IsSpace(r) {
-			b.WriteRune(r)
-		}
-	}
-	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 func senderDomain(value string) string {
@@ -207,47 +177,6 @@ func senderDomain(value string) string {
 		return ""
 	}
 	return strings.ToLower(domain)
-}
-
-var urlInText = regexp.MustCompile(`(?i)(?:(?:[a-z][a-z0-9+.-]*://|//|mailto:|www\.)[^\s<>"]+|(?:[\pL\pN](?:[\pL\pN-]*[\pL\pN])?\.)+[\pL\pN-]+(?::[0-9]+)?[/?#][^\s<>"]*)`)
-
-var emailInText = regexp.MustCompile(`(?:"(?:[^"\\]|\\.)+"|[^\s@<>()\[\]"\\,;:]+)@((?:\[[^\]\s]+\])|(?:[\pL\pN](?:[\pL\pN\pM.-]*[\pL\pN\pM])?))`)
-
-func boundedMasked(value string, limit int) string {
-	value = urlInText.ReplaceAllString(strings.ToValidUTF8(value, ""), "[url]")
-	value = emailInText.ReplaceAllStringFunc(value, func(match string) string {
-		domain := emailInText.FindStringSubmatch(match)[1]
-		if strings.HasPrefix(domain, "[") {
-			return "[local]@[address]"
-		}
-		return "[local]@" + domain
-	})
-	runes := []rune(value)
-	var b strings.Builder
-	for i := 0; i < len(runes); {
-		if unicode.IsDigit(runes[i]) {
-			end := i + 1
-			for end < len(runes) && unicode.IsDigit(runes[end]) {
-				end++
-			}
-			if end-i >= 4 {
-				b.WriteString("[digits]")
-			} else {
-				b.WriteString(string(runes[i:end]))
-			}
-			i = end
-			continue
-		}
-		if !unicode.IsControl(runes[i]) || unicode.IsSpace(runes[i]) {
-			b.WriteRune(runes[i])
-		}
-		i++
-	}
-	value = strings.Join(strings.Fields(b.String()), " ")
-	if utf8.RuneCountInString(value) > limit {
-		value = string([]rune(value)[:limit])
-	}
-	return value
 }
 
 // htmlBlocks are the elements a browser starts on a new line.
@@ -289,7 +218,9 @@ func htmlText(body string) (string, bool) {
 		}
 		block := n.Type == html.ElementNode && slices.Contains(htmlBlocks, n.Data)
 		if n.Type == html.ElementNode {
-			omit := slices.Contains([]string{"head", "script", "style", "template", "title"}, n.Data)
+			// Raw-text elements hold markup or fallbacks a reader does not see.
+			omit := slices.Contains([]string{"head", "iframe", "noembed", "noframes", "noscript", "plaintext", "script", "style",
+				"template", "title", "xmp"}, n.Data)
 			quote := n.Data == "blockquote"
 			for _, attr := range n.Attr {
 				for class := range strings.FieldsSeq(attr.Val) {

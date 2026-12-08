@@ -563,6 +563,22 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
 				sql.NullString{String: `<div>Your order</div><div>ships today</div>`, Valid: true}))
 		}, "Purchase summary", "Your order ships today"},
+		{"control characters inside an address and digits", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `UPDATE messages SET subject = ? WHERE id = ?`, "Order 12\x0134 for alice@\x01example.test", id)
+		}, "Order [digits] for [local]@example.test", "Your purchase has been paid."},
+		{"secret cue without a code", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `UPDATE messages SET subject = 'Keep your backup codes safe' WHERE id = ?`, id)
+		}, "", ""},
+		{"split digits after a cue", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your sign-in code: 4·8·2·9·1·3", Valid: true}, sql.NullString{}))
+		}, "", ""},
+		{"split digits are masked", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Call 555 123 4567 about delivery.", Valid: true}, sql.NullString{}))
+		}, "Purchase summary", "Call [digits] about delivery."},
 		{"body trimming", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{}, sql.NullString{String: `<div>Paid, thanks.</div><div>-- <br>Alice Example</div>` +

@@ -19,7 +19,7 @@ func TestBuildPacketProjection(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, Packet{SchemaVersion: PacketSchema, SenderDomain: "shop.example",
 		Subject: "Receipt for [digits] from [local]@example.com", Excerpt: "Paid [digits] for [local]@example.com and [local]@example.com.",
-		Attachments: map[string]int{"application/pdf": 2, "application/octet-stream": 1}}, packet)
+		Attachments: map[string]int{"application/pdf": 2, "other": 1}}, packet)
 	encoded, err := json.Marshal(packet)
 	require.NoError(t, err)
 	for _, private := range []string{"123456", "buyer@", "avery", "team", "quoted private", "Signature", "private-invoice", "Merchant"} {
@@ -90,9 +90,10 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 }
 
 func TestPacketMasksBeforeTruncation(t *testing.T) {
-	assert.Equal(t, "[local]@example.com [local]@example.org [digits]", boundedMasked(`"Example Person"@example.com 例子@example.org １２３４５`, 100))
-	assert.Equal(t, "[local]@ex", boundedMasked("longprivatepart@example.com", 10))
-	assert.Equal(t, "[local]@例子.example.test [local]@[address]", boundedMasked("recipient@例子.example.test admin@[IPv6:2001:db8::1]", 100))
+	masked := func(value string, limit int) string { return boundedMasked(outboundNormalize(value), limit) }
+	assert.Equal(t, "[local]@example.com [local]@example.org [digits]", masked(`"Example Person"@example.com 例子@example.org １２３４５`, 100))
+	assert.Equal(t, "[local]@ex", masked("longprivatepart@example.com", 10))
+	assert.Equal(t, "[local]@例子.example.test [local]@[address]", masked("recipient@例子.example.test admin@[IPv6:2001:db8::1]", 100))
 
 	packet, ok := BuildPacket(Input{
 		Subject:  strings.Repeat("x", 245) + "recipient@例子.example.test",
@@ -103,6 +104,13 @@ func TestPacketMasksBeforeTruncation(t *testing.T) {
 	assert.Contains(t, packet.Subject, "[local]@")
 	assert.NotContains(t, packet.Excerpt, "admin")
 	assert.Contains(t, packet.Excerpt, "[local]@[address]")
+
+	// Control characters are removed before masking, so they cannot split an
+	// address or a digit run past it.
+	packet, ok = BuildPacket(Input{Subject: "Order 12\x0134 for alice@\x01example.test", BodyText: "Ship to bob\x01@example.test, ref 98\x0076."})
+	require.True(t, ok)
+	assert.Equal(t, "Order [digits] for [local]@example.test", packet.Subject)
+	assert.Equal(t, "Ship to [local]@example.test, ref [digits].", packet.Excerpt)
 }
 
 func TestPacketMasksLinkTokensBeforeBounds(t *testing.T) {
@@ -171,7 +179,7 @@ func TestBuildPacketChecksEveryEvidenceField(t *testing.T) {
 		ConversationTitle: "Private title", SenderName: "Private sender", ListID: "private.list.example"})
 	require.True(t, ok)
 	assert.Equal(t, Packet{SchemaVersion: PacketSchema, SenderDomain: "shop.example", Subject: "Order [digits] for [local]@example.test",
-		Excerpt: "Paid at [url]", Attachments: map[string]int{"application/pdf": 1, "application/octet-stream": 1}}, packet)
+		Excerpt: "Paid at [url]", Attachments: map[string]int{"application/pdf": 1, "other": 1}}, packet)
 }
 
 // HTML layout can join a credential cue and its code that the raw markup
@@ -182,4 +190,64 @@ func TestBuildPacketChecksOutboundText(t *testing.T) {
 	packet, ok := BuildPacket(Input{Subject: "Account notice", BodyHTML: "<div>Your order</div><div>ships today</div>"})
 	require.True(t, ok)
 	assert.Equal(t, "Your order ships today", packet.Excerpt)
+}
+
+// One row per bypass class from the adversarial review: each input must be
+// ineligible, or reach the packet only as the masked text shown.
+func TestBuildPacketOutboundBypasses(t *testing.T) {
+	const ineligible = "<ineligible>"
+	for _, tc := range []struct{ name, body, html, excerpt string }{
+		{"cue split by punctuation", "Your verification -- code: AB12CD", "", ineligible},
+		{"cue split by zero-width space", "Your verifi\u200bcation code is below", "", ineligible},
+		{"cue in fullwidth letters", "Ｙｏｕｒ ｐａｓｓｗｏｒｄ was changed", "", ineligible},
+		{"cue split across HTML blocks", "", "<div>Your sign-</div><div>in code follows</div>", ineligible},
+		{"backup codes without a code", "Keep your backup codes somewhere safe", "", ineligible},
+		{"API key", "Your new API key is ready", "", ineligible},
+		{"PIN", "Your card PIN was reset", "", ineligible},
+		{"access token", "The access token expires soon", "", ineligible},
+		{"digits split by separators", "Call 555-123-4567 or (555) 123 4567, ref 12.34.56", "", "Call [digits] or ([digits], ref [digits]"},
+		{"digits split by invisible characters", "Ref 12\u200b34 and 56\u00ad78 and 9\x0101\u20602", "", "Ref [digits] and [digits] and [digits]"},
+		{"non-ASCII decimal digits", "Ref \u0664\u0665\u0666\u0667 and ١٢٣٤", "", "Ref [digits] and [digits]"},
+		{"IPv4 address", "Sign-ups from 192.168.10.20 today", "", "Sign-ups from [ip] today"},
+		{"letter-digit token", "Order AB12CD shipped", "", "Order [code] shipped"},
+		{"spaced email", "Write to alice @ example.test", "", "Write to [local]@example.test"},
+		{"bracketed email", "Write to alice [at] example [dot] test", "", "Write to [email]"},
+		{"spelled-out email", "Write to alice at example dot test", "", "Write to [email]"},
+		{"email split by invisible characters", "Write to alice@\u200bexample.test", "", "Write to [local]@example.test"},
+		{"email in leftover entities", "Write to alice&#64;example.test or bob&amp;#64;example.test", "", "Write to [local]@example.test or [local]@example.test"},
+		{"path-only link", "Open /account/reset/AbCdEfGhIjKl now", "", "Open [url] now"},
+		{"wrapped link", "Open https://shop.example/r?t=AbCd\nEfGh_1234 now", "", "Open [url] now"},
+		{"raw-text HTML elements", "", "<p>Thanks</p><noscript>alice@example.test</noscript><xmp>Private xmp</xmp><noembed>Private</noembed><iframe>Private</iframe>", "Thanks"},
+		{"harmless text", "Your order ships today", "", "Your order ships today"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packet, ok := BuildPacket(Input{Subject: "Account notice", SenderEmail: "Shop <billing@mail.shop.example>", BodyText: tc.body, BodyHTML: tc.html})
+			if tc.excerpt == ineligible {
+				assert.False(t, ok, packet.Excerpt)
+				return
+			}
+			require.True(t, ok)
+			assert.Equal(t, tc.excerpt, packet.Excerpt)
+			assert.Equal(t, "shop.example", packet.SenderDomain)
+		})
+	}
+}
+
+// The final invariant fails closed without relying on the masks.
+func TestOutboundCleanInvariant(t *testing.T) {
+	clean := Packet{SenderDomain: "mail2024.example", Subject: "[local]@example.test [url] [digits] [code]", Attachments: map[string]int{"application/pdf": 1, "other": 1}}
+	assert.True(t, outboundClean(clean))
+	for _, packet := range []Packet{
+		{Subject: "alice@example.test"},
+		{Excerpt: "write to alice @ example.test"},
+		{Excerpt: "see https://example.test/r"},
+		{Excerpt: "see WWW.example.test"},
+		{Excerpt: "ref 1 2 3 4"},
+		{Excerpt: "ref 12-34"},
+		{Excerpt: "code ab12"},
+		{SenderDomain: "shop.example/path"},
+		{Attachments: map[string]int{"application/x-private-name": 1}},
+	} {
+		assert.False(t, outboundClean(packet), "%+v", packet)
+	}
 }
