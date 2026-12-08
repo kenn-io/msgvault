@@ -85,7 +85,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (*ImportSu
 		return summary, fmt.Errorf("weechat: no irc.<network>.<buffer>.weechatlog files in %s", opts.LogDir)
 	}
 	for _, network := range networks {
-		if err := importNetwork(ctx, st, network, logs[network], me, opts, summary); err != nil {
+		if err := importNetwork(ctx, st, network, logs[network], me, nickKey(opts.Me[0]), opts, summary); err != nil {
 			return summary, err
 		}
 	}
@@ -99,7 +99,7 @@ func nickKey(nick string) string {
 	return strings.ToLower(strings.TrimLeft(strings.TrimSpace(nick), nickModes))
 }
 
-func importNetwork(ctx context.Context, st *store.Store, network string, files []logFile, me map[string]bool, opts ImportOptions, summary *ImportSummary) (retErr error) {
+func importNetwork(ctx context.Context, st *store.Store, network string, files []logFile, me map[string]bool, owner string, opts ImportOptions, summary *ImportSummary) (retErr error) {
 	source, err := st.GetOrCreateSourceContext(ctx, SourceType, network)
 	if err != nil {
 		return err
@@ -148,6 +148,12 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 		participants[key] = participant{id: id, named: name != ""}
 		return id, nil
 	}
+	// The logs are the owner's view, so the owner belongs to every
+	// conversation, under the first --me nick where none of them spoke.
+	ownerID, err := resolve(owner, "")
+	if err != nil {
+		return err
+	}
 	for _, file := range files {
 		conversation := store.ConversationPersistData{
 			SourceConversationID: "irc:" + network + "/" + file.buffer,
@@ -178,6 +184,9 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 				fromMe := me[nickKey(line.Nick)]
 				chat := conversation
 				chat.Participants = []store.ConversationParticipantRef{{ParticipantID: sender, Role: "member"}}
+				if !fromMe {
+					chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: ownerID, Role: "member"})
+				}
 				recipients := []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, DisplayNames: []string{line.Nick}}}
 				if chat.ConversationType == "direct_chat" {
 					peer, err := resolve(file.buffer, "")
@@ -187,9 +196,11 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 					if peer != sender {
 						chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: peer, Role: "member"})
 					}
+					to, name := ownerID, owner
 					if fromMe {
-						recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{peer}, DisplayNames: []string{file.buffer}})
+						to, name = peer, file.buffer
 					}
+					recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{to}, DisplayNames: []string{name}})
 				}
 				snippet := textutil.PrefixRunes(line.Text, 200)
 				batch = append(batch, &store.MessagePersistData{
@@ -197,7 +208,9 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 						SourceID: source.ID, SourceMessageID: line.ID, MessageType: MessageType,
 						SentAt:   sql.NullTime{Time: line.SentAt, Valid: true},
 						SenderID: sql.NullInt64{Int64: sender, Valid: true}, IsFromMe: fromMe,
-						Snippet: sql.NullString{String: snippet, Valid: true}, SizeEstimate: int64(len(line.Text)),
+						// The log does not say who the owner is; --me does.
+						IdentityDerivedIsFromMe: fromMe,
+						Snippet:                 sql.NullString{String: snippet, Valid: true}, SizeEstimate: int64(len(line.Text)),
 					},
 					Conversation: &chat,
 					BodyText:     sql.NullString{String: line.Text, Valid: true},

@@ -85,7 +85,8 @@ func TestImportNetworksChannelsAndQueries(t *testing.T) {
 	assert.Equal("network", scopeKind)
 	assert.Equal("example", scopeValue)
 	assert.Equal("Alex", name)
-	assert.Equal(5, count(t, st, "SELECT count(*) FROM participant_identifiers WHERE identifier_type = 'irc'"))
+	// The owner is also a participant on the network where alex never spoke.
+	assert.Equal(6, count(t, st, "SELECT count(*) FROM participant_identifiers WHERE identifier_type = 'irc'"))
 
 	// A private message the owner sent is addressed to the query's nick.
 	assert.Equal(1, count(t, st, `SELECT count(*) FROM message_recipients mr
@@ -119,6 +120,65 @@ func TestImportNetworksChannelsAndQueries(t *testing.T) {
 	assert.EqualValues(8, summary.MessagesSkipped)
 	assert.Equal(10, count(t, st, "SELECT count(*) FROM messages"))
 	assert.Equal(4, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+}
+
+func TestImportIncomingOnlyQueryIncludesTheOwner(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "irc.example.casey.weechatlog", []byte("2024-01-02 04:00:05\tCasey\tping\n"))
+
+	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"Alex", "alex_"}, Location: time.UTC})
+	require.NoError(err)
+	assert.Equal(2, count(t, st, "SELECT count(*) FROM conversation_participants"))
+	// The message is addressed to the first --me nick.
+	assert.Equal(1, count(t, st, `SELECT count(*) FROM message_recipients mr
+		JOIN participant_identifiers pi ON pi.participant_id = mr.participant_id
+		WHERE mr.recipient_type = 'to' AND pi.identifier_value = 'example:alex'`))
+	assert.Equal(0, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+}
+
+func TestImportOwnershipFollowsConfirmedNicks(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "irc.example.#chat.weechatlog", []byte("2024-01-02 03:04:06\talex\thello\n"))
+
+	_, err := Import(t.Context(), st, ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC})
+	require.NoError(err)
+	require.Equal(1, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+
+	// The log never said the message was the owner's: --me did, so
+	// removing the nick takes the attribution with it.
+	sources, err := st.ListSourcesContext(t.Context(), SourceType)
+	require.NoError(err)
+	require.Len(sources, 1)
+	_, err = st.RemoveAccountIdentityContext(t.Context(), sources[0].ID, "example:alex")
+	require.NoError(err)
+	assert.Equal(0, count(t, st, "SELECT count(*) FROM messages WHERE is_from_me"))
+}
+
+func TestImportWaitsForAnUnfinishedLine(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "irc.example.#chat.weechatlog")
+	opts := ImportOptions{LogDir: dir, Me: []string{"alex"}, Location: time.UTC}
+
+	require.NoError(os.WriteFile(path, []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\thi al"), 0o600))
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, summary.MessagesAdded)
+
+	require.NoError(os.WriteFile(path, []byte("2024-01-02 03:04:06\talex\thello\n2024-01-02 03:04:07\tblake\thi alex\n"), 0o600))
+	summary, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, summary.MessagesAdded)
+	assert.Equal(2, count(t, st, "SELECT count(*) FROM messages"))
+	assert.Equal(1, count(t, st, "SELECT count(*) FROM messages WHERE snippet = 'hi alex'"))
 }
 
 func TestImportRejectsUnusableInput(t *testing.T) {

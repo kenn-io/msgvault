@@ -112,6 +112,16 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return stats, fmt.Errorf("read log: %w", readErr)
 		}
+		if raw != "" && !strings.HasSuffix(raw, "\n") {
+			// WeeChat is still writing this line. A message it starts or
+			// continues would change, and so would its ID: leave both for
+			// a later run. Only a full timestamp shows the message before
+			// it is complete.
+			if hasTimestamp(raw) {
+				return stats, emit()
+			}
+			return stats, nil
+		}
 		if raw != "" {
 			line := strings.ToValidUTF8(strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r"), "�")
 			if hasTimestamp(line) {

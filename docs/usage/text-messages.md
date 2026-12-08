@@ -831,7 +831,8 @@ are identified per network without their case or channel-status prefix (`@`,
 IRC logs do not say which nick is yours. Pass `--me` once for every nick you
 have used; messages from those nicks are marked as sent by you on every
 imported network. Naming another nick on a later run also marks its messages
-that are already archived.
+that are already archived. You are a member of every imported conversation;
+where none of your nicks spoke, the first `--me` nick stands for you.
 
 Log times carry no UTC offset. `--timezone` names the zone WeeChat ran in; on
 Unix, msgvault uses the local zone when you omit it. A time that occurs twice
@@ -839,5 +840,5 @@ when clocks go back is read as its first occurrence.
 
 You can import a growing log directory again and again: each run adds only
 the lines the archive lacks, and identical lines logged in the same second all
-stay. Archived messages keep the text, sender, and time of their first import,
+stay. A last line WeeChat is still writing waits for the next run. Archived messages keep the text, sender, and time of their first import,
 including when you later pass a different `--timezone`.

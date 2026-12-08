@@ -111,12 +111,29 @@ func TestReadLogJoinsContinuationLines(t *testing.T) {
 		"2024-01-02 03:04:06\t-->\tblake has joined\n" +
 		"still the join\n" +
 		"2024-02-30 03:04:07\talex\tno such day\n" +
-		"2024-01-02 03:04:08\tblake\tbad \xff byte"
+		"2024-01-02 03:04:08\tblake\tbad \xff byte\n"
 	lines, stats := readAll(t, log, "UTC")
 	require.Len(t, lines, 2)
 	assert.Equal("first\nsecond\n", lines[0].Text)
 	assert.Equal("bad � byte", lines[1].Text)
 	assert.Equal(Stats{Events: 1, Malformed: 2}, stats)
+}
+
+func TestReadLogLeavesAnUnfinishedLastLine(t *testing.T) {
+	assert := assert.New(t)
+	done := "2024-01-02 03:04:05\talex\tfirst\n"
+	lines, _ := readAll(t, done+"2024-01-02 03:04:06\tblake\thel", "UTC")
+	require.Len(t, lines, 1)
+	assert.Equal("first", lines[0].Text)
+	// A message whose continuation line is still being written waits too,
+	// and a cut-off timestamp could be one.
+	lines, _ = readAll(t, done+"2024-01-02 03:04:06\tblake\tone\ntw", "UTC")
+	require.Len(t, lines, 1)
+	lines, _ = readAll(t, done+"2024-01-02 03:0", "UTC")
+	assert.Empty(lines)
+	lines, _ = readAll(t, done+"2024-01-02 03:04:06\tblake\thello\n", "UTC")
+	require.Len(t, lines, 2)
+	assert.Equal("hello", lines[1].Text)
 }
 
 func TestReadLogReadsWallClockInZone(t *testing.T) {
