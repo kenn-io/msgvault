@@ -139,7 +139,9 @@ test('address actions align with the first text line while details opens', async
     if (expanded) await summary.click();
     const positions = await row.evaluate(element => {
       const center = (box: DOMRect) => box.top + box.height / 2;
-      return { chip: center(element.querySelector('.kit-copy-value__value')!.getBoundingClientRect()), actions: [...element.querySelectorAll('.actions button')].map(button => center(button.getBoundingClientRect())) };
+      const text = document.createRange();
+      text.selectNodeContents(element.querySelector('.kit-copy-value__value')!);
+      return { chip: center(text.getClientRects()[0]), actions: [...element.querySelectorAll('.actions button')].map(button => center(button.getBoundingClientRect())) };
     });
     expect(positions.actions).toHaveLength(1);
     for (const center of positions.actions) expect(Math.abs(center - positions.chip)).toBeLessThanOrEqual(2);
