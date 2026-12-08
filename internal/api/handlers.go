@@ -150,12 +150,12 @@ type SourceStatus struct {
 	// failing, which takes several failures in a row.
 	ConsecutiveFailures int     `json:"consecutive_failures,omitzero"`
 	FailingSince        *string `json:"failing_since,omitempty"`
-	// Unresolved summarizes the messages a mail source's syncs or imports
+	// Unresolved summarizes the messages a source's syncs or imports
 	// left out until a later run brings them in.
 	Unresolved *UnresolvedSummary `json:"unresolved,omitempty"`
 }
 
-// UnresolvedSummary counts a mail source's unresolved messages by cause.
+// UnresolvedSummary counts a source's unresolved messages by cause.
 type UnresolvedSummary struct {
 	Total           int64             `json:"total"`
 	Groups          []UnresolvedGroup `json:"groups"`
