@@ -18,13 +18,88 @@ import (
 )
 
 // Input is local-only evidence. Only BuildPacket's fixed projection may leave
-// the archive. Attachments contains MIME types, never filenames or bytes.
+// the archive; evidenceFields says which fields reach it and in what form.
 type Input struct {
 	MessageType, ConversationType        string
 	Subject, Snippet, BodyText, BodyHTML string
-	SenderEmail, SenderPhone, ListID     string
+	ConversationTitle                    string
+	SenderName, SenderEmail, SenderPhone string
+	ListID                               string
+	Recipients                           []string // display names and addresses
+	Labels                               []string
+	AttachmentNames                      []string
 	AttachmentMIMETypes                  []string
 	IsFromMe                             bool
+}
+
+// disclosure says how much of a field may reach the provider.
+type disclosure int
+
+const (
+	localOnly disclosure = iota // credential check and evidence token only
+	masked                      // sent after quote and signature trimming and masking
+	derived                     // sent only as a derived value: sender domain, MIME type counts
+)
+
+// evidenceField is one text field of Input. Values holds every value of a
+// list field.
+type evidenceField struct {
+	name       string
+	values     []string
+	disclosure disclosure
+}
+
+// maxFieldValues bounds list fields; a longer list fails closed.
+const maxFieldValues = 1000
+
+// evidenceFields lists every text field of in. The local credential check
+// reads all of them, so a hit in any field makes the message ineligible,
+// and only masked and derived fields reach the packet.
+func (in Input) evidenceFields() []evidenceField {
+	one := func(value string) []string { return []string{value} }
+	return []evidenceField{
+		{"MessageType", one(in.MessageType), localOnly},
+		{"ConversationType", one(in.ConversationType), localOnly},
+		{"Subject", one(in.Subject), masked},
+		{"Snippet", one(in.Snippet), localOnly},
+		{"BodyText", one(in.BodyText), masked},
+		{"BodyHTML", one(in.BodyHTML), masked},
+		{"ConversationTitle", one(in.ConversationTitle), localOnly},
+		{"SenderName", one(in.SenderName), localOnly},
+		{"SenderEmail", one(in.SenderEmail), derived},
+		{"SenderPhone", one(in.SenderPhone), localOnly},
+		{"ListID", one(in.ListID), localOnly},
+		{"Recipients", in.Recipients, localOnly},
+		{"Labels", in.Labels, localOnly},
+		{"AttachmentNames", in.AttachmentNames, localOnly},
+		{"AttachmentMIMETypes", in.AttachmentMIMETypes, derived},
+	}
+}
+
+// credentialContent routes every evidence field into the credential check.
+// Fields without a dedicated slot are scanned as separate plain-text fields.
+func (in Input) credentialContent() (verification.Content, bool) {
+	var c verification.Content
+	for _, field := range in.evidenceFields() {
+		if len(field.values) > maxFieldValues {
+			return c, false
+		}
+		switch field.name {
+		case "Subject":
+			c.Subject = field.values[0]
+		case "Snippet":
+			c.Snippet = field.values[0]
+		case "BodyText":
+			c.Text = field.values[0]
+		case "BodyHTML":
+			c.HTML = field.values[0]
+		case "ConversationTitle":
+			c.Title = field.values[0]
+		default:
+			c.Filenames = append(c.Filenames, field.values...)
+		}
+	}
+	return c, true
 }
 
 // Packet is the complete mail-kind-packet-v2 disclosure. It carries no archive
@@ -38,17 +113,16 @@ type Packet struct {
 }
 
 // BuildPacket fails closed for non-mail (including untyped chat messages),
-// detected credentials, oversized or incompletely segmented content, and
-// messages with a deterministic kind.
+// a credential detected in any evidence field, oversized or incompletely
+// segmented content, and messages with a deterministic kind.
 // Quote segmentation recognizes markers; it cannot prove authorship.
 func BuildPacket(in Input) (Packet, bool) {
 	if (in.MessageType != "" && in.MessageType != "email") || identityindex.IsChat(in.MessageType, in.ConversationType) || in.IsFromMe ||
 		len(in.BodyText) > msgsegment.MaxBodyBytes || len(in.BodyHTML) > msgsegment.MaxBodyBytes ||
-		len(in.Subject) > 16<<10 || len(in.AttachmentMIMETypes) > 1000 {
+		len(in.Subject) > 16<<10 {
 		return Packet{}, false
 	}
-	if verification.Is(verification.Content{Subject: in.Subject, Snippet: in.Snippet,
-		Text: in.BodyText, HTML: in.BodyHTML}) {
+	if content, bounded := in.credentialContent(); !bounded || verification.Is(content) {
 		return Packet{}, false
 	}
 

@@ -166,7 +166,8 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	err := q.QueryRowContext(ctx, `SELECT m.source_id, COALESCE(m.source_message_id, ''),
 		COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''), COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
-		COALESCE(m.list_id, ''), COALESCE(m.is_from_me, FALSE),
+		COALESCE(c.title, ''), COALESCE(m.list_id, ''), COALESCE(m.is_from_me, FALSE),
+		COALESCE(NULLIF(mr.display_name, ''), p.display_name, ''),
 		COALESCE(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), COALESCE(p.phone_number, ''), `+mailKindOutboundSQL(s.dialect)+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		LEFT JOIN message_recipients mr ON mr.id = (SELECT mr2.id FROM message_recipients mr2
@@ -175,7 +176,7 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ? AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL`+scope,
 		append([]any{id}, scopeArgs...)...).Scan(&sourceID, &sourceMessageID, &in.MessageType, &in.ConversationType, &in.Subject, &in.Snippet,
-		&in.ListID, &in.IsFromMe, &in.SenderEmail, &in.SenderPhone, &outbound)
+		&in.ConversationTitle, &in.ListID, &in.IsFromMe, &in.SenderName, &in.SenderEmail, &in.SenderPhone, &outbound)
 	if errors.Is(err, sql.ErrNoRows) {
 		return in, "", ErrMessageNotFound
 	}
@@ -200,21 +201,26 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 	// evidence that arrives after selection is honored before any request.
 	ineligible := outbound || identityindex.IsChat(in.MessageType, in.ConversationType) || !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20
 	if !ineligible {
-		rows, err := q.QueryContext(ctx, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`, id)
-		if err != nil {
-			return in, "", err
+		// Every list is read by message ID and bounded; the packet rejects
+		// a list longer than it checks.
+		lists := []struct {
+			target *[]string
+			query  string
+		}{
+			{&in.AttachmentMIMETypes, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`},
+			{&in.AttachmentNames, `SELECT COALESCE(filename, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`},
+			{&in.Recipients, `SELECT COALESCE(mr.display_name, ''), COALESCE(mr.email_address, ''), COALESCE(p.display_name, ''),
+				COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')
+				FROM message_recipients mr LEFT JOIN participants p ON p.id = mr.participant_id
+				WHERE mr.message_id = ? AND mr.recipient_type <> 'from' ORDER BY mr.id LIMIT 1001`},
+			{&in.Labels, `SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+				WHERE ml.message_id = ? AND NOT (l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')
+				ORDER BY l.id LIMIT 1001`},
 		}
-		defer func() { _ = rows.Close() }()
-		in.AttachmentMIMETypes = []string{}
-		for rows.Next() {
-			var mediaType string
-			if err := rows.Scan(&mediaType); err != nil {
+		for _, list := range lists {
+			if *list.target, err = mailKindStrings(ctx, q, list.query, id); err != nil {
 				return in, "", err
 			}
-			in.AttachmentMIMETypes = append(in.AttachmentMIMETypes, mediaType)
-		}
-		if err := rows.Err(); err != nil {
-			return in, "", err
 		}
 	}
 	encoded, err := json.Marshal(struct {
@@ -233,6 +239,38 @@ func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuer
 		return in, token, ErrMailKindIneligible
 	}
 	return in, token, nil
+}
+
+// mailKindStrings reads one message's values for an evidence list. A
+// one-column list keeps every row; wider rows contribute each nonblank column
+// once, as a separate value.
+func mailKindStrings(ctx context.Context, q identityMatchReviewQuerier, query string, id int64) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	row := make([]string, len(columns))
+	dest := make([]any, len(columns))
+	for i := range row {
+		dest[i] = &row[i]
+	}
+	values := []string{}
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		for _, value := range row {
+			if len(columns) == 1 || value != "" && !slices.Contains(values, value) {
+				values = append(values, value)
+			}
+		}
+	}
+	return values, rows.Err()
 }
 
 // ApplyMailKindLabelContext changes local labels only. It rechecks consent,

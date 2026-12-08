@@ -480,3 +480,86 @@ func TestMailKindWorkerRejectsHydrationBeforeSkipCompletion(t *testing.T) {
 		})
 	}
 }
+
+// A credential in any locally checked field keeps the message away from the
+// provider; fields that are sent show their masking or trimming.
+func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
+	const credential = "Your verification code is 482913"
+	exec := func(t *testing.T, st *store.Store, query string, args ...any) {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(query), args...)
+		require.NoError(t, err)
+	}
+	recipient := func(kind string) func(*testing.T, *store.Store, int64, int64) {
+		return func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			participant, err := st.EnsureParticipant("person@example.test", "Person", "example.test")
+			require.NoError(t, err)
+			exec(t, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name, email_address) VALUES (?, ?, ?, ?, 'person@example.test')`,
+				id, participant, kind, credential)
+		}
+	}
+	for _, tc := range []struct {
+		name             string
+		setup            func(t *testing.T, st *store.Store, sourceID, id int64)
+		subject, excerpt string // set when the message must reach the provider
+	}{
+		{"snippet", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `UPDATE messages SET snippet = ? WHERE id = ?`, credential, id)
+		}, "", ""},
+		{"conversation title", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `UPDATE conversations SET title = ? WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)`, credential, id)
+		}, "", ""},
+		{"attachment name", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `INSERT INTO attachments (message_id, filename, mime_type, storage_path) VALUES (?, ?, 'image/png', 'fixture')`, id, credential+".png")
+		}, "", ""},
+		{"sender name", recipient("from"), "", ""},
+		{"recipient name", recipient("to"), "", ""},
+		{"label", func(t *testing.T, st *store.Store, sourceID, id int64) {
+			t.Helper()
+			labels, err := st.EnsureLabelsBatch(t.Context(), sourceID, map[string]store.LabelInfo{"private": {Name: credential, Type: "user"}})
+			require.NoError(t, err)
+			require.NoError(t, st.AddMessageLabels(t.Context(), id, []int64{labels["private"]}))
+		}, "", ""},
+		{"harmless attachment name", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `INSERT INTO attachments (message_id, filename, mime_type, storage_path) VALUES (?, 'receipt.png', 'image/png', 'fixture')`, id)
+		}, "Purchase summary", "Your purchase has been paid."},
+		{"subject masking", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			exec(t, st, `UPDATE messages SET subject = 'Order 48291377 for alice@example.test' WHERE id = ?`, id)
+		}, "Order [digits] for [local]@example.test", "Your purchase has been paid."},
+		{"body trimming", func(t *testing.T, st *store.Store, _, id int64) {
+			t.Helper()
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{}, sql.NullString{String: `<div>Paid, thanks.</div><div>-- <br>Alice Example</div>` +
+				`<div><b>From:</b> Sam<br><b>Sent:</b> Monday, December 1, 2026 10:00 AM<br><b>Subject:</b> Invoice</div><div>Private quoted history</div>`, Valid: true}))
+		}, "Purchase summary", "Paid, thanks."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, cfg, sourceID, id := mailKindFixture(t, true)
+			tc.setup(t, st, sourceID, id)
+			var packets []mailkind.Packet
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					State mailkind.Packet `json:"state"`
+				}
+				assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+				packets = append(packets, request.State)
+				_, _ = w.Write([]byte(acceptedMailKind))
+			}))
+			defer provider.Close()
+			_, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, []int64{id})
+			require.NoError(t, err)
+			if tc.subject == "" {
+				assert.Empty(t, packets)
+				return
+			}
+			require.Len(t, packets, 1)
+			assert.Equal(t, tc.subject, packets[0].Subject)
+			assert.Equal(t, tc.excerpt, packets[0].Excerpt)
+		})
+	}
+}

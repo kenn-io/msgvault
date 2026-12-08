@@ -2,6 +2,7 @@ package mailkind
 
 import (
 	"encoding/json/v2"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -127,4 +128,48 @@ func TestPacketMasksLinkTokensBeforeBounds(t *testing.T) {
 		_, ok := BuildPacket(in)
 		assert.False(t, ok)
 	}
+}
+
+// Every text field of Input must be routed through evidenceFields, so a new
+// field cannot skip the credential check.
+func TestEvidenceFieldsCoverInput(t *testing.T) {
+	listed := map[string]bool{}
+	for _, field := range (Input{}).evidenceFields() {
+		listed[field.name] = true
+	}
+	inputType := reflect.TypeFor[Input]()
+	for field := range inputType.Fields() {
+		if field.Type.Kind() == reflect.String || field.Type == reflect.TypeFor[[]string]() {
+			assert.True(t, listed[field.Name], "evidenceFields must list %s", field.Name)
+		}
+	}
+}
+
+// A credential in any single evidence field makes the message ineligible;
+// fields that reach the packet still show their masking.
+func TestBuildPacketChecksEveryEvidenceField(t *testing.T) {
+	const credential = "Your verification code is 482913"
+	base := Input{Subject: "Purchase notice", BodyText: "Your purchase has been paid."}
+	_, ok := BuildPacket(base)
+	require.True(t, ok)
+	for _, field := range base.evidenceFields() {
+		t.Run(field.name, func(t *testing.T) {
+			in := base
+			value := reflect.ValueOf(&in).Elem().FieldByName(field.name)
+			if value.Kind() == reflect.String {
+				value.SetString(credential)
+			} else {
+				value.Set(reflect.ValueOf([]string{credential}))
+			}
+			_, ok := BuildPacket(in)
+			assert.False(t, ok)
+		})
+	}
+	packet, ok := BuildPacket(Input{Subject: "Order 48291377 for alice@example.test", SenderEmail: "Shop <billing@shop.example>",
+		BodyText: "Paid at https://shop.example/r?t=AbCdEfGh.\n-- \nAlice Example\n", AttachmentMIMETypes: []string{"application/PDF", "bogus"},
+		AttachmentNames: []string{"alice-private.pdf"}, Recipients: []string{"Alice", "alice@example.test"}, Labels: []string{"Private label"},
+		ConversationTitle: "Private title", SenderName: "Private sender", ListID: "private.list.example"})
+	require.True(t, ok)
+	assert.Equal(t, Packet{SchemaVersion: PacketSchema, SenderDomain: "shop.example", Subject: "Order [digits] for [local]@example.test",
+		Excerpt: "Paid at [url]", Attachments: map[string]int{"application/pdf": 1, "application/octet-stream": 1}}, packet)
 }
