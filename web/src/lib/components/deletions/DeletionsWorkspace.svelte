@@ -148,7 +148,7 @@
   {/if}
 
   <footer class="end">
-    <CopyCommand command={DELETE_COMMAND} width="fill" />
+    <CopyCommand command={DELETE_COMMAND} />
   </footer>
 </main>
 

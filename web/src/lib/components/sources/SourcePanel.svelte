@@ -170,7 +170,7 @@
       {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">
         <span class="muted">{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-{#if command}{#if mail}<span>Run <code>{command}</code> to sync.</span>{:else}<CopyCommand {command} width="fill" />{/if}{/if}
+{#if command}{#if mail}<span>Run <code>{command}</code> to sync.</span>{:else}<CopyCommand {command} />{/if}{/if}
       </section>
     {/if}
     {#if mail}
