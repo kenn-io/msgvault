@@ -45,6 +45,7 @@ func TestSourceMergeCopiesAppreciationDismissalToConfirmedSurvivor(t *testing.T)
 	require.NoError(t, err)
 	_, err = st.RecordPersonAppreciationDismissalContext(t.Context(), oldKey, "person-a", "owner", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
+	briefID := linkAppreciationThanksBrief(t, st, oldKey)
 	result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), result.DuplicatesHidden)
@@ -53,6 +54,8 @@ func TestSourceMergeCopiesAppreciationDismissalToConfirmedSurvivor(t *testing.T)
 	require.Len(t, states, 2)
 	assert.NotNil(t, states[newKey].DismissedAt)
 	assert.Nil(t, states[newKey].ThanksBriefID)
+	require.NotNil(t, states[oldKey].ThanksBriefID)
+	assert.Equal(t, briefID, *states[oldKey].ThanksBriefID)
 }
 
 func TestSourceMergeAppreciationIdentityKeepsFirstNativeOrigin(t *testing.T) {
