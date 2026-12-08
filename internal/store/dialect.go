@@ -34,7 +34,9 @@ type ftsEnvelopeExpressions struct {
 }
 
 // storedFTSEnvelopeSQL keeps archive comparison, repair, and backfill on the
-// same stored subject, sender fallback, and recipient selection.
+// same stored subject, sender fallback, and recipient selection. A WhatsApp
+// sender with neither phone nor email is a text export's name-only sender, so
+// its display name is the sender; this holds after merges rewrite import IDs.
 // The enclosing query must alias messages as m.
 func storedFTSEnvelopeSQL(aggregate string) ftsEnvelopeExpressions {
 	recipients := func(kind string) string {
@@ -44,7 +46,7 @@ func storedFTSEnvelopeSQL(aggregate string) ftsEnvelopeExpressions {
 	return ftsEnvelopeExpressions{
 		subject: "COALESCE(m.subject, CASE WHEN m.message_type = 'fbmessenger' THEN (SELECT c.title FROM conversations c WHERE c.id = m.conversation_id) END, '')",
 		fromAddr: `COALESCE(CASE WHEN m.message_type IN ('slack', 'teams', 'inline', 'facebook_comments', 'instagram_comments', 'facebook_messages', 'instagram_messages', 'instagram_mentions', 'discord') THEN (SELECT TRIM(mr.display_name || ' ' || ` + recipients("from") + `) FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' AND mr.display_name != '' LIMIT 1) END, CASE WHEN m.message_type != 'email' AND m.message_type IS NOT NULL AND m.message_type != ''
-			THEN COALESCE((SELECT NULLIF(mr.email_address, '') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), (SELECT COALESCE(p.phone_number, p.email_address, CASE WHEN m.message_type = 'whatsapp' AND substr(m.source_message_id, 1, 13) = 'whatsapp_txt:' THEN p.display_name END) FROM participants p WHERE p.id = m.sender_id)) END, ` + recipients("from") + `)`,
+			THEN COALESCE((SELECT NULLIF(mr.email_address, '') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), (SELECT COALESCE(p.phone_number, p.email_address, CASE WHEN m.message_type = 'whatsapp' THEN p.display_name END) FROM participants p WHERE p.id = m.sender_id)) END, ` + recipients("from") + `)`,
 		toAddrs: `CASE WHEN m.message_type = 'discord' THEN COALESCE((SELECT ` + aggregate + `(mr.display_name, ' ') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'mention'), '') ELSE ` + recipients("to") + ` END`,
 		ccAddrs: recipients("cc"),
 	}

@@ -311,3 +311,52 @@ func TestTextImportPartialAttachmentFailureAndRetry(t *testing.T) {
 	assert.Equal(1, s.MediaStored)
 	assert.Equal(1, textCount(t, st, "attachments"))
 }
+
+// A merge rewrites source message IDs, so the name-only sender of a text
+// export must stay searchable without relying on the import's ID prefix.
+func TestTextImportSenderSearchSurvivesSourceMerge(t *testing.T) {
+	mergedText := func(t *testing.T, st *store.Store) int64 {
+		t.Helper()
+		_, err := importTextForTest(t.Context(), NewImporter(st, nil), textFile(t, "13/6/26, 10:00 - Mira: asters\n"), textOptions())
+		require.NoError(t, err)
+		var fromID, messageID int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT source_id, id FROM messages WHERE snippet = 'asters'").Scan(&fromID, &messageID))
+		into, err := st.GetOrCreateSource("whatsapp", "+12025550199")
+		require.NoError(t, err)
+		_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: fromID, IntoSourceID: into.ID})
+		require.NoError(t, err)
+		var sourceMessageID string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT source_message_id FROM messages WHERE id = ?"), messageID).Scan(&sourceMessageID))
+		require.False(t, strings.HasPrefix(sourceMessageID, "whatsapp_txt:"), "the merge must rewrite the import ID")
+		return messageID
+	}
+	senderMatches := func(t *testing.T, st *store.Store) []int64 {
+		t.Helper()
+		messages, _, err := st.SearchMessagesContext(t.Context(), "Mira", 0, 10)
+		require.NoError(t, err)
+		ids := []int64{}
+		for _, message := range messages {
+			ids = append(ids, message.ID)
+		}
+		return ids
+	}
+	t.Run("index rebuild", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		messageID := mergedText(t, st)
+		_, err := st.RebuildFTSContext(t.Context(), nil)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{messageID}, senderMatches(t, st))
+	})
+	t.Run("partial archive copy", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "msgvault.db")
+		st := testutil.NewSQLiteTestStoreAt(t, path)
+		messageID := mergedText(t, st)
+		copyDir := filepath.Join(t.TempDir(), "subset")
+		_, err := store.CopySubset(t.Context(), path, copyDir, 10, false)
+		require.NoError(t, err)
+		copied, err := store.Open(filepath.Join(copyDir, "msgvault.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, copied.Close()) })
+		assert.Equal(t, []int64{messageID}, senderMatches(t, copied))
+	})
+}
