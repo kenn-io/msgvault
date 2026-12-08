@@ -3,30 +3,52 @@ package githubsync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/go-github/v88/github"
 )
 
-func (c *Client) thread(ctx context.Context, state threadState) (string, string, []threadMessage, bool, error) {
+var errThreadIdentityChanged = errors.New("GitHub thread identity changed")
+
+func (c *Client) thread(ctx context.Context, state *threadState) (string, string, []threadMessage, bool, error) {
 	parts := strings.Split(state.Repo, "/")
 	if len(parts) != 2 {
 		return "", "", nil, false, fmt.Errorf("invalid repository %q", state.Repo)
 	}
 	owner, repo := parts[0], parts[1]
+	pullETag := state.PullETag
 	issuePath := fmt.Sprintf("repos/%s/%s/issues/%d", owner, repo, state.Number)
 	raw, etag, unchanged, err := c.getRaw(ctx, issuePath, state.ETag)
 	if err != nil {
 		return "", "", nil, false, err
 	}
 	if unchanged {
-		return "", state.ETag, nil, true, nil
+		if !state.PullRequest {
+			return "", state.ETag, nil, true, nil
+		}
+		// Inline review comments may not change the issue validator; check the PR separately.
+		_, newPullETag, pullUnchanged, err := c.getRaw(ctx, fmt.Sprintf("repos/%s/%s/pulls/%d", owner, repo, state.Number), state.PullETag)
+		if err != nil {
+			return "", "", nil, false, err
+		}
+		if pullUnchanged {
+			return "", state.ETag, nil, true, nil
+		}
+		pullETag = newPullETag
+		raw, etag, _, err = c.getRaw(ctx, issuePath, "")
+		if err != nil {
+			return "", "", nil, false, err
+		}
 	}
 
 	var issue github.Issue
 	if err := json.Unmarshal(raw, &issue); err != nil {
 		return "", "", nil, false, err
+	}
+	if state.OpeningID != 0 && state.OpeningID != issue.GetID() {
+		return "", "", nil, false, errThreadIdentityChanged
 	}
 	messages := []threadMessage{{key: fmt.Sprintf("issue:%d", issue.GetID()), kind: "github_thread", body: issue.GetBody(), sender: issue.User, sent: issue.GetCreatedAt().Time, raw: raw}}
 	err = c.eachPage(ctx, fmt.Sprintf("repos/%s/%s/issues/%d/timeline", owner, repo, state.Number), func(rows []json.RawMessage) error {
@@ -83,5 +105,8 @@ func (c *Client) thread(ctx context.Context, state threadState) (string, string,
 			return "", "", nil, false, err
 		}
 	}
-	return issue.GetTitle(), etag, messages, false, nil
+	state.OpeningID = issue.GetID()
+	state.PullRequest = issue.IsPullRequest()
+	state.PullETag = pullETag
+	return fmt.Sprintf("%s#%d %s", state.Repo, state.Number, issue.GetTitle()), etag, messages, false, nil
 }

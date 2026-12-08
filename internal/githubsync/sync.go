@@ -6,18 +6,21 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/go-github/v88/github"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 type Summary struct {
 	SourceID       int64
 	Added, Skipped int
+	Failed         int
 }
 type Syncer struct {
 	store  *store.Store
@@ -50,6 +53,12 @@ func classify(err error) failure {
 	return ordinary
 }
 
+func gone(err error) bool {
+	var response *github.ErrorResponse
+	return errors.Is(err, errDiscussionGone) || errors.Is(err, errThreadIdentityChanged) || (errors.As(err, &response) && response.Response != nil &&
+		(response.Response.StatusCode == http.StatusNotFound || response.Response.StatusCode == http.StatusGone))
+}
+
 func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	user, err := s.client.Account(ctx)
 	if err != nil {
@@ -72,24 +81,27 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		return summary, err
 	}
 	st := s.store.ScopedToSync(source.ID, run)
+	checkpoint := &store.Checkpoint{}
 	defer func() {
 		// Record the outcome even when the caller has cancelled.
 		cleanup := context.WithoutCancel(ctx)
-		statsErr := st.RecomputeConversationStatsContext(cleanup, source.ID)
-		retErr = errors.Join(retErr, statsErr)
+		checkpoint.MessagesAdded = int64(summary.Added)
 		if errors.Is(retErr, jobctx.ErrYieldedToWaiter) {
-			retErr = errors.Join(statsErr, st.PauseSyncWithCheckpoint(cleanup, run, &store.Checkpoint{MessagesAdded: int64(summary.Added)}))
-			return
+			retErr = nil
 		}
 		if ctx.Err() != nil {
-			retErr = errors.Join(retErr, st.InterruptSyncWithCheckpoint(cleanup, run, ctx.Err(), &store.Checkpoint{MessagesAdded: int64(summary.Added)}))
+			retErr = errors.Join(retErr, ctx.Err(), st.InterruptSyncWithCheckpoint(cleanup, run, ctx.Err(), checkpoint))
 			return
 		}
 		if retErr != nil {
-			retErr = errors.Join(retErr, st.FailSyncContext(cleanup, run, retErr.Error()))
+			retErr = errors.Join(retErr, st.FailSyncWithCheckpointContext(cleanup, run, retErr.Error(), checkpoint))
 			return
 		}
-		retErr = st.CompleteSyncContext(cleanup, run, "")
+		if err := st.UpdateSyncCheckpointContext(cleanup, run, checkpoint); err != nil {
+			retErr = errors.Join(err, st.FailSyncWithCheckpointContext(cleanup, run, err.Error(), checkpoint))
+			return
+		}
+		retErr = st.CompleteSyncAndPreserveSourceCursorContext(cleanup, run, source.ID, "")
 	}()
 	threads, err := followedThreads(ctx, st, source.ID)
 	if err != nil {
@@ -103,13 +115,14 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	var restLimited, graphLimited bool
 	add := func(found []threadState) error {
 		for _, thread := range found {
-			if thread.Repo == "" || thread.Number <= 0 {
+			if (thread.Discussion && thread.NodeID == "") || (!thread.Discussion && (thread.Repo == "" || thread.Number <= 0)) {
 				continue
 			}
 			if known[thread.key()] {
 				continue
 			}
-			if _, err := st.EnsureConversationWithTypeContext(ctx, source.ID, thread.key(), "github_thread", ""); err != nil {
+			thread.ID, err = st.EnsureConversationWithTypeContext(ctx, source.ID, thread.key(), "github_thread", "")
+			if err != nil {
 				return err
 			}
 			known[thread.key()] = true
@@ -139,7 +152,22 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		graphLimited = classify(discoveryErr) == limited
 		collected = errors.Join(collected, discoveryErr)
 	}
-	participants := map[string]int64{}
+	slices.SortStableFunc(threads, func(a, b threadState) int {
+		switch {
+		case a.CheckedAt == nil && b.CheckedAt == nil:
+			return 0
+		case a.CheckedAt == nil:
+			return -1
+		case b.CheckedAt == nil:
+			return 1
+		default:
+			return a.CheckedAt.Compare(*b.CheckedAt)
+		}
+	})
+	if err := st.AddAccountIdentityContext(ctx, source.ID, login, "github"); err != nil {
+		return summary, err
+	}
+	writer := messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github"))
 	for _, thread := range threads {
 		if err := ctx.Err(); err != nil {
 			return summary, errors.Join(collected, err)
@@ -161,7 +189,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		if thread.Discussion {
 			title, messages, err = s.client.discussion(ctx, &thread)
 		} else {
-			title, etag, messages, unchanged, err = s.client.thread(ctx, thread)
+			title, etag, messages, unchanged, err = s.client.thread(ctx, &thread)
 		}
 		if err != nil {
 			switch classify(err) {
@@ -176,17 +204,27 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 				collected = errors.Join(collected, err)
 				continue
 			default:
-				collected = errors.Join(collected, fmt.Errorf("fetch %s: %w", thread.key(), err))
-				summary.Skipped++
+				if gone(err) {
+					summary.Skipped++
+				} else {
+					summary.Failed++
+					collected = errors.Join(collected, fmt.Errorf("fetch %s: %w", thread.key(), err))
+				}
 				slog.Warn("skipping GitHub thread", "thread", thread.key(), "error", err)
 				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
 			}
 		} else if !unchanged {
-			n, archiveErr := archiveMessages(ctx, st, source.ID, user.GetID(), participants, thread, title, messages)
-			if archiveErr != nil {
-				return summary, fmt.Errorf("archive %s: %w", thread.key(), archiveErr)
-			}
+			n, archiveErr := archiveMessages(ctx, st, writer, source.ID, thread, title, messages)
 			summary.Added += n
+			if archiveErr != nil {
+				if classify(archiveErr) == stop {
+					return summary, errors.Join(collected, archiveErr)
+				}
+				summary.Failed++
+				collected = errors.Join(collected, fmt.Errorf("archive %s: %w", thread.key(), archiveErr))
+				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "archive_error", ErrorMessage: archiveErr.Error()})
+				continue
+			}
 			if !thread.Discussion {
 				thread.ETag = etag
 			}

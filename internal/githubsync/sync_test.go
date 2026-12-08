@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-github/v88/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -143,9 +144,9 @@ func TestSyncDiscussion(t *testing.T) {
 			case strings.Contains(request.Query, "repositoryDiscussionComments"):
 				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
 			case strings.Contains(request.Query, "repositoryDiscussions"):
-				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"number":5,"repository":{"nameWithOwner":"Example/Repo"}}],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
-			case strings.Contains(request.Query, "repository(owner:"):
-				_, _ = fmt.Fprint(w, `{"data":{"repository":{"discussion":{"id":"D1","title":"Hello","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Author","databaseId":1},"comments":{"nodes":[{"id":"C1","body":"First","createdAt":"2026-01-02T00:00:00Z","author":{"login":"Other","databaseId":2},"replies":{"nodes":[{"id":"C2","body":"Reply","createdAt":"2026-01-03T00:00:00Z","author":{"login":"Author","databaseId":1}}],"pageInfo":{}}}],"pageInfo":{}}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"id":"D1","number":5,"repository":{"nameWithOwner":"Example/Repo"}}],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+			case strings.Contains(request.Query, "... on Discussion {"):
+				_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","number":5,"repository":{"nameWithOwner":"Example/Repo"},"title":"Hello","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Author","databaseId":1},"comments":{"nodes":[{"id":"C1","body":"First","createdAt":"2026-01-02T00:00:00Z","author":{"login":"Other","databaseId":2},"replies":{"nodes":[{"id":"C2","body":"Reply","createdAt":"2026-01-03T00:00:00Z","author":{"login":"Author","databaseId":1}}],"pageInfo":{}}}],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
 			default:
 				http.Error(w, "unexpected query", http.StatusBadRequest)
 			}
@@ -167,6 +168,7 @@ func TestSyncDiscussion(t *testing.T) {
 }
 
 func TestSyncContinuesAfterDiscoveryAndThreadErrors(t *testing.T) {
+	status := http.StatusNotFound
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/user":
@@ -176,9 +178,9 @@ func TestSyncContinuesAfterDiscoveryAndThreadErrors(t *testing.T) {
 		case "/graphql":
 			fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
 		case "/repos/example/repo/issues/7":
-			http.NotFound(w, r)
+			http.Error(w, "unavailable", status)
 		case "/repos/example/repo/issues/8":
-			fmt.Fprint(w, `{"id":8,"title":"Healthy","user":{"id":1,"login":"author"}}`)
+			fmt.Fprint(w, `{"id":8,"title":"Healthy","user":{"id":1,"login":"author"},"created_at":"2026-01-01T00:00:00Z"}`)
 		case "/repos/example/repo/issues/8/timeline":
 			fmt.Fprint(w, `[]`)
 		default:
@@ -191,9 +193,9 @@ func TestSyncContinuesAfterDiscoveryAndThreadErrors(t *testing.T) {
 	require.NoError(t, err)
 	st := testutil.NewTestStore(t)
 	summary, err := NewSyncer(st, &Client{api: api}).Sync(t.Context())
-	require.Error(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, 1, summary.Added)
-	assert.Contains(t, err.Error(), "fetch example/repo#7")
+	assert.Equal(t, 1, summary.Skipped)
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?`, summary.SourceID, "example/repo#8").Scan(&count))
 	assert.Equal(t, 1, count)
@@ -203,6 +205,11 @@ func TestSyncContinuesAfterDiscoveryAndThreadErrors(t *testing.T) {
 	for _, thread := range threads {
 		assert.NotNil(t, thread.CheckedAt)
 	}
+	status = http.StatusInternalServerError
+	second, err := NewSyncer(st, &Client{api: api}).Sync(t.Context())
+	require.ErrorContains(t, err, "fetch example/repo#7")
+	assert.Equal(t, 1, second.Failed)
+	assert.Zero(t, second.Added)
 }
 
 func TestArchiveRenamedAccount(t *testing.T) {
@@ -211,7 +218,11 @@ func TestArchiveRenamedAccount(t *testing.T) {
 	require.NoError(t, err)
 	thread := threadState{Repo: "example/repo", Number: 7}
 	messages := []threadMessage{{key: "one", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("old")}}, {key: "two", sender: &github.User{ID: github.Ptr(int64(2)), Login: github.Ptr("new")}}, {key: "three", sender: &github.User{ID: github.Ptr(int64(3)), Login: github.Ptr("old")}}, {key: "deleted", sender: &github.User{ID: github.Ptr(int64(4))}}}
-	_, err = archiveMessages(t.Context(), st, source.ID, 1, map[string]int64{}, thread, "Example", messages)
+	for i := range messages {
+		messages[i].kind = "github_comment"
+		messages[i].sent = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	_, err = archiveMessages(t.Context(), st, messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github")), source.ID, thread, "Example", messages)
 	require.NoError(t, err)
 	old, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "old")
 	require.NoError(t, err)
@@ -224,7 +235,9 @@ func TestArchiveRenamedAccount(t *testing.T) {
 	require.NoError(t, err)
 	var sender sql.NullInt64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["deleted"]).Scan(&sender))
-	assert.False(t, sender.Valid)
+	ghost, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "ghost")
+	require.NoError(t, err)
+	assert.Equal(t, sql.NullInt64{Int64: ghost, Valid: true}, sender)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE id = ?`, known["three"]).Scan(&sender))
 	assert.Equal(t, sql.NullInt64{Int64: old, Valid: true}, sender)
 }

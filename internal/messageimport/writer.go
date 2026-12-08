@@ -13,21 +13,34 @@ import (
 // the same validation, sender identity, search indexing and idempotency as
 // the import API.
 type Writer struct {
-	store            *store.Store
-	sourceID         int64
-	sourceType       string
-	sourceIdentifier string
+	store                *store.Store
+	sourceID             int64
+	sourceType           string
+	sourceIdentifier     string
+	senderIdentifierType string
+}
+
+// WriterOption configures a connector's message writer.
+type WriterOption func(*Writer)
+
+// WithSenderIdentifierType uses sender IDs as identifiers of the given type.
+func WithSenderIdentifierType(identifierType string) WriterOption {
+	return func(w *Writer) { w.senderIdentifierType = identifierType }
 }
 
 // NewWriter writes into source through st, which the caller scopes to its
 // sync run with store.ScopedToSync.
-func NewWriter(st *store.Store, source *store.Source) *Writer {
-	return &Writer{
+func NewWriter(st *store.Store, source *store.Source, options ...WriterOption) *Writer {
+	w := &Writer{
 		store:            st,
 		sourceID:         source.ID,
 		sourceType:       source.SourceType,
 		sourceIdentifier: source.Identifier,
 	}
+	for _, option := range options {
+		option(w)
+	}
+	return w
 }
 
 // Write validates and stores one message, keyed by message.external_id
@@ -44,5 +57,5 @@ func (w *Writer) Write(ctx context.Context, message ImportedMessage) (apiimport.
 	if err != nil {
 		return apiimport.Write{}, err
 	}
-	return persist(ctx, w.store, w.sourceID, snapshot)
+	return persist(ctx, w.store, w.sourceID, snapshot, w.senderIdentifierType)
 }

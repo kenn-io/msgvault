@@ -20,7 +20,8 @@ type gqlAuthor struct {
 	DatabaseID int64  `json:"databaseId"`
 }
 type gqlDiscussionRef struct {
-	Number     int `json:"number"`
+	ID         string `json:"id"`
+	Number     int    `json:"number"`
 	Repository struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"repository"`
@@ -42,10 +43,15 @@ type gqlComment struct {
 }
 type gqlDiscussion struct {
 	gqlPost
+	Number     int `json:"number"`
+	Repository struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	} `json:"repository"`
 	Closed    bool       `json:"closed"`
 	ClosedAt  *time.Time `json:"closedAt"`
 	UpdatedAt time.Time  `json:"updatedAt"`
 	Title     string     `json:"title"`
+	Replies   gqlReplies `json:"replies"`
 	Comments  struct {
 		Nodes    []gqlComment `json:"nodes"`
 		PageInfo gqlPage      `json:"pageInfo"`
@@ -68,9 +74,7 @@ type gqlEnvelope struct {
 		Repository *struct {
 			Discussion *gqlDiscussion `json:"discussion"`
 		} `json:"repository"`
-		Node *struct {
-			Replies gqlReplies `json:"replies"`
-		} `json:"node"`
+		Node *gqlDiscussion `json:"node"`
 	} `json:"data"`
 	Errors []struct {
 		Message string `json:"message"`
@@ -79,6 +83,7 @@ type gqlEnvelope struct {
 }
 
 var errGraphQLRateLimit = errors.New("GitHub GraphQL rate limit exhausted")
+var errDiscussionGone = errors.New("GitHub discussion unavailable")
 
 func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlEnvelope, error) {
 	var response gqlEnvelope
@@ -100,9 +105,9 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error) {
 	var result []threadState
 	for _, field := range []string{"repositoryDiscussions", "repositoryDiscussionComments"} {
-		node := "number repository { nameWithOwner }"
+		node := "id number repository { nameWithOwner }"
 		if field == "repositoryDiscussionComments" {
-			node = "discussion { number repository { nameWithOwner } }"
+			node = "discussion { id number repository { nameWithOwner } }"
 		}
 		query := fmt.Sprintf(`query($after:String) { viewer { %s(first:100,after:$after) { nodes { %s } pageInfo { hasNextPage endCursor } } } }`, field, node)
 		var after *string
@@ -115,12 +120,12 @@ func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error)
 			if field == "repositoryDiscussions" {
 				page = response.Data.Viewer.RepositoryDiscussions.PageInfo
 				for _, item := range response.Data.Viewer.RepositoryDiscussions.Nodes {
-					result = append(result, threadState{Repo: strings.ToLower(item.Repository.NameWithOwner), Number: item.Number, Discussion: true})
+					result = append(result, threadState{NodeID: item.ID, Repo: strings.ToLower(item.Repository.NameWithOwner), Number: item.Number, Discussion: true})
 				}
 			} else {
 				page = response.Data.Viewer.RepositoryDiscussionComments.PageInfo
 				for _, item := range response.Data.Viewer.RepositoryDiscussionComments.Nodes {
-					result = append(result, threadState{Repo: strings.ToLower(item.Discussion.Repository.NameWithOwner), Number: item.Discussion.Number, Discussion: true})
+					result = append(result, threadState{NodeID: item.Discussion.ID, Repo: strings.ToLower(item.Discussion.Repository.NameWithOwner), Number: item.Discussion.Number, Discussion: true})
 				}
 			}
 			if !page.HasNextPage {
@@ -143,39 +148,31 @@ func (p gqlPost) message(kind string) threadMessage {
 	return threadMessage{key: kind + ":" + p.ID, kind: "github_comment", body: p.Body, sender: user, sent: p.CreatedAt, raw: p}
 }
 
-const discussionQuery = `query($owner:String!,$repo:String!,$number:Int!,$after:String) {
- repository(owner:$owner,name:$repo) { discussion(number:$number) { id databaseId title body createdAt updatedAt closed closedAt author { login ... on User { databaseId } ... on Bot { databaseId } } comments(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } replies(first:100) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } pageInfo { hasNextPage endCursor } } } } }`
+const discussionQuery = `query($id:ID!,$after:String) {
+ node(id:$id) { ... on Discussion { id number repository { nameWithOwner } databaseId title body createdAt updatedAt closed closedAt author { login ... on User { databaseId } ... on Bot { databaseId } } comments(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } replies(first:100) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } pageInfo { hasNextPage endCursor } } } } }`
 const replyQuery = `query($id:ID!,$after:String) { node(id:$id) { ... on DiscussionComment { replies(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } } }`
 
 func (c *Client) discussion(ctx context.Context, state *threadState) (string, []threadMessage, error) {
-	parts := strings.Split(state.Repo, "/")
-	if len(parts) != 2 {
-		return "", nil, fmt.Errorf("invalid repository %q", state.Repo)
-	}
 	var title string
 	var messages []threadMessage
 	var after *string
 	for {
-		result, err := c.query(ctx, discussionQuery, map[string]any{"owner": parts[0], "repo": parts[1], "number": state.Number, "after": after})
+		result, err := c.query(ctx, discussionQuery, map[string]any{"id": state.NodeID, "after": after})
 		if err != nil {
 			return "", nil, err
 		}
-		if result.Data.Repository == nil || result.Data.Repository.Discussion == nil {
-			return "", nil, errors.New("GitHub discussion unavailable")
+		if result.Data.Node == nil || result.Data.Node.ID == "" {
+			return "", nil, errDiscussionGone
 		}
-		discussion := result.Data.Repository.Discussion
+		discussion := result.Data.Node
 		if after == nil {
-			title = discussion.Title
+			title = fmt.Sprintf("%s#%d %s", discussion.Repository.NameWithOwner, discussion.Number, discussion.Title)
 			first := discussion.gqlPost.message("discussion")
 			first.raw = discussion
 			first.kind = "github_thread"
 			messages = append(messages, first)
 			if discussion.Closed && discussion.ClosedAt != nil {
 				messages = append(messages, threadMessage{key: fmt.Sprintf("discussion_closed:%s:%d", discussion.ID, discussion.ClosedAt.Unix()), kind: "github_event", body: "closed this discussion", sent: *discussion.ClosedAt, raw: discussion})
-				state.ClosedAt = discussion.ClosedAt
-			} else if !discussion.Closed && state.ClosedAt != nil {
-				messages = append(messages, threadMessage{key: fmt.Sprintf("discussion_reopened:%s:%d", discussion.ID, state.ClosedAt.Unix()), kind: "github_event", body: "reopened this discussion", sent: discussion.UpdatedAt, raw: discussion})
-				state.ClosedAt = nil
 			}
 		}
 		for _, comment := range discussion.Comments.Nodes {

@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestSyncPreemptionPauses(t *testing.T) {
+func TestSyncPreemptionStopsCleanly(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user" {
 			_, _ = fmt.Fprint(w, `{"id":1,"login":"author"}`)
@@ -33,5 +33,5 @@ func TestSyncPreemptionPauses(t *testing.T) {
 	require.NoError(t, err)
 	run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
 	require.NoError(t, err)
-	assert.Equal(t, store.SyncStatusPaused, run.Status)
+	assert.Equal(t, store.SyncStatusCompleted, run.Status)
 }

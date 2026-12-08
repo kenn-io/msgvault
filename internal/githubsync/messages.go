@@ -2,15 +2,14 @@ package githubsync
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/go-github/v88/github"
+	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 type threadMessage struct {
@@ -20,7 +19,7 @@ type threadMessage struct {
 	raw             any
 }
 
-func archiveMessages(ctx context.Context, st *store.Store, sourceID int64, owner int64, participants map[string]int64, thread threadState, title string, messages []threadMessage) (int, error) {
+func archiveMessages(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID int64, thread threadState, title string, messages []threadMessage) (int, error) {
 	keys := make([]string, 0, len(messages))
 	for _, message := range messages {
 		keys = append(keys, message.key)
@@ -35,38 +34,35 @@ func archiveMessages(ctx context.Context, st *store.Store, sourceID int64, owner
 			continue
 		}
 		login := message.sender.GetLogin()
-		var senderID int64
-		var members []store.ConversationParticipantRef
-		var recipients []store.RecipientSet
-		if login != "" {
-			key := strings.ToLower(login)
-			senderID = participants[key]
-			if senderID == 0 {
-				senderID, err = st.EnsureParticipantByIdentifierContext(ctx, "github", key, login)
-				if err == nil {
-					participants[key] = senderID
-				}
+		sender := messageimport.MessageImportSender{Name: login, ID: strings.ToLower(login)}
+		if login == "" {
+			if message.kind == "github_event" {
+				sender = messageimport.MessageImportSender{Name: "GitHub"}
+			} else {
+				sender = messageimport.MessageImportSender{Name: "ghost", ID: "ghost"}
 			}
-			if err != nil {
-				return added, err
-			}
-			members = append(members, store.ConversationParticipantRef{ParticipantID: senderID, Role: "member"})
-			recipients = append(recipients, store.RecipientSet{Type: "from", ParticipantIDs: []int64{senderID}, DisplayNames: []string{login}})
 		}
 		raw, err := json.Marshal(message.raw)
 		if err != nil {
 			return added, err
 		}
-		_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
-			Message:      &store.Message{SourceID: sourceID, SourceMessageID: message.key, MessageType: message.kind, SentAt: sql.NullTime{Time: message.sent, Valid: !message.sent.IsZero()}, SenderID: sql.NullInt64{Int64: senderID, Valid: senderID != 0}, IsFromMe: message.sender.GetID() != 0 && message.sender.GetID() == owner, Subject: sql.NullString{String: title, Valid: title != ""}, Snippet: sql.NullString{String: textutil.PrefixRunes(message.body, 200), Valid: message.body != ""}, SizeEstimate: int64(len(message.body))},
-			Conversation: &store.ConversationPersistData{SourceConversationID: thread.key(), ConversationType: "github_thread", Title: title, Participants: members, PreserveExistingParticipants: true},
-			BodyText:     sql.NullString{String: message.body, Valid: message.body != ""}, RawMIME: raw, RawFormat: "github_json", Recipients: recipients, FTS: &store.FTSDoc{Body: message.body, Subject: title},
+		var payload any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return added, err
+		}
+		write, err := writer.Write(ctx, messageimport.ImportedMessage{
+			ExternalID: message.key, MessageType: message.kind,
+			Conversation: messageimport.MessageImportConversation{ExternalID: thread.key(), Title: title},
+			Sender:       sender, Title: title, BodyMarkdown: message.body,
+			SentAt: message.sent.Format(time.RFC3339Nano), Metadata: map[string]any{"github": payload},
 		})
 		if err != nil {
 			return added, fmt.Errorf("archive %s: %w", message.key, err)
 		}
-		known[message.key] = 1
-		added++
+		known[message.key] = write.MessageID
+		if write.Created {
+			added++
+		}
 	}
 	return added, nil
 }

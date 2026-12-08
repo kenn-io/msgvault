@@ -113,9 +113,9 @@ func TestRESTRateLimitDoesNotBlockDiscussions(t *testing.T) {
 			case strings.Contains(request.Query, "repositoryDiscussionComments"):
 				fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}}}}`)
 			case strings.Contains(request.Query, "repositoryDiscussions"):
-				fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"number":5,"repository":{"nameWithOwner":"example/repo"}}],"pageInfo":{}}}}}`)
+				fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"id":"D1","number":5,"repository":{"nameWithOwner":"example/repo"}}],"pageInfo":{}}}}}`)
 			default:
-				fmt.Fprint(w, `{"data":{"repository":{"discussion":{"id":"D1","body":"Hello","author":{"login":"author","databaseId":1},"comments":{"nodes":[],"pageInfo":{}}}}}}`)
+				fmt.Fprint(w, `{"data":{"node":{"id":"D1","number":5,"repository":{"nameWithOwner":"Example/Repo"},"body":"Hello","author":{"login":"author","databaseId":1},"comments":{"nodes":[],"pageInfo":{}}}}}`)
 			}
 		default:
 			http.NotFound(w, r)

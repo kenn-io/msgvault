@@ -28,7 +28,7 @@ func TestPullRequestReviewAndMerge(t *testing.T) {
 	base := server.URL + "/"
 	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
 	require.NoError(t, err)
-	_, _, messages, unchanged, err := (&Client{api: api}).thread(t.Context(), threadState{Repo: "example/repo", Number: 8})
+	_, _, messages, unchanged, err := (&Client{api: api}).thread(t.Context(), &threadState{Repo: "example/repo", Number: 8})
 	require.NoError(t, err)
 	assert.False(t, unchanged)
 	assert.Contains(t, messages[1].body, "approved")
@@ -48,10 +48,57 @@ func TestPullRequestReviewAfterUnchangedIssue(t *testing.T) {
 	base := server.URL + "/"
 	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
 	require.NoError(t, err)
-	_, etag, messages, unchanged, err := (&Client{api: api}).thread(t.Context(), threadState{Repo: "example/repo", Number: 8, ETag: `"stable"`})
+	_, etag, messages, unchanged, err := (&Client{api: api}).thread(t.Context(), &threadState{Repo: "example/repo", Number: 8, ETag: `"stable"`})
 	require.NoError(t, err)
 	assert.True(t, unchanged)
 	assert.Equal(t, `"stable"`, etag)
 	assert.Empty(t, messages)
 	assert.Equal(t, 1, requests)
+}
+
+func TestPullRequestChangedValidatorRefreshesComments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/example/repo/issues/8":
+			if r.Header.Get("If-None-Match") != "" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			fmt.Fprint(w, `{"id":20,"number":8,"title":"Change","pull_request":{"url":"https://example.test/pulls/8"}}`)
+		case "/repos/example/repo/pulls/8":
+			assert.Equal(t, `"old"`, r.Header.Get("If-None-Match"))
+			w.Header().Set("ETag", `"new"`)
+			fmt.Fprint(w, `{}`)
+		case "/repos/example/repo/issues/8/timeline":
+			fmt.Fprint(w, `[]`)
+		case "/repos/example/repo/pulls/8/comments":
+			fmt.Fprint(w, `[{"id":23,"body":"Inline","user":{"login":"reviewer"},"created_at":"2026-01-02T01:00:00Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	state := threadState{Repo: "example/repo", Number: 8, OpeningID: 20, ETag: `"stable"`, PullRequest: true, PullETag: `"old"`}
+	_, _, messages, unchanged, err := (&Client{api: api}).thread(t.Context(), &state)
+	require.NoError(t, err)
+	assert.False(t, unchanged)
+	require.Len(t, messages, 2)
+	assert.Equal(t, "review_comment:23", messages[1].key)
+	assert.Equal(t, `"new"`, state.PullETag)
+}
+
+func TestThreadRejectsReusedRepositoryName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":99,"number":7,"title":"Other issue"}`)
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	state := threadState{Repo: "example/repo", Number: 7, OpeningID: 11}
+	_, _, _, _, err = (&Client{api: api}).thread(t.Context(), &state)
+	require.ErrorIs(t, err, errThreadIdentityChanged)
 }

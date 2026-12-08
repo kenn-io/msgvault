@@ -22,11 +22,11 @@ func TestDiscussionDiscoveryAndReplies(t *testing.T) {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		switch {
 		case strings.Contains(req.Query, "repositoryDiscussionComments"):
-			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussionComments":{"nodes":[{"discussion":{"number":5,"repository":{"nameWithOwner":"Example/Repo"}}}],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussionComments":{"nodes":[{"discussion":{"id":"D1","number":5,"repository":{"nameWithOwner":"Example/Repo"}}}],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
 		case strings.Contains(req.Query, "repositoryDiscussions"):
 			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
-		case strings.Contains(req.Query, "repository(owner:"):
-			_, _ = fmt.Fprint(w, `{"data":{"repository":{"discussion":{"id":"D1","title":"Hello","closed":true,"closedAt":"2026-01-04T00:00:00Z","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Author","databaseId":1},"comments":{"nodes":[{"id":"C1","body":"First","createdAt":"2026-01-02T00:00:00Z","author":{"login":"Other","databaseId":2},"replies":{"nodes":[{"id":"C2","body":"Reply","createdAt":"2026-01-03T00:00:00Z","author":{"login":"Author","databaseId":1}}],"pageInfo":{}}}],"pageInfo":{}}}},"rateLimit":{"remaining":100,"cost":1}}}`)
+		case strings.Contains(req.Query, "... on Discussion {"):
+			_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","number":5,"repository":{"nameWithOwner":"Example/Repo"},"title":"Hello","closed":true,"closedAt":"2026-01-04T00:00:00Z","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Author","databaseId":1},"comments":{"nodes":[{"id":"C1","body":"First","createdAt":"2026-01-02T00:00:00Z","author":{"login":"Other","databaseId":2},"replies":{"nodes":[{"id":"C2","body":"Reply","createdAt":"2026-01-03T00:00:00Z","author":{"login":"Author","databaseId":1}}],"pageInfo":{}}}],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
 		default:
 			http.Error(w, "unexpected query", 400)
 		}
@@ -39,10 +39,10 @@ func TestDiscussionDiscoveryAndReplies(t *testing.T) {
 	refs, err := client.discoverDiscussions(t.Context())
 	require.NoError(t, err)
 	require.Len(t, refs, 1)
-	assert.Equal(t, "example/repo/discussions/5", refs[0].key())
+	assert.Equal(t, "D1", refs[0].key())
 	title, messages, err := client.discussion(t.Context(), &refs[0])
 	require.NoError(t, err)
-	assert.Equal(t, "Hello", title)
+	assert.Equal(t, "Example/Repo#5 Hello", title)
 	require.Len(t, messages, 4)
 	assert.Equal(t, "discussion_closed:D1:1767484800", messages[1].key)
 	assert.Equal(t, "closed this discussion", messages[1].body)
@@ -68,11 +68,11 @@ func TestDiscussionCloseReopenClose(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch phase {
 		case 0:
-			fmt.Fprint(w, `{"data":{"repository":{"discussion":{"id":"D1","closed":true,"closedAt":"2026-01-01T00:00:00Z","comments":{"pageInfo":{}}}}}}`)
+			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-01T00:00:00Z","comments":{"pageInfo":{}}}}}`)
 		case 1:
-			fmt.Fprint(w, `{"data":{"repository":{"discussion":{"id":"D1","closed":false,"updatedAt":"2026-01-02T00:00:00Z","comments":{"pageInfo":{}}}}}}`)
+			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":false,"updatedAt":"2026-01-02T00:00:00Z","comments":{"pageInfo":{}}}}}`)
 		default:
-			fmt.Fprint(w, `{"data":{"repository":{"discussion":{"id":"D1","closed":true,"closedAt":"2026-01-03T00:00:00Z","comments":{"pageInfo":{}}}}}}`)
+			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-03T00:00:00Z","comments":{"pageInfo":{}}}}}`)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -80,24 +80,22 @@ func TestDiscussionCloseReopenClose(t *testing.T) {
 	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
 	require.NoError(t, err)
 	client := &Client{api: api}
-	state := threadState{Repo: "example/repo", Number: 1, Discussion: true}
+	state := threadState{NodeID: "D1", Discussion: true}
 	_, first, err := client.discussion(t.Context(), &state)
 	require.NoError(t, err)
-	require.NotNil(t, state.ClosedAt)
 	phase = 1
 	_, second, err := client.discussion(t.Context(), &state)
 	require.NoError(t, err)
-	assert.Nil(t, state.ClosedAt)
 	phase = 2
 	_, third, err := client.discussion(t.Context(), &state)
 	require.NoError(t, err)
 	assert.NotEqual(t, first[1].key, third[1].key)
-	assert.Contains(t, second[1].key, "discussion_reopened:D1:")
+	assert.Len(t, second, 1)
 }
 
 func TestDiscussionDiscoveryKeepsEarlierPageOnError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"number":5,"repository":{"nameWithOwner":"example/repo"}}],"pageInfo":{"hasNextPage":true}}}}}`)
+		fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"id":"D1","number":5,"repository":{"nameWithOwner":"example/repo"}}],"pageInfo":{"hasNextPage":true}}}}}`)
 	}))
 	t.Cleanup(server.Close)
 	base := server.URL + "/"
@@ -106,5 +104,5 @@ func TestDiscussionDiscoveryKeepsEarlierPageOnError(t *testing.T) {
 	refs, err := (&Client{api: api}).discoverDiscussions(t.Context())
 	require.ErrorContains(t, err, "lacks cursor")
 	require.Len(t, refs, 1)
-	assert.Equal(t, "example/repo/discussions/5", refs[0].key())
+	assert.Equal(t, "D1", refs[0].key())
 }
