@@ -259,20 +259,25 @@ describe('SourcesWorkspace', () => {
   });
 
   it('shows a Discord package skip cause and its recorded example', async () => {
-    const example = 'Messages/c200000000000000001/messages.json · record 1: empty record';
+    const path = 'Messages/c200000000000000001/messages.json';
+    const examples = [`${path} · record 1: empty record`, `${path} · record 2: field /Attachments: JSON [ cannot decode as string: malformed record`, 'Messages/other/messages.json · record 1: missing id'];
     const fetchFn = api([source({ display_name: 'Discord archive', source_type: 'discord_package',
       latest_sync: run('completed', 4, { id: 9, skipped_count: 4 }), last_successful_sync: run('completed', 4, { id: 9, skipped_count: 4 }),
-      unresolved: { total: 4, groups: [{ cause: 'discord_skipped_rows', count: 4, examples: [example] }] }
+      unresolved: { total: 4, groups: [{ cause: 'discord_skipped_rows', count: 4, examples }] }
     })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Discord archive' }));
     const summary = await screen.findByRole('region', { name: '4 messages not imported' });
     expect(within(summary).getByRole('heading', { name: '4 messages not imported' })).toBeDefined();
-    expect(within(summary).getByText('Discord package import skipped these messages.')).toBeDefined();
-    expect(within(summary).getByText(example)).toBeDefined();
+    expect(within(summary).getByText('Import this file again to retry.')).toBeDefined();
+    expect(within(summary).getAllByText(path)).toHaveLength(1);
+    expect(within(summary).getByText('record 1: empty record')).toBeDefined();
+    expect(within(summary).getByText('record 2: Attachments field: expected text, got a list (malformed record)')).toBeDefined();
+    expect(within(summary).getByText('Messages/other/messages.json')).toBeDefined();
     expect(within(screen.getByRole('dialog', { name: 'Discord archive' })).getByText('Partial')).toBeDefined();
     const runs = within(await screen.findByRole('region', { name: 'Runs' }));
-    expect(runs.getByText('4 processed · 4 added · 4 skipped')).toBeDefined();
+    expect(runs.getByText('4 skipped').classList.contains('warning')).toBe(true);
+    expect(runs.getByText('4 skipped').parentElement?.textContent).toBe('4 processed · 4 added · 4 skipped');
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
