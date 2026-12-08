@@ -369,15 +369,16 @@ func TestMailKindWorkerRejectsChangedEvidenceBeforeCompletion(t *testing.T) {
 }
 
 type revokeAfterRequest struct {
-	*store.Store
+	mailkindworker.Store
 
+	st          *store.Store
 	fingerprint string
 }
 
 func (s revokeAfterRequest) MailKindConsentEgressContext(ctx context.Context, fp string, dispatch func() error) (bool, error) {
 	allowed, err := s.Store.MailKindConsentEgressContext(ctx, fp, dispatch)
 	if err == nil && allowed {
-		_, err = s.RevokeMailKindConsentContext(ctx, s.fingerprint, "fixture", nil)
+		_, err = s.st.RevokeMailKindConsentContext(ctx, s.fingerprint, "fixture", nil)
 	}
 	return allowed, err
 }
@@ -398,7 +399,7 @@ func TestMailKindWorkerRevocationBlocksLabelAndRetry(t *testing.T) {
 				_, _ = w.Write([]byte(acceptedMailKind))
 			}
 		}))
-		counts, err := (mailkindworker.Worker{Store: revokeAfterRequest{st, fp}, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
+		counts, err := (mailkindworker.Worker{Store: revokeAfterRequest{st, st, fp}, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
 		provider.Close()
 		require.ErrorIs(t, err, mailkindworker.ErrConsentRequired)
 		assert.Equal(t, 1, requests)
@@ -421,15 +422,16 @@ func TestMailKindWorkerWriteAdmissionFailureLeavesProgress(t *testing.T) {
 
 // Hydrate through the real Store after its skip snapshot but before acknowledgment.
 type hydrateAfterInput struct {
-	*store.Store
+	mailkindworker.Store
 
+	st *store.Store
 	id int64
 }
 
 func (s hydrateAfterInput) MailKindInputContext(ctx context.Context, id int64) (mailkind.Input, string, error) {
 	in, token, err := s.Store.MailKindInputContext(ctx, id)
 	if id == s.id && errors.Is(err, store.ErrMailKindIneligible) {
-		if writeErr := s.UpsertMessageBodyContext(ctx, id, sql.NullString{String: "Hydrated paid notice", Valid: true}, sql.NullString{}); writeErr != nil {
+		if writeErr := s.st.UpsertMessageBodyContext(ctx, id, sql.NullString{String: "Hydrated paid notice", Valid: true}, sql.NullString{}); writeErr != nil {
 			return in, token, writeErr
 		}
 	}
@@ -453,7 +455,7 @@ func TestMailKindWorkerRejectsHydrationBeforeSkipCompletion(t *testing.T) {
 			assert.Empty(t, input.BodyText, "oversized multibyte bodies are bounded in the database read")
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(acceptedMailKind)) }))
 			defer provider.Close()
-			worker := mailkindworker.Worker{Store: hydrateAfterInput{st, id}, Config: cfg, Endpoint: provider.URL}
+			worker := mailkindworker.Worker{Store: hydrateAfterInput{st, st, id}, Config: cfg, Endpoint: provider.URL}
 			counts, err := worker.Run(t.Context(), 2, nil)
 			require.ErrorIs(t, err, store.ErrMailKindStale)
 			assert.Equal(t, 1, counts.Labeled)
