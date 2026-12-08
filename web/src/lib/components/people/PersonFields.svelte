@@ -319,11 +319,13 @@
 
   /* A long address wraps inside its copy control at narrow widths, so all of it stays readable. */
   .contact-value {
+    position: relative;
     display: inline-flex;
     max-width: 100%;
     min-width: 0;
     margin-left: calc(-1 * (var(--space-2) + 1px));
     margin-right: var(--space-group);
+    pointer-events: auto;
   }
 
   .edit-hint {
