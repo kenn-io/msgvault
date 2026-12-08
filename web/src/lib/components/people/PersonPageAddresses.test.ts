@@ -1,18 +1,22 @@
 import { emptyProfile } from '../../directory/profile-fixtures.test-support';
 import { act, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
+import { MEDIA } from '@kenn-io/kit-ui';
 import { DirectoryController } from '../../directory/controller.svelte';
 import { createAPIClient } from '../../api/client';
 import { RelationshipsController } from '../../relationships/controller.svelte';
 import PersonPage from './PersonPage.svelte';
 import PersonAddresses from './PersonAddresses.svelte';
+import PersonQuickActions from './PersonQuickActions.svelte';
 
 vi.mock('./PersonAddresses.svelte', { spy: true });
+vi.mock('./PersonQuickActions.svelte', { spy: true });
 
 const when = '2026-07-19T10:00:00Z';
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const addressPerson = { id: 7, revision: 1, display_name: 'Alice Example', participant_ids: [1], vcard_uid: 'example-7', created_at: when, updated_at: when };
+const contactPoints = [{ person_id: 7, address_kind: 'email', original_value: 'alice@example.com', normalized_value: 'alice@example.com', normalization: 'email', normalization_version: 1, envelope: { id: 1, ordinal: 0, sensitive: false, source: 'user', created_at: when, updated_at: when, vcard: {} } }];
 
 async function renderAddressPage(profileResponse: Response | Promise<Response>, waitForProfile = true) {
   const person = addressPerson;
@@ -42,17 +46,23 @@ async function renderAddressPage(profileResponse: Response | Promise<Response>, 
   return { view, controller, directory, opening };
 }
 
-it.each(['loaded', 'failed'])('gates linked addresses until the profile read settles, forwards values, and limits them to Details (%s)', async outcome => {
-  const contactPoints = [{ person_id: 7, address_kind: 'email', original_value: 'alice@example.com', normalized_value: 'alice@example.com', normalization: 'email', normalization_version: 1, envelope: { id: 1, ordinal: 0, sensitive: false, source: 'user', created_at: when, updated_at: when, vcard: {} } }];
+it.each(['loaded', 'empty', 'failed', 'no touch'])('gates linked addresses and quick actions until the profile read settles (%s)', async outcome => {
+  const original = window.matchMedia;
+  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...original(query), matches: query === MEDIA.touch && outcome !== 'no touch' }));
   let releaseProfile!: (response: Response) => void;
   const pendingProfile = new Promise<Response>(resolve => { releaseProfile = resolve; });
   const { view, controller, directory, opening } = await renderAddressPage(pendingProfile, false);
   try {
     await fireEvent.click(screen.getByRole('radio', { name: 'Details' }));
     expect(screen.queryByRole('heading', { name: 'Linked addresses' })).toBeNull();
-    await act(async () => { releaseProfile(outcome === 'loaded' ? Response.json({ ...emptyProfile(addressPerson), contact_points: contactPoints }, { headers: { ETag: '"person-7-r1"' } }) : Response.json({ message: 'Profile unavailable' }, { status: 503 })); await opening; });
-    if (outcome === 'loaded') expect(vi.mocked(PersonAddresses).mock.calls.at(-1)![1].listedInDetails).toEqual(contactPoints);
+    expect(screen.queryByRole('group', { name: 'Quick actions' })).toBeNull();
+    await act(async () => { releaseProfile(outcome === 'failed' ? Response.json({ message: 'Profile unavailable' }, { status: 503 }) : Response.json({ ...emptyProfile(addressPerson), contact_points: outcome === 'empty' ? [] : contactPoints }, { headers: { ETag: '"person-7-r1"' } })); await opening; });
+    if (outcome === 'loaded' || outcome === 'no touch') expect(vi.mocked(PersonAddresses).mock.calls.at(-1)![1].listedInDetails).toEqual(contactPoints);
     else expect(screen.getByLabelText('Identity alice@example.com')).toBeDefined();
+    if (outcome === 'loaded' || outcome === 'empty') {
+      expect(screen.getByRole('group', { name: 'Quick actions' })).toBeDefined();
+      expect(vi.mocked(PersonQuickActions).mock.calls.at(-1)![1].routes.email.map(route => route.href)).toEqual(outcome === 'loaded' ? ['mailto:alice@example.com'] : ['mailto:alice@example.com', 'mailto:alice@example.org']);
+    } else expect(screen.queryByRole('group', { name: 'Quick actions' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Linked addresses' }).closest('.details')).toHaveProperty('hidden', false);
     await fireEvent.click(screen.getByRole('radio', { name: 'Files' }));
     await view.rerender({ filesOpen: true });

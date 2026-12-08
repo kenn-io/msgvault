@@ -1,6 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Button, EmptyState, overlayScrollbars, SegmentedControl } from '@kenn-io/kit-ui';
+  import { MediaQuery } from 'svelte/reactivity';
+  import { contactRoutes } from '../../people/contact-links';
+  import PersonQuickActions from './PersonQuickActions.svelte';
+  import { Button, EmptyState, MEDIA, overlayScrollbars, SegmentedControl } from '@kenn-io/kit-ui';
   import EmptyLine from '../common/EmptyLine.svelte';
   import type { APIClient } from '../../api/client';
   import type { DirectoryController } from '../../directory/controller.svelte';
@@ -40,6 +43,7 @@
       onFiltersChange: (filters: ExploreFilter[]) => void;
       onMessagesTableChange?: (table: MessagesTable | undefined) => void;
       onPersonFilePresentationChange?: (value: 'media' | 'files') => void; onPersonFileDirectionsChange?: (value: PersonFileDirection[]) => void } = $props();
+  const touch = new MediaQuery(MEDIA.touch);
   const context = $derived(contextPredicate(predicate));
   const domain = $derived(target?.startsWith('domain:') ? target.slice(7) : undefined);
   const detail = $derived(controller.target === target ? controller.detail : null);
@@ -59,6 +63,7 @@
         !(controller.target === target && target !== null && controller.firstContactAt);
     });
   });
+  const routes = $derived(contactRoutes(savedProfile?.structuredProfile?.contact_points, person?.identifiers));
   const name = $derived(domain ?? savedProfile?.person?.display_name ?? person?.display_label ?? 'Person');
   let saving = $state(false);
   let mergeOpen = $state(false);
@@ -113,6 +118,7 @@
         {:else if directory.detailLoading && durablePersonID !== null && !details}<span class="header-status" role="status">Loading details…</span>{/if}
       {/snippet}
     </PersonHeader>
+    {#if touch.current && (profileID === null || savedProfile?.structuredProfile)}<PersonQuickActions {name} {routes} />{/if}
   {/if}
   {#if controller.timelineLoading && !detail && durablePersonID === null}
     <p role="status">Loading…</p>{#if onBack}<Button label="Back to People" onclick={onBack} />{/if}
