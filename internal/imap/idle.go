@@ -87,6 +87,7 @@ func (c *Client) WatchInbox(ctx context.Context, wake func()) error {
 	if renewInterval == 0 {
 		renewInterval = 20 * time.Minute
 	}
+	first := true
 	for {
 		var idle *imapclient.IdleCommand
 		err := idleBounded(ctx, 30*time.Second, conn, func() error {
@@ -100,13 +101,18 @@ func (c *Client) WatchInbox(ctx context.Context, wake func()) error {
 		if err != nil {
 			return idleResult(ctx, err, false)
 		}
-		// Read-only selection can itself emit EXISTS; readiness gives one
-		// explicit startup/reconnect catchup regardless of unsolicited data.
-		select {
-		case <-hints:
-		default:
+		if first {
+			first = false
+			// Read-only selection can itself emit EXISTS; readiness gives one
+			// explicit startup/reconnect catchup regardless of unsolicited data.
+			// Subsequent renewals do not drain hints so updates arriving during
+			// DONE -> IDLE are still delivered on the next select.
+			select {
+			case <-hints:
+			default:
+			}
+			wake()
 		}
-		wake()
 		renew := time.NewTimer(renewInterval)
 		listening := true
 		for listening {

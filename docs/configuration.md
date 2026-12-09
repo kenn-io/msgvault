@@ -1615,9 +1615,11 @@ enabled = true
 
 Copy the source's exact ACCOUNT identifier into `accounts.email`. A display name
 or alias can still be used for ordinary scheduled sync, but push requires the
-canonical identifier to keep hints bound to the selected source. Each selected
-source must have exactly one enabled account schedule. Duplicate or nonpositive
-IDs, unsupported source types, and more than eight IMAP watchers are rejected.
+canonical identifier to keep hints bound to the selected source. Duplicate or
+nonpositive IDs and more than eight IMAP watchers are rejected when loading
+config. Sources that are missing, retired, non-IMAP, or lack a single enabled
+account schedule log a warning at startup and keep polling fallback instead of
+stopping the daemon.
 
 The listener uses the source's existing password or Microsoft OAuth credentials
 and TLS/STARTTLS policy. It examines INBOX read-only and uses EXISTS, FETCH and

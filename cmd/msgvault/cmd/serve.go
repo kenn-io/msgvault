@@ -1126,7 +1126,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Email listeners own separate read-only sessions; provider hints only
 	// enter the existing scheduled ingestion gate.
-	emailPush, err := startEmailPush(ctx, cfg, s, sched, state, getOAuthMgr, attachmentMaint)
+	emailPush, err := startEmailPush(ctx, cfg, s, sched, state, attachmentMaint)
 	if err != nil {
 		<-serveSchedulers{sched, mediaSched}.Stop().Done()
 		return fmt.Errorf("configure email push: %w", err)
@@ -5107,14 +5107,6 @@ func scheduledGmailAccountIdentifier(selector string, src *store.Source) string 
 // on because IMAP page tokens are numeric offsets that don't survive
 // across processes (see syncfull.go).
 func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store, state *invocation) (*gmail.SyncSummary, error) {
-	return runIMAPSourceSync(ctx, src, s, state, false)
-}
-
-// runIMAPSourceSync runs one IMAP full sync. Polling tolerates a skipped
-// mailbox and retries it on the next run. With requireCompleteScan, a mailbox
-// the folder filter includes but the listing could not scan fails the run
-// with imaplib.ErrMailboxScanIncomplete, so source health counts it.
-func runIMAPSourceSync(ctx context.Context, src *store.Source, s *store.Store, state *invocation, requireCompleteScan bool) (*gmail.SyncSummary, error) {
 	if state == nil {
 		state = invocationFromContext(ctx)
 	}
@@ -5127,9 +5119,6 @@ func runIMAPSourceSync(ctx context.Context, src *store.Source, s *store.Store, s
 	logger := state.logger
 	imapOpts := imapFolderStateOptions(s, src, false, cfg, logger)
 	imapOpts = append(imapOpts, imapSyncFolderFilter(ctx, s, src.Identifier, state, nil, nil))
-	if requireCompleteScan {
-		imapOpts = append(imapOpts, imaplib.WithRequireCompleteScan())
-	}
 	apiClient, err := buildAPIClient(ctx, src, nil, nil, imapOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("build IMAP client: %w", err)

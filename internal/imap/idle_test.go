@@ -23,13 +23,14 @@ import (
 // This wire peer checks real EXAMINE/IDLE/DONE traffic. It deliberately never
 // implements a writable mailbox or an ingestion command.
 type idleWire struct {
-	address  string
-	commands chan string
-	idling   chan struct{}
-	updates  chan string
-	done     chan struct{}
-	exited   chan struct{}
-	stop     func()
+	address     string
+	commands    chan string
+	idling      chan struct{}
+	idleEntered chan struct{}
+	updates     chan string
+	done        chan struct{}
+	exited      chan struct{}
+	stop        func()
 }
 
 func startIdleWire(t *testing.T, capability, mode string) *idleWire {
@@ -42,7 +43,7 @@ func startIdleWire(t *testing.T, capability, mode string) *idleWire {
 
 func startIdleWireOnListener(t *testing.T, listener net.Listener, capability, mode string) *idleWire {
 	t.Helper()
-	w := &idleWire{address: listener.Addr().String(), commands: make(chan string, 64), idling: make(chan struct{}), updates: make(chan string, 16), done: make(chan struct{}), exited: make(chan struct{})}
+	w := &idleWire{address: listener.Addr().String(), commands: make(chan string, 64), idling: make(chan struct{}), idleEntered: make(chan struct{}, 16), updates: make(chan string, 16), done: make(chan struct{}), exited: make(chan struct{})}
 	w.stop = sync.OnceFunc(func() { _ = listener.Close(); close(w.done); <-w.exited })
 	t.Cleanup(w.stop)
 	caps := "IMAP4rev1"
@@ -103,6 +104,10 @@ func startIdleWireOnListener(t *testing.T, listener net.Listener, capability, mo
 				case <-w.idling:
 				default:
 					close(w.idling)
+				}
+				select {
+				case w.idleEntered <- struct{}{}:
+				default:
 				}
 				if mode == "stall-continuation" {
 					<-w.done
@@ -192,6 +197,33 @@ func TestWatchInboxReadOnlyHints(t *testing.T) {
 		assertions.NotContains(line, " STORE ")
 		assertions.NotContains(line, " LOGOUT")
 	}
+}
+
+func TestWatchInboxRenewalDoesNotTriggerCatchup(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	w := startIdleWire(t, "IDLE", "")
+	client := w.client(t)
+	client.idleRenewInterval = 10 * time.Millisecond // Real wire peer exercises IDLE renewal cycles.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wake := make(chan struct{}, 8)
+	result := make(chan error, 1)
+	go func() { result <- client.WatchInbox(ctx, func() { wake <- struct{}{} }) }()
+	// First IDLE issues the session's initial catchup wake.
+	<-w.idleEntered
+	<-wake
+	// Wait through two renewals (IDLE #2 and IDLE #3). By the time IDLE #3
+	// starts, IDLE #2 has completed its renewal cycle without waking.
+	<-w.idleEntered
+	<-w.idleEntered
+	assertions.Empty(wake, "IDLE renewal must not emit a spurious catchup wake")
+	// Genuine server updates after renewal still trigger a wake.
+	w.updates <- "* 2 EXISTS"
+	<-wake
+	cancel()
+	requirements.ErrorIs(<-result, context.Canceled)
+	requirements.NoError(client.Close())
 }
 
 func TestWatchInboxUnsupported(t *testing.T) {

@@ -85,145 +85,6 @@ func (g *wakeTestGate) BeginWorkContext(ctx context.Context) (func(), bool) {
 	}
 }
 
-func TestWakeReceiptUsesFuturePassAndWakeCallback(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		assertions := assert.New(t)
-		requirements := require.New(t)
-		ordinary := make(chan struct{})
-		release := make(chan struct{})
-		wakeStarted := make(chan struct{})
-		wakeRelease := make(chan struct{})
-		var notified atomic.Int32
-		s := New(func(context.Context, string) error { close(ordinary); <-release; return nil }).
-			WithCompletion(func() { notified.Add(1) }).
-			WithAccountWakeSyncFunc(func(context.Context, string) error { close(wakeStarted); <-wakeRelease; return nil })
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		requirements.NoError(s.TriggerSync(wakeTestAccount, false))
-		<-ordinary
-		result := make(chan error, 1)
-		go func() { result <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		synctest.Wait()
-		close(release)
-		<-wakeStarted
-		select {
-		case <-result:
-			requirements.FailNow("receipt completed from preceding pass")
-		default:
-		}
-		close(wakeRelease)
-		requirements.NoError(<-result)
-		assertions.Zero(notified.Load())
-		<-s.Stop().Done()
-	})
-}
-
-func TestWakeReceiptOutcomes(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		runErr error
-		refuse bool
-	}{
-		{"success before cleanup cancellation", nil, false},
-		{"failure", errors.New("synthetic failure"), false},
-		{"bare defer", ErrDeferUntilNextTrigger, false},
-		{"gate refusal", nil, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			requirements := require.New(t)
-			var gate WorkTracker = &fakeWorkTracker{}
-			if tc.refuse {
-				gate = wakeRefuseGate{}
-			}
-			s := New(func(context.Context, string) error { return tc.runErr }).WithWorkTracker(gate)
-			requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-			err := s.WakeAccountAndWait(t.Context(), wakeTestAccount)
-			if tc.refuse {
-				requirements.Error(err)
-			} else if tc.runErr != nil {
-				requirements.ErrorIs(err, tc.runErr)
-			} else {
-				requirements.NoError(err)
-			}
-			<-s.Stop().Done()
-		})
-	}
-}
-
-func TestWakeReceiptRejectsNilErrorPreemption(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		requirements := require.New(t)
-		tracker := &yieldingWorkTracker{}
-		tracker.yield.Store(true)
-		s := New(func(ctx context.Context, _ string) error {
-			select {
-			case <-jobctx.PreemptionSignal(ctx):
-			case <-ctx.Done():
-			}
-			return nil
-		}).WithWorkTracker(tracker)
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		err := s.WakeAccountAndWait(t.Context(), wakeTestAccount)
-		requirements.Error(err)
-		<-s.Stop().Done()
-	})
-}
-
-func TestWakeReceiptCancellationRemovalAndReplacement(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		assertions := assert.New(t)
-		requirements := require.New(t)
-		gate := &wakeTestGate{entered: make(chan struct{}, 4), allow: make(chan struct{})}
-		var calls atomic.Int32
-		s := New(func(context.Context, string) error { calls.Add(1); return nil }).WithWorkTracker(gate)
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		oldCron := s.cron.Entry(s.jobs[wakeTestAccount]).Job
-		ctx, cancel := context.WithCancel(t.Context())
-		canceled := make(chan error, 1)
-		go func() { canceled <- s.WakeAccountAndWait(ctx, wakeTestAccount) }()
-		<-gate.entered
-		cancel()
-		requirements.ErrorIs(<-canceled, context.Canceled)
-		removed := make(chan error, 1)
-		go func() { removed <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		synctest.Wait()
-		s.RemoveAccount(wakeTestAccount)
-		requirements.Error(<-removed)
-		_, err := s.WakeAccount(wakeTestAccount)
-		requirements.Error(err)
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		oldCron.Run()
-		fresh := make(chan error, 1)
-		go func() { fresh <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		<-gate.entered
-		// Release the stale gated run, then the new one. The old finisher must
-		// neither clear the new reservation nor execute the new registration.
-		gate.allow <- struct{}{}
-		gate.allow <- struct{}{}
-		requirements.NoError(<-fresh)
-		assertions.Equal(int32(1), calls.Load())
-		<-s.Stop().Done()
-		_, err = s.WakeAccount(wakeTestAccount)
-		requirements.Error(err)
-	})
-}
-
-func TestWakeReceiptStopAndUnknown(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		requirements := require.New(t)
-		gate := &wakeTestGate{entered: make(chan struct{}, 1), allow: make(chan struct{})}
-		s := New(func(context.Context, string) error { return nil }).WithWorkTracker(gate)
-		_, err := s.WakeAccount("missing")
-		requirements.Error(err)
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		result := make(chan error, 1)
-		go func() { result <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		<-gate.entered
-		stopped := s.Stop()
-		requirements.Error(<-result)
-		<-stopped.Done()
-	})
-}
-
 type wakeRefuseGate struct{}
 
 func (wakeRefuseGate) BeginWork() (func(), bool)                       { return nil, false }
@@ -237,7 +98,9 @@ func TestWakeRefusedGateClearsQueuedStatus(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(&logs, nil))
 		s := New(func(context.Context, string) error { return nil }).WithWorkTracker(wakeRefuseGate{}).WithLogger(logger)
 		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		requirements.Error(s.WakeAccountAndWait(t.Context(), wakeTestAccount))
+		d, err := s.WakeAccount(wakeTestAccount)
+		requirements.NoError(err)
+		assertions.Equal(JobStarted, d)
 		synctest.Wait()
 		status := s.Status()
 		requirements.Len(status, 1)
@@ -249,90 +112,37 @@ func TestWakeRefusedGateClearsQueuedStatus(t *testing.T) {
 	})
 }
 
-func TestWakeSettledQueuedPassCannotAcceptAnotherReceipt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		assertions := assert.New(t)
-		requirements := require.New(t)
-		gate := &wakeTestGate{entered: make(chan struct{}, 2), allow: make(chan struct{})}
-		s := New(func(context.Context, string) error { return nil }).WithWorkTracker(gate)
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		_, err := s.WakeAccount(wakeTestAccount)
-		requirements.NoError(err)
-		<-gate.entered
-		// Exercise the production settlement transition before its finisher
-		// runs, the admission race exposed by gate refusal.
-		s.mu.Lock()
-		pass := s.accounts[wakeTestAccount].active
-		settleAccountPassLocked(pass, errors.New("gate refused"))
-		s.mu.Unlock()
-		result := make(chan error, 1)
-		go func() { result <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		synctest.Wait()
-		s.mu.RLock()
-		joinedOld := len(pass.waiters)
-		s.mu.RUnlock()
-		assertions.Zero(joinedOld, "settled passes must be closed to new receipts")
-		gate.allow <- struct{}{}
-		<-gate.entered
-		gate.allow <- struct{}{}
-		requirements.NoError(<-result)
-		<-s.Stop().Done()
-	})
-}
-
-func TestWakeYieldContinuationRetainsStrictCallback(t *testing.T) {
+func TestWakeYieldContinuationRetainsWakeCallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		assertions := assert.New(t)
 		requirements := require.New(t)
 		tracker := &yieldingWorkTracker{}
 		tracker.yield.Store(true)
-		var ordinary, strict atomic.Int32
+		resumed := make(chan struct{})
+		var ordinary, wakeCalls atomic.Int32
 		s := New(func(context.Context, string) error { ordinary.Add(1); return nil }).WithWorkTracker(tracker)
 		s.WithAccountWakeSyncFunc(func(ctx context.Context, _ string) error {
-			if strict.Add(1) == 1 {
+			if wakeCalls.Add(1) == 1 {
 				<-jobctx.PreemptionSignal(ctx)
 				tracker.yield.Store(false)
+			} else {
+				close(resumed)
 			}
 			return nil
 		})
 		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		requirements.Error(s.WakeAccountAndWait(t.Context(), wakeTestAccount))
+		d, err := s.WakeAccount(wakeTestAccount)
+		requirements.NoError(err)
+		assertions.Equal(JobStarted, d)
+		<-resumed
 		synctest.Wait()
-		assertions.Equal(int32(2), strict.Load())
+		assertions.Equal(int32(2), wakeCalls.Load())
 		assertions.Zero(ordinary.Load(), "yield cannot resume through ordinary selector dispatch")
 		<-s.Stop().Done()
 	})
 }
 
-func TestWakeCancellationIsolatesSharedQueuedReceipt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		assertions := assert.New(t)
-		requirements := require.New(t)
-		gate := &wakeTestGate{entered: make(chan struct{}, 1), allow: make(chan struct{})}
-		var calls atomic.Int32
-		s := New(func(context.Context, string) error { calls.Add(1); return nil }).WithWorkTracker(gate)
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		ctx, cancel := context.WithCancel(t.Context())
-		first, second := make(chan error, 1), make(chan error, 1)
-		go func() { first <- s.WakeAccountAndWait(ctx, wakeTestAccount) }()
-		<-gate.entered
-		go func() { second <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		synctest.Wait()
-		cancel()
-		requirements.ErrorIs(<-first, context.Canceled)
-		select {
-		case <-second:
-			requirements.FailNow("canceling another caller settled this receipt")
-		default:
-		}
-		gate.allow <- struct{}{}
-		requirements.NoError(<-second)
-		assertions.Equal(int32(1), calls.Load())
-		<-s.Stop().Done()
-	})
-}
-
-func TestWakeReplacementFencesExecutingFinisher(t *testing.T) {
+func TestWakeReplacementFencesExecutingFinisherAndOldCron(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		assertions := assert.New(t)
 		requirements := require.New(t)
@@ -350,54 +160,30 @@ func TestWakeReplacementFencesExecutingFinisher(t *testing.T) {
 			return nil
 		})
 		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		oldReceipt, freshReceipt := make(chan error, 1), make(chan error, 1)
-		go func() { oldReceipt <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
+		oldCron := s.cron.Entry(s.jobs[wakeTestAccount]).Job
+		_, err := s.WakeAccount(wakeTestAccount)
+		requirements.NoError(err)
 		<-started
+		// Replace registration while the old pass is still executing.
 		requirements.NoError(s.AddAccount(wakeTestAccount, "0 1 * * *"))
-		requirements.Error(<-oldReceipt)
-		go func() { freshReceipt <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
+		oldCron.Run() // Stale cron closure must be ignored.
+		d, err := s.WakeAccount(wakeTestAccount)
+		requirements.NoError(err)
+		assertions.Equal(JobStarted, d)
 		<-started
+		// Finishing the old pass must not clear the replacement's running state.
 		close(oldRelease)
 		synctest.Wait()
 		status := s.Status()
 		requirements.Len(status, 1)
 		assertions.True(status[0].Running)
-		select {
-		case <-freshReceipt:
-			requirements.FailNow("old finisher settled replacement receipt")
-		default:
-		}
 		close(newRelease)
-		requirements.NoError(<-freshReceipt)
 		<-s.Stop().Done()
+		assertions.Equal(int32(2), calls.Load())
 	})
 }
 
-func TestWakeStopSettlesActiveAndPendingBeforeDrain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		requirements := require.New(t)
-		started, release := make(chan struct{}), make(chan struct{})
-		s := New(func(context.Context, string) error { close(started); <-release; return nil })
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		active, pending := make(chan error, 1), make(chan error, 1)
-		go func() { active <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		<-started
-		go func() { pending <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		synctest.Wait()
-		drained := s.Stop()
-		requirements.Error(<-active)
-		requirements.Error(<-pending)
-		select {
-		case <-drained.Done():
-			requirements.FailNow("Stop reported drain before blocked callback returned")
-		default:
-		}
-		close(release)
-		<-drained.Done()
-	})
-}
-
-func TestWakeExactKeysAndReceiptBeforeAsyncPostSync(t *testing.T) {
+func TestWakeExactKeysRemovedAndStopped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		requirements := require.New(t)
 		s := New(func(context.Context, string) error { return nil }).WithWorkTracker(&fakeWorkTracker{})
@@ -405,13 +191,14 @@ func TestWakeExactKeysAndReceiptBeforeAsyncPostSync(t *testing.T) {
 		for _, key := range []string{"Mail@example.test", " mail@example.test", "mail@example.test ", "other@example.test"} {
 			_, err := s.WakeAccount(key)
 			requirements.Error(err)
-			requirements.Error(s.WakeAccountAndWait(t.Context(), key))
 		}
-		postStarted := make(chan struct{})
-		s.SetVisualPostSyncJob(func(ctx context.Context) error { close(postStarted); <-ctx.Done(); return ctx.Err() })
-		requirements.NoError(s.WakeAccountAndWait(t.Context(), wakeTestAccount))
-		<-postStarted // provider is still blocked after receipt success
+		s.RemoveAccount(wakeTestAccount)
+		_, err := s.WakeAccount(wakeTestAccount)
+		requirements.Error(err)
+		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
 		<-s.Stop().Done()
+		_, err = s.WakeAccount(wakeTestAccount)
+		requirements.Error(err)
 	})
 }
 
@@ -480,10 +267,10 @@ func TestWakeQueuedOrdinaryPassKeepsItsCallbackAndManualOutcome(t *testing.T) {
 				assertions := assert.New(t)
 				requirements := require.New(t)
 				gate := &wakeTestGate{entered: make(chan struct{}, 4), allow: make(chan struct{})}
-				var ordinary, strict, completion atomic.Int32
-				incomplete := errors.New("strict pass incomplete")
+				var ordinary, wakeCalls, completion atomic.Int32
+				incomplete := errors.New("wake pass incomplete")
 				s := New(func(context.Context, string) error { ordinary.Add(1); return nil }).WithWorkTracker(gate).
-					WithCompletion(func() { completion.Add(1) }).WithAccountWakeSyncFunc(func(context.Context, string) error { strict.Add(1); return incomplete })
+					WithCompletion(func() { completion.Add(1) }).WithAccountWakeSyncFunc(func(context.Context, string) error { wakeCalls.Add(1); return incomplete })
 				requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
 				if origin == "cron" {
 					go s.onAccountTick(wakeTestAccount)
@@ -491,34 +278,34 @@ func TestWakeQueuedOrdinaryPassKeepsItsCallbackAndManualOutcome(t *testing.T) {
 					requirements.NoError(s.TriggerSync(wakeTestAccount, origin == "manual"))
 				}
 				<-gate.entered
-				result := make(chan error, 1)
-				go func() { result <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-				synctest.Wait()
-				// A later ordinary tick cannot erase the pending strict intent.
+				d, err := s.WakeAccount(wakeTestAccount)
+				requirements.NoError(err)
+				assertions.Equal(JobPending, d)
+				// A later ordinary tick coalesces with the pending follow-up.
 				s.onAccountTick(wakeTestAccount)
 				close(gate.allow)
-				requirements.ErrorIs(<-result, incomplete)
 				synctest.Wait()
 				assertions.Equal(int32(1), ordinary.Load(), "an accepted ordinary pass must keep its callback")
-				assertions.Equal(int32(1), strict.Load())
+				assertions.Equal(int32(1), wakeCalls.Load())
 				want := int32(0)
 				if origin == "manual" {
 					want = 1
 				}
-				assertions.Equal(want, completion.Load(), "strict outcome cannot redefine the preceding manual pass")
+				assertions.Equal(want, completion.Load(), "wake outcome cannot redefine the preceding manual pass")
 				<-s.Stop().Done()
 			})
 		})
 	}
 }
 
-func TestWakeStrictPassCannotCompleteYieldedManualScope(t *testing.T) {
+func TestWakeHintDoesNotDropYieldedManualCompletion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		assertions := assert.New(t)
 		requirements := require.New(t)
 		tracker := &yieldingWorkTracker{}
 		started := make(chan struct{})
-		var ordinary, strict, completions, notifiedAtOrdinary atomic.Int32
+		completed := make(chan struct{})
+		var ordinary, wakeCalls, completions, notifiedAtOrdinary atomic.Int32
 		s := New(func(ctx context.Context, _ string) error {
 			if ordinary.Add(1) == 1 {
 				close(started)
@@ -526,52 +313,21 @@ func TestWakeStrictPassCannotCompleteYieldedManualScope(t *testing.T) {
 				tracker.yield.Store(false)
 			}
 			return nil
-		}).WithWorkTracker(tracker).WithAccountWakeSyncFunc(func(context.Context, string) error { strict.Add(1); return nil }).
-			WithCompletion(func() { completions.Add(1); notifiedAtOrdinary.Store(ordinary.Load()) })
+		}).WithWorkTracker(tracker).WithAccountWakeSyncFunc(func(context.Context, string) error { wakeCalls.Add(1); return nil }).
+			WithCompletion(func() { completions.Add(1); notifiedAtOrdinary.Store(ordinary.Load()); close(completed) })
 		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
 		requirements.NoError(s.TriggerSync(wakeTestAccount, true))
 		<-started
-		result := make(chan error, 1)
-		go func() { result <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
-		synctest.Wait()
-		tracker.yield.Store(true)
-		requirements.NoError(<-result)
-		synctest.Wait()
-		assertions.Equal(int32(2), ordinary.Load())
-		assertions.Equal(int32(1), strict.Load())
-		assertions.Equal(int32(1), completions.Load())
-		assertions.Equal(int32(2), notifiedAtOrdinary.Load(), "strict success cannot notify before ordinary reconciliation succeeds")
-		<-s.Stop().Done()
-	})
-}
-
-func TestWakeHintsCannotOverwritePendingCronScope(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		assertions := assert.New(t)
-		requirements := require.New(t)
-		started, release := make(chan struct{}), make(chan struct{})
-		var ordinary, strict atomic.Int32
-		s := New(func(context.Context, string) error { ordinary.Add(1); return nil }).
-			WithAccountWakeSyncFunc(func(context.Context, string) error {
-				if strict.Add(1) == 1 {
-					close(started)
-					<-release
-				}
-				return nil
-			})
-		requirements.NoError(s.AddAccount(wakeTestAccount, "0 0 * * *"))
-		_, err := s.WakeAccount(wakeTestAccount)
+		d, err := s.WakeAccount(wakeTestAccount)
 		requirements.NoError(err)
-		<-started
-		s.onAccountTick(wakeTestAccount)
-		result := make(chan error, 1)
-		go func() { result <- s.WakeAccountAndWait(t.Context(), wakeTestAccount) }()
+		assertions.Equal(JobPending, d)
+		tracker.yield.Store(true)
+		<-completed
 		synctest.Wait()
-		close(release)
-		requirements.NoError(<-result)
-		synctest.Wait()
-		assertions.Equal(int32(1), ordinary.Load(), "hints must retain the distinct cron scope")
-		assertions.Equal(int32(2), strict.Load())
+		assertions.Equal(int32(2), ordinary.Load(), "yielded manual sync must resume through the ordinary callback")
+		assertions.Zero(wakeCalls.Load(), "resumed full manual sync covers the hint without a redundant extra pass")
+		assertions.Equal(int32(1), completions.Load())
+		assertions.Equal(int32(2), notifiedAtOrdinary.Load(), "manual completion must fire after resumed ordinary pass")
 		<-s.Stop().Done()
 	})
 }

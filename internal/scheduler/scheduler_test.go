@@ -70,9 +70,9 @@ func TestRemoveAccountClearsPendingFollowup(t *testing.T) {
 
 	s.mu.Lock()
 	registration := s.accounts[email]
-	pass := newAccountPass(false)
+	pass := &accountPass{}
 	registration.active = pass
-	registration.pending = []*accountPass{newAccountPass(false)}
+	registration.pending = &accountPass{}
 	s.running[email] = true
 	s.pending[email] = true
 	s.mu.Unlock()

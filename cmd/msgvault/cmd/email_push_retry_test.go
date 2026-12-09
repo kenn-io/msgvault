@@ -107,29 +107,38 @@ func TestEmailPushListenerRetriesTransientStoreRead(t *testing.T) {
 	s := scheduler.New(func(context.Context, string) error { return errors.New("unexpected sync") }).WithLogger(slog.New(slog.DiscardHandler))
 	requirements.NoError(s.AddAccount(binding.identifier, "0 0 * * *"))
 	ctx, cancel := context.WithCancel(t.Context())
+	attempts := make(chan int, 4)
+	releaseRetry := make(chan struct{})
+	retryDelay := func(attempt int) time.Duration {
+		attempts <- attempt
+		if attempt >= 1 {
+			select {
+			case <-releaseRetry:
+			case <-ctx.Done():
+			}
+		}
+		return 0
+	}
 	done := make(chan struct{})
-	go func() { defer close(done); runIMAPPushListener(ctx, binding, st, s, state) }()
+	go func() { defer close(done); runIMAPPushListener(ctx, binding, st, s, state, retryDelay) }()
 	t.Cleanup(func() {
 		cancel()
+		close(releaseRetry)
 		release()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			requirements.FailNow("listener did not join after cancellation")
-		}
+		<-done
 		<-s.Stop().Done()
 	})
-	// The second retry log proves the listener survived a full backoff and
-	// read the still-locked store again instead of stopping after one failure.
-	for attempt := range 2 {
+	// Receiving attempt 0 and attempt 1 proves the listener survived backoff
+	// and read the still-locked store again instead of stopping after one failure.
+	for wantAttempt := range 2 {
 		select {
-		case <-retry:
+		case gotAttempt := <-attempts:
+			requirements.Equal(wantAttempt, gotAttempt)
 		case <-done:
-			requirements.FailNow("transient store failure permanently stopped the listener", "after %d retries", attempt)
-		case <-time.After(10 * time.Second):
-			requirements.FailNow("listener did not admit a retry", "after %d retries", attempt)
+			requirements.FailNow("transient store failure permanently stopped the listener", "before attempt %d", wantAttempt)
 		}
 	}
+	<-retry
 	select {
 	case <-done:
 		requirements.FailNow("listener stopped while the store stayed locked")
@@ -140,11 +149,20 @@ func TestEmailPushListenerRetriesTransientStoreRead(t *testing.T) {
 func TestEmailPushStrictDurableDebt(t *testing.T) {
 	requirements := require.New(t)
 	st, cfg, src := emailPushFixture(t)
-	s := scheduler.New(func(context.Context, string) error { return errors.New("unexpected ordinary sync") }).WithLogger(slog.New(slog.DiscardHandler))
+	results := make(chan error, 2)
+	s := scheduler.New(func(context.Context, string) error { return errors.New("unexpected ordinary sync") }).
+		WithLogger(slog.New(slog.DiscardHandler)).
+		WithRunWrapper(func(fn func(context.Context) error) func(context.Context) error {
+			return func(ctx context.Context) error {
+				err := fn(ctx)
+				results <- err
+				return err
+			}
+		})
 	t.Cleanup(func() { <-s.Stop().Done() })
 	_, failures := s.AddAccountsFromConfig(cfg)
 	requirements.Empty(failures)
-	bindings, err := emailPushBindings(t.Context(), cfg, st, s)
+	bindings, err := emailPushBindings(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
 	requirements.NoError(err)
 	s.WithAccountWakeSyncFunc(emailPushWakeSync(bindings, st, func(context.Context, *store.Source) (*gmail.SyncSummary, error) {
 		return &gmail.SyncSummary{}, nil
@@ -152,16 +170,20 @@ func TestEmailPushStrictDurableDebt(t *testing.T) {
 	run, err := st.StartSync(src.ID, "incremental")
 	requirements.NoError(err)
 	requirements.NoError(st.PauseSyncWithCheckpoint(t.Context(), run, &store.Checkpoint{PageToken: "resume-cursor"}))
-	requirements.ErrorIs(s.WakeAccountAndWait(t.Context(), src.Identifier), errEmailPushIncomplete, "a clean callback cannot erase durable debt")
+	_, err = s.WakeAccount(src.Identifier)
+	requirements.NoError(err)
+	requirements.ErrorIs(<-results, errEmailPushIncomplete, "a clean callback cannot erase durable debt")
 	recovered, err := st.StartSync(src.ID, "incremental")
 	requirements.NoError(err)
 	requirements.NoError(st.CompleteSync(recovered, "1002"))
-	requirements.NoError(s.WakeAccountAndWait(t.Context(), src.Identifier), "completed recovery permits the same source to acknowledge")
+	_, err = s.WakeAccount(src.Identifier)
+	requirements.NoError(err)
+	requirements.NoError(<-results, "completed recovery permits the same source to succeed")
 }
 
 // emailPushRealIMAPWake binds the fixture source to an in-memory IMAP server
 // and routes wake passes through the daemon's real IMAP sync.
-func emailPushRealIMAPWake(t *testing.T, addr string) (*store.Store, *store.Source, *scheduler.Scheduler) {
+func emailPushRealIMAPWake(t *testing.T, addr string) (*store.Store, *store.Source, *scheduler.Scheduler, <-chan error) {
 	t.Helper()
 	requirements := require.New(t)
 	st, cfg, src := emailPushFixture(t)
@@ -175,49 +197,41 @@ func emailPushRealIMAPWake(t *testing.T, addr string) (*store.Store, *store.Sour
 	requirements.NoError(imaplib.SaveCredentials(cfg.TokensDir(), src.Identifier, testutil.IMAPTestPassword))
 	cfg.Analytics.AutoBuildCache = false
 	state := testInvocationWithConfig(cfg)
-	s := scheduler.New(func(context.Context, string) error { return errors.New("unexpected ordinary sync") }).WithLogger(slog.New(slog.DiscardHandler))
+	results := make(chan error, 4)
+	s := scheduler.New(func(context.Context, string) error { return errors.New("unexpected ordinary sync") }).
+		WithLogger(slog.New(slog.DiscardHandler)).
+		WithRunWrapper(func(fn func(context.Context) error) func(context.Context) error {
+			return func(ctx context.Context) error {
+				err := fn(ctx)
+				results <- err
+				return err
+			}
+		})
 	t.Cleanup(func() { <-s.Stop().Done() })
 	_, failures := s.AddAccountsFromConfig(cfg)
 	requirements.Empty(failures)
-	bindings, err := emailPushBindings(t.Context(), cfg, st, s)
+	bindings, err := emailPushBindings(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
 	requirements.NoError(err)
 	s.WithAccountWakeSyncFunc(emailPushWakeSync(bindings, st, func(ctx context.Context, current *store.Source) (*gmail.SyncSummary, error) {
-		return runEmailPushSource(ctx, current, st, state, nil)
+		return runEmailPushSource(ctx, current, st, state)
 	}))
-	return st, src, s
+	return st, src, s, results
 }
 
 func TestEmailPushIMAPRecoversEarlierFetchFailure(t *testing.T) {
 	requirements := require.New(t)
 	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1})
-	st, src, s := emailPushRealIMAPWake(t, addr)
+	st, src, s, results := emailPushRealIMAPWake(t, addr)
 	// An earlier IMAP sync could not fetch the message. IMAP never records an
 	// incremental run, so only this pass's own outcome can show recovery.
 	failed, err := st.StartSync(src.ID, "full")
 	requirements.NoError(err)
 	requirements.NoError(st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: failed, SourceMessageID: "INBOX|1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error"}))
 	requirements.NoError(st.FailSync(failed, "synthetic fetch failure"))
-	requirements.NoError(s.WakeAccountAndWait(t.Context(), src.Identifier), "a clean full IMAP pass archives the message and acknowledges")
+	_, err = s.WakeAccount(src.Identifier)
+	requirements.NoError(err)
+	requirements.NoError(<-results, "a clean full IMAP pass archives the message and succeeds")
 	var archived int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), src.ID).Scan(&archived))
 	assert.Equal(t, 1, archived)
-}
-
-func TestEmailPushIMAPFailsWhenMailboxCannotBeScanned(t *testing.T) {
-	addr, _ := testutil.StartIMAPMemServerWithSelectError(t, map[string]int{"INBOX": 1, "Archive": 1}, nil, "Archive")
-	st, src, s := emailPushRealIMAPWake(t, addr)
-	for range 3 {
-		err := s.WakeAccountAndWait(t.Context(), src.Identifier)
-		require.ErrorIs(t, err, errEmailPushIncomplete, "an included mailbox that cannot be selected leaves mail unarchived")
-		require.ErrorContains(t, err, "Some mailboxes could not be scanned")
-	}
-	// Each incomplete pass fails its own sync run, so source health and
-	// failing-source alerts see three failures in a row.
-	failing, err := st.ListSourceFailureRuns(t.Context(), 3)
-	require.NoError(t, err)
-	require.Len(t, failing, 1)
-	assert.Equal(t, src.Identifier, failing[0].Identifier)
-	assert.Equal(t, 3, failing[0].ConsecutiveFailures)
-	assert.Contains(t, failing[0].LastError, imaplib.ErrMailboxScanIncomplete.Error())
-	assert.NotContains(t, failing[0].LastError, "Archive", "the recorded reason names no mailbox")
 }

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -38,13 +39,25 @@ func emailPushFixture(t *testing.T) (*store.Store, *config.Config, *store.Source
 }
 
 func TestEmailPushBindingValidation(t *testing.T) {
-	for _, kind := range []string{"valid", "wrong-type", "missing", "disabled", "empty-schedule", "alias-key", "duplicate-key"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, tc := range []struct {
+		kind       string
+		wantReason string
+	}{
+		{kind: "valid"},
+		{kind: "wrong-type", wantReason: "source is not IMAP"},
+		{kind: "missing", wantReason: "source not found"},
+		{kind: "retired", wantReason: "source is retired"},
+		{kind: "disabled", wantReason: "source needs an enabled account schedule"},
+		{kind: "empty-schedule", wantReason: "source needs an enabled account schedule"},
+		{kind: "alias-key", wantReason: "source needs exactly one enabled schedule using its account identifier"},
+		{kind: "duplicate-key", wantReason: "source needs exactly one enabled schedule using its account identifier"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
 			st, cfg, src := emailPushFixture(t)
 			s := scheduler.New(func(context.Context, string) error { return nil })
-			switch kind {
+			switch tc.kind {
 			case "wrong-type":
 				other, err := st.GetOrCreateSource(sourceTypeGmail, "other@example.test")
 				requirements.NoError(err)
@@ -52,6 +65,11 @@ func TestEmailPushBindingValidation(t *testing.T) {
 				cfg.Accounts[0].Email = other.Identifier
 			case "missing":
 				cfg.EmailPush.IMAPSourceIDs = []int64{src.ID + 999}
+			case "retired":
+				dest, err := st.GetOrCreateSource(sourceTypeIMAP, "imap://dest@example.test")
+				requirements.NoError(err)
+				_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: src.ID, IntoSourceID: dest.ID})
+				requirements.NoError(err)
 			case "disabled":
 				cfg.Accounts[0].Enabled = false
 			case "empty-schedule":
@@ -63,25 +81,47 @@ func TestEmailPushBindingValidation(t *testing.T) {
 			}
 			_, errs := s.AddAccountsFromConfig(cfg)
 			requirements.Empty(errs)
-			bindings, err := emailPushBindings(t.Context(), cfg, st, s)
-			if kind == "valid" {
-				requirements.NoError(err)
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			bindings, err := emailPushBindings(t.Context(), cfg, st, s, logger)
+			requirements.NoError(err, "per-source push issues must warn and fall back to polling without failing startup")
+			if tc.kind == "valid" {
 				assertions.Equal(src.ID, bindings[src.Identifier].sourceID)
+				assertions.Empty(logs.String())
 			} else {
-				requirements.ErrorIs(err, errEmailPushBinding)
-				assertions.Equal("enable a schedule using the active source's exact account identifier", errEmailPushBinding.Error())
-				if kind == "disabled" || kind == "empty-schedule" {
-					assertions.Equal("Source "+strconv.FormatInt(src.ID, 10)+" needs an enabled account schedule", err.Error())
-					assertions.Same(errEmailPushBinding, errors.Unwrap(err))
-				}
-				if kind == "alias-key" || kind == "duplicate-key" {
-					assertions.Same(errEmailPushBinding, errors.Unwrap(err))
-					assertions.Equal("Source "+strconv.FormatInt(src.ID, 10)+" needs exactly one enabled schedule using its account identifier", err.Error())
-				}
+				assertions.Empty(bindings)
+				assertions.Contains(logs.String(), "email push IMAP source skipped; polling fallback retained")
+				assertions.Contains(logs.String(), tc.wantReason)
 			}
 			<-s.Stop().Done()
 		})
 	}
+}
+
+func TestEmailPushStartupSkipsRemovedSourceAndKeepsValidSource(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	st, cfg, validSrc := emailPushFixture(t)
+	removedSrc, err := st.GetOrCreateSource(sourceTypeIMAP, "imap://removed@example.test")
+	requirements.NoError(err)
+	_, _, err = st.RemoveSourceSerialized(t.Context(), removedSrc.ID)
+	requirements.NoError(err)
+
+	cfg.EmailPush.IMAPSourceIDs = []int64{removedSrc.ID, validSrc.ID}
+	s := scheduler.New(func(context.Context, string) error { return nil }).WithLogger(slog.New(slog.DiscardHandler))
+	_, errs := s.AddAccountsFromConfig(cfg)
+	requirements.Empty(errs)
+	t.Cleanup(func() { <-s.Stop().Done() })
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	bindings, err := emailPushBindings(t.Context(), cfg, st, s, logger)
+	requirements.NoError(err)
+	requirements.Len(bindings, 1)
+	assertions.Equal(validSrc.ID, bindings[validSrc.Identifier].sourceID)
+	assertions.Contains(logs.String(), "email push IMAP source skipped; polling fallback retained")
+	assertions.Contains(logs.String(), "source_id="+strconv.FormatInt(removedSrc.ID, 10))
+	assertions.Contains(logs.String(), "source not found")
 }
 
 // Lookup failures keep the Store's useful context without repeating it.
@@ -127,7 +167,7 @@ func TestEmailPushSourceGuardRejectsRetirementAndReplacement(t *testing.T) {
 			s := scheduler.New(func(context.Context, string) error { return nil })
 			_, errs := s.AddAccountsFromConfig(cfg)
 			requirements.Empty(errs)
-			bindings, err := emailPushBindings(t.Context(), cfg, st, s)
+			bindings, err := emailPushBindings(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
 			requirements.NoError(err)
 			var ran atomic.Int32
 			callback := emailPushWakeSync(bindings, st, func(_ context.Context, selected *store.Source) (*gmail.SyncSummary, error) {
@@ -183,7 +223,7 @@ func TestEmailPushStrictSummaryOutcome(t *testing.T) {
 	s := scheduler.New(func(context.Context, string) error { return nil })
 	_, errs := s.AddAccountsFromConfig(cfg)
 	requirements.Empty(errs)
-	bindings, err := emailPushBindings(t.Context(), cfg, st, s)
+	bindings, err := emailPushBindings(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
 	requirements.NoError(err)
 	for _, tc := range []struct {
 		name    string
@@ -283,39 +323,45 @@ func TestEmailPushHintArchivesThroughRealIMAPSync(t *testing.T) {
 	// Use the actual cache policy, including its invocation-context check.
 	// SQL/live-data mode needs no subprocess or generated analytics files.
 	cfg.Analytics.AutoBuildCache = false
-	var ordinary atomic.Int32
+	var ordinary, totalRuns atomic.Int32
+	syncDone := make(chan error, 8)
 	s := scheduler.New(func(context.Context, string) error {
 		ordinary.Add(1)
 		return errors.New("unexpected ordinary dispatcher")
-	}).WithLogger(slog.New(slog.DiscardHandler))
+	}).WithLogger(slog.New(slog.DiscardHandler)).WithRunWrapper(func(fn func(context.Context) error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			err := fn(ctx)
+			totalRuns.Add(1)
+			syncDone <- err
+			return err
+		}
+	})
 	_, errs := s.AddAccountsFromConfig(cfg)
 	requirements.Empty(errs)
-	runtime, err := startEmailPush(t.Context(), cfg, st, s, state, nil, nil)
+	runtime, err := startEmailPush(t.Context(), cfg, st, s, state, nil)
 	requirements.NoError(err)
-	t.Cleanup(func() { runtime.Stop(); <-s.Stop().Done() })
+	stopped := sync.OnceFunc(func() { runtime.Stop(); <-s.Stop().Done() })
+	t.Cleanup(stopped)
 	<-ready.ready
-	count := func(want int) bool {
+	count := func() int {
 		var got int
-		err := st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), src.ID).Scan(&got)
-		return err == nil && got == want
+		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), src.ID).Scan(&got))
+		return got
 	}
-	requirements.Eventually(func() bool { return count(1) }, 10*time.Second, 20*time.Millisecond)
-	// Startup can request more than one catchup sync. Let all of them finish
-	// so only the IDLE hint can archive the message appended next.
-	idle := func() bool {
-		for _, status := range s.Status() {
-			if status.Email == src.Identifier {
-				return !status.Running && !status.Queued && !status.Pending
-			}
-		}
-		return false
-	}
-	requirements.Eventually(idle, 10*time.Second, 20*time.Millisecond)
+	// Startup requests exactly one catchup sync after IDLE is established.
+	requirements.NoError(<-syncDone, "startup catchup sync must succeed with cache disabled")
+	assertions.Equal(1, count())
+
+	// Append a second message after the first sync finished so only the IDLE
+	// hint can trigger its archival.
 	testutil.AppendIMAPMessageWithoutMessageID(t, user, "INBOX", "second synthetic message")
-	requirements.Eventually(func() bool { return count(2) }, 10*time.Second, 20*time.Millisecond)
+	requirements.NoError(<-syncDone, "IDLE hint sync must succeed")
+	assertions.Equal(2, count())
+
+	stopped()
+	assertions.Equal(int32(2), totalRuns.Load(), "connect and one IDLE update must trigger exactly two syncs")
 	assertions.True(s.IsScheduled(src.Identifier), "poll fallback remains registered")
 	assertions.Zero(ordinary.Load())
-	requirements.NoError(s.WakeAccountAndWait(t.Context(), src.Identifier), "a complete real sync with cache disabled must produce a successful receipt")
 }
 
 type emailPushHeldGate struct{ entered, release chan struct{} }
@@ -339,17 +385,26 @@ func TestEmailPushSourceRetiredBetweenAdmissionAndGate(t *testing.T) {
 	st, cfg, src := emailPushFixture(t)
 	gate := &emailPushHeldGate{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	var calls atomic.Int32
-	s := scheduler.New(func(context.Context, string) error { return errors.New("ordinary callback must not run") }).WithWorkTracker(gate)
+	result := make(chan error, 1)
+	s := scheduler.New(func(context.Context, string) error { return errors.New("ordinary callback must not run") }).
+		WithWorkTracker(gate).
+		WithRunWrapper(func(fn func(context.Context) error) func(context.Context) error {
+			return func(ctx context.Context) error {
+				err := fn(ctx)
+				result <- err
+				return err
+			}
+		})
 	_, errs := s.AddAccountsFromConfig(cfg)
 	requirements.Empty(errs)
-	bindings, err := emailPushBindings(t.Context(), cfg, st, s)
+	bindings, err := emailPushBindings(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
 	requirements.NoError(err)
 	s.WithAccountWakeSyncFunc(emailPushWakeSync(bindings, st, func(context.Context, *store.Source) (*gmail.SyncSummary, error) {
 		calls.Add(1)
 		return &gmail.SyncSummary{}, nil
 	}))
-	result := make(chan error, 1)
-	go func() { result <- s.WakeAccountAndWait(t.Context(), src.Identifier) }()
+	_, err = s.WakeAccount(src.Identifier)
+	requirements.NoError(err)
 	<-gate.entered
 	other, err := st.GetOrCreateSource(sourceTypeIMAP, "imap://destination@example.test")
 	requirements.NoError(err)

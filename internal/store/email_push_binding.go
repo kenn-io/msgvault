@@ -33,10 +33,16 @@ func (s *Store) BindEmailPushSource(ctx context.Context, sourceID int64) (*Sourc
 		var err error
 		source, err = scanSource(tx.QueryRowContext(ctx, `SELECT `+sourceCatalogColumns+` FROM sources WHERE id = ?`, sourceID))
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("source %d: %w", sourceID, ErrSourceNotFound)
+			}
 			return err
 		}
-		if (source.SourceType != emailPushIMAPSourceType && source.SourceType != "gmail") || source.HistoryOnly || source.MergedIntoSourceID != 0 {
-			return errors.New("email push requires an active email source")
+		if source.HistoryOnly || source.MergedIntoSourceID != 0 {
+			return fmt.Errorf("source %d: %w", sourceID, ErrSourceRetired)
+		}
+		if source.SourceType != emailPushIMAPSourceType {
+			return fmt.Errorf("%w: email push requires an active IMAP source", ErrSourceSettingsInvalid)
 		}
 		key := emailPushBindingKey(sourceID)
 		err = tx.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`, key).Scan(&token)

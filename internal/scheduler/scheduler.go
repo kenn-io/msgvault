@@ -550,12 +550,6 @@ func (s *Scheduler) Stop() context.Context {
 
 	s.mu.Lock()
 	s.stopped = true
-	for _, registration := range s.accounts {
-		settleAccountPassLocked(registration.active, errors.New("scheduler is stopped"))
-		for _, pass := range registration.pending {
-			settleAccountPassLocked(pass, errors.New("scheduler is stopped"))
-		}
-	}
 	s.mu.Unlock()
 
 	cronCtx := s.cron.Stop()
@@ -583,12 +577,11 @@ func (s *Scheduler) runAccountPass(email string, registration *accountRegistrati
 
 	done, ok := s.beginWork("scheduled sync of "+email, true)
 	s.mu.Lock()
-	valid := s.accounts[email] == registration && registration.active == pass && !pass.settled && !s.stopped
+	valid := s.accounts[email] == registration && registration.active == pass && !s.stopped
 	if !ok || !valid {
 		if valid {
 			delete(s.queuedAt, email)
 		}
-		settleAccountPassLocked(pass, errors.New("wake reconciliation did not acquire an active account gate"))
 		s.mu.Unlock()
 		if ok {
 			done()
@@ -616,27 +609,14 @@ func (s *Scheduler) runAccountPass(email string, registration *accountRegistrati
 	preemptible := preemptionPolicy == nil || preemptionPolicy(email)
 	runCtx, endRun := s.jobContext("sync "+email, preemptible, false, 0)
 	err := s.wrapRun(func(ctx context.Context) error { return run(ctx, email) })(runCtx)
-	// Capture before endRun: cleanup cancels the bookkeeping context on success.
-	receiptErr := err
-	if cause := context.Cause(runCtx); cause != nil {
-		receiptErr = errors.Join(receiptErr, cause)
-	}
-	if jobctx.PreemptionRequested(runCtx) {
-		receiptErr = errors.Join(receiptErr, ErrYieldedToWaiter)
-	}
 	endRun()
 	yielded := yieldedToWaiter(runCtx) || jobctx.PreemptionRequested(runCtx)
 
 	s.mu.Lock()
 	if s.accounts[email] != registration || registration.active != pass {
-		settleAccountPassLocked(pass, errors.New("wake account registration changed during reconciliation"))
 		s.mu.Unlock()
 		return
 	}
-	if s.stopped {
-		receiptErr = errors.Join(receiptErr, errors.New("scheduler is stopped"))
-	}
-	settleAccountPassLocked(pass, receiptErr)
 	var completion func()
 	if !pass.wake && (!yielded || jobctx.ErrorAfterYield(runCtx, err) != nil) {
 		if err == nil && !yielded && !s.stopped && s.ctx.Err() == nil && s.manual[email] {
@@ -650,7 +630,10 @@ func (s *Scheduler) runAccountPass(email string, registration *accountRegistrati
 			logScheduledSyncError(s.logger, email, time.Since(start), callbackErr)
 		}
 		if _, scheduled := s.jobs[email]; scheduled {
-			s.pendingAccountPassLocked(email, registration, pass.wake)
+			if !pass.wake || registration.pending == nil {
+				registration.pending = &accountPass{wake: pass.wake}
+				s.pending[email] = true
+			}
 		}
 		s.logger.Info("scheduled sync yielded to a waiting operation; queued follow-up",
 			"email", email,
@@ -780,7 +763,7 @@ func (s *Scheduler) TriggerSync(email string, manual bool) error {
 	}
 
 	s.manual[email] = manual
-	s.startAccountPassLocked(email, s.accounts[email], newAccountPass(false))
+	s.startAccountPassLocked(email, s.accounts[email], &accountPass{})
 	return nil
 }
 

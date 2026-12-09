@@ -67,7 +67,11 @@ func TestEmailPushBindingRetiresWithSourceMerge(t *testing.T) {
 	_, err = st.EmailPushBoundSource(t.Context(), from.ID, token)
 	requirements.Error(err)
 	_, _, err = st.BindEmailPushSource(t.Context(), from.ID)
-	requirements.Error(err, "retired sources cannot receive a fresh binding")
+	requirements.ErrorIs(err, store.ErrSourceRetired, "retired sources cannot receive a fresh binding")
+	gmailSrc, err := st.GetOrCreateSource("gmail", "owner@example.test")
+	requirements.NoError(err)
+	_, _, err = st.BindEmailPushSource(t.Context(), gmailSrc.ID)
+	requirements.ErrorIs(err, store.ErrSourceSettingsInvalid, "non-IMAP sources cannot receive an IMAP push binding")
 }
 
 func TestEmailPushBindingCanceledStartupDoesNotInstallToken(t *testing.T) {
