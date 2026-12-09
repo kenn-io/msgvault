@@ -51,12 +51,8 @@ type CardDAVGoogleSignInRequest struct {
 
 // googleContactsManager checks the connection, account, and OAuth app of a
 // Contacts sign-in and returns the manager that authorizes it, or writes the
-// error response.
+// error response. Callers check that CardDAV settings are available.
 func (s *Server) googleContactsManager(w http.ResponseWriter, r *http.Request, req CardDAVGoogleSignInRequest) (CardDAVGoogleSignInRequest, *oauth.Manager, bool) {
-	if s.cardDAV == nil || s.cardDAV.cfg == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
-		return req, nil, false
-	}
 	if req.Connection == "" {
 		req.Connection = config.DefaultCardDAVConnection
 	}
@@ -91,6 +87,10 @@ func (s *Server) googleContactsManager(w http.ResponseWriter, r *http.Request, r
 }
 
 func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Request) {
+	if s.cardDAV == nil || s.cardDAV.cfg == nil {
+		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		return
+	}
 	var req CardDAVGoogleAuthorizeRequest
 	if !decodeCardDAV(w, r, &req) {
 		return
@@ -142,6 +142,10 @@ func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Req
 // handleGoogleCardDAVSignIn streams the consent URL, then the result, so the
 // page can hand sign-in to the system browser when it cannot be a callback.
 func (s *Server) handleGoogleCardDAVSignIn(w http.ResponseWriter, r *http.Request) {
+	if s.cardDAV == nil || s.cardDAV.cfg == nil {
+		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		return
+	}
 	var req CardDAVGoogleSignInRequest
 	if !decodeCardDAV(w, r, &req) {
 		return
@@ -173,7 +177,7 @@ func (s *Server) handleGoogleCardDAVSignIn(w http.ResponseWriter, r *http.Reques
 		s.logger.Warn("Google Contacts sign-in failed", "error", err)
 		message = "Google authorization failed. Select the requested account and grant all requested permissions, then try again"
 	default:
-		if err := s.cardDAV.reconcileGoogleSchedules(ctx, cardDAVGoogleAuthorization{connection: req.Connection, email: req.Email, oauthApp: req.OAuthApp}); err != nil {
+		if err := s.cardDAV.reconcileGoogleSchedules(r.Context(), cardDAVGoogleAuthorization{connection: req.Connection, email: req.Email, oauthApp: req.OAuthApp}); err != nil {
 			s.logger.Error("reconcile CardDAV schedule after Google authorization", "error", err)
 			message = "Google Contacts authorized, but scheduling failed. Save the CardDAV account to retry"
 		}

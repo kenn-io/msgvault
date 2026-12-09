@@ -12,14 +12,14 @@ import CardDAVConnectionSettings from './CardDAVConnectionSettings.svelte';
 const values: CardDAVAccountValues = { provider: 'google', oauthApp: 'Work App', baseURL: '', username: 'bob@example.com', passwordConfigured: false, enabled: false, schedule: '' };
 const consent = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8089%2Fcallback';
 
-function signInStream(request: Request, finish: Promise<void>) {
+function signInStream(request: Request, finish: Promise<void>, last = '{"type":"complete"}') {
   const encoder = new TextEncoder();
   return new Response(new ReadableStream({
     async start(controller) {
       request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
       controller.enqueue(encoder.encode(`${JSON.stringify({ type: 'url', url: consent })}\n`));
       await finish;
-      controller.enqueue(encoder.encode('{"type":"complete"}\n'));
+      controller.enqueue(encoder.encode(`${last}\n`));
       controller.close();
     },
   }), { headers: { 'Content-Type': 'application/x-ndjson' } });
@@ -69,7 +69,10 @@ describe('CardDAVAccountSettings in an app window', () => {
     expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
   });
 
-  it('clears the repair notice after reauthorizing a saved connection', async () => {
+  it.each([
+    { result: 'authorized', last: '{"type":"complete"}', message: 'Google Contacts authorized. Test and save the connection to use it.' },
+    { result: 'authorized but not scheduled', last: '{"type":"error","error":"Google Contacts authorized, but scheduling failed. Save the CardDAV account to retry"}', message: 'Google Contacts authorized, but scheduling failed. Save the CardDAV account to retry' },
+  ])('clears the repair notice after reauthorizing a saved connection ($result)', async ({ last, message }) => {
     vi.spyOn(window, 'open').mockReturnValue(null);
     let authorized = false;
     let statusReads = 0;
@@ -77,7 +80,7 @@ describe('CardDAVAccountSettings in an app window', () => {
       const request = input instanceof Request ? input : new Request(input, init);
       const path = new URL(request.url).pathname;
       if (path.endsWith('/google/sign-in')) {
-        const response = signInStream(request, Promise.resolve());
+        const response = signInStream(request, Promise.resolve(), last);
         authorized = true;
         return response;
       }
@@ -98,8 +101,10 @@ describe('CardDAVAccountSettings in an app window', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }));
 
-    expect(await screen.findByText('Google Contacts authorized. Test and save the connection to use it.')).toBeDefined();
-    expect(statusReads).toBeGreaterThan(readsBefore);
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(await screen.findByText(message)).toBeDefined();
+    await waitFor(() => {
+      expect(statusReads).toBeGreaterThan(readsBefore);
+      expect(screen.queryByText(/Connect Google in CardDAV account settings/)).toBeNull();
+    });
   });
 });
