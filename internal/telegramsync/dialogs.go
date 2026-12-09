@@ -20,14 +20,17 @@ const (
 )
 
 type Dialog struct {
-	Key   string
-	Type  string
-	Title string
+	Key      string
+	Type     string
+	Title    string
+	Username string
 
 	id         int64
 	top        int
 	exportType string
 	input      tg.InputPeerClass
+
+	usernameKnown bool
 }
 
 func WithSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
@@ -81,6 +84,7 @@ func describeDialog(elem dialogs.Elem) (Dialog, bool) {
 		d.id, d.Key, d.Type, d.exportType = p.UserID, "user"+strconv.FormatInt(p.UserID, 10), DialogPrivate, "personal_chat"
 		if u, ok := elem.Entities.Users()[p.UserID]; ok {
 			d.Title = userTitle(u)
+			d.Username, d.usernameKnown = userUsername(u)
 			switch {
 			case u.Self:
 				d.Type, d.exportType = DialogSaved, "saved_messages"
@@ -91,12 +95,15 @@ func describeDialog(elem dialogs.Elem) (Dialog, bool) {
 	case *tg.PeerChat:
 		d.id, d.Key, d.Type, d.exportType = p.ChatID, "chat"+strconv.FormatInt(p.ChatID, 10), DialogGroup, "private_group"
 		if c, ok := elem.Entities.Chats()[p.ChatID]; ok {
-			d.Title = c.Title
+			d.Title, d.usernameKnown = c.Title, true
 		}
 	case *tg.PeerChannel:
 		d.id, d.Key, d.Type, d.exportType = p.ChannelID, "channel"+strconv.FormatInt(p.ChannelID, 10), DialogGroup, "private_supergroup"
 		if c, ok := elem.Entities.Channels()[p.ChannelID]; ok {
 			d.Title = c.Title
+			if !c.Min {
+				d.Username, d.usernameKnown = primaryUsername(c.Username, c.Usernames), true
+			}
 			if c.Broadcast {
 				d.Type, d.exportType = DialogChannel, "private_channel"
 			}
@@ -126,6 +133,29 @@ func personName(u *tg.User) string {
 	}
 	if u.Username != "" {
 		return "@" + u.Username
+	}
+	return ""
+}
+
+// userUsername returns the primary username of u. A min user may omit it, so
+// its username is not known.
+func userUsername(u *tg.User) (string, bool) {
+	if u.Min {
+		return "", false
+	}
+	return primaryUsername(u.Username, u.Usernames), true
+}
+
+// primaryUsername returns the main username, or the first active collectible
+// one when the peer has only those.
+func primaryUsername(username string, usernames []tg.Username) string {
+	if username != "" {
+		return username
+	}
+	for _, u := range usernames {
+		if u.Active && u.Username != "" {
+			return u.Username
+		}
 	}
 	return ""
 }

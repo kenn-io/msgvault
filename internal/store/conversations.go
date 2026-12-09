@@ -646,6 +646,38 @@ func (s *Store) SetConversationParentConversationIDContext(ctx context.Context, 
 	})
 }
 
+// SetSourceConversationUsernameContext records a chat's public username as the
+// username key of its conversation's metadata, and removes the key when the
+// chat has no username. A chat with no archived conversation is skipped.
+func (s *Store) SetSourceConversationUsernameContext(ctx context.Context, sourceID int64, sourceConversationID, username string) error {
+	var conversationID int64
+	err := s.db.QueryRowContext(ctx, s.dialect.Rebind(`
+		SELECT id FROM conversations WHERE source_id = ? AND source_conversation_id = ?
+	`), sourceID, sourceConversationID).Scan(&conversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("find conversation %d/%q for username: %w", sourceID, sourceConversationID, err)
+	}
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		existing, ok := metadata["username"]
+		if username == "" {
+			delete(metadata, "username")
+			return ok, nil
+		}
+		encoded, err := json.Marshal(username)
+		if err != nil {
+			return false, fmt.Errorf("encode conversation username: %w", err)
+		}
+		if ok && sameJSONValue(existing, encoded) {
+			return false, nil
+		}
+		metadata["username"] = encoded
+		return true, nil
+	})
+}
+
 func decodeParentConversationID(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
