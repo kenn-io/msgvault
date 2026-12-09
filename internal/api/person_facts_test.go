@@ -564,7 +564,7 @@ func TestPersonFactContestsHTTPSensitiveOptIn(t *testing.T) {
 	requirements := require.New(t)
 	_, wrapped := newIdentityLinkTestServer(t)
 	participantID := wrapped.mustParticipant(t, "sensitive@example.test", "sensitive", "example.test")
-	person, _, err := wrapped.CreatePersonFromParticipant(participantID)
+	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
 	requirements.NoError(err)
 	capturing := &personFactCapturingStore{stubIdentityCacheStore: wrapped}
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}},
