@@ -581,7 +581,7 @@ func (s *Store) ListPersonFactClaimsContext(
 		if err != nil {
 			return err
 		}
-		return hydratePersonFactFreshnessTx(ctx, tx, claims, time.Now())
+		return s.hydratePersonFactFreshnessTx(ctx, tx, claims, time.Now())
 	})
 	if err != nil {
 		return nil, err
@@ -1438,8 +1438,9 @@ func (value *personFactTimestamp) Scan(source any) error {
 }
 
 // hydratePersonFactFreshnessTx groups supported evidence only for the bounded
-// claim page. Status precedence matches hydratePersonFactEvidenceStatusTx.
-func hydratePersonFactFreshnessTx(ctx context.Context, tx *loggedTx, claims []personfacts.Claim, now time.Time) error {
+// claim page. Status precedence and conversation eligibility match
+// hydratePersonFactEvidenceStatusTx.
+func (s *Store) hydratePersonFactFreshnessTx(ctx context.Context, tx *loggedTx, claims []personfacts.Claim, now time.Time) error {
 	if len(claims) == 0 {
 		return nil
 	}
@@ -1447,7 +1448,7 @@ func hydratePersonFactFreshnessTx(ctx context.Context, tx *loggedTx, claims []pe
 	for i := range claims {
 		args = append(args, claims[i].ID)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT ce.claim_id, MAX(e.event_time)
+	rows, err := tx.QueryContext(ctx, `SELECT ce.claim_id, e.source_class, e.source_ref, e.event_time
  FROM person_fact_claim_evidence ce
  JOIN person_fact_evidence e ON e.id = ce.evidence_id
  WHERE e.event_time <= ? AND ce.claim_id IN (`+placeholders(len(claims))+`) AND COALESCE((
@@ -1456,22 +1457,56 @@ func hydratePersonFactFreshnessTx(ctx context.Context, tx *loggedTx, claims []pe
   WHERE status.person_id = e.person_id AND status.evidence_key = e.evidence_key
    AND status.source_version = e.source_version
   ORDER BY generation.resolved_at DESC, status.id DESC LIMIT 1
- ), TRUE) = TRUE GROUP BY ce.claim_id`, args...)
+ ), TRUE) = TRUE`, args...)
 	if err != nil {
 		return fmt.Errorf("load claim freshness: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	latest := make(map[int64]time.Time, len(claims))
+	type candidate struct {
+		claimID   int64
+		input     personfacts.EvidenceInput
+		eventTime time.Time
+	}
+	candidates := make([]candidate, 0, len(claims))
 	for rows.Next() {
-		var id int64
+		var row candidate
 		var timestamp personFactTimestamp
-		if err := rows.Scan(&id, &timestamp); err != nil {
+		if err := rows.Scan(&row.claimID, &row.input.SourceClass, &row.input.SourceRef, &timestamp); err != nil {
+			_ = rows.Close()
 			return fmt.Errorf("scan claim freshness: %w", err)
 		}
-		latest[id] = timestamp.Time
+		row.eventTime = timestamp.Time
+		candidates = append(candidates, row)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return fmt.Errorf("iterate claim freshness: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close claim freshness rows: %w", err)
+	}
+	type eligibilityKey struct {
+		sourceClass personfacts.EvidenceSourceClass
+		sourceRef   string
+	}
+	eligibility := make(map[eligibilityKey]bool, len(candidates))
+	latest := make(map[int64]time.Time, len(claims))
+	for _, row := range candidates {
+		if existing, ok := latest[row.claimID]; ok && !row.eventTime.After(existing) {
+			continue
+		}
+		key := eligibilityKey{sourceClass: row.input.SourceClass, sourceRef: row.input.SourceRef}
+		eligible, cached := eligibility[key]
+		if !cached {
+			eligible, err = s.personFactConversationEligibleTx(ctx, tx, row.input)
+			if err != nil {
+				return fmt.Errorf("check claim freshness evidence eligibility: %w", err)
+			}
+			eligibility[key] = eligible
+		}
+		if !eligible {
+			continue
+		}
+		latest[row.claimID] = row.eventTime
 	}
 	for i := range claims {
 		var timestamp *time.Time
