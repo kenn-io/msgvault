@@ -203,6 +203,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/telegramsync \
 	./internal/telemetry \
 	./internal/testutil \
+	./internal/testutil/mailkindfixture \
 	./internal/testutil/storetest \
 	./internal/textimport \
 	./internal/textutil \
