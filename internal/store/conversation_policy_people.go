@@ -2,16 +2,14 @@ package store
 
 import (
 	"context"
-	"database/sql"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
-	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
 // Eligibility is an independent, live dimension. A source reimport status may
@@ -33,197 +31,175 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 	return true, nil
 }
 
-func (s *Store) personFactArchiveMessageMissingTx(ctx context.Context, tx *loggedTx, input personfacts.EvidenceInput) (bool, error) {
-	if input.SourceClass != personfacts.EvidenceArchive {
-		return false, nil
-	}
-	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef)
-	if err == nil {
-		var exists bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND m.source_id=?)`, ref.MessageID, ref.SourceID).Scan(&exists)
-		return !exists, err
-	}
-	return false, nil
-}
-
-// Promotion validates the exact source version and subject binding. No source
-// deletion, edit, or identity withdrawal is synthesized as a policy event.
-func (s *Store) personFactPolicyPromotionValidTx(ctx context.Context, tx *loggedTx, input personfacts.EvidenceInput) (bool, error) {
-	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef)
-	switch err {
-	case nil:
-		// A recognized archive reference can be checked against live support.
-	default:
-		// Unsupported or foreign evidence cannot authorize promotion.
-		return false, nil
-	}
-	var subject, sourceType, sourceMessageID, body, snippet string
-	var bound bool
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(m.subject,''),COALESCE(m.snippet,''),src.source_type,COALESCE(m.source_message_id,''),
- EXISTS(SELECT 1 FROM person_participants pp WHERE pp.person_id=? AND (pp.participant_id=m.sender_id OR EXISTS(SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND mr.participant_id=pp.participant_id AND LOWER(mr.recipient_type)='from')))
- FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=? AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m"), input.PersonID, ref.MessageID, ref.SourceID).Scan(&subject, &snippet, &sourceType, &sourceMessageID, &bound)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !bound || !personSweepSourceAuthenticatesSender(sourceType) || sourceMessageID != ref.SourceMessageID {
-		return false, nil
-	}
-	if ref.SourceLane != peoplesweep.SourceConversationText && ref.SourceLane != peoplesweep.SourceMeetingText {
-		return false, nil
-	}
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(body_text,'') FROM message_bodies WHERE message_id=?`, ref.MessageID).Scan(&body)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	body, _ = preprocess.Preprocess("", body, 0, preprocess.Config{StripQuotes: true, StripSignatures: true, StripHTML: true, StripBase64: true, CollapseWhitespace: true})
-	return input.SourceVersion == "message/v1:"+sweepSHA256(canonicalSweepMessageText(subject, body, snippet)), nil
-}
-
-// invalidateConversationPolicyPeopleTx updates people features for the
-// people of rooms whose tier changed: facts citing those rooms' messages,
-// current briefs and the revision in-flight enrichment checks at dispatch.
-func (s *Store) invalidateConversationPolicyPeopleTx(ctx context.Context, tx *loggedTx, conversationIDs []int64, revision int64) error {
-	people, err := s.conversationPolicyPeopleForRoomsTx(ctx, tx, conversationIDs)
-	if err != nil {
-		return err
-	}
-	for _, person := range people {
-		if err = s.reconcileConversationPolicyFactsTx(ctx, tx, person, revision); err != nil {
+// invalidateConversationPolicyPeopleTx updates people data that cites the
+// rooms whose tier changed. Fact eligibility is decided live when a target
+// resolves, so only targets with evidence from those rooms resolve again, and
+// only briefs that cite those rooms are retired. People authorized for
+// enrichment get a new revision, which makes an in-flight lookup stale.
+func (s *Store) invalidateConversationPolicyPeopleTx(ctx context.Context, tx *loggedTx, conversationIDs, participants []int64, revision int64) error {
+	var people []int64
+	for start := 0; start < len(participants); start += conversationPolicyRoomBatchSize {
+		chunk, err := personIDsForParticipantsTx(ctx, tx, participants[start:min(start+conversationPolicyRoomBatchSize, len(participants))])
+		if err != nil {
 			return err
 		}
+		people = append(people, chunk...)
 	}
+	people = sortedInt64Set(mapInt64Set(people))
 	if len(people) == 0 {
 		return nil
 	}
-	// A new revision makes queued or leased enrichment for these people stale
-	// at dispatch, which re-queues it with the eligible identity values.
-	if err := s.bumpPersonRevisionsTx(ctx, tx, people...); err != nil {
+	if err := s.bumpAuthorizedPersonEnrichmentRevisionsTx(ctx, tx, people...); err != nil {
 		return err
 	}
-	marks, args := sortedIDPlaceholders(people)
-	if _, err := tx.ExecContext(ctx, `UPDATE person_briefs SET status='superseded',superseded_at=`+s.dialect.Now()+` WHERE status='current' AND person_id IN (`+marks+`)`, args...); err != nil {
-		return err
-	}
-	// Existing scope changes replay old message/document coordinates below cursors.
-	return s.publishPersonScopeChangesTx(ctx, tx, people, peoplesweep.EvidenceEffectNone)
-}
-
-// conversationPolicyPeopleForRoomsTx returns the people linked to a member,
-// sender, recipient or observation owner of the rooms.
-func (s *Store) conversationPolicyPeopleForRoomsTx(ctx context.Context, tx *loggedTx, conversationIDs []int64) ([]int64, error) {
-	peopleByID := make(map[int64]struct{})
-	for start := 0; start < len(conversationIDs); start += conversationPolicyRoomBatchSize {
-		end := min(start+conversationPolicyRoomBatchSize, len(conversationIDs))
-		marks, ids := sortedIDPlaceholders(conversationIDs[start:end])
-		if len(ids) == 0 {
+	for _, person := range people {
+		evidence, err := s.personFactEvidenceCitingRoomsTx(ctx, tx, person, conversationIDs)
+		if err != nil {
+			return err
+		}
+		if len(evidence) == 0 {
 			continue
 		}
-		args := make([]any, 0, len(ids)*3)
-		args = append(args, ids...)
-		args = append(args, ids...)
-		args = append(args, ids...)
-		rows, err := tx.QueryContext(ctx, `SELECT p.id FROM persons p WHERE EXISTS(SELECT 1 FROM person_participants pp WHERE pp.person_id=p.id AND (
-			EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.participant_id=pp.participant_id AND cp.conversation_id IN (`+marks+`))
-			OR EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id IN (`+marks+`) AND (m.sender_id=pp.participant_id OR EXISTS(SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND mr.participant_id=pp.participant_id)))
-			OR EXISTS(SELECT 1 FROM participant_contact_observations o JOIN participant_contact_observation_conversations edge ON edge.observation_id=o.id WHERE o.participant_id=pp.participant_id AND edge.conversation_id IN (`+marks+`))))
-			ORDER BY p.id`, args...)
-		if err != nil {
-			return nil, err
+		if err := execInChunksContext(ctx, tx, evidence, []any{person},
+			`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
+			 WHERE status='current' AND person_id=? AND EXISTS (
+			   SELECT 1 FROM person_brief_evidence be
+			   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
+			return fmt.Errorf("retire briefs citing policy rooms: %w", err)
 		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			peopleByID[id] = struct{}{}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return nil, err
+		if err := s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, revision); err != nil {
+			return err
 		}
 	}
-	people := make([]int64, 0, len(peopleByID))
-	for id := range peopleByID {
-		people = append(people, id)
-	}
-	slices.Sort(people)
-	return people, nil
+	return nil
 }
 
-// reconcileConversationPolicyFactsTx records evidence whose room or message
-// changed.
-func (s *Store) reconcileConversationPolicyFactsTx(ctx context.Context, tx *loggedTx, person, revision int64) error {
-	rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e WHERE e.person_id=? ORDER BY e.id`, person)
+// personFactEvidenceCitingRoomsTx returns the archive evidence of one person
+// whose cited message is in one of the rooms. Evidence references are
+// encoded, so they are decoded here and matched against the messages table.
+func (s *Store) personFactEvidenceCitingRoomsTx(ctx context.Context, tx *loggedTx, person int64, rooms []int64) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, source_ref FROM person_fact_evidence
+		WHERE person_id=? AND source_class='archive' ORDER BY id`, person)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("list archive fact evidence: %w", err)
 	}
-	var evidence []personfacts.Evidence
+	byMessage := make(map[int64][]int64)
 	for rows.Next() {
-		e, scanErr := scanPersonFactEvidence(rows)
-		if scanErr != nil {
-			err = scanErr
-			break
+		var id int64
+		var sourceRef string
+		if err := rows.Scan(&id, &sourceRef); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan archive fact evidence: %w", err)
 		}
-		evidence = append(evidence, e)
+		if ref, decodeErr := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef); decodeErr == nil {
+			byMessage[ref.MessageID] = append(byMessage[ref.MessageID], id)
+		}
 	}
-	if err == nil {
-		err = rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("read archive fact evidence: %w", err)
 	}
-	_ = rows.Close()
+	if len(byMessage) == 0 {
+		return nil, nil
+	}
+	messages := make([]int64, 0, len(byMessage))
+	for id := range byMessage {
+		messages = append(messages, id)
+	}
+	roomMarks, roomArgs := sortedIDPlaceholders(rooms)
+	var evidence []int64
+	err = queryInChunksContext(ctx, tx, sortedInt64Set(mapInt64Set(messages)), roomArgs,
+		`SELECT id FROM messages WHERE conversation_id IN (`+roomMarks+`) AND id IN (%s)`,
+		func(rows *loggedRows) error {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			evidence = append(evidence, byMessage[id]...)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("match fact evidence to policy rooms: %w", err)
+	}
+	return sortedInt64Set(mapInt64Set(evidence)), nil
+}
+
+// resolvePolicyFactTargetsTx resolves again every fact target with a claim
+// that cites the evidence, recording the run as its own generation. Each
+// target keeps the policy of its latest resolution, so a tier change cannot
+// widen what an earlier run was allowed to project.
+func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, person int64, evidence []int64, revision int64) error {
+	targets := make(map[string]personFactTouchedTarget)
+	for _, id := range evidence {
+		if err := s.addPersonFactEvidenceTargetsTx(ctx, tx, person, id, targets); err != nil {
+			return err
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", person); err != nil {
+		return err
+	}
+	catalog, err := s.buildPersonFactCatalogContext(ctx, tx, false)
 	if err != nil {
 		return err
 	}
-	if err = s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence); err != nil {
+	cursor := strconv.FormatInt(revision, 10)
+	resolvedAt := time.Now().UTC()
+	prepared, err := personfacts.PreparePersonFactGeneration(ctx, personfacts.GenerationInput{
+		PersonID:           person,
+		SourceCursors:      []personfacts.SourceCursor{{Lane: "conversation-policy", Start: cursor, End: cursor}},
+		ProgramID:          "msgvault-conversation-policy",
+		ProgramVersion:     "v1",
+		ProgramFingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte("msgvault-conversation-policy/v1"))),
+		CatalogFingerprint: catalog.Fingerprint,
+		Provider:           "msgvault",
+		ProviderVersion:    "conversation-policy-v1",
+		ResolvedAt:         resolvedAt,
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("prepare policy fact resolution: %w", err)
+	}
+	generation, replay, err := s.insertPersonFactGenerationTx(ctx, tx, prepared)
+	if err != nil || replay {
+		// A replay means this policy revision already resolved the person.
 		return err
 	}
-	var changes []personfacts.EvidenceStatusChange
-	var latestStatusID int64
-	for _, e := range evidence {
-		if e.LatestStatus != nil {
-			latestStatusID = max(latestStatusID, e.LatestStatus.ID)
+	inferenceBefore, err := s.captureInferenceExportPeopleTx(ctx, tx, person)
+	if err != nil {
+		return err
+	}
+	systemRetirements := make(map[personfacts.ProjectionRef]struct{})
+	changed := false
+	for _, target := range sortedPersonFactTouchedTargets(targets) {
+		var policy personfacts.PolicyContext
+		latestID, exists, err := latestPersonFactTargetGenerationIDTx(ctx, tx, person, target.Kind, target.Key)
+		if err != nil {
+			return err
 		}
-		supported := e.LatestStatus == nil || e.LatestStatus.Supported
-		reason := personfacts.EvidenceStatusConversationCold
-		if !e.PolicyExcluded {
-			missing, err := s.personFactArchiveMessageMissingTx(ctx, tx, e.Input)
+		if exists {
+			latest, err := s.loadPersonFactGenerationByIDTx(ctx, tx, latestID)
 			if err != nil {
 				return err
 			}
-			if missing {
-				if !supported {
-					continue
-				}
-				reason = personfacts.EvidenceStatusSourceDeleted
-			} else {
-				if e.LatestStatus == nil || e.LatestStatus.Reason != personfacts.EvidenceStatusConversationCold {
-					continue
-				}
-				valid, err := s.personFactPolicyPromotionValidTx(ctx, tx, e.Input)
-				if err != nil {
-					return err
-				}
-				if !valid {
-					continue
-				}
-				reason = personfacts.EvidenceStatusConversationFull
-			}
-		} else if !supported {
-			continue
+			policy = latest.Policy
 		}
-		changes = append(changes, personfacts.EvidenceStatusChange{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: reason == personfacts.EvidenceStatusConversationFull, Reason: reason})
+		descriptor, eligibility, err := s.loadPersonFactTargetDescriptorTx(
+			ctx, tx, target.Kind, target.Key, target.Fallback, policy.AllowSensitive)
+		if err != nil {
+			return err
+		}
+		targetChanged, err := s.resolvePersonFactTargetTx(
+			ctx, tx, generation, descriptor, eligibility, policy, nil, resolvedAt, systemRetirements)
+		if err != nil {
+			return err
+		}
+		changed = changed || targetChanged
 	}
-	if len(changes) == 0 {
-		return nil
+	if changed {
+		if err := s.bumpPersonVCardProjectionsTx(ctx, tx, person); err != nil {
+			return err
+		}
 	}
-	cursor := strconv.FormatInt(revision, 10) + ":" + strconv.FormatInt(latestStatusID, 10)
-	input := personfacts.GenerationInput{PersonID: person, SourceCursors: []personfacts.SourceCursor{{Lane: "conversation-policy", Start: cursor, End: cursor}}, ProgramID: "conversation-policy", ProgramVersion: "v1", ProgramFingerprint: sweepSHA256("conversation-policy/v1"), CatalogFingerprint: "current", Provider: "msgvault", ProviderVersion: "v1", ResolvedAt: time.Now().UTC(), Policy: personfacts.PolicyContext{AllowSensitive: true, ProviderPolicyFingerprint: "conversation-policy/v1"}, EvidenceStatusChanges: changes}
-	prepared, err := personfacts.PreparePersonFactGeneration(ctx, input, nil)
-	if err != nil {
-		return fmt.Errorf("prepare policy fact changes: %w", err)
-	}
-	_, _, err = s.applyPreparedPersonFactGenerationTrackingTx(ctx, tx, prepared, nil, false)
-	return err
+	return s.invalidateResolverInferenceExportTx(ctx, tx, person, inferenceBefore[person], systemRetirements)
 }

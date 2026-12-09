@@ -1926,9 +1926,6 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}); err != nil {
 		return err
 	}
-	if err := s.runOnceMigration(ctx, migrationPersonFactConversationPolicyStatus, 1, false, s.migratePersonFactConversationPolicyStatus); err != nil {
-		return fmt.Errorf("migrate fact policy statuses: %w", err)
-	}
 	if err := s.ensureDirectoryProjectionInfrastructure(ctx); err != nil {
 		return err
 	}

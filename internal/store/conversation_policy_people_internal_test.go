@@ -1,9 +1,7 @@
 package store
 
 import (
-	"context"
 	"database/sql"
-	"strings"
 	"testing"
 	"time"
 
@@ -130,40 +128,6 @@ func TestConversationPolicyPeoplePreservesContactsAndManualDecisions(t *testing.
 	assert.Len(t, policyFactValues(t, s, person), 1)
 }
 
-func TestConversationPolicyPromotionValidatesActualSource(t *testing.T) {
-	for _, mutation := range []string{"deleted", "edited", "unlinked"} {
-		t.Run(mutation, func(t *testing.T) {
-			requirements := require.New(t)
-
-			s, person, source, message, _ := policyFactFixture(t)
-			s.DB().SetMaxOpenConns(1)
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			// Another member keeps the person in the room, so promotion still
-			// reaches this person and must validate the cited sender's link.
-			var room, sender int64
-			requirements.NoError(s.db.QueryRow(`SELECT conversation_id, sender_id FROM messages WHERE id=?`, message).Scan(&room, &sender))
-			member, err := s.EnsureParticipant("policy-member@example.test", "Policy Member", "example.test")
-			requirements.NoError(err)
-			_, err = s.db.Exec(`INSERT INTO person_participants(person_id,participant_id) VALUES(?,?)`, person, member)
-			requirements.NoError(err)
-			requirements.NoError(s.EnsureConversationParticipant(room, member, "member"))
-			requirements.NoError(s.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Cold))
-			switch mutation {
-			case "deleted":
-				_, err = s.db.Exec(`UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?`, message)
-			case "edited":
-				_, err = s.db.Exec(`UPDATE message_bodies SET body_text='A different statement.' WHERE message_id=?`, message)
-			case "unlinked":
-				_, err = s.db.Exec(`DELETE FROM person_participants WHERE person_id=? AND participant_id=?`, person, sender)
-			}
-			requirements.NoError(err)
-			requirements.NoError(s.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Full))
-			assert.Empty(t, policyFactValues(t, s, person))
-		})
-	}
-}
-
 func TestConversationPolicyPeoplePreservesPinnedDecision(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -178,69 +142,6 @@ func TestConversationPolicyPeoplePreservesPinnedDecision(t *testing.T) {
 	after, err := s.ListPersonFactPinsContext(t.Context(), person)
 	requirements.NoError(err)
 	assertions.Equal(before, after)
-}
-
-func TestConversationPolicyPeopleStatusMigrationPreservesHistory(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	s, person, source, _, _ := policyFactFixture(t)
-	evidence, err := s.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
-	requirements.NoError(err)
-	requirements.Len(evidence, 1)
-	input := personFactProjectionInput(person, "migration-existing-status", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion, Reason: personfacts.EvidenceStatusSourceReimported, Supported: true}})
-	input.ResolvedAt = time.Now().UTC()
-	_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, nil)
-	requirements.NoError(err)
-	history, err := s.ListPersonFactEvidenceStatusEventsContext(t.Context(), person, personfacts.EvidenceStatusFilter{})
-	requirements.NoError(err)
-	requirements.Len(history, 1)
-	values := policyFactValues(t, s, person)
-	oldCheck := `CHECK (reason IN ('source-deleted', 'source-edited', 'scope-unlinked', 'identity-reassigned', 'source-reimported', 'scope-relinked'))`
-	if s.IsPostgreSQL() {
-		_, err = s.db.Exec(`ALTER TABLE person_fact_evidence_status_events DROP CONSTRAINT person_fact_evidence_status_events_reason_check`)
-		requirements.NoError(err)
-		_, err = s.db.Exec(`ALTER TABLE person_fact_evidence_status_events ADD CONSTRAINT person_fact_evidence_status_events_reason_check ` + oldCheck)
-		requirements.NoError(err)
-	} else {
-		var ddl string
-		requirements.NoError(s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='person_fact_evidence_status_events'`).Scan(&ddl))
-		start := strings.Index(ddl, "CHECK (reason IN (")
-		requirements.GreaterOrEqual(start, 0)
-		end := strings.Index(ddl[start:], "))") + start + 2
-		ddl = ddl[:start] + oldCheck + ddl[end:]
-		ddl = strings.Replace(ddl, "person_fact_evidence_status_events", "policy_status_old_fixture", 1)
-		tx, err := s.db.BeginTx(t.Context(), nil)
-		requirements.NoError(err)
-		defer func() { _ = tx.Rollback() }()
-		for _, statement := range []string{ddl, `INSERT INTO policy_status_old_fixture SELECT * FROM person_fact_evidence_status_events`, `DROP TABLE person_fact_evidence_status_events`, `ALTER TABLE policy_status_old_fixture RENAME TO person_fact_evidence_status_events`, `CREATE INDEX idx_person_fact_evidence_status_latest ON person_fact_evidence_status_events(person_id,evidence_key,source_version,id DESC)`} {
-			_, err = tx.ExecContext(t.Context(), statement)
-			requirements.NoError(err)
-		}
-		requirements.NoError(tx.Commit())
-	}
-	_, err = s.db.Exec(`UPDATE person_fact_evidence_status_events SET reason='conversation-cold' WHERE id=?`, history[0].ID)
-	requirements.Error(err, "the actual legacy constraint must reject policy reasons")
-	_, err = s.db.Exec(`DELETE FROM applied_migrations WHERE name='person_fact_conversation_policy_status_v1'`)
-	requirements.NoError(err)
-	_, err = s.db.Exec(`UPDATE archive_metadata SET value='12' WHERE key='schema_version'`)
-	requirements.NoError(err)
-	requirements.NoError(s.InitSchemaContext(t.Context()))
-	after, err := s.ListPersonFactEvidenceStatusEventsContext(t.Context(), person, personfacts.EvidenceStatusFilter{})
-	requirements.NoError(err)
-	assertions.Equal(history, after)
-	assertions.Equal(values, policyFactValues(t, s, person))
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
-	assertions.Empty(policyFactValues(t, s, person))
-	after, err = s.ListPersonFactEvidenceStatusEventsContext(t.Context(), person, personfacts.EvidenceStatusFilter{})
-	requirements.NoError(err)
-	assertions.Len(after, 2)
-	if !s.IsPostgreSQL() {
-		rows, err := s.db.Query(`PRAGMA foreign_key_check`)
-		requirements.NoError(err)
-		assertions.False(rows.Next())
-		requirements.NoError(rows.Close())
-	}
 }
 
 func TestConversationPolicyPeopleUntrackedProjectionRetracts(t *testing.T) {

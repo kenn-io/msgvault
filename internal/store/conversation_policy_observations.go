@@ -282,13 +282,17 @@ func (s *Store) reconcilePromotedConversationConflictsTx(ctx context.Context, tx
 	if err != nil {
 		return err
 	}
+	serviceIDs := make(map[string]int64)
 	for i := range observations {
 		observation := &observations[i]
 		var serviceID any
 		if observation.ServiceSlug != nil {
-			var id int64
-			if err := tx.QueryRowContext(ctx, `SELECT id FROM communication_services WHERE slug=?`, *observation.ServiceSlug).Scan(&id); err != nil {
-				return err
+			id, ok := serviceIDs[*observation.ServiceSlug]
+			if !ok {
+				if err := tx.QueryRowContext(ctx, `SELECT id FROM communication_services WHERE slug=?`, *observation.ServiceSlug).Scan(&id); err != nil {
+					return err
+				}
+				serviceIDs[*observation.ServiceSlug] = id
 			}
 			serviceID = id
 		}

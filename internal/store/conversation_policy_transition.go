@@ -1689,7 +1689,7 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if effectiveChanged {
 			effectiveChangedIDs = append(effectiveChangedIDs, id)
 		}
-		if tier == conversationpolicy.Full {
+		if effectiveChanged && tier == conversationpolicy.Full {
 			if err := s.reconcilePromotedConversationConflictsTx(ctx, tx, id); err != nil {
 				return result, err
 			}
@@ -1767,12 +1767,12 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		return result, err
 	}
 	if len(effectiveChangedIDs) > 0 {
-		if err = s.invalidateConversationPolicyPeopleTx(ctx, tx, effectiveChangedIDs, result.Revision); err != nil {
-			return result, err
-		}
 		participants, participantsErr := s.conversationPolicyRoomParticipantsTx(ctx, tx, effectiveChangedIDs)
 		if participantsErr != nil {
 			return result, participantsErr
+		}
+		if err = s.invalidateConversationPolicyPeopleTx(ctx, tx, effectiveChangedIDs, participants, result.Revision); err != nil {
+			return result, err
 		}
 		err = s.invalidateContextualParticipantMessagesTx(ctx, tx, participants)
 	}

@@ -299,17 +299,6 @@ func (s *Store) publishPersonIdentityScopeChangesTx(
 	tx *loggedTx,
 	personIDs []int64,
 ) error {
-	return s.publishPersonScopeChangesTx(ctx, tx, personIDs, peoplesweep.EvidenceEffectIdentityReassigned)
-}
-
-// publishPersonScopeChangesTx replays a person's archived evidence with the
-// given effect. A room tier change replays it without withdrawing identity.
-func (s *Store) publishPersonScopeChangesTx(
-	ctx context.Context,
-	tx *loggedTx,
-	personIDs []int64,
-	effect peoplesweep.EvidenceChangeEffect,
-) error {
 	personIDs = slices.Clone(personIDs)
 	slices.Sort(personIDs)
 	personIDs = slices.Compact(personIDs)
@@ -360,7 +349,7 @@ func (s *Store) publishPersonScopeChangesTx(
 		for rows.Next() {
 			change := peoplesweep.ArchiveChange{
 				PersonID: personID, Kind: peoplesweep.ChangeScope,
-				EvidenceEffect: effect,
+				EvidenceEffect: peoplesweep.EvidenceEffectIdentityReassigned,
 			}
 			if err := rows.Scan(&change.SourceID, &change.MessageID, &change.SourceLane,
 				&change.AttachmentID, &change.OccurrenceKey); err != nil {

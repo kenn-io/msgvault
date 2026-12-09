@@ -4,39 +4,39 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestAmbiguousContactsSupplyOnlyReviewPhones(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newResolveFixture(t,
 		fixtureCard{uniqueID: "CARD-A:ABPerson", emails: []string{"attendee@example.com"}, phones: []string{"+1 604 555 0100"}},
 		fixtureCard{uniqueID: "CARD-B:ABPerson", emails: []string{"attendee@example.com"}, phones: []string{"+16045550100", "+16045550101"}},
 	)
 	contacts, err := OpenContacts(t.Context(), f.contacts)
-	requirements.NoError(err)
+	require.NoError(err)
 	m := Meeting{Participants: []Participant{{Email: "attendee@example.com", Identifier: "email:attendee@example.com"}}}
-	requirements.NoError(f.imp.resolveParticipants(t.Context(), f.source.ID, &m, contacts, "", contacts.sharedAddresses("")))
+	require.NoError(f.imp.resolveParticipants(t.Context(), f.source.ID, &m, contacts, "", contacts.sharedAddresses("")))
 	p := m.Participants[0]
-	assertions.Equal([]string{"+16045550100", "+16045550101"}, p.ContactReviewPhones)
-	assertions.Empty(p.Anchor)
-	assertions.Empty(p.Resolution)
-	assertions.Empty(p.archivePerson().OtherPhones)
-	assertions.Empty(p.archivePerson().Phone)
+	assert.Equal([]string{"+16045550100", "+16045550101"}, p.ContactReviewPhones)
+	assert.Empty(p.Anchor)
+	assert.Empty(p.Resolution)
+	assert.Empty(p.archivePerson().OtherPhones)
+	assert.Empty(p.archivePerson().Phone)
 	raw := p.raw(p.archivePerson())
-	assertions.Equal(p.ContactReviewPhones, raw.ContactReviewPhones)
+	assert.Equal(p.ContactReviewPhones, raw.ContactReviewPhones)
 	remote := NewRemoteMeeting(m).toMeeting()
-	assertions.Equal(p.ContactReviewPhones, remote.Participants[0].ContactReviewPhones)
+	assert.Equal(p.ContactReviewPhones, remote.Participants[0].ContactReviewPhones)
 	for _, state := range []ContactsState{ContactsPartial, ContactsUnavailable, ContactsOff} {
 		contacts.state = state
-		assertions.Empty(contacts.reviewPhones("attendee@example.com", ""))
+		assert.Empty(contacts.reviewPhones("attendee@example.com", ""))
 	}
 }
 
@@ -59,8 +59,8 @@ func TestRemoteContactReviewValidation(t *testing.T) {
 		{"no email", 1, ContactsComplete, "", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertions := assert.New(t)
-			requirements := require.New(t)
+			assert := assert.New(t)
+			require := require.New(t)
 			r := remoteTestRequest()
 			r.Meeting.ContactsState = tc.state
 			p := &r.Meeting.Participants[0]
@@ -75,40 +75,40 @@ func TestRemoteContactReviewValidation(t *testing.T) {
 			}
 			_, err := r.Normalize()
 			if tc.valid {
-				requirements.NoError(err)
+				require.NoError(err)
 			} else {
-				requirements.ErrorIs(err, ErrRemoteValidation)
-				assertions.NotContains(err.Error(), "attendee@example.com")
+				require.ErrorIs(err, ErrRemoteValidation)
+				assert.NotContains(err.Error(), "attendee@example.com")
 			}
 		})
 	}
 }
 
 func TestContactReviewSurvivesDuplicateAttendees(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	m := remoteTestRequest().Meeting.toMeeting()
 	m.Participants = []Participant{
 		{Email: "attendee@example.com", Identifier: "calendar:synthetic"},
 		{Email: "attendee@example.com", Identifier: "email:attendee@example.com", ContactReviewPhones: []string{"+16045550100"}},
 	}
 	people := dedupeParticipants(m.Participants)
-	requirements.Len(people, 1)
-	assertions.Equal([]string{"+16045550100"}, people[0].ContactReviewPhones)
+	require.Len(people, 1)
+	assert.Equal([]string{"+16045550100"}, people[0].ContactReviewPhones)
 	snapshot, err := m.ArchiveSnapshot(1, "mac", "you@example.com")
-	requirements.NoError(err)
-	assertions.NotContains(string(snapshot.Raw), "calendar:synthetic")
-	assertions.Contains(string(snapshot.Raw), "contact_review_phones")
+	require.NoError(err)
+	assert.NotContains(string(snapshot.Raw), "calendar:synthetic")
+	assert.Contains(string(snapshot.Raw), "contact_review_phones")
 }
 
 func TestResolvedDuplicateSupersedesCarriedContactEvidence(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newImporterFixture(t)
 	_, err := f.st.EnsureParticipant("attendee@example.com", "Attendee", "example.com")
-	requirements.NoError(err)
+	require.NoError(err)
 	_, err = f.st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
-	requirements.NoError(err)
+	require.NoError(err)
 
 	m := remoteTestRequest().Meeting.toMeeting()
 	m.ContactsState = ContactsComplete
@@ -126,35 +126,35 @@ func TestResolvedDuplicateSupersedesCarriedContactEvidence(t *testing.T) {
 	}
 
 	people := dedupeParticipants(m.Participants)
-	requirements.Len(people, 1)
-	assertions.Equal(resolutionResolved, people[0].Resolution)
-	assertions.Equal("apple-contact:synthetic-card", people[0].Anchor)
-	assertions.Equal([]string{"new@example.com"}, people[0].ContactEmails)
-	assertions.Equal([]string{"+16045550102"}, people[0].ContactPhones)
-	assertions.Empty(people[0].ContactReviewPhones)
+	require.Len(people, 1)
+	assert.Equal(resolutionResolved, people[0].Resolution)
+	assert.Equal("apple-contact:synthetic-card", people[0].Anchor)
+	assert.Equal([]string{"new@example.com"}, people[0].ContactEmails)
+	assert.Equal([]string{"+16045550102"}, people[0].ContactPhones)
+	assert.Empty(people[0].ContactReviewPhones)
 
-	requirements.NoError(f.imp.recordContactReviewCandidates(t.Context(), f.source.ID, m))
+	require.NoError(f.imp.recordContactReviewCandidates(t.Context(), f.source.ID, m))
 	candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	assertions.Empty(candidates, "resolved duplicate evidence must not create a review candidate from carried phones")
+	require.NoError(err)
+	assert.Empty(candidates, "resolved duplicate evidence must not create a review candidate from carried phones")
 }
 
 func TestRemoteContactReviewRejectsUnnormalizedPhones(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	r := remoteTestRequest()
 	r.Meeting.ContactsState = ContactsComplete
 	for _, phone := range []string{"+1 604 555 0100", "secret-private-phone", "6045550100"} {
 		r.Meeting.Participants[0].ContactReviewPhones = []string{phone}
 		_, err := r.Normalize()
-		requirements.ErrorIs(err, ErrRemoteValidation)
-		assertions.NotContains(err.Error(), phone)
+		require.ErrorIs(err, ErrRemoteValidation)
+		assert.NotContains(err.Error(), phone)
 	}
 }
 
 func TestDuplicateContactsNativeReviewedAttribution(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newResolveFixture(t,
 		fixtureCard{uniqueID: "CARD-A:ABPerson", emails: []string{"attendee@example.com"}, phones: []string{"+16045550100"}},
 		fixtureCard{uniqueID: "CARD-B:ABPerson", emails: []string{"attendee@example.com"}, phones: []string{"+16045550101"}},
@@ -163,99 +163,99 @@ func TestDuplicateContactsNativeReviewedAttribution(t *testing.T) {
 	insertRow(t, f.muesli, "meeting_participants", map[string]any{"meeting_id": meetingID, "participant_identifier": "email:attendee@example.com", "email_address": "attendee@example.com", "display_name": "Meeting Attendee", "source": "calendar", "insertion_order": 0})
 	f.sync(t, ImportOptions{})
 	candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	requirements.Len(candidates, 1)
+	require.NoError(err)
+	require.Len(candidates, 1)
 	candidate := candidates[0]
-	assertions.Equal(store.IdentityMatchStateCandidate, candidate.State)
-	assertions.Equal(store.IdentityMatchEmail, candidate.Basis)
-	requirements.Len(candidate.Evidence, 1)
-	requirements.NotNil(candidate.Evidence[0].Detail)
-	assertions.Contains(*candidate.Evidence[0].Detail, "attendee@example.com")
-	assertions.Contains(*candidate.Evidence[0].Detail, "+16045550100")
-	assertions.Contains(*candidate.Evidence[0].Detail, "historical")
+	assert.Equal(store.IdentityMatchStateCandidate, candidate.State)
+	assert.Equal(store.IdentityMatchEmail, candidate.Basis)
+	require.Len(candidate.Evidence, 1)
+	require.NotNil(candidate.Evidence[0].Detail)
+	assert.Contains(*candidate.Evidence[0].Detail, "attendee@example.com")
+	assert.Contains(*candidate.Evidence[0].Detail, "+16045550100")
+	assert.Contains(*candidate.Evidence[0].Detail, "historical")
 	emailID, err := f.st.EnsureParticipant("attendee@example.com", "", "example.com")
-	requirements.NoError(err)
+	require.NoError(err)
 	members, err := f.st.ClusterMembers(f.phoneID)
-	requirements.NoError(err)
-	assertions.NotContains(members, emailID)
+	require.NoError(err)
+	assert.NotContains(members, emailID)
 	var phoneCount int
-	requirements.NoError(f.st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM participants WHERE phone_number IS NOT NULL`).Scan(&phoneCount))
-	assertions.Equal(1, phoneCount, "an unknown suggested phone must not create a participant")
+	require.NoError(f.st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM participants WHERE phone_number IS NOT NULL`).Scan(&phoneCount))
+	assert.Equal(1, phoneCount, "an unknown suggested phone must not create a participant")
 	f.project(t)
-	assertions.NotContains(f.meetingPersons(t), f.personID)
+	assert.NotContains(f.meetingPersons(t), f.personID)
 	summary := f.sync(t, ImportOptions{})
-	assertions.Zero(summary.MeetingsUpdated)
+	assert.Zero(summary.MeetingsUpdated)
 	repeated, err := f.st.GetIdentityMatchReviewContext(t.Context(), candidate.ID)
-	requirements.NoError(err)
-	assertions.Equal(candidate.ReviewToken, repeated.ReviewToken)
-	assertions.Len(repeated.Evidence, 1)
+	require.NoError(err)
+	assert.Equal(candidate.ReviewToken, repeated.ReviewToken)
+	assert.Len(repeated.Evidence, 1)
 	_, _, err = f.st.DecideIdentityMatchReviewedContext(t.Context(), candidate.ID, candidate.ReviewToken, store.IdentityMatchStateAccepted, nil)
-	requirements.NoError(err)
+	require.NoError(err)
 	f.project(t)
-	assertions.Contains(f.meetingPersons(t), f.personID)
+	assert.Contains(f.meetingPersons(t), f.personID)
 	f.sync(t, ImportOptions{})
 	accepted, err := f.st.GetIdentityMatchReviewContext(t.Context(), candidate.ID)
-	requirements.NoError(err)
-	assertions.Equal(store.IdentityMatchStateAccepted, accepted.State)
+	require.NoError(err)
+	assert.Equal(store.IdentityMatchStateAccepted, accepted.State)
 }
 
 func TestRemoteContactReviewRejectionAndLaterPhoneDiscovery(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newImporterFixture(t)
 	registerRemoteFixture(t, f)
 	r := remoteTestRequest()
 	r.Meeting.ContactsState = ContactsComplete
 	r.Meeting.Participants[0].ContactReviewPhones = []string{"+16045550100", "+16045550101"}
 	first, err := f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
-	assertions.True(first.Changed)
+	require.NoError(err)
+	assert.True(first.Changed)
 	candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	assertions.Empty(candidates)
+	require.NoError(err)
+	assert.Empty(candidates)
 	_, err = f.st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
-	requirements.NoError(err)
+	require.NoError(err)
 	before, err := f.st.IdentityRevisionContext(t.Context())
-	requirements.NoError(err)
+	require.NoError(err)
 	unchanged, err := f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
-	assertions.False(unchanged.Changed)
+	require.NoError(err)
+	assert.False(unchanged.Changed)
 	after, err := f.st.IdentityRevisionContext(t.Context())
-	requirements.NoError(err)
-	assertions.Equal(before, after)
+	require.NoError(err)
+	assert.Equal(before, after)
 	candidates, err = f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	requirements.Len(candidates, 1)
+	require.NoError(err)
+	require.Len(candidates, 1)
 	candidate := candidates[0]
 	_, _, err = f.st.DecideIdentityMatchReviewedContext(t.Context(), candidate.ID, candidate.ReviewToken, store.IdentityMatchStateRejected, nil)
-	requirements.NoError(err)
+	require.NoError(err)
 	rejected, err := f.st.GetIdentityMatchReviewContext(t.Context(), candidate.ID)
-	requirements.NoError(err)
+	require.NoError(err)
 	_, err = f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
+	require.NoError(err)
 	retry, err := f.st.GetIdentityMatchReviewContext(t.Context(), candidate.ID)
-	requirements.NoError(err)
-	assertions.Equal(store.IdentityMatchStateRejected, retry.State)
-	assertions.Equal(rejected.ReviewToken, retry.ReviewToken)
+	require.NoError(err)
+	assert.Equal(store.IdentityMatchStateRejected, retry.State)
+	assert.Equal(rejected.ReviewToken, retry.ReviewToken)
 	_, err = f.st.EnsureParticipantByPhone(t.Context(), "+16045550101", "Other Chat", "imessage")
-	requirements.NoError(err)
+	require.NoError(err)
 	unchanged, err = f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
-	assertions.False(unchanged.Changed)
+	require.NoError(err)
+	assert.False(unchanged.Changed)
 	candidates, err = f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	requirements.Len(candidates, 2)
-	assertions.Equal(store.IdentityMatchStateRejected, candidates[0].State)
-	assertions.Equal(store.IdentityMatchStateCandidate, candidates[1].State)
+	require.NoError(err)
+	require.Len(candidates, 2)
+	assert.Equal(store.IdentityMatchStateRejected, candidates[0].State)
+	assert.Equal(store.IdentityMatchStateCandidate, candidates[1].State)
 	r.Meeting.Participants[0].Email = "other@example.com"
 	r.Meeting.Participants[0].Ref = participantRef("email:other@example.com")
 	edited, err := f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
-	assertions.True(edited.Changed)
+	require.NoError(err)
+	assert.True(edited.Changed)
 	candidates, err = f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	requirements.Len(candidates, 4)
-	assertions.Equal(store.IdentityMatchStateRejected, candidates[0].State)
+	require.NoError(err)
+	require.Len(candidates, 4)
+	assert.Equal(store.IdentityMatchStateRejected, candidates[0].State)
 }
 
 func TestContactReviewSkipsOwnerAndPartialEvidence(t *testing.T) {
@@ -270,14 +270,14 @@ func TestContactReviewSkipsOwnerAndPartialEvidence(t *testing.T) {
 		{"off", "attendee@example.com", ContactsOff, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertions := assert.New(t)
-			requirements := require.New(t)
+			assert := assert.New(t)
+			require := require.New(t)
 			f := newImporterFixture(t)
 			registerRemoteFixture(t, f)
 			_, err := f.st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
-			requirements.NoError(err)
+			require.NoError(err)
 			if tc.ownerPhone {
-				requirements.NoError(f.st.AddAccountIdentityContext(t.Context(), f.source.ID, "+16045550100", "self-id"))
+				require.NoError(f.st.AddAccountIdentityContext(t.Context(), f.source.ID, "+16045550100", "self-id"))
 			}
 			r := remoteTestRequest()
 			r.Meeting.ContactsState = ContactsComplete
@@ -289,24 +289,24 @@ func TestContactReviewSkipsOwnerAndPartialEvidence(t *testing.T) {
 				r.Meeting.Participants[0].ContactReviewPhones = nil
 			}
 			_, err = f.imp.ImportRemote(t.Context(), r)
-			requirements.NoError(err)
-			requirements.NoError(f.imp.recordContactReviewCandidates(t.Context(), f.source.ID, m))
+			require.NoError(err)
+			require.NoError(f.imp.recordContactReviewCandidates(t.Context(), f.source.ID, m))
 			// The incomplete states are also rejected by transport before any upsert.
 			if tc.state != ContactsComplete {
 				r.Meeting.ContactsState = tc.state
 				r.Meeting.Participants[0].ContactReviewPhones = []string{"+16045550100"}
 				_, err = r.Normalize()
-				requirements.ErrorIs(err, ErrRemoteValidation)
+				require.ErrorIs(err, ErrRemoteValidation)
 			}
 			candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-			requirements.NoError(err)
-			assertions.Empty(candidates)
+			require.NoError(err)
+			assert.Empty(candidates)
 		})
 	}
 }
 
 func TestContactReviewCombinedDuplicateLimit(t *testing.T) {
-	requirements := require.New(t)
+	require := require.New(t)
 	r := remoteTestRequest()
 	r.Meeting.ContactsState = ContactsComplete
 	p := r.Meeting.Participants[0]
@@ -322,66 +322,66 @@ func TestContactReviewCombinedDuplicateLimit(t *testing.T) {
 	}
 	r.Meeting.Participants = append(r.Meeting.Participants, other)
 	_, err := r.Normalize()
-	requirements.ErrorIs(err, ErrRemoteValidation)
+	require.ErrorIs(err, ErrRemoteValidation)
 }
 
 func TestContactReviewSuggestsAbsorbedPhoneAlias(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newImporterFixture(t)
 	registerRemoteFixture(t, f)
 	survivor, err := f.st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
-	requirements.NoError(err)
+	require.NoError(err)
 	absorbed, err := f.st.EnsureParticipantByPhone(t.Context(), "+16045550101", "Older Chat", "imessage")
-	requirements.NoError(err)
-	requirements.NoError(f.st.MergeParticipants(absorbed, survivor))
+	require.NoError(err)
+	require.NoError(f.st.MergeParticipants(absorbed, survivor))
 	r := remoteTestRequest()
 	r.Meeting.ContactsState = ContactsComplete
 	r.Meeting.Participants[0].ContactReviewPhones = []string{"+16045550101"}
 	_, err = f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
+	require.NoError(err)
 	candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	requirements.Len(candidates, 1)
-	assertions.Contains([]int64{candidates[0].LeftID, candidates[0].RightID}, survivor,
+	require.NoError(err)
+	require.Len(candidates, 1)
+	assert.Contains([]int64{candidates[0].LeftID, candidates[0].RightID}, survivor,
 		"the suggestion points at the participant that kept the merged number")
 }
 
 func TestContactReviewCannotAutomaticallyMergePeople(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newImporterFixture(t)
 	registerRemoteFixture(t, f)
 	phoneID, err := f.st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
-	requirements.NoError(err)
+	require.NoError(err)
 	_, _, err = f.st.CreatePersonFromParticipantContext(t.Context(), phoneID)
-	requirements.NoError(err)
+	require.NoError(err)
 	r := remoteTestRequest()
 	r.Meeting.ContactsState = ContactsComplete
 	r.Meeting.Participants[0].ContactReviewPhones = []string{"+16045550100"}
 	_, err = f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
+	require.NoError(err)
 	candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	requirements.Len(candidates, 1)
+	require.NoError(err)
+	require.Len(candidates, 1)
 	_, _, err = f.st.AcceptIdentityMatchCandidateContext(t.Context(), candidates[0].ID, "system", nil)
-	requirements.ErrorIs(err, store.ErrIdentityMatchNotAcceptable)
+	require.ErrorIs(err, store.ErrIdentityMatchNotAcceptable)
 	emailID, err := f.st.EnsureParticipant("attendee@example.com", "", "example.com")
-	requirements.NoError(err)
+	require.NoError(err)
 	_, _, err = f.st.CreatePersonFromParticipantContext(t.Context(), emailID)
-	requirements.NoError(err)
+	require.NoError(err)
 	review, err := f.st.GetIdentityMatchReviewContext(t.Context(), candidates[0].ID)
-	requirements.NoError(err)
+	require.NoError(err)
 	_, _, err = f.st.DecideIdentityMatchReviewedContext(t.Context(), review.ID, review.ReviewToken, store.IdentityMatchStateAccepted, nil)
-	requirements.ErrorIs(err, store.ErrPersonBindingConflict)
+	require.ErrorIs(err, store.ErrPersonBindingConflict)
 	members, err := f.st.ClusterMembers(phoneID)
-	requirements.NoError(err)
-	assertions.NotContains(members, emailID)
+	require.NoError(err)
+	assert.NotContains(members, emailID)
 }
 
 func TestRemoteReviewBudgetIncludesCarriedIdentities(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newImporterFixture(t)
 	registerRemoteFixture(t, f)
 	r := remoteTestRequest()
@@ -392,21 +392,21 @@ func TestRemoteReviewBudgetIncludesCarriedIdentities(t *testing.T) {
 		p.Phones = append(p.Phones, fmt.Sprintf("+1604555%04d", 100+i))
 	}
 	first, err := f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err)
+	require.NoError(err)
 	before, err := f.st.GetMessageRaw(first.MessageID)
-	requirements.NoError(err)
+	require.NoError(err)
 	p.Resolution = ""
 	p.Phones = nil
 	for i := 30; i < 60; i++ {
 		p.ContactReviewPhones = append(p.ContactReviewPhones, fmt.Sprintf("+1604555%04d", 100+i))
 	}
 	_, err = r.Normalize()
-	requirements.NoError(err, "the incoming evidence alone fits the budget")
+	require.NoError(err, "the incoming evidence alone fits the budget")
 	_, err = f.imp.ImportRemote(t.Context(), r)
-	requirements.NoError(err, "over-budget suggestions must not reject the meeting")
+	require.NoError(err, "over-budget suggestions must not reject the meeting")
 	after, err := f.st.GetMessageRaw(first.MessageID)
-	requirements.NoError(err)
-	assertions.Equal(before, after, "carried identities stay; over-budget review phones are dropped")
+	require.NoError(err)
+	assert.Equal(before, after, "carried identities stay; over-budget review phones are dropped")
 }
 
 func TestOversizedContactReviewStillImportsMeeting(t *testing.T) {
@@ -425,20 +425,20 @@ func TestOversizedContactReviewStillImportsMeeting(t *testing.T) {
 		return id
 	}
 	t.Run("same host", func(t *testing.T) {
-		assertions := assert.New(t)
-		requirements := require.New(t)
+		assert := assert.New(t)
+		require := require.New(t)
 		f := newResolveFixture(t, cards...)
 		insertMeeting(t, f)
 		sum := f.sync(t, ImportOptions{})
-		assertions.Equal(int64(1), sum.MeetingsAdded)
-		assertions.Zero(sum.Errors)
+		assert.Equal(int64(1), sum.MeetingsAdded)
+		assert.Zero(sum.Errors)
 		candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-		requirements.NoError(err)
-		assertions.Empty(candidates, "an email on cards with more than the budget of phones is too ambiguous to suggest")
+		require.NoError(err)
+		assert.Empty(candidates, "an email on cards with more than the budget of phones is too ambiguous to suggest")
 	})
 	t.Run("remote", func(t *testing.T) {
-		assertions := assert.New(t)
-		requirements := require.New(t)
+		assert := assert.New(t)
+		require := require.New(t)
 		f := newResolveFixture(t, cards...)
 		id := insertMeeting(t, f)
 		var received []RemoteRequest
@@ -446,17 +446,17 @@ func TestOversizedContactReviewStillImportsMeeting(t *testing.T) {
 			received = append(received, r)
 			return RemoteResult{Status: "created", Changed: true}, nil
 		})
-		requirements.NoError(err)
-		requirements.Len(received, 1)
-		assertions.Equal(id, received[0].Meeting.Record.ID)
-		assertions.Empty(received[0].Meeting.Participants[0].ContactReviewPhones)
-		assertions.Zero(sum.Errors)
+		require.NoError(err)
+		require.Len(received, 1)
+		assert.Equal(id, received[0].Meeting.Record.ID)
+		assert.Empty(received[0].Meeting.Participants[0].ContactReviewPhones)
+		assert.Zero(sum.Errors)
 	})
 }
 
 func TestOversizedReviewRowBesideResolvedDuplicateStillImports(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	var cardA, cardB []string
 	for i := range 30 {
 		cardA = append(cardA, fmt.Sprintf("+1604555%04d", 100+i))
@@ -475,18 +475,18 @@ func TestOversizedReviewRowBesideResolvedDuplicateStillImports(t *testing.T) {
 		received = append(received, r)
 		return RemoteResult{Status: "created", Changed: true}, nil
 	})
-	requirements.NoError(err)
-	assertions.Zero(sum.Errors)
-	requirements.Len(received, 1)
-	requirements.Len(received[0].Meeting.Participants, 2)
+	require.NoError(err)
+	assert.Zero(sum.Errors)
+	require.Len(received, 1)
+	require.Len(received[0].Meeting.Participants, 2)
 	for _, p := range received[0].Meeting.Participants {
-		assertions.Empty(p.ContactReviewPhones)
+		assert.Empty(p.ContactReviewPhones)
 	}
 }
 
 func TestContactReviewDoesNotCreateInvalidEmailIdentity(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f := newResolveFixture(t,
 		fixtureCard{uniqueID: "CARD-A:ABPerson", emails: []string{"not-an-email"}, phones: []string{"+16045550100"}},
 		fixtureCard{uniqueID: "CARD-B:ABPerson", emails: []string{"not-an-email"}, phones: []string{"+16045550101"}},
@@ -495,11 +495,11 @@ func TestContactReviewDoesNotCreateInvalidEmailIdentity(t *testing.T) {
 	insertRow(t, f.muesli, "meeting_participants", map[string]any{"meeting_id": meetingID, "participant_identifier": "email:synthetic-invalid", "email_address": "not-an-email", "display_name": "Meeting Attendee", "source": "calendar", "insertion_order": 0})
 	f.sync(t, ImportOptions{})
 	candidates, err := f.st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
-	requirements.NoError(err)
-	assertions.Empty(candidates)
+	require.NoError(err)
+	assert.Empty(candidates)
 	var count int
-	requirements.NoError(f.st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM participants WHERE email_address='not-an-email'`).Scan(&count))
-	assertions.Zero(count)
+	require.NoError(f.st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM participants WHERE email_address='not-an-email'`).Scan(&count))
+	assert.Zero(count)
 }
 
 func TestContactReviewSurvivesUnrelatedConversationPolicyTransition(t *testing.T) {
