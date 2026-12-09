@@ -1,5 +1,5 @@
 /**
- * @vitest-environment-options {"url": "https://msgvault.kenn.invalid/"}
+ * @vitest-environment-options {"url": "https://msgvault.example.invalid/"}
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
