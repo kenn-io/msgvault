@@ -461,6 +461,7 @@ export class RelationshipsController {
       const [personResponse, summaryResponse] = await Promise.all([
         generatedGetParticipant(
           { id: id },
+          undefined,
           {
             ...this.client,
             signal,

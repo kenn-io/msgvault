@@ -47,9 +47,12 @@ type searchPeopleResponse struct {
 type searchPeopleRow struct {
 	query.PersonSummary
 
-	PersonID        int64                  `json:"person_id,omitzero"`
-	VCardUID        string                 `json:"vcard_uid,omitzero"`
-	CardDAVBindings []store.CardDAVBinding `json:"carddav_bindings,omitzero"`
+	// Search rows omit sender relationship ceilings from both output and schema.
+	SenderClassCeiling      struct{}               `json:"-"`
+	SenderClassCeilingBasis struct{}               `json:"-"`
+	PersonID                int64                  `json:"person_id,omitzero"`
+	VCardUID                string                 `json:"vcard_uid,omitzero"`
+	CardDAVBindings         []store.CardDAVBinding `json:"carddav_bindings,omitzero"`
 }
 
 type searchPeopleCursor struct {
@@ -256,6 +259,10 @@ func (h *handlers) prepareCuratedPeopleSearch(
 		fingerprint:   peopleProfilesFingerprint(profiles),
 		hasProfiles:   len(profiles) > 0,
 	}
+	getContact := h.peopleBackend.GetContact
+	if summaryReader, ok := h.peopleBackend.(peoplebrowser.ContactSummaryReader); ok {
+		getContact = summaryReader.GetContactSummary
+	}
 	for _, profile := range profiles {
 		for _, participantID := range profile.ParticipantIDs {
 			prepared.byParticipant[participantID] = profile
@@ -267,12 +274,13 @@ func (h *handlers) prepareCuratedPeopleSearch(
 			Identifiers: []query.PersonIdentifier{}, SourceCounts: []query.SourceCount{},
 		}
 		for _, participantID := range profile.ParticipantIDs {
-			contact, contactErr := h.peopleBackend.GetContact(ctx, participantID)
+			contact, contactErr := getContact(ctx, participantID)
 			if contactErr != nil || contact == nil {
 				continue
 			}
 			if summary.ID == 0 || (summary.ActivityCount == 0 && contact.ActivityCount > 0) {
 				summary = *contact
+				summary.SenderCeilingReadout = store.SenderCeilingReadout{}
 			}
 			if contact.ActivityCount > 0 && personSummaryMatchesPeopleQuery(*contact, queryText) {
 				prepared.excludedIDs[contact.CanonicalID()] = struct{}{}
@@ -309,6 +317,7 @@ func (h *handlers) searchObservedPeoplePage(
 			if _, excluded := prepared.excludedIDs[summary.ID]; excluded {
 				continue
 			}
+			summary.SenderCeilingReadout = store.SenderCeilingReadout{}
 			row := searchPeopleRow{PersonSummary: summary}
 			if profile, exists := profileForPeopleSummary(summary, prepared.byParticipant); exists {
 				applyProfileToPeopleSummary(&row.PersonSummary, profile)

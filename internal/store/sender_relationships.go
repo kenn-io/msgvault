@@ -74,7 +74,7 @@ func (s *Store) SenderRelationshipsWithOptions(ctx context.Context, addresses []
 	result := make(map[string]SenderRelationshipEvidence, len(addresses))
 	for _, raw := range addresses {
 		address := strings.ToLower(strings.TrimSpace(raw))
-		if address == "" || len(address) > 512 || strings.ContainsFunc(address, unicode.IsControl) {
+		if !validSenderRelationshipAddress(address) {
 			return nil, errors.New("invalid sender relationship address")
 		}
 		result[address] = SenderRelationshipEvidence{Relationship: "none"}
@@ -101,6 +101,11 @@ func (s *Store) SenderRelationshipsWithOptions(ctx context.Context, addresses []
 		return nil, fmt.Errorf("resolve sender relationships: %w", err)
 	}
 	return result, nil
+}
+
+// validSenderRelationshipAddress expects a trimmed, lowercase address.
+func validSenderRelationshipAddress(address string) bool {
+	return address != "" && len(address) <= 512 && !strings.ContainsFunc(address, unicode.IsControl)
 }
 
 // senderSourceScope is only used with queries whose message alias is m.
@@ -160,7 +165,7 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 			SELECT requested.address
 			FROM requested
 			WHERE EXISTS (SELECT 1 FROM person_contact_points cp
-				WHERE cp.address_kind='email' AND LOWER(TRIM(cp.normalized_value))=requested.address
+				WHERE cp.address_kind='email' AND cp.service_id IS NULL AND LOWER(TRIM(cp.normalized_value))=requested.address
 				AND cp.active_until IS NULL AND cp.superseded_at IS NULL
 				AND cp.source IN ('user','carddav_import','vcard_import'))
 		)`

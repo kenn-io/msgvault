@@ -2726,6 +2726,10 @@ func (a *storeAPIAdapter) GetFileMetadataBatch(ctx context.Context, ids []int64)
 	return a.store.GetFileMetadataBatch(ctx, ids)
 }
 
+func (a *storeAPIAdapter) SenderClassCeilingsContext(ctx context.Context, participantIDs, personIDs, allowedSourceIDs []int64) (store.SenderClassCeilings, error) {
+	return a.store.SenderClassCeilingsContext(ctx, participantIDs, personIDs, allowedSourceIDs)
+}
+
 func (a *storeAPIAdapter) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte, error) {
 	return a.store.MessageHeaderBlockContext(ctx, id)
 }

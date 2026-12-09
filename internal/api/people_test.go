@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -634,4 +636,61 @@ func TestParticipantDetailReturnsDraftOnlyPerson(t *testing.T) {
 	assert.InDelta(0, person["activity_count"], 0)
 	assert.NotContains(person, "first_at")
 	assert.NotContains(person, "last_at")
+}
+
+type countingSenderCeilingStore struct {
+	MessageStore
+
+	calls int
+}
+
+func (s *countingSenderCeilingStore) SenderClassCeilingsContext(_ context.Context, participants, _ []int64, _ []int64) (store.SenderClassCeilings, error) {
+	s.calls++
+	out := store.SenderClassCeilings{Participants: map[int64]senderclass.Relationship{}}
+	for _, id := range participants {
+		out.Participants[id] = senderclass.RelationshipKnown
+	}
+	return out, nil
+}
+
+func TestParticipantDetailIncludeSenderCeilingParam(t *testing.T) {
+	t.Parallel()
+	engine := &peopleAPIEngine{
+		MockEngine: &querytest.MockEngine{},
+		person: &query.PersonSummary{
+			ID:           11,
+			DisplayLabel: "Alice Example",
+			Identifiers:  []query.PersonIdentifier{},
+			SourceCounts: []query.SourceCount{},
+		},
+	}
+	ceilingStore := &countingSenderCeilingStore{}
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:  ceilingStore,
+		Engine: engine,
+		Logger: testLogger(),
+	})
+
+	omitted := httptest.NewRecorder()
+	srv.Router().ServeHTTP(omitted, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/participants/11?include_sender_ceiling=false", nil))
+	require.Equal(t, http.StatusOK, omitted.Code, omitted.Body.String())
+	assert.Zero(t, ceilingStore.calls, "include_sender_ceiling=false must skip ceiling lookups")
+	var omittedBody map[string]any
+	require.NoError(t, json.Unmarshal(omitted.Body.Bytes(), &omittedBody))
+	assert.NotContains(t, omittedBody, "sender_class_ceiling")
+	assert.NotContains(t, omittedBody, "sender_class_ceiling_basis")
+
+	included := httptest.NewRecorder()
+	srv.Router().ServeHTTP(included, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/participants/11", nil))
+	require.Equal(t, http.StatusOK, included.Code, included.Body.String())
+	assert.Equal(t, 1, ceilingStore.calls)
+	var includedBody map[string]any
+	require.NoError(t, json.Unmarshal(included.Body.Bytes(), &includedBody))
+	assert.Equal(t, "known", includedBody["sender_class_ceiling"])
+	assert.Equal(t, "owner_sent_to", includedBody["sender_class_ceiling_basis"])
+
+	bad := httptest.NewRecorder()
+	srv.Router().ServeHTTP(bad, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/participants/11?include_sender_ceiling=bogus", nil))
+	assert.Equal(t, http.StatusBadRequest, bad.Code)
 }

@@ -478,7 +478,8 @@ import (
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
 // 5.78.0 adds person fact kinds and evidence freshness.
-const APISchemaVersion = "5.78.0"
+// 5.79.0 adds exact-mailbox relationship ceilings to single-person and observed-participant reads.
+const APISchemaVersion = "5.79.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1415,12 +1416,13 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			mime.Nullable = true
 		}
 	}
-	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail"} {
+	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail", "Person", "PersonSummary"} {
 		if schema := schemas[name]; schema != nil {
 			for property, suffix := range map[string]string{
 				"mime_families": "MimeFamilies", "mime_family": "MimeFamily",
 				"directions": "Directions", "content_state": "ContentState", "filename_match": "FilenameMatch",
 				"sender_class": "SenderClass", "sender_class_basis": "SenderClassBasis", "sender_relationship": "SenderRelationship",
+				"sender_class_ceiling": "SenderClassCeiling", "sender_class_ceiling_basis": "SenderClassCeilingBasis",
 			} {
 				field := schema.Properties[property]
 				if field == nil {

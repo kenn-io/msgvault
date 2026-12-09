@@ -159,12 +159,29 @@ func validatePeopleRelationshipYear(year int, timezone string, now time.Time) er
 func (b *PeopleBrowser) GetContact(
 	ctx context.Context, participantID int64,
 ) (*query.PersonSummary, error) {
+	return b.getContact(ctx, participantID, nil)
+}
+
+func (b *PeopleBrowser) GetContactSummary(
+	ctx context.Context, participantID int64,
+) (*query.PersonSummary, error) {
+	return b.getContact(ctx, participantID, new(false))
+}
+
+func (b *PeopleBrowser) getContact(
+	ctx context.Context, participantID int64, includeSenderCeiling *bool,
+) (*query.PersonSummary, error) {
+	options := &generated.GetParticipantRequestOptions{
+		PathParams: &generated.GetParticipantPath{ID: participantID},
+	}
+	if includeSenderCeiling != nil {
+		options.Query = &generated.GetParticipantQuery{
+			IncludeSenderCeiling: includeSenderCeiling,
+		}
+	}
 	resp, err := APIResponse(b.engine.store,
 		func(client *apiclient.Client) (*generated.GetParticipantResp, error) {
-			return client.GetParticipantWithResponse(ctx,
-				&generated.GetParticipantRequestOptions{
-					PathParams: &generated.GetParticipantPath{ID: participantID},
-				})
+			return client.GetParticipantWithResponse(ctx, options)
 		})
 	if err != nil {
 		var apiErr *APIError
@@ -581,6 +598,7 @@ func personSummaryFromGenerated(person generated.PersonSummary) query.PersonSumm
 		PeakRelationshipYear:           int(person.PeakRelationshipYear),
 		SourceCounts:                   counts,
 		CacheRevision:                  person.CacheRevision,
+		SenderCeilingReadout:           senderCeilingFromGenerated(person.SenderClassCeiling, person.SenderClassCeilingBasis),
 	}
 	if person.FirstAt != nil {
 		out.FirstAt = *person.FirstAt
@@ -695,8 +713,9 @@ func personFromGenerated(person *generated.Person) *store.Person {
 		DisplayName: copyString(person.DisplayName), Revision: person.Revision,
 		ParticipantIDs: append([]int64(nil), person.ParticipantIds...),
 		CreatedAt:      person.CreatedAt, UpdatedAt: person.UpdatedAt,
-		CardDAVBindings: cardDAVBindings,
-		Ensure:          personEnsureFromGenerated(person.Ensure),
+		CardDAVBindings:      cardDAVBindings,
+		Ensure:               personEnsureFromGenerated(person.Ensure),
+		SenderCeilingReadout: senderCeilingFromGenerated(person.SenderClassCeiling, person.SenderClassCeilingBasis),
 	}
 }
 

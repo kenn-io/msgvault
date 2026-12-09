@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -285,6 +286,49 @@ func TestDirectoryPeopleHTTPReturnsNoStorePage(t *testing.T) {
 		peoplePath+"/directory?q=alcie&category=friend&limit=1", nil, "")
 	require.Equal(http.StatusOK, response.Code)
 	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+}
+
+type failingPersonCeilingStore struct {
+	*store.Store
+
+	personID int64
+}
+
+func (s failingPersonCeilingStore) SenderClassCeilingsContext(ctx context.Context, participants, persons, sources []int64) (store.SenderClassCeilings, error) {
+	if slices.Contains(persons, s.personID) {
+		return store.SenderClassCeilings{}, store.ErrSenderRelationshipLimit
+	}
+	return s.Store.SenderClassCeilingsContext(ctx, participants, persons, sources)
+}
+
+func TestPersonProfileHTTPCeilingOmittedOnLookupLimit(t *testing.T) {
+	_, st := newIdentityLinkTestServer(t)
+	oversized := createDirectoryHTTPPerson(t, st, "Large Example", "large@example.test", "friend", "Example", false)
+	ordinary := createDirectoryHTTPPerson(t, st, "Ordinary Example", "ordinary@example.test", "friend", "Example", false)
+	wrapped := struct {
+		*stubIdentityCacheStore
+		senderCeilingStore
+	}{st, failingPersonCeilingStore{st.Store, oversized.ID}}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, wrapped, nil, testLogger())
+
+	oversizedResp := personRequest(t, srv, http.MethodGet, fmt.Sprintf("%s/%d", peoplePath, oversized.ID), nil, "")
+	require.Equal(t, http.StatusOK, oversizedResp.Code, oversizedResp.Body.String())
+	var oversizedBody map[string]any
+	require.NoError(t, json.Unmarshal(oversizedResp.Body.Bytes(), &oversizedBody))
+	assert.NotContains(t, oversizedBody, "sender_class_ceiling")
+	assert.NotContains(t, oversizedBody, "sender_class_ceiling_basis")
+
+	for _, path := range []string{
+		fmt.Sprintf("%s/%d", peoplePath, ordinary.ID),
+		peoplePath + "/by-uid?uid=" + url.QueryEscape(ordinary.VCardUID),
+	} {
+		ordinaryResp := personRequest(t, srv, http.MethodGet, path, nil, "")
+		require.Equal(t, http.StatusOK, ordinaryResp.Code, ordinaryResp.Body.String())
+		var ordinaryBody map[string]any
+		require.NoError(t, json.Unmarshal(ordinaryResp.Body.Bytes(), &ordinaryBody))
+		assert.Equal(t, "contact", ordinaryBody["sender_class_ceiling"])
+		assert.Equal(t, "curated_person", ordinaryBody["sender_class_ceiling_basis"])
+	}
 }
 
 func TestDirectoryPeopleHTTPMapsEveryQueryParameter(t *testing.T) {

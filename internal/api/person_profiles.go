@@ -329,6 +329,7 @@ func (s *Server) handleGetPersonProfile(w http.ResponseWriter, r *http.Request) 
 		s.writePersonError(w, err)
 		return
 	}
+	s.fillPersonSenderCeiling(r.Context(), person)
 	writePerson(w, http.StatusOK, person)
 }
 
@@ -347,6 +348,7 @@ func (s *Server) handleGetPersonByUID(w http.ResponseWriter, r *http.Request) {
 		s.writePersonError(w, err)
 		return
 	}
+	s.fillPersonSenderCeiling(r.Context(), person)
 	writePerson(w, http.StatusOK, person)
 }
 

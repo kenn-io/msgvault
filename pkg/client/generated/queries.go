@@ -993,6 +993,11 @@ type ListOrganizationEmploymentsQuery struct {
 	Offset *int64 `json:"offset,omitempty"`
 }
 
+type GetParticipantQuery struct {
+	// IncludeSenderCeiling Include sender_class_ceiling and sender_class_ceiling_basis (defaults to true)
+	IncludeSenderCeiling *bool `json:"include_sender_ceiling,omitempty"`
+}
+
 type GetPersonByUIDQuery struct {
 	// UID Exact vCard UID or CardDAV resource UID
 	UID string `json:"uid" validate:"required,min=1"`
