@@ -68,7 +68,7 @@ func TestConversationPolicyPeopleMixedEvidenceRetraction(t *testing.T) {
 
 	s, person, source, _, _ := policyFactFixture(t)
 	requirements.NotEmpty(policyFactValues(t, s, person))
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Empty(policyFactValues(t, s, person))
 }
 func TestConversationPolicyPeoplePromotionReplaysEvidence(t *testing.T) {
@@ -76,9 +76,9 @@ func TestConversationPolicyPeoplePromotionReplaysEvidence(t *testing.T) {
 	assertions := assert.New(t)
 
 	s, person, source, _, _ := policyFactFixture(t)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Empty(policyFactValues(t, s, person))
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Full))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Full))
 	assertions.Len(policyFactValues(t, s, person), 1)
 }
 func TestConversationPolicyPromotionDoesNotResurrectDeletedEvidence(t *testing.T) {
@@ -87,7 +87,7 @@ func TestConversationPolicyPromotionDoesNotResurrectDeletedEvidence(t *testing.T
 			requirements := require.New(t)
 
 			s, person, source, _, _ := policyFactFixture(t)
-			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+			requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 			evidence, err := s.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
 			requirements.NoError(err)
 			requirements.Len(evidence, 1)
@@ -95,7 +95,7 @@ func TestConversationPolicyPromotionDoesNotResurrectDeletedEvidence(t *testing.T
 			input.ResolvedAt = time.Now().UTC()
 			_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, nil)
 			requirements.NoError(err)
-			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Full))
+			requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Full))
 			assert.Empty(t, policyFactValues(t, s, person))
 		})
 	}
@@ -105,7 +105,7 @@ func TestConversationPolicyReimportCannotReactivateColdEvidence(t *testing.T) {
 	assertions := assert.New(t)
 
 	s, person, source, _, _ := policyFactFixture(t)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	evidence, err := s.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
 	requirements.NoError(err)
 	requirements.Len(evidence, 1)
@@ -122,9 +122,9 @@ func TestConversationPolicyReimportCannotReactivateColdEvidence(t *testing.T) {
 	counts := personFactProjectionCounts(t, s)
 	_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, nil)
 	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Equal(counts, personFactProjectionCounts(t, s), "replayed generation and unchanged tier append no events")
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Full))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Full))
 	assertions.Len(policyFactValues(t, s, person), 1)
 }
 
@@ -135,7 +135,7 @@ func TestConversationPolicyPeoplePreservesContactsAndManualDecisions(t *testing.
 	input.ResolvedAt = time.Now().UTC()
 	_, err := s.ApplyPersonFactGenerationContext(t.Context(), input, nil)
 	require.NoError(t, err)
-	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assert.Len(t, policyFactValues(t, s, person), 1)
 }
 
@@ -148,7 +148,7 @@ func TestConversationPolicyPeoplePreservesPinnedDecision(t *testing.T) {
 	requirements.NoError(err)
 	before, err := s.ListPersonFactPinsContext(t.Context(), person)
 	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Len(policyFactValues(t, s, person), 1)
 	after, err := s.ListPersonFactPinsContext(t.Context(), person)
 	requirements.NoError(err)
@@ -159,7 +159,7 @@ func TestConversationPolicyPeopleUntrackedProjectionRetracts(t *testing.T) {
 	s, person, source, _, _ := policyFactFixture(t)
 	_, err := s.SetPersonTrackingContext(t.Context(), person, false)
 	require.NoError(t, err)
-	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assert.Empty(t, policyFactValues(t, s, person))
 }
 
@@ -170,7 +170,7 @@ func TestConversationPolicyPeoplePreservesIndependentFullEvidence(t *testing.T) 
 	s, person, source, message, claim := policyFactFixture(t)
 	room, err := s.EnsureConversation(t.Context(), source, "independent-full", "Independent Full")
 	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "independent-full", conversationpolicy.Full))
+	requirements.NoError(setPolicyTier(t, s, source, "independent-full", conversationpolicy.Full))
 	var sender int64
 	requirements.NoError(s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
 	id, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "independent-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
@@ -187,9 +187,9 @@ func TestConversationPolicyPeoplePreservesIndependentFullEvidence(t *testing.T) 
 	input.ResolvedAt = time.Now().UTC()
 	_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
 	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Len(policyFactValues(t, s, person), 1)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "independent-full", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "independent-full", conversationpolicy.Cold))
 	assertions.Empty(policyFactValues(t, s, person))
 }
 
@@ -214,8 +214,18 @@ func TestConversationPolicyPeopleSensitiveFactFollowsTier(t *testing.T) {
 		return current
 	}
 	requirements.NotEmpty(values())
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Empty(values(), "the Cold room's sensitive value is withdrawn")
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Full))
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Full))
 	assertions.NotEmpty(values(), "promotion restores the permitted value")
+}
+
+// setPolicyTier changes a room's tier and runs the people rebuild that the
+// post-commit policy cleanup runs after a tier change.
+func setPolicyTier(t *testing.T, s *Store, source int64, key string, tier conversationpolicy.Tier) error {
+	t.Helper()
+	if err := s.SetConversationPolicyOverride(t.Context(), source, key, tier); err != nil {
+		return err
+	}
+	return s.RefreshConversationPolicyPeopleContext(t.Context())
 }

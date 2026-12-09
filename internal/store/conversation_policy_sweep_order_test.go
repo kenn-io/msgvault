@@ -159,11 +159,11 @@ func TestPostgresTierChangeWaitsForEnrichmentResultPolicyLock(t *testing.T) {
 	requirements.NoError(<-changed)
 }
 
-// A tier change that resolves facts again takes the attribute definition lock
-// before any person row, the order definition activation and fact commits
-// use. While a definition change holds that lock, the tier change waits on it
-// without holding the person's row.
-func TestPostgresTierChangeLocksDefinitionsBeforePeople(t *testing.T) {
+// A tier change only queues its rooms' people, so it never waits on a
+// definition change. The people rebuild that follows takes the attribute
+// definition lock before any person row, the order definition activation and
+// fact commits use, so it waits on that lock without holding the person's row.
+func TestPostgresPolicyPeopleRebuildLocksDefinitionsBeforePeople(t *testing.T) {
 	requirements := require.New(t)
 
 	s, person, source, _, _ := policyFactFixture(t)
@@ -182,29 +182,29 @@ func TestPostgresTierChangeLocksDefinitionsBeforePeople(t *testing.T) {
 	requirements.NoError(err)
 	defer func() { require.NoError(t, peer.Close()) }()
 	peer.DB().SetMaxOpenConns(1)
+	requirements.NoError(peer.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Cold),
+		"the tier change commits while a definition change holds its lock")
 	var peerPID int
 	requirements.NoError(peer.DB().QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&peerPID))
-	changed := make(chan error, 1)
-	go func() {
-		changed <- peer.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Cold)
-	}()
+	rebuilt := make(chan error, 1)
+	go func() { rebuilt <- peer.RefreshConversationPolicyPeopleContext(ctx) }()
 	var waiting string
 	for waiting == "" {
 		select {
-		case err := <-changed:
+		case err := <-rebuilt:
 			requirements.NoError(err)
-			requirements.FailNow("the tier change finished without waiting for the definition lock")
+			requirements.FailNow("the people rebuild finished without waiting for the definition lock")
 		default:
 		}
 		requirements.NoError(ctx.Err())
 		requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT COALESCE(MIN(query), '')
 			FROM pg_stat_activity WHERE pid = $1 AND cardinality(pg_blocking_pids(pid)) > 0`, peerPID).Scan(&waiting))
 	}
-	requirements.Contains(waiting, "attribute_definitions", "the tier change waits on the definition lock")
+	requirements.Contains(waiting, "attribute_definitions", "the rebuild waits on the definition lock")
 	var locked int64
 	requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT id FROM persons WHERE id = $1 FOR UPDATE NOWAIT`, person).Scan(&locked),
-		"the waiting tier change holds no person row")
+		"the waiting rebuild holds no person row")
 
 	requirements.NoError(holder.Rollback())
-	requirements.NoError(<-changed)
+	requirements.NoError(<-rebuilt)
 }

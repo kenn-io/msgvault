@@ -8,9 +8,9 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 )
 
-// A room's tier change must commit while a profile lookup for one of its
-// people is being dispatched. It advances the person's revision instead, which
-// makes that lookup's result stale when it returns.
+// A room's tier change and its people rebuild must commit while a profile
+// lookup for one of its people is being dispatched. The rebuild advances the
+// person's revision instead, which makes that lookup's result stale.
 func TestConversationPolicyTierChangeCommitsDuringEnrichmentDispatch(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -37,6 +37,7 @@ func TestConversationPolicyTierChangeCommitsDuringEnrichmentDispatch(t *testing.
 	requirements.NoError(err)
 
 	requirements.NoError(f.store.SetConversationPolicyOverride(ctx, source.ID, "tier-room", conversationpolicy.Cold))
+	requirements.NoError(f.store.RefreshConversationPolicyPeopleContext(ctx))
 
 	after, err := f.store.GetPersonContext(ctx, f.person.ID)
 	requirements.NoError(err)

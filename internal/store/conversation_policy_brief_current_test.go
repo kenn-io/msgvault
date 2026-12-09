@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,14 +27,14 @@ func TestPeopleWorkersColdPolicyWithdrawsPersistedCurrentBrief(t *testing.T) {
 	current, err := st.GetPersonBriefContext(ctx, person, 0)
 	requirements.NoError(err)
 	requirements.NotEmpty(current.RenderedText)
-	requirements.NoError(st.SetConversationPolicyOverride(ctx, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Cold))
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	requirements.ErrorIs(err, store.ErrPersonBriefNotFound)
 	history, err := st.GetPersonBriefContext(ctx, person, current.Version)
 	requirements.NoError(err)
 	assertions.Equal(current.RenderedText, history.RenderedText)
 	assertions.Equal(store.PersonBriefStatusSuperseded, history.Status)
-	requirements.NoError(st.SetConversationPolicyOverride(ctx, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Full))
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Full))
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	requirements.ErrorIs(err, store.ErrPersonBriefNotFound, "promotion cannot resurrect a superseded brief")
 }
@@ -75,11 +76,20 @@ func TestPeopleWorkersColdPolicyKeepsBriefFromOtherRoom(t *testing.T) {
 
 	other, err := st.EnsureConversation(ctx, f.journal.sourceID, "person-sweep-other", "Synthetic other chat")
 	requirements.NoError(err)
-	requirements.NoError(st.SetConversationPolicyOverride(ctx, f.journal.sourceID, "person-sweep-other", conversationpolicy.Full))
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-other", conversationpolicy.Full))
 	requirements.NoError(st.EnsureConversationParticipant(other, f.journal.aliceID, "member"))
-	requirements.NoError(st.SetConversationPolicyOverride(ctx, f.journal.sourceID, "person-sweep-other", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-other", conversationpolicy.Cold))
 
 	still, err := st.GetPersonBriefContext(ctx, person, 0)
 	requirements.NoError(err)
 	requirements.Equal(current.Version, still.Version, "a brief that never cited the room stays current")
+}
+
+// setPolicyTierAndRefresh changes a room's tier and runs the people rebuild
+// that the post-commit policy cleanup runs after a tier change.
+func setPolicyTierAndRefresh(ctx context.Context, st *store.Store, source int64, key string, tier conversationpolicy.Tier) error {
+	if err := st.SetConversationPolicyOverride(ctx, source, key, tier); err != nil {
+		return err
+	}
+	return st.RefreshConversationPolicyPeopleContext(ctx)
 }

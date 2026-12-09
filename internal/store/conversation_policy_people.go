@@ -33,70 +33,123 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 	return true, nil
 }
 
-// invalidateConversationPolicyPeopleTx updates people data that cites the
-// rooms whose tier changed. Fact eligibility is decided live when a target
-// resolves, so only targets with evidence from those rooms resolve again, and
-// only briefs that cite those rooms are retired. People authorized for
-// enrichment get a new revision, which makes an in-flight lookup stale.
-func (s *Store) invalidateConversationPolicyPeopleTx(ctx context.Context, tx *loggedTx, conversationIDs, participants []int64, revision int64) error {
-	var people []int64
-	for start := 0; start < len(participants); start += conversationPolicyRoomBatchSize {
-		chunk, err := personIDsForParticipantsTx(ctx, tx, participants[start:min(start+conversationPolicyRoomBatchSize, len(participants))])
-		if err != nil {
-			return err
-		}
-		people = append(people, chunk...)
-	}
-	people = sortedInt64Set(mapInt64Set(people))
-	if len(people) == 0 {
-		return nil
-	}
-	// Find the rebuild set first. A fact-generation apply locks the person's
-	// generation key, then the attribute definitions, then person rows, so
-	// take those locks in that order before any person row is updated.
-	cited := make(map[int64][]int64)
-	for _, person := range people {
-		evidence, err := s.personFactEvidenceCitingRoomsTx(ctx, tx, person, conversationIDs)
-		if err != nil {
-			return err
-		}
-		if len(evidence) > 0 {
-			cited[person] = evidence
-		}
-	}
-	for _, person := range people {
-		if _, ok := cited[person]; !ok {
-			continue
-		}
-		if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", person); err != nil {
-			return err
-		}
-	}
-	if len(cited) > 0 {
-		if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, false); err != nil {
-			return err
-		}
-	}
-	if err := s.bumpAuthorizedPersonEnrichmentRevisionsTx(ctx, tx, people...); err != nil {
-		return err
-	}
-	for _, person := range people {
-		evidence, ok := cited[person]
-		if !ok {
-			continue
-		}
-		if err := execInChunksContext(ctx, tx, evidence, []any{person},
-			`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
-			 WHERE status='current' AND person_id=? AND EXISTS (
-			   SELECT 1 FROM person_brief_evidence be
-			   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
-			return fmt.Errorf("retire briefs citing policy rooms: %w", err)
-		}
-		if err := s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, revision); err != nil {
-			return err
+// queueConversationPolicyPeopleRefreshTx records rooms whose tier changed so
+// their people's facts, briefs and enrichment revision are rebuilt after the
+// tier change commits. Doing that work here would take fact, definition and
+// person locks under the exclusive policy lock, in an order other fact writers
+// cannot share. A newer policy revision replaces a pending one.
+func (s *Store) queueConversationPolicyPeopleRefreshTx(ctx context.Context, tx *loggedTx, rooms []int64, revision int64) error {
+	for _, room := range sortedInt64Set(mapInt64Set(rooms)) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_policy_people_refresh(conversation_id, policy_revision)
+			VALUES (?, ?) ON CONFLICT(conversation_id) DO UPDATE SET policy_revision = excluded.policy_revision`,
+			room, revision); err != nil {
+			return fmt.Errorf("queue policy people refresh: %w", err)
 		}
 	}
 	return nil
+}
+
+// RefreshConversationPolicyPeopleContext drains the people refresh queue. Each
+// person is rebuilt in its own transaction that takes locks in the order a fact
+// commit does. A room leaves the queue only if no newer tier change queued it
+// again while its people were rebuilt.
+func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) error {
+	type queued struct{ room, revision int64 }
+	var pending []queued
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id, policy_revision FROM conversation_policy_people_refresh ORDER BY conversation_id`)
+	if err != nil {
+		return fmt.Errorf("list policy people refresh queue: %w", err)
+	}
+	for rows.Next() {
+		var item queued
+		if err := rows.Scan(&item.room, &item.revision); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan policy people refresh queue: %w", err)
+		}
+		pending = append(pending, item)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("read policy people refresh queue: %w", err)
+	}
+	for _, item := range pending {
+		var people []int64
+		err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			participants, err := s.conversationPolicyRoomParticipantsTx(ctx, tx, []int64{item.room})
+			if err != nil {
+				return err
+			}
+			for start := 0; start < len(participants); start += conversationPolicyRoomBatchSize {
+				chunk, err := personIDsForParticipantsTx(ctx, tx, participants[start:min(start+conversationPolicyRoomBatchSize, len(participants))])
+				if err != nil {
+					return err
+				}
+				people = append(people, chunk...)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, person := range sortedInt64Set(mapInt64Set(people)) {
+			if err := s.refreshConversationPolicyPersonContext(ctx, person, item.room, item.revision); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_policy_people_refresh WHERE conversation_id = ? AND policy_revision = ?`,
+			item.room, item.revision); err != nil {
+			return fmt.Errorf("finish policy people refresh: %w", err)
+		}
+	}
+	return nil
+}
+
+// refreshConversationPolicyPersonContext rebuilds one person's data for one
+// room. It takes the shared policy lock and the maintenance gate, then the
+// person's fact-generation lock and the attribute definition lock, and only
+// then writes person rows, the order fact commits and definition changes use.
+// A person authorized for enrichment gets a new revision, which makes an
+// in-flight lookup stale.
+func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, person, room, revision int64) error {
+	_, err := retryContendedWrite(ctx, s, "refresh policy person", func() (*struct{}, error) {
+		return nil, s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
+			evidence, err := s.personFactEvidenceCitingRoomsTx(ctx, tx, person, []int64{room})
+			if err != nil {
+				return err
+			}
+			if len(evidence) > 0 {
+				if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", person); err != nil {
+					return err
+				}
+				if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, false); err != nil {
+					return err
+				}
+			}
+			if err := s.bumpAuthorizedPersonEnrichmentRevisionsTx(ctx, tx, person); err != nil {
+				return err
+			}
+			if len(evidence) == 0 {
+				return nil
+			}
+			// Only a room that is not Full now withdraws a brief; a promoted
+			// room's briefs were built while it was Full and stay valid.
+			var full bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`, room).Scan(&full); err != nil {
+				return err
+			}
+			if full {
+				return s.resolvePolicyFactTargetsTx(ctx, tx, person, room, evidence, revision)
+			}
+			if err := execInChunksContext(ctx, tx, evidence, []any{person},
+				`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
+				 WHERE status='current' AND person_id=? AND EXISTS (
+				   SELECT 1 FROM person_brief_evidence be
+				   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
+				return fmt.Errorf("retire briefs citing policy rooms: %w", err)
+			}
+			return s.resolvePolicyFactTargetsTx(ctx, tx, person, room, evidence, revision)
+		})
+	})
+	return err
 }
 
 // personFactEvidenceCitingRoomsTx returns the archive evidence of one person
@@ -152,22 +205,29 @@ func (s *Store) personFactEvidenceCitingRoomsTx(ctx context.Context, tx *loggedT
 // that cites the evidence, recording the run as its own generation. Each
 // target keeps the policy of its latest resolution, so a tier change cannot
 // widen what an earlier run was allowed to project.
-func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, person int64, evidence []int64, revision int64) error {
+func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, person, room int64, evidence []int64, revision int64) error {
 	targets := make(map[string]personFactTouchedTarget)
 	for _, id := range evidence {
 		if err := s.addPersonFactEvidenceTargetsTx(ctx, tx, person, id, targets); err != nil {
 			return err
 		}
 	}
+	// Employment keeps its projection when its evidence is withdrawn, as it
+	// does after source deletion, so a tier change leaves it as it is.
+	for key, target := range targets {
+		if target.Kind == personfacts.TargetEmployment {
+			delete(targets, key)
+		}
+	}
 	if len(targets) == 0 {
 		return nil
 	}
-	// The caller holds this person's generation key and the definition lock.
+	// The caller holds this person's generation lock and the definition lock.
 	catalog, err := s.buildPersonFactCatalogContext(ctx, tx, false)
 	if err != nil {
 		return err
 	}
-	cursor := strconv.FormatInt(revision, 10)
+	cursor := strconv.FormatInt(room, 10) + "@" + strconv.FormatInt(revision, 10)
 	resolvedAt := time.Now().UTC()
 	prepared, err := personfacts.PreparePersonFactGeneration(ctx, personfacts.GenerationInput{
 		PersonID:           person,
