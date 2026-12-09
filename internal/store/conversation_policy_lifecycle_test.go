@@ -264,3 +264,43 @@ func TestConversationPolicySourceLifecyclePreservesIndependentSupport(t *testing
 		})
 	}
 }
+
+func TestConversationPolicyChannelPurgeRecordsNonPolicyDerivedRevision(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("conversation_policy_derived_revision_count is SQLite-only")
+	}
+	src, err := s.GetOrCreateSource("slack", "purge-derived-counter@example.test")
+	requirements.NoError(err)
+	_, err = s.EnsureConversation(t.Context(), src.ID, "C-PURGE", "Purged room")
+	requirements.NoError(err)
+	otherRoom, err := s.EnsureConversation(t.Context(), src.ID, "C-OTHER", "Other room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "C-PURGE", conversationpolicy.Full))
+	// Leave another managed room dirty with a missing policy row so the purge's
+	// finishConversationPolicyLifecycleTx triggers a policy refresh revision bump
+	// in the same transaction.
+	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM conversation_policy WHERE conversation_id = ?`, otherRoom)
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), `INSERT OR REPLACE INTO archive_metadata(key, value) VALUES (?, '1')`,
+		fmt.Sprintf("conversation_policy_activity_dirty:%d", otherRoom))
+	requirements.NoError(err)
+
+	readCounters := func() (derived, policyDerived int64) {
+		t.Helper()
+		require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT
+			COALESCE(MAX(CASE WHEN key = 'derived_data_revision' THEN CAST(value AS BIGINT) END), 0),
+			COALESCE(MAX(CASE WHEN key = ? THEN CAST(value AS BIGINT) END), 0)
+			FROM archive_metadata`, store.ConversationPolicyDerivedRevisionCountKey).Scan(&derived, &policyDerived))
+		return derived, policyDerived
+	}
+
+	dBefore, pBefore := readCounters()
+	requirements.NoError(s.PurgeChannelContext(t.Context(), src.ID, "C-PURGE"))
+	dAfter, pAfter := readCounters()
+	assertions.Greater(dAfter-pAfter, dBefore-pBefore,
+		"channel purge must advance derived_data_revision beyond policy-only bumps even when a policy refresh runs in the same transaction")
+}

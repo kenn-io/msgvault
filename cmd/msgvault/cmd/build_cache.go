@@ -666,9 +666,16 @@ func cacheFullMessageWhere(alias string) string {
 	return strings.NewReplacer("FROM conversations ", "FROM sqlite_db.conversations ", "FROM conversation_policy ", "FROM sqlite_db.conversation_policy ", "FROM sources ", "FROM sqlite_db.sources ").Replace(store.FullMessageWhere(alias))
 }
 
+// cacheConversationTierSQL computes the conversation_tier column against the
+// pinned source tables. Shared between the full message export and in-staging
+// policy reconciliation so both produce identical tier values.
+func cacheConversationTierSQL(alias string) string {
+	return "CASE WHEN " + cacheFullMessageWhere(alias) +
+		" THEN 'full' ELSE (SELECT effective_tier FROM sqlite_db.conversation_policy exported_policy WHERE exported_policy.conversation_id=" + alias + ".conversation_id) END"
+}
+
 // messageExportColumns is the messages Parquet column list through is_from_me.
 func messageExportColumns(source *cacheSourceSnapshot, ownerParticipant, attribution string) string {
-	full := cacheFullMessageWhere("m")
 	return fmt.Sprintf(`
 			m.id,
 			m.source_id,
@@ -676,7 +683,7 @@ func messageExportColumns(source *cacheSourceSnapshot, ownerParticipant, attribu
 			COALESCE(%s, '') AS source_message_id,
 			%s AS rfc822_message_id,
 			m.conversation_id,
- CASE WHEN `+full+` THEN 'full' ELSE (SELECT effective_tier FROM sqlite_db.conversation_policy exported_policy WHERE exported_policy.conversation_id=m.conversation_id) END AS conversation_tier,
+ `+cacheConversationTierSQL("m")+` AS conversation_tier,
 			CASE WHEN m.subject IS NULL THEN NULL ELSE COALESCE(%s, '') END as subject,
 			CASE WHEN m.snippet IS NULL THEN NULL ELSE COALESCE(%s, '') END as snippet,
 			m.sent_at,
@@ -1211,7 +1218,11 @@ func buildCacheLockedAttempt(
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() {
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
 	textRepairs := &cacheTextRepairs{}
 	if err := registerCacheTextFunctions(ctx, db, textRepairs); err != nil {
 		return nil, err
@@ -1228,9 +1239,9 @@ func buildCacheLockedAttempt(
 	exportStarted := cacheExportNow()
 	cacheWatermark := exportStarted.UTC().Truncate(time.Second)
 
-	var conversationPolicyRevision int64
-	if err := sourceSnapshot.QueryRowContext(ctx, `SELECT COALESCE((SELECT CAST(value AS BIGINT) FROM archive_metadata WHERE key='conversation_policy_revision'),0)`).Scan(&conversationPolicyRevision); err != nil {
-		return nil, fmt.Errorf("read snapshot conversation policy revision: %w", err)
+	conversationPolicyRevision, snapshotDerivedDataRevision, snapshotPolicyDerivedCount, err := readSnapshotPolicyMetadata(ctx, sourceSnapshot)
+	if err != nil {
+		return nil, err
 	}
 	if hasPreviousState && conversationPolicyRevision != previousState.ConversationPolicyRevision {
 		fullRebuild = true
@@ -1691,6 +1702,12 @@ func buildCacheLockedAttempt(
 	if err := sourceSnapshot.Close(); err != nil {
 		return nil, fmt.Errorf("close SQLite cache snapshot: %w", err)
 	}
+	// Release the build DuckDB instance before publication (and before any
+	// policy reconciliation opens its own bounded DuckDB instance).
+	if err := db.Close(); err != nil {
+		return nil, fmt.Errorf("close DuckDB cache builder: %w", err)
+	}
+	db = nil
 	if buildCacheBeforeStateWriteHook != nil {
 		buildCacheBeforeStateWriteHook()
 	}
@@ -1755,12 +1772,63 @@ func buildCacheLockedAttempt(
 	if err != nil {
 		return nil, fmt.Errorf("marshal sync state: %w", err)
 	}
-	if err := publishCache(ctx, staging, analyticsDir, publicationPlan, stateData); err != nil {
-		return nil, err
+	publishErr := publishCache(ctx, staging, analyticsDir, publicationPlan, stateData)
+	if publishErr != nil && replaceAll && errors.Is(publishErr, store.ErrConversationPolicyStale) {
+		reconcileState := fullBuildPolicyReconcileState{
+			snapshotDerivedRevision:    snapshotDerivedDataRevision,
+			snapshotPolicyDerivedCount: snapshotPolicyDerivedCount,
+			hasRelatedChangeJournal:    hasRelatedChangeJournal > 0,
+			expectedBatchCount:         expectedBatchCount,
+			builderOverrides:           builderOverrides,
+			textRepairs:                textRepairs,
+		}
+		for attempt := 1; attempt <= maxFullBuildPolicyReconcileAttempts; attempt++ {
+			if mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](publishErr); ok {
+				slog.InfoContext(ctx,
+					"conversation policy revision changed during full cache rebuild; reconciling policy-dependent datasets",
+					"attempt", attempt,
+					"max_attempts", maxFullBuildPolicyReconcileAttempts,
+					"expected_revision", mismatch.staged,
+					"live_revision", mismatch.live,
+				)
+			}
+			reconciled, skipReason, reconcileErr := reconcileFullBuildConversationPolicy(
+				ctx, dbPath, staging, analyticsDir, publicationPlan, &state, &reconcileState,
+			)
+			if reconcileErr != nil {
+				return nil, reconcileErr
+			}
+			if !reconciled {
+				slog.WarnContext(ctx,
+					"skipping in-staging policy reconciliation after full cache rebuild",
+					"reason", skipReason,
+					"error", publishErr,
+				)
+				break
+			}
+			stateData, err = json.Marshal(state, json.Deterministic(true))
+			if err != nil {
+				return nil, fmt.Errorf("marshal reconciled sync state: %w", err)
+			}
+			publishErr = publishCache(ctx, staging, analyticsDir, publicationPlan, stateData)
+			if publishErr == nil || !errors.Is(publishErr, store.ErrConversationPolicyStale) {
+				break
+			}
+		}
+	}
+	if publishErr != nil {
+		if mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](publishErr); ok {
+			slog.WarnContext(ctx,
+				"analytics cache publication rejected: conversation policy revision changed",
+				"expected_revision", mismatch.staged,
+				"live_revision", mismatch.live,
+			)
+		}
+		return nil, publishErr
 	}
 	reportCacheTextRepairs(os.Stderr, textRepairs)
 	if hasRelatedChangeJournal > 0 {
-		warnRelatedChangePrune(ctx, dbPath, relatedChangeSeq, derivedDataRevision)
+		warnRelatedChangePrune(ctx, dbPath, relatedChangeSeq, state.DerivedDataRevision)
 	}
 
 	return &buildResult{

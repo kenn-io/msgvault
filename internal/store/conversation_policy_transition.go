@@ -1689,7 +1689,7 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err := s.bumpConversationPolicyRevision(ctx, tx); err != nil {
 			return result, err
 		}
-		if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+		if err := s.bumpPolicyDerivedDataRevisionContext(ctx, tx); err != nil {
 			return result, err
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_contact_state SET dirty_at=COALESCE(dirty_at,%s) WHERE dirty_at IS NULL`, s.dialect.Now())); err != nil {

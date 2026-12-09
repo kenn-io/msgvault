@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -649,7 +650,7 @@ func publishDerivedCache(
 	if err != nil {
 		return fmt.Errorf("encode derived cache marker: %w", err)
 	}
-	return publishCacheWithBeforeMarker(
+	err = publishCacheWithBeforeMarker(
 		ctx,
 		staging,
 		analyticsDir,
@@ -657,6 +658,14 @@ func publishDerivedCache(
 		data,
 		derivedPublishBeforeMarkerHook,
 	)
+	if mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](err); ok {
+		slog.WarnContext(ctx,
+			"derived cache publication rejected: conversation policy revision changed",
+			"expected_revision", mismatch.staged,
+			"live_revision", mismatch.live,
+		)
+	}
+	return err
 }
 
 // verifyRelatedOnlyAdditions prevents a refresh from acknowledging an
