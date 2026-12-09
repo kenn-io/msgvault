@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/beeperidentity"
 )
 
 type ParticipantContactObservation struct {
@@ -1316,4 +1318,39 @@ func nullInt64Ptr(value sql.NullInt64) *int64 {
 		return nil
 	}
 	return &value.Int64
+}
+
+// ProviderIdentityKey namespaces a provider-native user ID with its service
+// and scope, so equal native IDs on different networks never collide.
+func ProviderIdentityKey(serviceSlug, scopeKind, scopeValue, native string) string {
+	return "provider:" + beeperidentity.EncodePart(serviceSlug) + ":" +
+		beeperidentity.EncodePart(scopeKind) + ":" + beeperidentity.EncodePart(scopeValue) + ":" +
+		beeperidentity.EncodePart(native)
+}
+
+// ReplacedUsername reports whether previous is another username of the stable
+// ID in kept, on the same service, scope and source. kept may be a template
+// with no envelope or value, which makes every such username replaced.
+func ReplacedUsername(previous, kept *ParticipantContactObservation) bool {
+	switch {
+	case kept.Envelope.ID != 0 && previous.Envelope.ID == kept.Envelope.ID,
+		previous.AddressKind != ContactAddressUsername,
+		previous.NormalizedValue == kept.NormalizedValue,
+		!equalPtr(previous.ServiceSlug, kept.ServiceSlug),
+		!equalPtr(previous.ScopeKind, kept.ScopeKind),
+		!equalPtr(previous.ScopeValue, kept.ScopeValue),
+		!equalPtr(previous.SourceID, kept.SourceID),
+		previous.ProviderUserID == nil,
+		kept.ProviderUserID == nil,
+		*previous.ProviderUserID != *kept.ProviderUserID:
+		return false
+	}
+	return true
+}
+
+func equalPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
