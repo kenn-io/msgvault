@@ -478,7 +478,7 @@ import (
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
 // 5.78.0 adds person fact kinds and evidence freshness.
-// 5.79.0 adds exact-mailbox relationship ceilings to single-person and directory reads.
+// 5.79.0 adds exact-mailbox relationship ceilings to single-person and observed-participant reads.
 const APISchemaVersion = "5.79.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
@@ -1416,7 +1416,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			mime.Nullable = true
 		}
 	}
-	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail", "DirectoryPersonSummary", "Person", "PersonSummary"} {
+	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail", "Person", "PersonSummary"} {
 		if schema := schemas[name]; schema != nil {
 			for property, suffix := range map[string]string{
 				"mime_families": "MimeFamilies", "mime_family": "MimeFamily",

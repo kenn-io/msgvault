@@ -70,18 +70,17 @@ func (b *PeopleBrowser) ListDirectoryPeople(
 	}
 	for i, person := range resp.JSON200.People {
 		page.People[i] = store.DirectoryPersonSummary{
-			ID:                   person.ID,
-			VCardUID:             person.VcardUID,
-			CardDAVBindings:      cardDAVBindingsFromGenerated(person.CarddavBindings),
-			DisplayName:          person.DisplayName,
-			Revision:             person.Revision,
-			PrimaryChannel:       stringValue(person.PrimaryChannel),
-			ContactState:         person.ContactState,
-			LastContactAt:        copyTime(person.LastContactAt),
-			LastContactChannel:   stringValue(person.LastContactChannel),
-			Categories:           append([]string{}, person.Categories...),
-			Organizations:        append([]string{}, person.Organizations...),
-			SenderCeilingReadout: senderCeilingFromGenerated(person.SenderClassCeiling, person.SenderClassCeilingBasis),
+			ID:                 person.ID,
+			VCardUID:           person.VcardUID,
+			CardDAVBindings:    cardDAVBindingsFromGenerated(person.CarddavBindings),
+			DisplayName:        person.DisplayName,
+			Revision:           person.Revision,
+			PrimaryChannel:     stringValue(person.PrimaryChannel),
+			ContactState:       person.ContactState,
+			LastContactAt:      copyTime(person.LastContactAt),
+			LastContactChannel: stringValue(person.LastContactChannel),
+			Categories:         append([]string{}, person.Categories...),
+			Organizations:      append([]string{}, person.Organizations...),
 		}
 		if c := person.Cadence; c != nil {
 			page.People[i].Cadence = store.DirectoryCadence{FrequencyDays: c.FrequencyDays, List: stringValue(c.List), DueAt: copyTime(c.DueAt), Status: c.Status, Stale: c.Stale, DaysOverdue: directoryInt(c.DaysOverdue)}

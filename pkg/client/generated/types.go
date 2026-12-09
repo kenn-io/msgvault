@@ -3899,21 +3899,19 @@ func (d DirectoryPeopleResponse) Validate() error {
 }
 
 type DirectoryPersonSummary struct {
-	Cadence                 *DirectoryCadence                              `json:"cadence,omitempty"`
-	CarddavBindings         []CardDAVBinding                               `json:"carddav_bindings" validate:"required"`
-	Categories              []string                                       `json:"categories" validate:"required"`
-	ContactState            string                                         `json:"contact_state" validate:"required"`
-	DisplayName             *string                                        `json:"display_name,omitzero"`
-	ID                      int64                                          `json:"id"`
-	LastContactAt           *time.Time                                     `json:"last_contact_at,omitempty"`
-	LastContactChannel      *string                                        `json:"last_contact_channel,omitzero"`
-	Organizations           []string                                       `json:"organizations" validate:"required"`
-	PrimaryChannel          *string                                        `json:"primary_channel,omitzero"`
-	ReachOutContext         *DirectoryReachOutContext                      `json:"reach_out_context,omitempty"`
-	Revision                int64                                          `json:"revision"`
-	SenderClassCeiling      *DirectoryPersonSummarySenderClassCeiling      `json:"sender_class_ceiling,omitempty"`
-	SenderClassCeilingBasis *DirectoryPersonSummarySenderClassCeilingBasis `json:"sender_class_ceiling_basis,omitempty"`
-	VcardUID                string                                         `json:"vcard_uid" validate:"required"`
+	Cadence            *DirectoryCadence         `json:"cadence,omitempty"`
+	CarddavBindings    []CardDAVBinding          `json:"carddav_bindings" validate:"required"`
+	Categories         []string                  `json:"categories" validate:"required"`
+	ContactState       string                    `json:"contact_state" validate:"required"`
+	DisplayName        *string                   `json:"display_name,omitzero"`
+	ID                 int64                     `json:"id"`
+	LastContactAt      *time.Time                `json:"last_contact_at,omitempty"`
+	LastContactChannel *string                   `json:"last_contact_channel,omitzero"`
+	Organizations      []string                  `json:"organizations" validate:"required"`
+	PrimaryChannel     *string                   `json:"primary_channel,omitzero"`
+	ReachOutContext    *DirectoryReachOutContext `json:"reach_out_context,omitempty"`
+	Revision           int64                     `json:"revision"`
+	VcardUID           string                    `json:"vcard_uid" validate:"required"`
 }
 
 func (d DirectoryPersonSummary) Validate() error {
@@ -3948,20 +3946,6 @@ func (d DirectoryPersonSummary) Validate() error {
 		if v, ok := any(d.ReachOutContext).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("ReachOutContext", err)
-			}
-		}
-	}
-	if d.SenderClassCeiling != nil {
-		if v, ok := any(d.SenderClassCeiling).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("SenderClassCeiling", err)
-			}
-		}
-	}
-	if d.SenderClassCeilingBasis != nil {
-		if v, ok := any(d.SenderClassCeilingBasis).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("SenderClassCeilingBasis", err)
 			}
 		}
 	}

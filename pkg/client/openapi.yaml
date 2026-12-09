@@ -4099,26 +4099,6 @@ components:
         revision:
           format: int64
           type: integer
-        sender_class_ceiling:
-          enum:
-            - contact
-            - known
-            - none
-          type: string
-          x-enum-names:
-            - DirectoryPersonSummarySenderClassCeilingContact
-            - DirectoryPersonSummarySenderClassCeilingKnown
-            - DirectoryPersonSummarySenderClassCeilingNone
-        sender_class_ceiling_basis:
-          enum:
-            - curated_person
-            - owner_sent_to
-            - no_relationship
-          type: string
-          x-enum-names:
-            - DirectoryPersonSummarySenderClassCeilingBasisCuratedPerson
-            - DirectoryPersonSummarySenderClassCeilingBasisOwnerSentTo
-            - DirectoryPersonSummarySenderClassCeilingBasisNoRelationship
         vcard_uid:
           type: string
       required:

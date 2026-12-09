@@ -3,8 +3,6 @@
  */
 import type { CardDAVBinding } from "./cardDAVBinding";
 import type { DirectoryCadence } from "./directoryCadence";
-import type { DirectoryPersonSummarySenderClassCeiling } from "./directoryPersonSummarySenderClassCeiling";
-import type { DirectoryPersonSummarySenderClassCeilingBasis } from "./directoryPersonSummarySenderClassCeilingBasis";
 import type { DirectoryReachOutContext } from "./directoryReachOutContext";
 
 export interface DirectoryPersonSummary {
@@ -20,8 +18,6 @@ export interface DirectoryPersonSummary {
   primary_channel?: string;
   reach_out_context?: DirectoryReachOutContext;
   revision: number;
-  sender_class_ceiling?: DirectoryPersonSummarySenderClassCeiling;
-  sender_class_ceiling_basis?: DirectoryPersonSummarySenderClassCeilingBasis;
   vcard_uid: string;
   [key: string]: unknown;
 }

@@ -60,8 +60,6 @@ type DirectoryPeopleQuery struct {
 // a durable person root. ContactState is "active" when a contact projection
 // has a last-contact timestamp and "inactive" otherwise.
 type DirectoryPersonSummary struct {
-	SenderCeilingReadout
-
 	Cadence            DirectoryCadence          `json:"cadence,omitzero"`
 	LastContactChannel string                    `json:"last_contact_channel,omitempty"`
 	ReachOutContext    *DirectoryReachOutContext `json:"reach_out_context,omitempty"`

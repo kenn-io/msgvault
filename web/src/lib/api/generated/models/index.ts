@@ -246,8 +246,6 @@ export * from "./directoryCadence";
 export * from "./directoryCadenceCoverage";
 export * from "./directoryPeopleResponse";
 export * from "./directoryPersonSummary";
-export * from "./directoryPersonSummarySenderClassCeiling";
-export * from "./directoryPersonSummarySenderClassCeilingBasis";
 export * from "./directoryReachOutContext";
 export * from "./disclosure";
 export * from "./discoverError";

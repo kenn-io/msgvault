@@ -730,42 +730,6 @@ func (d DecidePersonMergeCandidateRequestDecision) Validate() error {
 	}
 }
 
-type DirectoryPersonSummarySenderClassCeiling string
-
-const (
-	DirectoryPersonSummarySenderClassCeilingContact DirectoryPersonSummarySenderClassCeiling = "contact"
-	DirectoryPersonSummarySenderClassCeilingKnown   DirectoryPersonSummarySenderClassCeiling = "known"
-	DirectoryPersonSummarySenderClassCeilingNone    DirectoryPersonSummarySenderClassCeiling = "none"
-)
-
-// Validate checks if the DirectoryPersonSummarySenderClassCeiling value is valid
-func (d DirectoryPersonSummarySenderClassCeiling) Validate() error {
-	switch d {
-	case DirectoryPersonSummarySenderClassCeilingContact, DirectoryPersonSummarySenderClassCeilingKnown, DirectoryPersonSummarySenderClassCeilingNone:
-		return nil
-	default:
-		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DirectoryPersonSummarySenderClassCeiling value, got: %v", d))
-	}
-}
-
-type DirectoryPersonSummarySenderClassCeilingBasis string
-
-const (
-	DirectoryPersonSummarySenderClassCeilingBasisCuratedPerson  DirectoryPersonSummarySenderClassCeilingBasis = "curated_person"
-	DirectoryPersonSummarySenderClassCeilingBasisNoRelationship DirectoryPersonSummarySenderClassCeilingBasis = "no_relationship"
-	DirectoryPersonSummarySenderClassCeilingBasisOwnerSentTo    DirectoryPersonSummarySenderClassCeilingBasis = "owner_sent_to"
-)
-
-// Validate checks if the DirectoryPersonSummarySenderClassCeilingBasis value is valid
-func (d DirectoryPersonSummarySenderClassCeilingBasis) Validate() error {
-	switch d {
-	case DirectoryPersonSummarySenderClassCeilingBasisCuratedPerson, DirectoryPersonSummarySenderClassCeilingBasisNoRelationship, DirectoryPersonSummarySenderClassCeilingBasisOwnerSentTo:
-		return nil
-	default:
-		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DirectoryPersonSummarySenderClassCeilingBasis value, got: %v", d))
-	}
-}
-
 type DiscoverEventType string
 
 const (

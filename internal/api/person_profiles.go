@@ -382,7 +382,6 @@ func (s *Server) handleDirectoryPeople(w http.ResponseWriter, r *http.Request) {
 		s.writeDirectoryPeopleError(w, err)
 		return
 	}
-	s.fillDirectorySenderCeilings(r.Context(), page.People)
 	writeJSON(w, http.StatusOK, DirectoryPeopleResponse{People: page.People, NextCursor: page.NextCursor, CadencePresets: page.CadencePresets, CadenceCoverage: page.CadenceCoverage})
 }
 

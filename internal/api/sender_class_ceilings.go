@@ -38,11 +38,3 @@ func (s *Server) fillPersonSenderCeiling(ctx context.Context, person *store.Pers
 		person.SenderCeilingReadout = store.SenderCeiling(s.readSenderCeilings(ctx, nil, []int64{person.ID}).Persons[person.ID])
 	}
 }
-
-// fillDirectorySenderCeilings isolates each person's lookup budget.
-func (s *Server) fillDirectorySenderCeilings(ctx context.Context, people []store.DirectoryPersonSummary) {
-	for i := range people {
-		id := people[i].ID
-		people[i].SenderCeilingReadout = store.SenderCeiling(s.readSenderCeilings(ctx, nil, []int64{id}).Persons[id])
-	}
-}

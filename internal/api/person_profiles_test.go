@@ -301,7 +301,7 @@ func (s failingPersonCeilingStore) SenderClassCeilingsContext(ctx context.Contex
 	return s.Store.SenderClassCeilingsContext(ctx, participants, persons, sources)
 }
 
-func TestDirectoryPeopleHTTPCeilingBudgetIsPerPerson(t *testing.T) {
+func TestPersonProfileHTTPCeilingOmittedOnLookupLimit(t *testing.T) {
 	_, st := newIdentityLinkTestServer(t)
 	oversized := createDirectoryHTTPPerson(t, st, "Large Example", "large@example.test", "friend", "Example", false)
 	ordinary := createDirectoryHTTPPerson(t, st, "Ordinary Example", "ordinary@example.test", "friend", "Example", false)
@@ -310,23 +310,25 @@ func TestDirectoryPeopleHTTPCeilingBudgetIsPerPerson(t *testing.T) {
 		senderCeilingStore
 	}{st, failingPersonCeilingStore{st.Store, oversized.ID}}
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, wrapped, nil, testLogger())
-	response := personRequest(t, srv, http.MethodGet, peoplePath+"/directory", nil, "")
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var page struct {
-		People []map[string]any `json:"people"`
+
+	oversizedResp := personRequest(t, srv, http.MethodGet, fmt.Sprintf("%s/%d", peoplePath, oversized.ID), nil, "")
+	require.Equal(t, http.StatusOK, oversizedResp.Code, oversizedResp.Body.String())
+	var oversizedBody map[string]any
+	require.NoError(t, json.Unmarshal(oversizedResp.Body.Bytes(), &oversizedBody))
+	assert.NotContains(t, oversizedBody, "sender_class_ceiling")
+	assert.NotContains(t, oversizedBody, "sender_class_ceiling_basis")
+
+	for _, path := range []string{
+		fmt.Sprintf("%s/%d", peoplePath, ordinary.ID),
+		peoplePath + "/by-uid?uid=" + url.QueryEscape(ordinary.VCardUID),
+	} {
+		ordinaryResp := personRequest(t, srv, http.MethodGet, path, nil, "")
+		require.Equal(t, http.StatusOK, ordinaryResp.Code, ordinaryResp.Body.String())
+		var ordinaryBody map[string]any
+		require.NoError(t, json.Unmarshal(ordinaryResp.Body.Bytes(), &ordinaryBody))
+		assert.Equal(t, "contact", ordinaryBody["sender_class_ceiling"])
+		assert.Equal(t, "curated_person", ordinaryBody["sender_class_ceiling_basis"])
 	}
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
-	require.Len(t, page.People, 2)
-	byID := make(map[int64]map[string]any, len(page.People))
-	for _, person := range page.People {
-		id, ok := person["id"].(float64)
-		require.True(t, ok)
-		byID[int64(id)] = person
-	}
-	require.Contains(t, byID, oversized.ID)
-	require.Contains(t, byID, ordinary.ID)
-	assert.NotContains(t, byID[oversized.ID], "sender_class_ceiling")
-	assert.Equal(t, "contact", byID[ordinary.ID]["sender_class_ceiling"])
 }
 
 func TestDirectoryPeopleHTTPMapsEveryQueryParameter(t *testing.T) {
