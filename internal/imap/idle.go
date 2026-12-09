@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 
 	imap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"golang.org/x/oauth2"
+	"golang.org/x/time/rate"
 )
 
 var (
@@ -39,7 +41,16 @@ func (c *Client) WatchInbox(ctx context.Context, wake func()) error {
 		}
 	}
 	defer func() { c.watchHint = nil }()
-	setupCtx, cancelSetup := context.WithTimeout(ctx, 30*time.Second)
+	setupTimeout := 30 * time.Second
+	if c.commandLimiter != nil {
+		if limit := c.commandLimiter.Limit(); limit > 0 && limit < rate.Inf {
+			// connect can issue up to two paced commands (LOGIN/AUTHENTICATE
+			// and ENABLE IMAP4rev2); allow for the configured command interval
+			// while keeping setup bounded.
+			setupTimeout += time.Duration(math.Ceil(float64(time.Second) / float64(limit)))
+		}
+	}
+	setupCtx, cancelSetup := context.WithTimeout(ctx, setupTimeout)
 	err := c.connect(setupCtx)
 	cancelSetup()
 	if err != nil {

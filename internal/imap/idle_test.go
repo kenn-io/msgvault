@@ -89,6 +89,8 @@ func startIdleWireOnListener(t *testing.T, listener net.Listener, capability, mo
 				} else {
 					_, _ = fmt.Fprintf(conn, "%s OK login\r\n", tag)
 				}
+			case "ENABLE":
+				_, _ = fmt.Fprintf(conn, "* ENABLED %s\r\n%s OK enabled\r\n", strings.Join(fields[2:], " "), tag)
 			case "EXAMINE":
 				if mode == "examine-unavailable" {
 					_, _ = fmt.Fprintf(conn, "%s NO [UNAVAILABLE] synthetic temporary failure\r\n", tag)
@@ -224,6 +226,60 @@ func TestWatchInboxRenewalDoesNotTriggerCatchup(t *testing.T) {
 	cancel()
 	requirements.ErrorIs(<-result, context.Canceled)
 	requirements.NoError(client.Close())
+}
+
+func TestWatchInboxPacedIMAP4rev2SetupSucceeds(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	w := startIdleWire(t, "IMAP4rev2 IDLE", "")
+	host, portText, err := net.SplitHostPort(w.address)
+	requirements.NoError(err)
+	port, err := strconv.Atoi(portText)
+	requirements.NoError(err)
+	client := NewClient(
+		&Config{Host: host, Port: port, Username: "owner@example.test"},
+		"synthetic-password",
+		WithLogger(slog.New(slog.DiscardHandler)),
+		WithMaxCommandsPerMinute(1),
+	)
+	var mu sync.Mutex
+	fakeNow := time.Now()
+	var waited time.Duration
+	client.SetCommandClockForTest(
+		func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return fakeNow
+		},
+		func(_ context.Context, d time.Duration) error {
+			mu.Lock()
+			fakeNow = fakeNow.Add(d)
+			waited += d
+			mu.Unlock()
+			return nil
+		},
+	)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wake := make(chan struct{}, 2)
+	result := make(chan error, 1)
+	go func() { result <- client.WatchInbox(ctx, func() { wake <- struct{}{} }) }()
+	<-w.idling
+	<-wake
+	cancel()
+	requirements.ErrorIs(<-result, context.Canceled)
+	requirements.NoError(client.Close())
+	mu.Lock()
+	gotWaited := waited
+	mu.Unlock()
+	assertions.GreaterOrEqual(gotWaited, time.Minute, "setup must allow the 60s pacing gap between LOGIN and ENABLE IMAP4rev2")
+	var sawEnable bool
+	for line := range w.commands {
+		if strings.Contains(line, " ENABLE IMAP4rev2") {
+			sawEnable = true
+		}
+	}
+	assertions.True(sawEnable, "server advertising IMAP4rev1 and IMAP4rev2 must negotiate ENABLE IMAP4rev2")
 }
 
 func TestWatchInboxUnsupported(t *testing.T) {
