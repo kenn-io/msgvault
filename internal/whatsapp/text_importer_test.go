@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 func importTextForTest(ctx context.Context, imp *Importer, path string, opts TextOptions) (TextSummary, error) {
@@ -359,4 +360,22 @@ func TestTextImportSenderSearchSurvivesSourceMerge(t *testing.T) {
 		t.Cleanup(func() { assert.NoError(t, copied.Close()) })
 		assert.Equal(t, []int64{messageID}, senderMatches(t, copied))
 	})
+}
+
+func TestTextImportStoresBoundedSnippet(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	first := strings.Repeat("a", 300)
+	tail := "closing line about zinnias"
+	body := first + "\nsecond line\n" + tail
+	_, err := importTextForTest(t.Context(), NewImporter(st, nil), textFile(t, "13/6/26, 10:00 - Mira: "+body+"\n"), textOptions())
+	require.NoError(t, err)
+	var snippet, stored string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT m.snippet, b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id").Scan(&snippet, &stored))
+	assert.Equal(t, textutil.SnippetFromBody(body), snippet)
+	assert.LessOrEqual(t, len(snippet), 203, "the snippet must be a bounded preview")
+	assert.NotContains(t, snippet, "\n")
+	assert.Equal(t, body, stored)
+	found, _, err := st.SearchMessagesContext(t.Context(), "zinnias", 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, found, 1, "full-text search must still cover the full body")
 }
