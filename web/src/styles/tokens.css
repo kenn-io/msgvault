@@ -232,10 +232,10 @@ body :is(.kit-button.kit-button, .kit-menu__trigger.kit-menu__trigger) {
   height: var(--nav-subitem-height);
 }
 
-/* Kit trims button labels to the x-height, which centers lowercase letters
- * and leaves a capitalized label sitting high. Trim to the cap height. Every
- * size shares one side padding. */
-:root:root .kit-button .kit-button__label-text {
+/* Kit trims button labels and plain-text children to the x-height, which
+ * centers lowercase letters and leaves a capitalized label sitting high. Trim
+ * to the cap height. Every size shares one side padding. */
+:root:root .kit-button :is(.kit-button__label-text, .kit-button__children-text) {
   text-box-edge: cap alphabetic;
 }
 
