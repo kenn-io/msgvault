@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 )
@@ -64,7 +65,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		exportPath := args[1]
+		exportPath := config.UnquoteWindowsPath(args[1])
 
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())

@@ -2935,6 +2935,22 @@ func resolveRelative(path, base string) string {
 	return filepath.Join(base, path)
 }
 
+// UnquoteWindowsPath strips one pair of surrounding double quotes from a path
+// on Windows, where Explorer's "Copy as path" passes them through literally.
+// Windows filenames can't contain a double quote, so the strip is exact.
+// Single quotes and Unix paths are returned unchanged because both are valid
+// in filenames.
+func UnquoteWindowsPath(path string) string {
+	return unquoteWindowsPath(path, runtime.GOOS)
+}
+
+func unquoteWindowsPath(path, goos string) string {
+	if goos == windowsOS && len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
+		return path[1 : len(path)-1]
+	}
+	return path
+}
+
 // expandPath expands ~ to the user's home directory.
 // Only expands paths that are exactly "~" or start with "~/".
 // It also strips surrounding single or double quotes, which Windows CMD

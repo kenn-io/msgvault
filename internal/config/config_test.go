@@ -1087,6 +1087,24 @@ func TestExpandPath(t *testing.T) {
 	}
 }
 
+func TestUnquoteWindowsPath(t *testing.T) {
+	tests := []struct {
+		name, goos, input, want string
+	}{
+		{"windows double quotes", "windows", `"C:\a b\x.mbox"`, `C:\a b\x.mbox`},
+		{"windows leaves single quotes", "windows", `'x.mbox'`, `'x.mbox'`},
+		{"windows unquoted", "windows", `C:\x.mbox`, `C:\x.mbox`},
+		{"windows lone quote", "windows", `"`, `"`},
+		{"linux keeps quotes", "linux", `"C:archive.mbox"`, `"C:archive.mbox"`},
+		{"windows empty quotes", "windows", `""`, ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, unquoteWindowsPath(tt.input, tt.goos))
+		})
+	}
+}
+
 func TestLoadEmptyPath(t *testing.T) {
 	assert := assert.New(t)
 	// Use a temp directory as MSGVAULT_HOME
