@@ -268,7 +268,10 @@ func (s *Store) commitPreparedPersonEnrichmentResult(
 	}
 	outcome := &personenrichment.ClaimOutcome{}
 	var costViolation bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	// Take the shared policy lock before the authority, person and work
+	// locks, the order a room tier change uses when it rewrites this
+	// person's facts.
+	err := s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
 		if s.personEnrichmentTxBarrier != nil {
 			s.personEnrichmentTxBarrier("result_before_authority_lock")
 		}
