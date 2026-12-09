@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-19"
+last_edited: "2026-12-07"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -782,7 +782,10 @@ from one message's HTML. It makes no provider calls and stores nothing, and
 malformed or oversized HTML returns no records. Records represent sender
 claims: `typed` trust means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
-identify who wrote it, field origin is `unknown`. Text and URLs stay untrusted,
+identify who wrote it, field origin is `unknown`. For email sources with
+[receiver pins](../configuration.md#sender-authentication), the response
+includes the same `sender_auth` verdict as `get_message`; it covers the sender
+domain only and does not verify the records. Text and URLs stay untrusted,
 and msgvault never fetches those URLs. Verification messages return kind
 `verification` and no records. Delegated callers require `message.read` for the
 message's source.
