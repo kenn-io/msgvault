@@ -24,8 +24,8 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 	for _, tc := range []struct{ name, body, excerpt, expected string }{
 		{"flat outlook", `<p>Current note</p><div id="divRplyFwdMsg">From: Sender refund<br>Sent: Tuesday</div><p>Old refund note</p>`, "Current note", "[other]"},
 		{"nested outlook", `<div><p>Current note</p><div><p>Lead</p><div><div id="divRplyFwdMsg">From: Sender refund</div></div><p>Old refund note</p></div><p>Older refund note</p></div><p>Oldest refund note</p>`, "Current note Lead", "[other]"},
-		{"omitted blockquote boundary", `Alpha<blockquote>old refund</blockquote>Beta`, "Alpha Beta", "[other]"},
-		{"omitted quote class boundary", `Alpha<span class="gmail_quote">old refund</span>Beta`, "Alpha Beta", "[other]"},
+		{"omitted blockquote boundary", `order<blockquote>old refund</blockquote>shipment`, "order shipment", "order shipment"},
+		{"omitted quote class boundary", `order<span class="gmail_quote">old refund</span>shipment`, "order shipment", "order shipment"},
 		{"inline word", `<p>Pur<b>chase</b></p>`, "Purchase", "purchase"},
 		{"signature", `<p>Current note</p><div class="gmail_signature">Private refund signature</div>`, "Current note", "[other]"},
 		{"all quoted", `<blockquote>Private refund history</blockquote>`, "", ""},

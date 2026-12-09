@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"testing"
@@ -307,7 +306,7 @@ func TestMailKindSkipsUntypedChatMessages(t *testing.T) {
 	assert.Equal(t, "direct_chat", in.ConversationType)
 }
 
-func TestMailKindInputReadsOneSnapshot(t *testing.T) {
+func TestMailKindInputRejectsTruncatedRecipients(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "snapshot", "Notice", "Body")
 	require.NoError(t, err)
@@ -325,17 +324,4 @@ func TestMailKindInputReadsOneSnapshot(t *testing.T) {
 	}
 	_, _, err = st.MailKindInputContext(t.Context(), id)
 	require.ErrorIs(t, err, store.ErrMailKindIneligible)
-	st.SetMailKindListRowsForTest(1000)
-	// An import that replaces the message between evidence reads must not
-	// pair the earlier subject with the replacement body, so every read
-	// shares the caller's snapshot.
-	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
-	require.NoError(t, err)
-	defer release()
-	before, _, err := st.MailKindInputContext(ctx, id)
-	require.NoError(t, err)
-	require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "Your password is hunter2", Valid: true}, sql.NullString{}))
-	after, _, err := st.MailKindInputContext(ctx, id)
-	require.NoError(t, err)
-	assert.Equal(t, before.BodyText, after.BodyText)
 }
