@@ -141,6 +141,14 @@ func (a *storeAPIAdapter) runCLIForwardDraft(
 				Reason: "unrepresentable_attachment", Detail: err.Error(),
 			}})
 		}
+		if _, err := validateComposedDraftMetadata(draft); err != nil {
+			return err
+		}
+		lint, done, err := a.gateDraftLint(emailDraftLintInput("forward", intent.Body, draft), intent.draftLintOptions, intent.JSON, emit)
+		if done || err != nil {
+			return err
+		}
+		target.lint = lint
 		target.forward = true
 		target.attachmentWrites = &writes
 		if target.source.SourceType == sourceTypeGmail {
