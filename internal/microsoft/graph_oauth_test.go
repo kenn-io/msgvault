@@ -466,6 +466,7 @@ func TestRefreshingAccessTokenPersistsToEachManagerFileAndNamesProduct(t *testin
 			require.NoError(err)
 			_, err = tokenFn(t.Context())
 			require.ErrorContains(err, manager.product+" token refresh timed out")
+			require.ErrorIs(err, context.DeadlineExceeded)
 		})
 	}
 }

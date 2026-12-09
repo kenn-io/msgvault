@@ -372,6 +372,19 @@ func TestWatchInboxTokenEndpointFailureClass(t *testing.T) {
 			assertions.NotContains(err.Error(), "synthetic-private-provider-text")
 		})
 	}
+	t.Run("refresh-timeout", func(t *testing.T) {
+		assertions := assert.New(t)
+		requirements := require.New(t)
+		w := startIdleWire(t, "IDLE", "")
+		client := w.client(t)
+		client.config.AuthMethod = AuthXOAuth2
+		client.tokenSource = func(context.Context) (string, error) {
+			return "", fmt.Errorf("microsoft token refresh timed out after 30s (%w): synthetic-private-provider-text", context.DeadlineExceeded)
+		}
+		err := client.WatchInbox(t.Context(), func() {})
+		requirements.ErrorIs(err, ErrIdleDisconnected)
+		assertions.NotContains(err.Error(), "synthetic-private-provider-text")
+	})
 }
 
 func TestWatchInboxCancellationPhasesProperty(t *testing.T) {

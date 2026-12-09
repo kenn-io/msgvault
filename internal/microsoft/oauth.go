@@ -412,7 +412,7 @@ func refreshingAccessToken(
 			}
 			tok = res.tok
 		case <-timer.C:
-			return "", fmt.Errorf("%s token refresh timed out after %s — check network connectivity", lowerProduct, tokenRefreshTimeout)
+			return "", fmt.Errorf("%s token refresh timed out after %s (%w) — check network connectivity", lowerProduct, tokenRefreshTimeout, context.DeadlineExceeded)
 		case <-callCtx.Done():
 			return "", fmt.Errorf("%s token refresh cancelled: %w", lowerProduct, callCtx.Err())
 		}
