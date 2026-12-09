@@ -89,7 +89,7 @@ func (s *Store) ApplyPersonFactGenerationContext(
 			var result *personfacts.GenerationResult
 			// Archive evidence checks its cited message; see
 			// applyPersonSweepWithAligner for why the maintenance gate comes first.
-			err := s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
+			err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 				var applyErr error
 				result, applyErr = s.applyPreparedPersonFactGenerationTx(ctx, tx, prepared)
 				return applyErr
@@ -193,12 +193,6 @@ func (s *Store) applyPreparedPersonFactGenerationTrackingTx(
 	}
 
 	if err := s.lockEmploymentPeopleTx(ctx, tx, input.PersonID); err != nil {
-		return nil, personFactApplyMetadata{}, err
-	}
-	// Sweep work keeps its original semantic version through the existing
-	// generation/target/catalog/organization -> person lock order. Recheck
-	// after the person lock, before this generation changes its own inputs.
-	if err := s.checkPersonSweepPolicyInputsTx(ctx, tx); err != nil {
 		return nil, personFactApplyMetadata{}, err
 	}
 	inferenceProjectionBefore, err := s.loadPersonInferenceExportProjectionTx(ctx, tx, input.PersonID)

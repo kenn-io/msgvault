@@ -294,13 +294,7 @@ func parsePersonSweepNumericKey(value string) (int64, error) {
 }
 
 func resolvePersonSweepScope(ctx context.Context, s *Store, personID int64) (personscope.Scope, error) {
-	var person *Person
-	var err error
-	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
-		person, err = s.getPersonTx(ctx, snapshot.tx, personID)
-	} else {
-		person, err = s.GetPersonContext(ctx, personID)
-	}
+	person, err := s.GetPersonContext(ctx, personID)
 	if err != nil {
 		return personscope.Scope{}, fmt.Errorf("resolve durable person %d: %w", personID, err)
 	}

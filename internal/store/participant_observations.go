@@ -243,17 +243,7 @@ func (s *Store) RecordContactObservationContext(
 		if input.ConversationID != nil {
 			return s.withPolicyAttributionTxContext(ctx, fn)
 		}
-		return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
-			// A new observation can invalidate contextual chat messages, and that
-			// update takes the embedding-change clock. Embedding coverage takes the
-			// clock before it locks participant rows, so take it before the
-			// observation insert locks this participant. The conversation path's
-			// exclusive policy lock already excludes embedding coverage.
-			if err := s.lockEmbeddingChangeClockSharedTxContext(ctx, tx); err != nil {
-				return err
-			}
-			return fn(tx)
-		})
+		return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, fn)
 	}
 	err = recordTx(ctx, func(tx *loggedTx) error {
 		// Normal source removal takes this source-scoped lock before it
@@ -505,11 +495,6 @@ func (s *Store) RecordContactObservationContext(
 		eligible, err := fullObservationTx(ctx, tx, result.Observation.Envelope.ID)
 		if err != nil || !eligible {
 			return err
-		}
-		if result.Created {
-			if err := s.invalidateContextualParticipantMessagesTx(ctx, tx, []int64{participantID}); err != nil {
-				return fmt.Errorf("invalidate contextual messages for new participant observation: %w", err)
-			}
 		}
 
 		result.CandidateIDs, err = s.recordObservationConflictsTx(ctx, tx, result.Observation, serviceID)

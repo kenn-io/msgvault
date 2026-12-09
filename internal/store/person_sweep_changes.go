@@ -298,6 +298,16 @@ func (s *Store) publishPersonIdentityScopeChangesTx(
 	ctx context.Context,
 	tx *loggedTx,
 	personIDs []int64,
+) error {
+	return s.publishPersonScopeChangesTx(ctx, tx, personIDs, peoplesweep.EvidenceEffectIdentityReassigned)
+}
+
+// publishPersonScopeChangesTx replays a person's archived evidence with the
+// given effect. A room tier change replays it without withdrawing identity.
+func (s *Store) publishPersonScopeChangesTx(
+	ctx context.Context,
+	tx *loggedTx,
+	personIDs []int64,
 	effect peoplesweep.EvidenceChangeEffect,
 ) error {
 	personIDs = slices.Clone(personIDs)

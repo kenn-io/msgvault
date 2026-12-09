@@ -165,11 +165,7 @@ func (s *Store) configureConversationPolicyTwoPhase(
 				}
 			}
 			selfChanged = previousFingerprint != fingerprint
-			var peopleBootstrapped bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key='conversation_policy_people_bootstrapped')`).Scan(&peopleBootstrapped); err != nil {
-				return err
-			}
-			changed = oldRaw != raw || selfChanged || !peopleBootstrapped
+			changed = oldRaw != raw || selfChanged
 			if snap.dirtyHints, err = loadConversationPolicyDirtyHintsWith(ctx, tx, nil); err != nil {
 				return err
 			}
@@ -225,11 +221,7 @@ func (s *Store) configureConversationPolicyTwoPhase(
 					}
 				}
 				curSelfChanged = curPrevFP != curFingerprint
-				var curPeopleBootstrapped bool
-				if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key='conversation_policy_people_bootstrapped')`).Scan(&curPeopleBootstrapped); err != nil {
-					return err
-				}
-				curChanged = curOldRaw != curRaw || curSelfChanged || !curPeopleBootstrapped
+				curChanged = curOldRaw != curRaw || curSelfChanged
 			}
 			var targetIDs []int64
 			if !curChanged {
@@ -328,7 +320,7 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	// Read all archive_metadata gates together with source/policy presence so
 	// archives with no managed chat rooms avoid scanning conversations.
 	var stored, attribution, recorded, expiryRaw string
-	var fingerprinted, hasDirty, backfilled, peopleBootstrapped, hasSupportedSources, hasPolicyRows bool
+	var fingerprinted, hasDirty, backfilled, hasSupportedSources, hasPolicyRows bool
 	err := tx.QueryRowContext(ctx, `SELECT
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
 		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
@@ -337,14 +329,13 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
 		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' AND NOT `+dirtyIsTierSQL+` THEN 1 END) > 0,
 		COUNT(CASE WHEN key='`+conversationPolicyFutureActivityBackfillKey+`' THEN 1 END) > 0,
-		COUNT(CASE WHEN key='conversation_policy_people_bootstrapped' THEN 1 END) > 0,
 		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('beeper','slack','slackdump','discord','teams')),
 		EXISTS(SELECT 1 FROM conversation_policy)
-		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &backfilled, &peopleBootstrapped, &hasSupportedSources, &hasPolicyRows)
+		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &backfilled, &hasSupportedSources, &hasPolicyRows)
 	if err != nil {
 		return true, err
 	}
-	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty || !peopleBootstrapped {
+	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty {
 		return true, nil
 	}
 	// Expiry records rooms whose activity predates future-activity keys once.
@@ -520,11 +511,7 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 		}
 	}
 	selfChanged := previousFingerprint != fingerprint
-	var peopleBootstrapped bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key='conversation_policy_people_bootstrapped')`).Scan(&peopleBootstrapped); err != nil {
-		return err
-	}
-	changed := old != raw || selfChanged || !peopleBootstrapped
+	changed := old != raw || selfChanged
 	dirty, err := claimConversationPolicyActivityDirtyTx(ctx, tx, nil)
 	if err != nil {
 		return err
@@ -1721,6 +1708,7 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	}
 	if plan.settingsChanged || len(result.ChangedConversationIDs) > 0 {
 		if plan.settingsChanged || len(effectiveChangedIDs) > 0 {
+			// Eligibility may have changed: withdraw or restore generated matches.
 			if err := s.reconcileCurrentObservationIdentityMatchesTxContext(ctx, tx); err != nil {
 				return result, err
 			}
@@ -1737,21 +1725,24 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 				return result, err
 			}
 		}
-		oldIdentity, err := s.currentIdentityRevisionTxContext(ctx, tx)
-		if err != nil {
-			return result, err
-		}
-		newIdentity, err := s.bumpIdentityRevisionContext(ctx, tx)
-		if err != nil {
-			return result, err
-		}
-		// Advance our own observation marker without hiding external identity drift.
-		var account string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(value),'0') FROM archive_metadata WHERE key='account_identity_revision'`).Scan(&account); err != nil {
-			return result, err
-		}
-		if _, err := tx.ExecContext(ctx, s.Rebind(`UPDATE archive_metadata SET value=? WHERE key='conversation_policy_attribution_revision' AND value=?`), strconv.FormatInt(newIdentity, 10)+":"+account, strconv.FormatInt(oldIdentity, 10)+":"+account); err != nil {
-			return result, err
+		if len(effectiveChangedIDs) > 0 {
+			// Advance the identity revision so identity caches rebuild.
+			oldIdentity, err := s.currentIdentityRevisionTxContext(ctx, tx)
+			if err != nil {
+				return result, err
+			}
+			newIdentity, err := s.bumpIdentityRevisionContext(ctx, tx)
+			if err != nil {
+				return result, err
+			}
+			// Advance our own observation marker without hiding external identity drift.
+			var account string
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(value),'0') FROM archive_metadata WHERE key='account_identity_revision'`).Scan(&account); err != nil {
+				return result, err
+			}
+			if _, err := tx.ExecContext(ctx, s.Rebind(`UPDATE archive_metadata SET value=? WHERE key='conversation_policy_attribution_revision' AND value=?`), strconv.FormatInt(newIdentity, 10)+":"+account, strconv.FormatInt(oldIdentity, 10)+":"+account); err != nil {
+				return result, err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_contact_state SET dirty_at=COALESCE(dirty_at,%s) WHERE dirty_at IS NULL`, s.dialect.Now())); err != nil {
 			return result, err
@@ -1779,61 +1770,13 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err = s.invalidateConversationPolicyPeopleTx(ctx, tx, effectiveChangedIDs, result.Revision); err != nil {
 			return result, err
 		}
-		lifecycle, captureErr := s.captureConversationPolicyRoomsTx(ctx, tx, effectiveChangedIDs)
-		if captureErr != nil {
-			return result, captureErr
+		participants, participantsErr := s.conversationPolicyRoomParticipantsTx(ctx, tx, effectiveChangedIDs)
+		if participantsErr != nil {
+			return result, participantsErr
 		}
-		if err = s.invalidateContextualParticipantMessagesTx(ctx, tx, lifecycle.participants); err != nil {
-			return result, err
-		}
-	}
-	if plan.settingsChanged && plan.ids == nil {
-		var initialized bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key='conversation_policy_people_bootstrapped')`).Scan(&initialized); err != nil {
-			return result, err
-		}
-		if !initialized {
-			if err = s.invalidateConversationPolicyPeopleTx(ctx, tx, nil, result.Revision); err != nil {
-				return result, err
-			}
-			if err = s.invalidateUnsupportedParticipantContextTx(ctx, tx); err != nil {
-				return result, err
-			}
-			err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_people_bootstrapped", "1")
-		}
+		err = s.invalidateContextualParticipantMessagesTx(ctx, tx, participants)
 	}
 	return result, err
-}
-
-// invalidateUnsupportedParticipantContextTx rebuilds contextual embeddings
-// that may name a chat participant whose name, email or phone no room or
-// independent contact now supports. Those embeddings were built before
-// context assembly honored room policy, so no tier change marks them stale.
-func (s *Store) invalidateUnsupportedParticipantContextTx(ctx context.Context, tx *loggedTx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT p.id FROM participants p WHERE `+participantChatProvenanceWhere("p.id")+` AND (
-		(TRIM(COALESCE(p.display_name,''))<>'' AND NOT `+FullParticipantNameWhere("p.id", "p.display_name")+`)
-		OR (COALESCE(p.email_address,'')<>'' AND NOT `+FullParticipantValueWhere("p.id", "'email'", "p.email_address")+`)
-		OR (COALESCE(p.phone_number,'')<>'' AND NOT `+FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")+`))
-		ORDER BY p.id`)
-	if err != nil {
-		return fmt.Errorf("list participants with unsupported details: %w", err)
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err = rows.Scan(&id); err != nil {
-			break
-		}
-		ids = append(ids, id)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	return s.invalidateContextualParticipantMessagesTx(ctx, tx, ids)
 }
 
 // ConversationPolicyCleanupRevision returns the durable reconciliation target.

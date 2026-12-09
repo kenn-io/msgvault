@@ -1,0 +1,49 @@
+package store_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+)
+
+// A room's tier change must commit while a profile lookup for one of its
+// people is being dispatched. It advances the person's revision instead, which
+// makes that lookup's result stale when it returns.
+func TestConversationPolicyTierChangeCommitsDuringEnrichmentDispatch(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := newEnrichmentWorkFixture(t)
+	ctx := t.Context()
+	var participant int64
+	requirements.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(
+		`SELECT participant_id FROM person_participants WHERE person_id = ?`), f.person.ID).Scan(&participant))
+	source, err := f.store.GetOrCreateSource("slack", "tier-change-enrichment")
+	requirements.NoError(err)
+	room, err := f.store.EnsureConversation(ctx, source.ID, "tier-room", "Tier room")
+	requirements.NoError(err)
+	requirements.NoError(f.store.SetConversationPolicyOverride(ctx, source.ID, "tier-room", conversationpolicy.Full))
+	requirements.NoError(f.store.EnsureConversationParticipant(room, participant, "member"))
+
+	run := f.startRun(t, "tier-change")
+	f.enqueue(t)
+	lease := f.claim(t, run.ID, "tier-change-worker")
+	attempt, _, err := f.store.BeginAttempt(ctx, lease.Token, testAttemptStart(&f, run.ID, "e"))
+	requirements.NoError(err)
+	requirements.NoError(f.store.AuthorizeAttemptDispatch(ctx, attempt.Token))
+	before, err := f.store.GetPersonContext(ctx, f.person.ID)
+	requirements.NoError(err)
+
+	requirements.NoError(f.store.SetConversationPolicyOverride(ctx, source.ID, "tier-room", conversationpolicy.Cold))
+
+	after, err := f.store.GetPersonContext(ctx, f.person.ID)
+	requirements.NoError(err)
+	assertions.Greater(after.Revision, before.Revision)
+	var authorized bool
+	requirements.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(
+		`SELECT dispatch_authorized_at IS NOT NULL FROM person_enrichment_attempts WHERE id = ?`),
+		attempt.ID).Scan(&authorized))
+	assertions.True(authorized, "the dispatched lookup keeps its lease and accounting")
+}

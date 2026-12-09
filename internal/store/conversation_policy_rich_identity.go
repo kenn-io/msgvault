@@ -227,14 +227,6 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 				return recordAdmittedObservations()
 			}
 		}
-		state, err := s.captureParticipantConversationPolicyTx(ctx, tx, previous, target)
-		if err != nil {
-			return err
-		}
-		before, err := conversationParticipantMutationRevision(ctx, tx)
-		if err != nil {
-			return err
-		}
 		switch {
 		case input.Phone != "":
 			result.ParticipantID, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
@@ -261,17 +253,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		if err = s.setParticipantIdentifierTx(ctx, tx, result.ParticipantID, input.IdentifierType, input.IdentifierValue); err != nil {
 			return err
 		}
-		if err = recordAdmittedObservations(); err != nil {
-			return err
-		}
-		after, err := conversationParticipantMutationRevision(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if before == after {
-			return nil
-		}
-		return s.finishConversationPolicyLifecycleTx(ctx, tx, state)
+		return recordAdmittedObservations()
 	})
 	if err != nil {
 		return ConversationParticipantResolution{}, err
@@ -398,12 +380,4 @@ func (s *Store) admittedConversationObservationsPresentTx(
 		}
 	}
 	return true, nil
-}
-
-// Existing monotonic revision clocks distinguish an idempotent sighting from
-// an actual identity/name mutation without adding another durable registry.
-func conversationParticipantMutationRevision(ctx context.Context, tx *loggedTx) (int64, error) {
-	var revision int64
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key IN ('identity_revision','account_identity_revision','participant_identifier_revision','participant_display_name_revision')`).Scan(&revision)
-	return revision, err
 }

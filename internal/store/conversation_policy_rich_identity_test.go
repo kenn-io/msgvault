@@ -92,36 +92,3 @@ func TestConversationParticipantOriginTransaction(t *testing.T) {
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT sender_id FROM messages WHERE id=?`), mid).Scan(&sender))
 	assertions.Equal(upgraded.ParticipantID, sender)
 }
-
-func TestConversationParticipantRollsBackRichMutation(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	s := testutil.NewTestStore(t)
-	s.DB().SetMaxOpenConns(1)
-	src, err := s.GetOrCreateSource("slack", "rollback-origin")
-	requirements.NoError(err)
-	room, err := s.EnsureConversation(t.Context(), src.ID, "origin", "Synthetic")
-	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "origin", conversationpolicy.Full))
-	weak, err := s.EnsureParticipantByIdentifier("slack", "rollback-user", "")
-	requirements.NoError(err)
-	requirements.NoError(s.EnsureConversationParticipant(room, weak, "member"))
-	if s.IsPostgreSQL() {
-		_, err = s.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_rich_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.key='conversation_policy_cleanup_revision' THEN RAISE EXCEPTION 'synthetic rich cleanup failure'; END IF; RETURN NEW; END $$`)
-		requirements.NoError(err)
-		_, err = s.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_rich_cleanup BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_rich_cleanup()`)
-	} else {
-		_, err = s.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_rich_cleanup BEFORE INSERT ON archive_metadata WHEN NEW.key='conversation_policy_cleanup_revision' BEGIN SELECT RAISE(ABORT,'synthetic rich cleanup failure'); END`)
-	}
-	requirements.NoError(err)
-	got, err := s.ResolveConversationParticipantContext(t.Context(), room, store.ConversationParticipantIdentity{IdentifierType: "slack", IdentifierValue: "rollback-user", Email: "rollback-rich@example.test", DisplayName: "Rollback name"})
-	requirements.ErrorContains(err, "synthetic rich cleanup failure")
-	assertions.Zero(got.ParticipantID)
-	pid, _, err := s.ParticipantByIdentifier("slack", "rollback-user")
-	requirements.NoError(err)
-	assertions.Equal(weak, pid)
-	var count int
-	requirements.NoError(s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='rollback-rich@example.test' OR display_name='Rollback name'`).Scan(&count))
-	assertions.Zero(count)
-}

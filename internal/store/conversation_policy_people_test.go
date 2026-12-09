@@ -12,7 +12,6 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personmatch"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestConversationPolicySweepEvidenceAndBriefInvalidation(t *testing.T) {
@@ -199,57 +198,6 @@ func TestConversationParticipantResolutionExportsProviderIdentityAndNameByRoom(t
 	}
 }
 
-func TestConversationPolicyBootstrapRetractsLegacyUnprovenance(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	s, source, full, _, pid := policyObservationFixture(t)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "cold", conversationpolicy.Full))
-	settings := conversationpolicy.RecommendedSettings()
-	settings.MaxParticipants["beeper"] = 0
-	_, err := s.ConfigureConversationPolicy(t.Context(), settings, time.Now().UTC())
-	requirements.NoError(err)
-	// Simulate policy configured before people bootstrap was introduced.
-	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key='conversation_policy_people_bootstrapped'`)
-	requirements.NoError(err)
-	legacy := policyObservationInput(source, nil)
-	observation, err := s.RecordContactObservationContext(t.Context(), pid, legacy)
-	requirements.NoError(err)
-	person, _, err := s.CreatePersonFromParticipant(pid)
-	requirements.NoError(err)
-	before, err := s.LoadPersonSemanticDocumentContext(t.Context(), person.ID)
-	requirements.NoError(err)
-	refreshed, err := s.ConfigureConversationPolicy(t.Context(), settings, time.Now().UTC())
-	requirements.NoError(err)
-	assertions.Empty(refreshed.ChangedConversationIDs)
-	after, err := s.LoadPersonSemanticDocumentContext(t.Context(), person.ID)
-	requirements.NoError(err)
-	assertions.Equal(before.Text, after.Text)
-	assertions.NotEqual(before.Revision, after.Revision)
-	eligible, err := s.ObservationFullEligibleContext(t.Context(), observation.Observation.Envelope.ID)
-	requirements.NoError(err)
-	assertions.False(eligible)
-	legacy.ConversationID = &full
-	_, err = s.RecordContactObservationContext(t.Context(), pid, legacy)
-	requirements.NoError(err)
-	restored, err := s.LoadPersonSemanticDocumentContext(t.Context(), person.ID)
-	requirements.NoError(err)
-	assertions.Equal(after.Text, restored.Text)
-	assertions.NotEqual(after.Revision, restored.Revision)
-	_, err = s.RecordContactObservationContext(t.Context(), pid, legacy)
-	requirements.NoError(err)
-	duplicate, err := s.LoadPersonSemanticDocumentContext(t.Context(), person.ID)
-	requirements.NoError(err)
-	assertions.Equal(restored.Revision, duplicate.Revision)
-	steady, err := s.ConfigureConversationPolicy(t.Context(), settings, time.Now().UTC())
-	requirements.NoError(err)
-	assertions.Empty(steady.ChangedConversationIDs)
-	assertions.Equal(refreshed.Revision, steady.Revision, "unchanged settings use the steady-state path")
-	stable, err := s.LoadPersonSemanticDocumentContext(t.Context(), person.ID)
-	requirements.NoError(err)
-	assertions.Equal(duplicate.Revision, stable.Revision)
-}
-
 func TestConversationPolicyIdentityPacketKeepsValueSpecificSupport(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -380,64 +328,6 @@ func TestConversationPolicyIdentityPacketRequiresCanonicalNamespace(t *testing.T
 			assertions.Contains(values, anchor, "its own Full edge supports the canonical anchor even when the native provider key differs")
 		})
 	}
-}
-
-// A room that was already cold before people features honored policy never
-// changes tier again, so only bootstrap can reach its members.
-func TestConversationPolicyBootstrapCoversMembersOfRestrictedRooms(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	s := testutil.NewTestStore(t)
-	ctx := t.Context()
-	_, err := s.ConfigureConversationPolicy(ctx, conversationpolicy.RecommendedSettings(), time.Now().UTC())
-	requirements.NoError(err)
-	source, err := s.GetOrCreateSource("slack", "T0SYNTHETIC")
-	requirements.NoError(err)
-	room, err := s.EnsureConversation(t.Context(), source.ID, "restricted-room", "Restricted room")
-	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "restricted-room", conversationpolicy.Cold))
-	member, err := s.EnsureParticipant("member@example.org", "Synthetic Member", "example.org")
-	requirements.NoError(err)
-	_, err = s.DB().ExecContext(ctx, s.Rebind(`INSERT INTO conversation_participants(conversation_id, participant_id, role) VALUES (?, ?, 'member')`), room, member)
-	requirements.NoError(err)
-	person, _, err := s.CreatePersonFromParticipant(member)
-	requirements.NoError(err)
-	outsider, err := s.EnsureParticipant("outsider@example.org", "Synthetic Outsider", "example.org")
-	requirements.NoError(err)
-	unrelated, _, err := s.CreatePersonFromParticipant(outsider)
-	requirements.NoError(err)
-	// A fact cited from a live email keeps its support through bootstrap.
-	mail, err := s.GetOrCreateSource("gmail", "outsider-mail@example.org")
-	requirements.NoError(err)
-	thread, err := s.EnsureConversation(ctx, mail.ID, "outsider-thread", "Outsider thread")
-	requirements.NoError(err)
-	cited, err := s.UpsertMessage(&store.Message{
-		SourceID: mail.ID, ConversationID: thread, SourceMessageID: "outsider-cited", MessageType: "email",
-		SenderID: sql.NullInt64{Int64: outsider, Valid: true},
-	})
-	requirements.NoError(err)
-	ref, err := peoplesweep.EncodePersonSweepEvidenceRef(peoplesweep.EvidenceRef{
-		SourceLane: peoplesweep.SourceConversationText, SourceID: mail.ID, MessageID: cited, SourceMessageID: "outsider-cited",
-	})
-	requirements.NoError(err)
-	_, err = s.DB().ExecContext(ctx, s.Rebind(`INSERT INTO person_fact_evidence
-		(person_id, evidence_key, source_class, directness, authority, source_ref, event_time, recorded_time, identity_score)
-		VALUES (?, 'outsider-cited', 'archive', 'direct-self', 'ordinary', ?, ?, ?, 1000)`),
-		unrelated.ID, ref, time.Now().UTC(), time.Now().UTC())
-	requirements.NoError(err)
-	// Simulate an archive whose rooms were classified before people bootstrap.
-	_, err = s.DB().ExecContext(ctx, `DELETE FROM archive_metadata WHERE key='conversation_policy_people_bootstrapped'`)
-	requirements.NoError(err)
-
-	_, err = s.ConfigureConversationPolicy(ctx, conversationpolicy.RecommendedSettings(), time.Now().UTC())
-	requirements.NoError(err)
-	after, err := s.GetPersonContext(ctx, person.ID)
-	requirements.NoError(err)
-	assertions.Greater(after.Revision, person.Revision, "bootstrap invalidates people derived from restricted rooms")
-	untouched, err := s.GetPersonContext(ctx, unrelated.ID)
-	requirements.NoError(err)
-	assertions.Equal(unrelated.Revision, untouched.Revision, "bootstrap leaves people outside restricted rooms alone, archived facts included")
 }
 
 func TestConversationPolicyIdentityDiscoveryRequiresFullEmailSupport(t *testing.T) {

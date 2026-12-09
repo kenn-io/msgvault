@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -103,60 +102,12 @@ func (s *Store) recordObservationConversationTx(ctx context.Context, tx *loggedT
 	if !valid {
 		return false, errors.New("observation conversation must belong to its source")
 	}
-	before, err := fullObservationTx(ctx, tx, observation.Envelope.ID)
-	if err != nil {
-		return false, err
-	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO participant_contact_observation_conversations(observation_id,conversation_id) VALUES(?,?) ON CONFLICT(observation_id,conversation_id) DO NOTHING`, observation.Envelope.ID, *room)
 	if err != nil {
 		return false, err
 	}
 	count, err := result.RowsAffected()
-	if err != nil || count == 0 {
-		return false, err
-	}
-	after, err := fullObservationTx(ctx, tx, observation.Envelope.ID)
-	if err != nil {
-		return false, err
-	}
-	if before != after {
-		people, err := personIDsForParticipantsTx(ctx, tx, []int64{observation.ParticipantID})
-		if err != nil {
-			return false, err
-		}
-		if err = s.invalidateConversationPolicyPersonInputsTx(ctx, tx, people); err != nil {
-			return false, err
-		}
-		if err = s.invalidateContextualParticipantMessagesTx(ctx, tx, []int64{observation.ParticipantID}); err != nil {
-			return false, err
-		}
-		if err = s.reconcileObservationIdentityMatchesForParticipantTxContext(ctx, tx, observation.ParticipantID); err != nil {
-			return false, err
-		}
-		if err = s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
-			return false, err
-		}
-		oldIdentity, err := s.currentIdentityRevisionTxContext(ctx, tx)
-		if err != nil {
-			return false, err
-		}
-		newIdentity, err := s.bumpIdentityRevisionContext(ctx, tx)
-		if err != nil {
-			return false, err
-		}
-		// Advance our own observation marker without hiding external identity drift.
-		var account string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(value),'0') FROM archive_metadata WHERE key='account_identity_revision'`).Scan(&account); err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, s.Rebind(`UPDATE archive_metadata SET value=? WHERE key='conversation_policy_attribution_revision' AND value=?`), strconv.FormatInt(newIdentity, 10)+":"+account, strconv.FormatInt(oldIdentity, 10)+":"+account); err != nil {
-			return false, err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE person_contact_state SET dirty_at=`+s.dialect.Now()+` WHERE dirty_at IS NULL AND EXISTS(SELECT 1 FROM person_participants pp WHERE pp.person_id=person_contact_state.person_id AND pp.participant_id=?)`, observation.ParticipantID); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
+	return count > 0, err
 }
 
 // Automatic identity publication uses a shared policy fence before its normal
@@ -506,178 +457,14 @@ func FullParticipantDisplaySQL(alias string) string {
 	return `COALESCE(NULLIF(TRIM(` + name + `), ''), NULLIF(` + email + `, ''), NULLIF(` + phone + `, ''), '')`
 }
 
-// Envelope support is shared by contextual blocks in every Full room. Revoke
-// their stamps before removing support, inside the same write transaction.
-// Selection fragments are fixed SQL supplied by Store mutation paths.
-func invalidateEnvelopeContextWith(q querier, selection string, args ...any) error {
-	if err := invalidateEnvelopeEnrichmentWith(q, selection, args...); err != nil {
-		return err
-	}
-	_, err := q.Exec(envelopeContextInvalidationSQL(selection), args...)
-	return err
-}
-
-// invalidateEnvelopeContextOnlyWith revokes contextual stamps without touching
-// person revisions. Restoring support changes contextual text but cannot put
-// an ineligible value into an in-flight enrichment request.
-func invalidateEnvelopeContextOnlyWith(q querier, selection string, args ...any) error {
-	_, err := q.Exec(envelopeContextInvalidationSQL(selection), args...)
-	return err
-}
-
-// invalidateEnvelopeEnrichmentWith advances the revision of tracked people
-// whose chat participants lose a live Full envelope. That envelope may be the
-// only support for an email or name an in-flight enrichment request carries;
-// dispatch and result publication reject a request with an older revision.
-// Other participants' values never depend on chat envelopes.
-func invalidateEnvelopeEnrichmentWith(q querier, selection string, args ...any) error {
-	// Updating person rows here gives every envelope-invalidating writer the
-	// same lock order as recipient replacement, which takes this advisory
-	// lock before any message or person row. Without it, a deletion and a
-	// replacement can lock those rows in opposite orders and deadlock on
-	// PostgreSQL. Transaction advisory locks are reentrant.
-	if postgresQuerier(q) {
-		if _, err := q.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('msgvault.recipient_context_invalidation', 0))`); err != nil {
-			return fmt.Errorf("lock recipient context invalidation: %w", err)
+func mapInt64Set(values []int64) map[int64]struct{} {
+	set := make(map[int64]struct{}, len(values))
+	for _, value := range values {
+		if value > 0 {
+			set[value] = struct{}{}
 		}
 	}
-	_, err := q.Exec(`UPDATE persons SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP
- WHERE EXISTS (SELECT 1 FROM person_tracking tracked WHERE tracked.person_id = persons.id)
- AND id IN (SELECT pp.person_id FROM person_participants pp
- JOIN message_recipients mr ON mr.participant_id = pp.participant_id
- JOIN messages support ON support.id = mr.message_id
- WHERE `+selection+` AND `+LiveMessagesWhere("support", true)+` AND `+FullMessageWhere("support")+`
- AND `+participantChatProvenanceWhere("mr.participant_id")+`)`, args...)
-	if err != nil {
-		return fmt.Errorf("invalidate enrichment for withdrawn envelopes: %w", err)
-	}
-	return nil
-}
-
-// messageRecipientSupportChange reports whether replacing existing with
-// incoming withdraws any non-blank display name or email support, and returns
-// the deduplicated participant IDs whose supported display names or emails
-// changed. Nameless, addressless rows (such as Beeper mentions) carry no
-// participant detail support and produce no invalidation.
-func messageRecipientSupportChange(existing, incoming []messageRecipientRow) (bool, []int64) {
-	type supportKey struct {
-		participantID int64
-		kind          byte // 'n' display name, 'e' normalized email
-		value         string
-	}
-	collect := func(rows []messageRecipientRow) map[supportKey]struct{} {
-		set := make(map[supportKey]struct{}, len(rows))
-		for _, row := range rows {
-			if strings.TrimSpace(row.displayName) != "" {
-				set[supportKey{participantID: row.participantID, kind: 'n', value: row.displayName}] = struct{}{}
-			}
-			if email := strings.ToLower(strings.TrimSpace(row.email)); email != "" {
-				set[supportKey{participantID: row.participantID, kind: 'e', value: email}] = struct{}{}
-			}
-		}
-		return set
-	}
-	before, after := collect(existing), collect(incoming)
-	withdrawn := false
-	changed := make(map[int64]struct{})
-	for key := range before {
-		if _, ok := after[key]; !ok {
-			withdrawn = true
-			changed[key.participantID] = struct{}{}
-		}
-	}
-	for key := range after {
-		if _, ok := before[key]; !ok {
-			changed[key.participantID] = struct{}{}
-		}
-	}
-	if len(changed) == 0 {
-		return false, nil
-	}
-	return withdrawn, sortedInt64Set(changed)
-}
-
-func invalidateEnvelopeContextForParticipants(
-	q querier, dialect Dialect, supportMessageID int64, participantIDs []int64,
-) error {
-	if len(participantIDs) == 0 {
-		return nil
-	}
-	encodedIDs, err := json.Marshal(participantIDs)
-	if err != nil {
-		return fmt.Errorf("encode changed envelope participants: %w", err)
-	}
-	incomingParticipants := `SELECT CAST(value AS BIGINT) AS participant_id FROM json_each(?)`
-	if dialect.DriverName() == postgresDriverName {
-		incomingParticipants = `SELECT CAST(value AS BIGINT) AS participant_id
- FROM jsonb_array_elements_text(CAST(? AS JSONB)) AS incoming(value)`
-	}
-	query := `WITH incoming_participants AS (` + incomingParticipants + `), affected_participants AS (
- SELECT incoming.participant_id
- FROM incoming_participants incoming
- WHERE EXISTS(SELECT 1 FROM messages incoming_support WHERE incoming_support.id=? AND ` + LiveMessagesWhere("incoming_support", true) + ` AND ` + FullMessageWhere("incoming_support") + `)
- ), affected_rooms AS (
- SELECT conversation_id FROM conversation_participants WHERE participant_id IN (SELECT participant_id FROM affected_participants)
- UNION SELECT conversation_id FROM messages WHERE sender_id IN (SELECT participant_id FROM affected_participants)
- )
- UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1
- WHERE message_type='beeper' AND conversation_id IN (SELECT conversation_id FROM affected_rooms)
- AND ` + FullMessageWhere("messages") + `
- AND ` + newestContextualChatBlockWhere("messages")
-	_, err = q.Exec(query, string(encodedIDs), supportMessageID)
-	return err
-}
-
-func envelopeContextInvalidationSQL(selection string) string {
-	return `WITH affected_participants AS (
- SELECT mr.participant_id FROM message_recipients mr
- JOIN messages support ON support.id=mr.message_id
- WHERE ` + selection + ` AND ` + LiveMessagesWhere("support", true) + ` AND ` + FullMessageWhere("support") + `
- ), affected_rooms AS (
- SELECT conversation_id FROM conversation_participants WHERE participant_id IN (SELECT participant_id FROM affected_participants)
- UNION SELECT conversation_id FROM messages WHERE sender_id IN (SELECT participant_id FROM affected_participants)
- )
- UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1
- WHERE message_type='beeper' AND conversation_id IN (SELECT conversation_id FROM affected_rooms)
- AND ` + FullMessageWhere("messages") + `
- AND ` + newestContextualChatBlockWhere("messages")
-}
-
-// tombstoneEnvelopeMessagesWith covers provider tombstones and dedup hiding.
-// Keeping invalidation next to the UPDATE also covers compatibility writers.
-func tombstoneEnvelopeMessagesWith(q querier, now, selection string, args ...any) error {
-	if err := invalidateEnvelopeContextWith(q, selection, args...); err != nil {
-		return err
-	}
-	_, err := q.Exec(`UPDATE messages SET deleted_from_source_at=`+now+` WHERE `+strings.ReplaceAll(selection, "support.", ""), args...)
-	return err
-}
-
-func tombstoneSourceEnvelopesWith(q querier, now string, sourceID int64, ids []string) error {
-	for start := 0; start < len(ids); start += 500 {
-		chunk := ids[start:min(start+500, len(ids))]
-		args := []any{sourceID}
-		for _, id := range chunk {
-			args = append(args, id)
-		}
-		if err := tombstoneEnvelopeMessagesWith(q, now, "support.source_id=? AND support.source_message_id IN ("+sqlPlaceholders(len(chunk))+") AND support.deleted_from_source_at IS NULL", args...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// postgresQuerier reports whether q runs inside a PostgreSQL transaction.
-// Store transactions rebind placeholders for PostgreSQL; SQLite leaves them.
-func postgresQuerier(q querier) bool {
-	var tx *loggedTx
-	switch typed := q.(type) {
-	case *loggedTx:
-		tx = typed
-	case boundQuerier:
-		tx, _ = typed.q.(*loggedTx)
-	}
-	return tx != nil && tx.rebind != nil && tx.rebind("?") != "?"
+	return set
 }
 
 // strippedPhoneSQL removes the separators a formatted phone number carries,

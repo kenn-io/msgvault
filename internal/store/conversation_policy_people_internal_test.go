@@ -58,13 +58,9 @@ func TestConversationPolicyPeopleMixedEvidenceRetraction(t *testing.T) {
 	assertions := assert.New(t)
 
 	s, person, source, _, _ := policyFactFixture(t)
-	before, err := s.LoadPersonSemanticDocumentContext(t.Context(), person)
-	requirements.NoError(err)
+	requirements.NotEmpty(policyFactValues(t, s, person))
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
 	assertions.Empty(policyFactValues(t, s, person))
-	after, err := s.LoadPersonSemanticDocumentContext(t.Context(), person)
-	requirements.NoError(err)
-	assertions.NotEqual(before.Revision, after.Revision)
 }
 func TestConversationPolicyPeoplePromotionReplaysEvidence(t *testing.T) {
 	requirements := require.New(t)
@@ -143,15 +139,23 @@ func TestConversationPolicyPromotionValidatesActualSource(t *testing.T) {
 			s.DB().SetMaxOpenConns(1)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			// Another member keeps the person in the room, so promotion still
+			// reaches this person and must validate the cited sender's link.
+			var room, sender int64
+			requirements.NoError(s.db.QueryRow(`SELECT conversation_id, sender_id FROM messages WHERE id=?`, message).Scan(&room, &sender))
+			member, err := s.EnsureParticipant("policy-member@example.test", "Policy Member", "example.test")
+			requirements.NoError(err)
+			_, err = s.db.Exec(`INSERT INTO person_participants(person_id,participant_id) VALUES(?,?)`, person, member)
+			requirements.NoError(err)
+			requirements.NoError(s.EnsureConversationParticipant(room, member, "member"))
 			requirements.NoError(s.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Cold))
-			var err error
 			switch mutation {
 			case "deleted":
 				_, err = s.db.Exec(`UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?`, message)
 			case "edited":
 				_, err = s.db.Exec(`UPDATE message_bodies SET body_text='A different statement.' WHERE message_id=?`, message)
 			case "unlinked":
-				_, err = s.db.Exec(`DELETE FROM person_participants WHERE person_id=?`, person)
+				_, err = s.db.Exec(`DELETE FROM person_participants WHERE person_id=? AND participant_id=?`, person, sender)
 			}
 			requirements.NoError(err)
 			requirements.NoError(s.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Full))
