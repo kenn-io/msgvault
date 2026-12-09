@@ -18,11 +18,11 @@ Start here:
 
 Output:
   --json writes JSON to stdout (JSONL for export messages).
-  Diagnostics, progress, and errors go to stderr. Errors end with
-  hint: <next step>, or one JSON line on stderr under --json:
+  Diagnostics, progress, and errors go to stderr. Usage and mapped API errors
+  include hint: <next step>, or one JSON line on stderr under --json:
   {"error":{"code":"usage","message":"...","hint":"...","exit_code":2}}
 
 Exit codes:
-  0 OK, 1 error, 2 usage, 3 invalid value, 4 not found, 5 not initialized,
-  6 conflict, 7 unavailable/auth, 75 sync paused, 130 interrupted.
-  See msgvault quickstart.`
+  0 OK, 1 error (and daemon-proxied subprocess failures), 2 usage, 3 invalid
+  value, 4 not found, 5 not initialized, 6 conflict, 7 unavailable/auth,
+  75 sync paused, 130 interrupted. See msgvault quickstart.`

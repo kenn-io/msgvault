@@ -42,8 +42,6 @@ func TestTranslatePreservesSubcommandsFlagsAndArguments(t *testing.T) {
 	assert.Equal([]string{"source", "beeper", "sync", "reanchor", "--account", "signal"},
 		Canonical([]string{"sync-beeper", "reanchor", "--account", "signal"}))
 
-	assert.Equal([]string{"embeddings", "build", "--full"},
-		Canonical([]string{"build-embeddings", "--full"}))
 	assert.Equal([]string{"sync", "full"},
 		Legacy([]string{"sync", "full"}))
 	assert.Equal([]string{"sync", "full"},

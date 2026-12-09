@@ -2,69 +2,97 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/config"
 )
 
-func TestCLIGrammarAllowlistAndDispatchParity(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
+type recordingCLIRunner struct {
+	*mockStore
 
-	for _, move := range cligrammar.Moves() {
-		legacyArgs := append(strings.Fields(move.Legacy), "--help")
-		canonicalArgs := append(strings.Fields(move.Canonical), "--help")
-		assert.Equal(
-			cliRunCommandAllowed(legacyArgs),
-			cliRunCommandAllowed(canonicalArgs),
-			"allowlist parity for %q -> %q", move.Legacy, move.Canonical,
-		)
-	}
-
-	// Native source commands remain allowed alongside grouped moves.
-	assert.True(cliRunCommandAllowed([]string{"source", "feeds", "sync"}))
-	assert.True(cliRunCommandAllowed([]string{"source", "facebook-comments", "sync"}))
-	assert.True(cliRunCommandAllowed([]string{"source", "slack", "add", "workspace"}))
-	assert.True(cliRunCommandAllowed([]string{"source", "beeper", "sync", "reanchor", "--account", "signal"}))
-	assert.True(cliRunCommandAllowed([]string{"import", "mbox", "user@example.com", "archive.mbox"}))
-	assert.True(cliRunCommandAllowed([]string{"draft", "reply", "123"}))
-	assert.False(cliRunCommandAllowed([]string{"draft", "reply"}))
+	gotArgs []string
 }
 
-func TestCLIGrammarDraftAndEnvParity(t *testing.T) {
+func (r *recordingCLIRunner) RunCLICommand(_ context.Context, req CLIRunRequest, emit func(CLIRunEvent) error) error {
+	r.gotArgs = req.Args
+	return emit(CLIRunEvent{Type: "stdout", Data: "ok\n"})
+}
+
+func TestHandleCLIRunNormalizesCanonicalCommands(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
-	assert.True(IsCLIRunDraftReply([]string{"draft", "reply", "123"}))
-	assert.True(IsCLIRunDraftCompose([]string{"draft", "compose", "--to", "a@example.com"}))
-	assert.True(IsCLIRunDraftForward([]string{"draft", "forward", "123"}))
-	assert.True(IsCLIRunDraftLifecycle([]string{"draft", "get", "d1"}))
-	assert.True(IsCLIRunDraftLifecycle([]string{"draft", "edit", "d1"}))
-	assert.True(IsCLIRunDraftLifecycle([]string{"draft", "delete", "d1"}))
-	assert.True(IsCLIRunDraftLifecycle([]string{"draft", "recover", "d1"}))
-	assert.True(IsCLIRunDraftSendAs([]string{"draft", "send-as", "--account", "a@example.com"}))
-	assert.Equal(CLIRunDraftLifecyclePermissions("draft-edit"), CLIRunDraftLifecyclePermissions("draft edit"))
+	cases := []struct {
+		name     string
+		args     []string
+		env      map[string]string
+		wantArgs []string
+	}{
+		{
+			name:     "grouped source command",
+			args:     []string{"source", "slack", "add", "workspace"},
+			wantArgs: []string{"add-slack", "workspace"},
+		},
+		{
+			name:     "grouped source subcommand",
+			args:     []string{"source", "beeper", "sync", "reanchor", "--account", "signal"},
+			wantArgs: []string{"sync-beeper", "reanchor", "--account", "signal"},
+		},
+		{
+			name:     "grouped import command",
+			args:     []string{"import", "mbox", "user@example.com", "archive.mbox"},
+			wantArgs: []string{"import-mbox", "user@example.com", "archive.mbox"},
+		},
+		{
+			name:     "grouped env-allowed command",
+			args:     []string{"source", "telegram", "add"},
+			env:      map[string]string{clirun.EnvTelegramLogin: "payload"},
+			wantArgs: []string{"add-telegram"},
+		},
+		{
+			name:     "native source command stays unchanged",
+			args:     []string{"source", "feeds", "sync"},
+			wantArgs: []string{"source", "feeds", "sync"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &recordingCLIRunner{mockStore: &mockStore{}}
+			srv := NewServerWithOptions(ServerOptions{
+				Config: &config.Config{},
+				Store:  runner,
+				Logger: slog.New(slog.DiscardHandler),
+			})
+			body, err := json.Marshal(CLIRunRequest{Args: tc.args, Env: tc.env})
+			require.NoError(err)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			srv.handleCLIRun(rec, req)
+			require.Equal(http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(tc.wantArgs, runner.gotArgs)
+		})
+	}
+}
+
+func TestCLIRunGateNormalizesCanonicalDelegatedDraft(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
 
 	grant := &agentgrant.Grant{
 		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
 	}
-	assert.True(delegatedCLIRunAdmitted([]string{"draft", "reply", "123"}, grant))
-	assert.False(delegatedCLIRunAdmitted([]string{"draft", "delete", "d1"}, grant))
-
-	srv := &Server{}
-	assert.True(srv.cliRunEnvAllowedForCommand([]string{"source", "inline", "add"}, clirun.EnvInlineOAuth))
-	assert.True(srv.cliRunEnvAllowedForCommand([]string{"source", "telegram", "add"}, clirun.EnvTelegramLogin))
-	assert.False(srv.cliRunEnvAllowedForCommand([]string{"source", "slack", "add"}, clirun.EnvTelegramLogin))
-
 	body, err := json.Marshal(map[string]any{"args": []string{"draft", "delete", "d1"}})
 	require.NoError(err)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(body))

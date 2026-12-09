@@ -65,10 +65,13 @@ func newRootCommand() *cobra.Command {
 			// writable local storage.
 			if isAgentMode(inv) {
 				if !agentDelegatedCapable(cmd) {
-					return withHint(
-						usageErr(cmd, fmt.Errorf("%s is not available in agent-delegated mode", strings.TrimPrefix(cmd.CommandPath(), "msgvault "))),
-						"ask the archive owner to run it; delegated commands: "+agentDelegatedHelp(),
-					)
+					return &cliError{
+						Kind:     cliUnavailableKind,
+						Code:     "not_permitted",
+						Message:  strings.TrimPrefix(cmd.CommandPath(), "msgvault ") + " is not available in agent-delegated mode",
+						Hint:     "ask the archive owner to run it; delegated commands: " + agentDelegatedHelp(),
+						ExitCode: 7,
+					}
 				}
 				if inv.options.cfgFile != "" {
 					return withHint(usageErr(cmd, errors.New("--config is not allowed in agent-delegated mode")), "remove --config; delegated mode does not read local configuration")
@@ -381,12 +384,18 @@ func sanitizeArgs(args []string) []string {
 func ExecuteContext(ctx context.Context) error {
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
-	return executeAndRestart(ctx, rootCmd, os.Args[1:])
+	inv := invocationFromContext(ctx)
+	if inv == nil {
+		inv = newInvocation()
+		ctx = withInvocation(ctx, inv)
+	}
+	inv.rawArgs = os.Args[1:]
+	return executeAndRestart(ctx, rootCmd)
 }
 
 // A requested restart must finish starting its replacement after shutdown cancels ctx.
-func executeAndRestart(ctx context.Context, root *cobra.Command, rawArgs ...[]string) error {
-	err := executeRootContext(ctx, root, rawArgs...)
+func executeAndRestart(ctx context.Context, root *cobra.Command) error {
+	err := executeRootContext(ctx, root)
 	if restart, ok := errors.AsType[*restartError](err); ok {
 		args := append([]string(nil), os.Args...)
 		env := withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone)
@@ -399,7 +408,7 @@ func executeAndRestart(ctx context.Context, root *cobra.Command, rawArgs ...[]st
 // executeRootContext gives one root execution a private owner for parsed
 // options, loaded configuration and cleanup resources. The Cobra registry is
 // shared by the process, so callers still serialize full tree executions.
-func executeRootContext(ctx context.Context, root *cobra.Command, rawArgs ...[]string) (result error) {
+func executeRootContext(ctx context.Context, root *cobra.Command) (result error) {
 	if root == nil {
 		return errors.New("nil root command")
 	}
@@ -426,17 +435,15 @@ func executeRootContext(ctx context.Context, root *cobra.Command, rawArgs ...[]s
 		if recovered := recover(); recovered != nil {
 			if inv.logger != nil {
 				inv.logger.Error("msgvault panic", "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+			} else {
+				_, _ = fmt.Fprintf(os.Stderr, "msgvault panic: %v\n%s\n", recovered, debug.Stack())
 			}
 			result = &cliError{
 				Kind:     "internal",
 				Code:     "internal",
 				Message:  "unexpected internal failure",
-				Hint:     "check 'msgvault version' and report this failure with the daemon logs",
+				Hint:     "check 'msgvault version' and report this failure with the CLI log",
 				ExitCode: 1,
-			}
-			args := []string(nil)
-			if len(rawArgs) > 0 {
-				args = rawArgs[0]
 			}
 			command := inv.command
 			if command == nil {
@@ -445,7 +452,7 @@ func executeRootContext(ctx context.Context, root *cobra.Command, rawArgs ...[]s
 			if command == nil {
 				command = root
 			}
-			renderCLIError(command.ErrOrStderr(), classifyCLIError(command, result), cliJSONRequested(command, args))
+			renderCLIError(command.ErrOrStderr(), classifyCLIError(command, result), cliJSONRequested(command, inv.rawArgs))
 		}
 	}()
 
@@ -464,44 +471,25 @@ func executeRootContext(ctx context.Context, root *cobra.Command, rawArgs ...[]s
 
 	exitLogged := false
 	if err != nil {
-		proxy, isProxy := errors.AsType[proxiedChildError](err)
-		if (command != root && command.SilenceErrors) || (isProxy && proxy.alreadyReported()) {
-			// The child or draft handler already wrote the terminal diagnostic.
+		_, isProxy := errors.AsType[proxiedChildError](err)
+		if isProxy || (command != root && command.SilenceErrors) {
+			// The proxied child or draft handler already streamed its diagnostic.
 			exitLogged = true
 		} else {
 			diagnostic := classifyCLIError(command, err)
 			if errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled {
 				diagnostic.Kind, diagnostic.Code, diagnostic.ExitCode = "interrupted", "interrupted", ExitCodeInterrupted
 			}
-			args := []string(nil)
-			if len(rawArgs) > 0 {
-				args = rawArgs[0]
-			}
-			jsonMode := cliJSONRequested(command, args)
-			legacyMessage := ""
-			if isProxy {
-				legacyMessage = proxy.legacyMessage()
-			}
-			if legacyMessage != "" {
-				diagnostic.Message = legacyMessage
-			}
-			// Log the exit outcome before the terminal diagnostic: debug
-			// records must never follow the final JSON error or hint line.
+			jsonMode := cliJSONRequested(command, inv.rawArgs)
+			// Log the exit outcome before the terminal diagnostic so log
+			// records never follow the final JSON error or hint line.
 			if inv.logResult != nil && inv.logger != nil {
 				inv.logger.Info("msgvault exit",
 					"outcome", "error", "error", diagnostic.Error(),
 				)
 			}
 			exitLogged = true
-			if legacyMessage != "" {
-				if jsonMode {
-					renderCLIError(command.ErrOrStderr(), diagnostic, true)
-				} else {
-					_, _ = fmt.Fprintln(command.ErrOrStderr(), "hint:", diagnostic.Hint)
-				}
-			} else {
-				renderCLIError(command.ErrOrStderr(), diagnostic, jsonMode)
-			}
+			renderCLIError(command.ErrOrStderr(), diagnostic, jsonMode)
 			err = diagnostic
 		}
 	}

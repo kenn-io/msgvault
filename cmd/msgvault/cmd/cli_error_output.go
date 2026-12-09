@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // cliError separates a diagnostic from its recovery guidance, retaining causes.
@@ -15,7 +16,6 @@ type cliError struct {
 	Hint     string
 	ExitCode int
 	Err      error
-	Details  jsontext.Value
 }
 
 func (e *cliError) Error() string {
@@ -37,7 +37,6 @@ func renderCLIError(w io.Writer, err *cliError, jsonMode bool) {
 			Message:  err.Error(),
 			Hint:     err.Hint,
 			ExitCode: err.ExitCode,
-			Details:  err.Details,
 		}
 		_ = json.MarshalWrite(w, struct {
 			Error cliErrorRecord `json:"error"`
@@ -45,26 +44,21 @@ func renderCLIError(w io.Writer, err *cliError, jsonMode bool) {
 		_, _ = fmt.Fprintln(w)
 		return
 	}
-	_, _ = fmt.Fprintln(w, "Error:", err.Error())
-	if len(err.Details) > 0 {
-		details := string(err.Details)
-		if err.Details[0] == '"' {
-			var decoded string
-			if json.Unmarshal(err.Details, &decoded) == nil {
-				details = decoded
-			}
-		}
-		_, _ = fmt.Fprintln(w, details)
-	}
+	var out strings.Builder
+	out.WriteString("Error: ")
+	out.WriteString(err.Error())
+	out.WriteByte('\n')
 	if err.Hint != "" {
-		_, _ = fmt.Fprintln(w, "hint:", err.Hint)
+		out.WriteString("hint: ")
+		out.WriteString(err.Hint)
+		out.WriteByte('\n')
 	}
+	_, _ = io.WriteString(w, out.String())
 }
 
 type cliErrorRecord struct {
-	Code     string         `json:"code"`
-	Message  string         `json:"message"`
-	Hint     string         `json:"hint,omitempty"`
-	ExitCode int            `json:"exit_code"`
-	Details  jsontext.Value `json:"details,omitempty"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Hint     string `json:"hint,omitempty"`
+	ExitCode int    `json:"exit_code"`
 }

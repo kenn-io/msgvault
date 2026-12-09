@@ -2,12 +2,10 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 
@@ -107,7 +105,7 @@ func runDaemonCLICommandHTTPWithEnv(
 		// stderr and exited non-zero. Propagate a non-zero exit without
 		// letting cobra print a second, redundant error line.
 		cmd.SilenceErrors = true
-		return proxiedChildError{stderr: stderr, code: ExitCode(runErr)}
+		return proxiedChildError{stderr: stderr}
 	}
 	if runErr == nil && !paused && manualSyncCLICommand(args) {
 		reportCLISyncFinished(cmd, st)
@@ -140,69 +138,7 @@ func (s *childStderr) Write(p []byte) (int, error) {
 
 // proxiedChildError is errCLISubprocessProxied plus the stderr the child
 // streamed, so the parent can tell which errors the child already showed.
-type proxiedChildError struct {
-	stderr *childStderr
-	code   int
-}
-
-func (e proxiedChildError) ExitCode() int {
-	if e.code > 0 {
-		return e.code
-	}
-	return 1
-}
-
-func (e proxiedChildError) alreadyReported() bool {
-	if e.stderr == nil {
-		return false
-	}
-	lines := strings.Split(strings.TrimSpace(string(e.stderr.tail)), "\n")
-	if len(lines) == 0 {
-		return false
-	}
-	last := strings.TrimSpace(lines[len(lines)-1])
-	var record struct {
-		Error struct {
-			Code     string `json:"code"`
-			Message  string `json:"message"`
-			Hint     string `json:"hint"`
-			ExitCode int    `json:"exit_code"`
-		} `json:"error"`
-	}
-	if json.Unmarshal([]byte(last), &record) == nil && record.Error.Code != "" && record.Error.Hint != "" && record.Error.ExitCode > 0 {
-		return true
-	}
-	if strings.HasPrefix(last, "hint:") {
-		for _, line := range slices.Backward(lines[:len(lines)-1]) {
-			if strings.HasPrefix(line, "Error:") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// legacyMessage finds the final human diagnostic from a pre-hint daemon.
-func (e proxiedChildError) legacyMessage() string {
-	if e.stderr == nil {
-		return ""
-	}
-	lines := strings.Split(strings.TrimSpace(string(e.stderr.tail)), "\n")
-	for _, line := range slices.Backward(lines) {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "time=") && strings.Contains(line, `msg="msgvault exit"`) {
-			continue
-		}
-		if message, ok := strings.CutPrefix(line, "Error: "); ok {
-			return message
-		}
-		return ""
-	}
-	return ""
-}
+type proxiedChildError struct{ stderr *childStderr }
 
 func (e proxiedChildError) Error() string { return errCLISubprocessProxied.Error() }
 

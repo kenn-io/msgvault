@@ -198,14 +198,35 @@ func configureImportGroup() {
 	importCmd.Hidden = false
 	importCmd.Deprecated = ""
 	importCmd.Short = grammarGroups["import"].short
-	importCmd.Long = "Import a local export with the matching format subcommand."
+	importCmd.Long = `Import messages or calendar files from a local export.
+Choose the matching format subcommand below, then run 'msgvault import <format> --help'
+for required arguments and flags.
+
+Imported sources appear in 'msgvault account list' and are not synced. Re-run
+the import command for another export; see each format's help for checkpoints
+and duplicate handling.`
+	importCmd.Example = `  msgvault import mbox you@example.com ./all-mail.mbox
+  msgvault import maildir ./Maildir --identifier you@example.com
+  msgvault import whatsapp ./msgstore.db --phone +15551234567`
 	importCmd.Use = "import"
 	importCmd.Flags().VisitAll(func(flag *pflag.Flag) { flag.Hidden = true })
+	if slackdump := directCommand(importCmd, "slackdump"); slackdump != nil {
+		slackdump.SuggestFor = append(slackdump.SuggestFor, "slack")
+	}
 	importCmd.Args = func(cmd *cobra.Command, args []string) error {
-		if len(args) == 0 && !cmd.Flags().Changed("type") {
-			return nil
+		if cmd.Flags().Changed("type") {
+			return cobra.ExactArgs(1)(cmd, args)
 		}
-		return cobra.ExactArgs(1)(cmd, args)
+		if len(args) > 0 {
+			formats := make([]string, 0, len(cmd.Commands()))
+			for _, child := range cmd.Commands() {
+				if !child.Hidden {
+					formats = append(formats, child.Name())
+				}
+			}
+			return usageErr(cmd, fmt.Errorf("unknown import format %q; choose: %s", args[0], strings.Join(formats, ", ")))
+		}
+		return nil
 	}
 	run := importCmd.RunE
 	importCmd.RunE = func(cmd *cobra.Command, args []string) error {

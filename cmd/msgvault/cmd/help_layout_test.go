@@ -153,13 +153,14 @@ func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "agent-token")
 	requirements.NoError(os.WriteFile(tokenFile, []byte("synthetic-token\n"), 0o600))
 	for _, test := range []struct {
-		name    string
-		args    []string
-		wantErr string
+		name     string
+		args     []string
+		wantErr  string
+		wantExit int
 	}{
 		{name: "bare group", args: []string{"person"}},
-		{name: "unknown subcommand", args: []string{"person", "proomte"}, wantErr: `unknown command "proomte"`},
-		{name: "gated subcommand", args: []string{"person", "list"}, wantErr: "person list is not available in agent-delegated mode"},
+		{name: "unknown subcommand", args: []string{"person", "proomte"}, wantErr: `unknown command "proomte"`, wantExit: 2},
+		{name: "gated subcommand", args: []string{"person", "list"}, wantErr: "person list is not available in agent-delegated mode", wantExit: 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -175,6 +176,7 @@ func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 				assertions.Contains(output.String(), "msgvault person [command]")
 			} else {
 				requirements.ErrorContains(err, test.wantErr)
+				assertions.Equal(test.wantExit, ExitCode(err))
 			}
 		})
 	}

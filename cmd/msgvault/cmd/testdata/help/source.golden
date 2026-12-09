@@ -14,37 +14,37 @@ Examples:
   msgvault account list --json
 
 Available Commands:
-  beeper             Archive chats exposed by Beeper Desktop
-  bland              Archive Bland recorded calls
-  calendar           Archive Google or Microsoft Calendar events with OAuth
-  carddav            Sync CardDAV, Google and Microsoft contacts
-  chatwoot           Archive Chatwoot inbox conversations and calls
-  circleback         Archive Circleback meetings and action items
-  discord            Archive Discord guilds with a bot token
+  beeper             Add and sync beeper sources
+  bland              Add and sync bland sources
+  calendar           Add and sync calendar sources
+  carddav            Add and sync carddav sources
+  chatwoot           Add and sync chatwoot sources
+  circleback         Add and sync circleback sources
+  discord            Add and sync discord sources
   facebook-comments  Archive comments from a configured Facebook Page
   facebook-messages  Archive a Facebook Page's Messenger inbox
   feeds              Follow RSS, Atom and JSON feeds
-  gmail              Archive Gmail mail with Google OAuth
-  granola            Archive Granola meeting notes and transcripts
-  hex                Archive meetings from a local Hex folder
-  imap               Archive mail from an IMAP server
-  inline             Archive Inline chats with read-only authorization
+  gmail              Add Gmail accounts (sync with 'msgvault sync')
+  granola            Add and sync granola sources
+  hex                Add and sync hex sources
+  imap               Add IMAP accounts (sync with 'msgvault sync')
+  inline             Add and sync inline sources
   instagram-comments Archive comments from a linked Instagram account
   instagram-mentions Archive Instagram media that tags a linked account
   instagram-messages Archive a linked Instagram account's inbox
-  matrix             Archive Matrix rooms with a read-only device
-  muesli             Archive meetings from a local Muesli database
-  notion-meetings    Archive Notion AI Meeting Notes
-  o365               Archive Microsoft 365 or Outlook.com mail
-  omi                Archive Omi meeting conversations and transcripts
-  plaud              Archive Plaud cloud transcripts and notes
-  pocket             Archive Pocket meeting transcripts and summaries
-  slack              Archive Slack workspaces with a user token
-  synctech-sms       Archive SMS Backup & Restore files from Google Drive
-  teams              Archive Microsoft Teams chats with Microsoft OAuth
-  telegram           Archive Telegram chats with read-only sync
-  twenty             Archive Twenty Call Recorder meetings
-  twilio             Archive Twilio calls, recordings and transcripts
+  matrix             Add and sync matrix sources
+  muesli             Add and sync muesli sources
+  notion-meetings    Add and sync notion-meetings sources
+  o365               Add Microsoft 365 accounts (sync with 'msgvault sync')
+  omi                Add and sync omi sources
+  plaud              Add and sync plaud sources
+  pocket             Add and sync pocket sources
+  slack              Add and sync slack sources
+  synctech-sms       Add and sync synctech-sms sources
+  teams              Add and sync teams sources
+  telegram           Add and sync telegram sources
+  twenty             Add and sync twenty sources
+  twilio             Add and sync twilio sources
 
 Flags:
   -h, --help[=true|false]   help for source

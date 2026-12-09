@@ -52,6 +52,7 @@ type invocationOptions struct {
 
 type invocation struct {
 	command   *cobra.Command
+	rawArgs   []string
 	restart   *atomic.Pointer[restartError]
 	options   invocationOptions
 	cfg       *config.Config

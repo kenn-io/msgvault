@@ -141,8 +141,9 @@ so Cobra does not select the `whatsapp` subcommand.
 ## Error recovery and exit codes
 
 Successful command data goes to stdout. Diagnostics, progress, and errors go to
-stderr. Human-readable errors end with a `hint: <next step>` line. On commands
-that declare `--json`, the terminal diagnostic is one JSON object on stderr:
+stderr. Usage, validation, and mapped API errors end with a `hint: <next step>`
+line. On commands that declare `--json`, the terminal diagnostic is one JSON
+object on stderr:
 
 ```json
 {"error":{"code":"usage","message":"unknown flag: --typo","hint":"run 'msgvault search --help' for flags and examples","exit_code":2}}
@@ -152,16 +153,22 @@ Warnings or progress lines may precede the final error line. Draft reconciliatio
 failures keep their existing structured payload on stderr. Automate on
 `error.code` and the exit code rather than human message prose.
 
+Local invocation errors and direct API commands return the specific exit codes
+below. Commands whose work runs in a daemon-proxied subprocess still stream
+their error output to stderr, and exit `1` on runtime failure (while local
+flag/argument validation still exits `2` or `3`, paused syncs report `75` or a
+paused outcome, and signals exit `130`).
+
 | Exit | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Internal or unclassified error |
+| 1 | Internal, unclassified, or daemon-proxied subprocess failure |
 | 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
 | 3 | Invalid value |
 | 4 | Missing resource |
 | 5 | Archive or provider not initialized |
 | 6 | Conflicting state |
-| 7 | Unavailable daemon/provider or authentication failure |
+| 7 | Unavailable daemon/provider or authentication/permission failure |
 | 75 | Sync paused (daemon streams may report a paused outcome instead) |
 | 130 | Interrupted by a signal |
 

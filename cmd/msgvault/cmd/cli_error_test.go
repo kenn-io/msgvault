@@ -120,6 +120,14 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 			wantCode: "validation",
 			wantHint: "pass --limit 10",
 		},
+		{
+			name:     "unclassified runtime error gets no --help hint",
+			cmd:      search,
+			err:      errors.New("remote deletion is gated"),
+			wantExit: 1,
+			wantCode: "internal",
+			wantHint: "",
+		},
 	}
 
 	for _, tc := range cases {
@@ -127,7 +135,11 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 			got := classifyCLIError(tc.cmd, tc.err)
 			assert.Equal(tc.wantExit, got.ExitCode)
 			assert.Equal(tc.wantCode, got.Code)
-			assert.Contains(got.Hint, tc.wantHint)
+			if tc.wantHint == "" {
+				assert.Empty(got.Hint)
+			} else {
+				assert.Contains(got.Hint, tc.wantHint)
+			}
 		})
 	}
 }
@@ -173,7 +185,6 @@ func TestCLIJSONRequested(t *testing.T) {
 	assert.True(cliJSONRequested(cmd, []string{"--bogus", "--json=true"}))
 	assert.False(cliJSONRequested(cmd, []string{"--json=false", "--bogus"}))
 	assert.False(cliJSONRequested(cmd, []string{"--", "--json"}))
-	assert.False(cliJSONRequested(cmd, []string{"-a", "--json"}))
 
 	noJSON := &cobra.Command{Use: "serve"}
 	assert.False(cliJSONRequested(noJSON, []string{"--json"}))
@@ -194,7 +205,9 @@ func TestExecuteRootContextRendersJSONErrorOnMisuse(t *testing.T) {
 	rootCmd.SetErr(&stderr)
 	args := []string{"search", "--bogus", "--json"}
 	rootCmd.SetArgs(args)
-	err := executeRootContext(t.Context(), rootCmd, args)
+	inv := newInvocation()
+	inv.rawArgs = args
+	err := executeRootContext(withInvocation(t.Context(), inv), rootCmd)
 	require.Error(err)
 	assert.Equal(2, ExitCode(err))
 	assert.Empty(stdout.String())

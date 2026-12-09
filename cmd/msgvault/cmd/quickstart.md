@@ -371,11 +371,13 @@ file on the CLI machine.
 - **Always use `--json`** for programmatic access. Available on: `account list`,
   `search`, `show`, `thread show`, `sender list`, `domain list`, `label list`.
 - Search results return an `id` field — use it with `show` and `thread show`.
-- Errors go to stderr with a `hint:` recovery line, or a structured JSON error
-  line under `--json` (`{"error":{"code":...,"message":...,"hint":...,"exit_code":...}}`).
-- Exit codes: `0` success, `1` internal/unclassified, `2` usage, `3` invalid value,
-  `4` not found, `5` not initialized, `6` conflict, `7` unavailable/auth,
-  `75` sync paused, `130` interrupted.
+- Errors go to stderr; usage and mapped API failures include a `hint:` recovery
+  line, or a structured JSON error line under `--json`
+  (`{"error":{"code":...,"message":...,"hint":...,"exit_code":...}}`).
+- Exit codes: `0` success, `1` internal/unclassified (or daemon-proxied
+  subprocess failure), `2` usage, `3` invalid value, `4` not found,
+  `5` not initialized, `6` conflict, `7` unavailable/auth, `75` sync paused,
+  `130` interrupted.
 - Date filters use `YYYY-MM-DD` format.
 - Relative date units: `d` (days), `w` (weeks), `m` (months), `y` (years).
 - All query/search commands are read-only and never modify data.

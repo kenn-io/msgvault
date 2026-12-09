@@ -183,7 +183,7 @@ func TestCLIGrammarImportGroupValidation(t *testing.T) {
 	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(&stderr)
 	rootCmd.SetArgs([]string{"import", "not-a-format"})
-	err := executeRootContext(t.Context(), rootCmd, []string{"import", "not-a-format"})
+	err := executeRootContext(t.Context(), rootCmd)
 	require.Error(err)
 	assert.Equal(2, ExitCode(err))
 	assert.Contains(stderr.String(), `unknown import format "not-a-format"`)

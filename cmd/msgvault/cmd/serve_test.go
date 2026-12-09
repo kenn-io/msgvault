@@ -2274,7 +2274,7 @@ remote_enabled = true
 		}
 	}
 	assert.Contains(stdout, "Deletion Summary:\n")
-	assert.Equal("Error: "+blocked+"\nhint: run 'msgvault deletion execute --help' for flags and examples\n", stderr)
+	assert.Equal("Error: "+blocked+"\n", stderr)
 	assert.Equal(cliSubprocessExitSentinel, subprocessError)
 	assert.FileExists(filepath.Join(manager.PendingDir(), manifest.ID+".json"))
 	assert.NoFileExists(filepath.Join(manager.InProgressDir(), manifest.ID+".json"))

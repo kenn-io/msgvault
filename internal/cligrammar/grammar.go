@@ -160,14 +160,7 @@ var paths = func() []pathMove {
 
 // Canonical converts stable operation names to executable public command paths.
 // Only complete leading command tokens match; argument and flag data is untouched.
-func Canonical(args []string) []string {
-	// Preserve the stable daemon operation identifier for existing clients while
-	// dispatching it to the canonical command in subprocesses.
-	if len(args) > 0 && args[0] == "build-embeddings" {
-		return append([]string{"embeddings", "build"}, args[1:]...)
-	}
-	return translate(args, false)
-}
+func Canonical(args []string) []string { return translate(args, false) }
 
 // Legacy converts public command paths to stable wire/classification names.
 // New clients use these identifiers to remain compatible with older daemons.
