@@ -244,6 +244,54 @@ func TestIncompleteMIMEAttachmentWriteRetriesWithUnchangedRAW(t *testing.T) {
 	assert.Empty(t, pending, "only the unchanged decode deferral should remain")
 }
 
+func TestLegacyCSVAttachmentWriteRetriesWithUnchangedRAW(t *testing.T) {
+	e := attachmentPersistenceEnv(t)
+	ctx := t.Context()
+	dir := filepath.Join(e.TmpDir, "attachments")
+	require.NoError(t, os.WriteFile(dir, []byte("synthetic non-directory"), 0600))
+	const id = "legacy-csv"
+	const payload = "first,last\r\nSample,Person"
+	raw := testemail.LegacyCSV(true, testemail.LegacyCSVOptions{Payload: payload})
+	e.Mock.AddMessage(id, raw, []string{"INBOX"})
+
+	service := New(e.Mock, e.Store, &Options{AttachmentsDir: dir})
+	first, err := service.Full(ctx, testEmail)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, first.Errors)
+	source := e.CreateSource(t)
+	ids, err := e.Store.MessageExistsBatchContext(ctx, source.ID, []string{id})
+	require.NoError(t, err)
+	require.Contains(t, ids, id)
+	messageID := ids[id]
+	debt, err := e.Store.ListUnresolvedSyncItemErrors(ctx, source.ID)
+	require.NoError(t, err)
+	require.Len(t, debt, 1)
+	require.Equal(t, syncItemKindAttachmentError, debt[0].ErrorKind)
+
+	require.NoError(t, os.Remove(dir))
+	e.Mock.GetMessageCalls = nil
+	service = New(e.Mock, e.Store, &Options{AttachmentsDir: dir})
+	require.ErrorIs(t, service.RepairMessageAttachments(ctx, RepairRequest{Reference: id}), errAttachmentRepairInconclusive)
+	refs, err := e.Store.MessageMIMEAttachmentsContext(ctx, messageID)
+	require.NoError(t, err)
+	require.Empty(t, refs)
+
+	second, err := service.Incremental(ctx, source)
+	require.NoError(t, err)
+	require.Zero(t, second.Errors)
+	refs, err = e.Store.MessageMIMEAttachmentsContext(ctx, messageID)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	assert.Equal(t, "example.csv", refs[0].Filename)
+	content, err := os.ReadFile(filepath.Join(dir, refs[0].StoragePath))
+	require.NoError(t, err)
+	assert.Equal(t, []byte(payload), content)
+	retained, err := e.Store.GetMessageRawContext(ctx, messageID)
+	require.NoError(t, err)
+	assert.Equal(t, raw, retained)
+	assert.Empty(t, e.Mock.GetMessageCalls)
+}
+
 func TestIncompleteMIMERepairRejectsConflictingAttachment(t *testing.T) {
 	e := attachmentPersistenceEnv(t)
 	ctx := t.Context()

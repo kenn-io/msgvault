@@ -162,12 +162,13 @@ func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageI
 	if s.opts.AttachmentsDir == "" {
 		return false, errors.New("attachment repair requires an attachments directory")
 	}
-	parsed, err := parseAttachmentRepairMIME(raw)
-	if errors.Is(err, errAttachmentRepairInconclusive) {
-		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
+	if len(raw) == 0 {
+		return false, errors.New("saved message is empty")
 	}
+	parsed, err := mime.ParseWithRecovery(raw, "")
 	if err != nil {
-		return false, err
+		// When recovery fails, the parser returns only salvaged headers.
+		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
 	}
 	err = s.restoreMIMEAttachments(ctx, store.MessageIdentityGuard{
 		ID: id, SourceID: sourceID, SourceMessageID: messageID,
