@@ -684,13 +684,16 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 			directRecipients = append(directRecipients, messageRecipient{id: pid, name: imp.res.displayName(userID)})
 		}
 	}
+	// Two Slack users that resolve to one participant are still two members.
+	memberCount := len(members)
+	members, directRecipients = imp.res.currentMembership(members, directRecipients)
 	if err := imp.store.ReplaceConversationParticipantsContext(ctx, convID, members); err != nil {
 		return nil, 0, err
 	}
-	if err := imp.store.SetConversationMemberCountContext(ctx, convID, len(members)); err != nil {
+	if err := imp.store.SetConversationMemberCountContext(ctx, convID, memberCount); err != nil {
 		return nil, 0, err
 	}
-	return directRecipients, len(members), nil
+	return directRecipients, memberCount, nil
 }
 
 // walkWindow walks one pinned window of the conversation's top-level

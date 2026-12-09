@@ -373,10 +373,12 @@ func ensureSlackdumpMembership(ctx context.Context,
 			})
 		}
 	}
+	// Two Slack users that resolve to one participant are still two members.
+	participantCount = max(len(participants), conversation.NumMembers)
+	participants, toRecipients = resolver.currentMembership(participants, toRecipients)
 	if err := st.ReplaceConversationParticipantsContext(ctx, conversationID, participants); err != nil {
 		return nil, 0, err
 	}
-	participantCount = max(len(participants), conversation.NumMembers)
 	if err := st.SetConversationMemberCountContext(ctx, conversationID, participantCount); err != nil {
 		return nil, 0, err
 	}

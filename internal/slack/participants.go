@@ -87,6 +87,35 @@ func (r *participantResolver) currentID(pid int64) int64 {
 	return pid
 }
 
+// currentMembership repoints members and direct recipients collected before a
+// later member's resolution merged them away, then drops the duplicates that
+// merge leaves. Saving a retired ID would reference a deleted participant.
+func (r *participantResolver) currentMembership(
+	members []store.ConversationParticipantRef, recipients []messageRecipient,
+) ([]store.ConversationParticipantRef, []messageRecipient) {
+	seenMembers := make(map[int64]struct{}, len(members))
+	current := members[:0]
+	for _, member := range members {
+		member.ParticipantID = r.currentID(member.ParticipantID)
+		if _, ok := seenMembers[member.ParticipantID]; ok {
+			continue
+		}
+		seenMembers[member.ParticipantID] = struct{}{}
+		current = append(current, member)
+	}
+	seenRecipients := make(map[int64]struct{}, len(recipients))
+	currentRecipients := recipients[:0]
+	for _, recipient := range recipients {
+		recipient.id = r.currentID(recipient.id)
+		if _, ok := seenRecipients[recipient.id]; ok {
+			continue
+		}
+		seenRecipients[recipient.id] = struct{}{}
+		currentRecipients = append(currentRecipients, recipient)
+	}
+	return current, currentRecipients
+}
+
 // identifierValue namespaces a Slack user ID with its workspace.
 func (r *participantResolver) identifierValue(userID string) string {
 	return r.teamID + ":" + userID

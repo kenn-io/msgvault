@@ -1,12 +1,14 @@
 package slack
 
 import (
+	"encoding/json/v2"
+	"testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/testutil"
-	"testing"
 )
 
 func TestSlackRetainedRosterUsesLiveOrigin(t *testing.T) {
@@ -94,4 +96,75 @@ func TestSlackColdMessageIdentitiesPreserveText(t *testing.T) {
 	var mentions int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type='mention'`).Scan(&mentions))
 	assertions.Equal(1, mentions)
+}
+
+// Two users once shared an email, and an earlier room mapped both to the
+// participant that owns it. When a room resolves one of them and then the
+// other, now under a new email, the second resolution merges the first
+// member's participant away. Membership must save only the survivor while
+// the room still counts both users.
+func TestSlackMembershipFollowsMergeOfEarlierMember(t *testing.T) {
+	for _, provider := range []string{"slack", "slackdump"} {
+		t.Run(provider, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			st := testutil.NewTestStore(t)
+			st.DB().SetMaxOpenConns(1)
+			src, err := st.GetOrCreateSource(provider, "T_SYNTHETIC:U_SELF")
+			requirements.NoError(err)
+			earlier, err := st.EnsureConversation(t.Context(), src.ID, "C_EARLIER", "Synthetic earlier")
+			requirements.NoError(err)
+			requirements.NoError(st.SetConversationPolicyOverride(t.Context(), src.ID, "C_EARLIER", conversationpolicy.Full))
+			room, err := st.EnsureConversationWithType(src.ID, "D_MERGE", "direct_chat", "Synthetic")
+			requirements.NoError(err)
+			requirements.NoError(st.SetConversationPolicyOverride(t.Context(), src.ID, "D_MERGE", conversationpolicy.Full))
+
+			imp := NewImporter(st, nil, "T_SYNTHETIC")
+			imp.res.loadUserSnapshot([]User{{ID: "U_SELF", Profile: UserProfile{Email: "shared@example.test"}}})
+			shared, err := imp.res.resolveID(t.Context(), "U_SELF", earlier)
+			requirements.NoError(err)
+
+			imp = NewImporter(st, nil, "T_SYNTHETIC")
+			imp.res.loadUserSnapshot([]User{
+				{ID: "U_OTHER", Profile: UserProfile{Email: "shared@example.test"}},
+				{ID: "U_SELF", Profile: UserProfile{Email: "self-new@example.test"}},
+			})
+			conversation := &Conversation{ID: "D_MERGE", IsIM: true, User: "U_OTHER"}
+			var recipients []messageRecipient
+			var count int
+			if provider == "slackdump" {
+				recipients, count, err = ensureSlackdumpMembership(t.Context(), st, imp.res, room, conversation, "U_SELF", attachmentpolicy.Policy{})
+			} else {
+				recipients, count, err = imp.ensureMembership(t.Context(), 0, room, conversation, ImportOptions{UserID: "U_SELF"}, &ImportSummary{})
+			}
+			requirements.NoError(err)
+
+			survivor, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_SYNTHETIC:U_SELF")
+			requirements.NoError(err)
+			requirements.NotEqual(shared, survivor, "the second member's resolution merged the shared participant away")
+			var members []int64
+			rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT participant_id FROM conversation_participants WHERE conversation_id=? ORDER BY participant_id`), room)
+			requirements.NoError(err)
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var id int64
+				requirements.NoError(rows.Scan(&id))
+				members = append(members, id)
+			}
+			requirements.NoError(rows.Err())
+			assertions.Equal([]int64{survivor}, members)
+			if assertions.Len(recipients, 1) {
+				assertions.Equal(survivor, recipients[0].id)
+			}
+			assertions.Equal(2, count, "both Slack users still count as members")
+			metadata, err := st.GetConversationMetadataContext(t.Context(), room)
+			requirements.NoError(err)
+			var stored struct {
+				MemberCount int `json:"member_count"`
+			}
+			requirements.NoError(json.Unmarshal([]byte(metadata.String), &stored))
+			assertions.Equal(2, stored.MemberCount)
+		})
+	}
 }
