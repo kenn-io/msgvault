@@ -8775,11 +8775,11 @@ type MessageDetail struct {
 	ID                int64   `json:"id"`
 
 	// IsFromMe Whether the account owner sent the message. Omitted when the source does not say who sent it.
-	IsFromMe          *bool              `json:"is_from_me,omitempty"`
-	Labels            []string           `json:"labels" validate:"required"`
-	MessageType       *string            `json:"message_type,omitzero"`
-	RelatedMessageID  *int64             `json:"related_message_id,omitempty"`
-	SenderAuth        *SenderAuthVerdict `json:"sender_auth,omitempty"`
+	IsFromMe         *bool              `json:"is_from_me,omitempty"`
+	Labels           []string           `json:"labels" validate:"required"`
+	MessageType      *string            `json:"message_type,omitzero"`
+	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
+	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.
 	SenderClass *MessageDetailSenderClass `json:"sender_class,omitempty"`
