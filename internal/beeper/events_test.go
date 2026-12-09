@@ -126,16 +126,11 @@ func TestEventDiscoverySecurityAndBounds(t *testing.T) {
 func TestEventEnvelopeDecode(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		kind := rapid.SampledFrom([]string{"chat.upserted", "chat.deleted", "message.upserted", "message.deleted"}).Draw(rt, "type")
-		seq := rapid.Uint64().Draw(rt, "seq")
-		chatID := rapid.StringMatching(`[a-zA-Z0-9_-]{1,24}`).Draw(rt, "chatID")
-		ids := rapid.SliceOfN(rapid.StringMatching(`[a-zA-Z0-9_-]{1,24}`), 1, 5).Draw(rt, "ids")
-		raw, err := json.Marshal(map[string]any{"type": kind, "seq": seq, "chatID": chatID, "ids": ids})
+		raw, err := json.Marshal(map[string]any{"type": kind})
 		require.NoError(rt, err)
 		env, err := decodeEventEnvelope(raw)
 		require.NoError(rt, err)
 		assert.True(rt, env.isHint())
-		assert.Equal(rt, chatID, env.ChatID)
-		assert.Equal(rt, ids, env.IDs)
 	})
 
 	for _, tc := range []struct {
@@ -144,10 +139,6 @@ func TestEventEnvelopeDecode(t *testing.T) {
 	}{
 		{"invalid-json", `{`},
 		{"empty-type", `{}`},
-		{"missing-seq", `{"type":"message.upserted","chatID":"c1","ids":["m1"]}`},
-		{"missing-chatID", `{"type":"message.upserted","seq":1,"ids":["m1"]}`},
-		{"empty-ids", `{"type":"message.upserted","seq":1,"chatID":"c1","ids":[]}`},
-		{"blank-id-entry", `{"type":"message.upserted","seq":1,"chatID":"c1","ids":["m1",""]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := decodeEventEnvelope([]byte(tc.raw))
@@ -185,7 +176,7 @@ func FuzzEventURLOrigin(f *testing.F) {
 }
 
 func FuzzEventEnvelope(f *testing.F) {
-	f.Add([]byte(`{"type":"message.upserted","seq":1,"chatID":"c","ids":["1"]}`))
+	f.Add([]byte(`{"type":"message.upserted"}`))
 	f.Add([]byte(`{"type":"ready","version":1}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		env, err := decodeEventEnvelope(raw)
@@ -193,10 +184,5 @@ func FuzzEventEnvelope(f *testing.F) {
 			return
 		}
 		assert.NotEmpty(t, env.Type)
-		if env.isHint() {
-			assert.NotNil(t, env.Seq)
-			assert.NotEmpty(t, env.ChatID)
-			assert.NotEmpty(t, env.IDs)
-		}
 	})
 }

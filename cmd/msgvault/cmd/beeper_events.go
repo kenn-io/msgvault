@@ -16,6 +16,19 @@ type beeperEventScheduler interface {
 	StartJob(name string, manual bool) (scheduler.JobDisposition, error)
 }
 
+type beeperEventsRuntime struct {
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
+}
+
+func (r *beeperEventsRuntime) Stop() {
+	if r == nil {
+		return
+	}
+	r.cancel()
+	r.workers.Wait()
+}
+
 func markBeeperDirty(dirty chan<- struct{}) {
 	select {
 	case dirty <- struct{}{}:
@@ -57,20 +70,21 @@ func runBeeperWakeups(ctx context.Context, dirty <-chan struct{}, start func() e
 	}
 }
 
-// startBeeperEvents returns a cancel-and-join function even when disabled. The
-// caller stops it before scheduler drain and before closing the archive Store.
-func startBeeperEvents(ctx context.Context, cfg *config.Config, sched beeperEventScheduler, registered bool, logger *slog.Logger) func() {
+// startBeeperEvents returns nil when Beeper live events are disabled or the
+// scheduled job was not registered; Stop is nil-safe. The caller stops it
+// before scheduler drain and before closing the archive Store.
+func startBeeperEvents(ctx context.Context, cfg *config.Config, sched beeperEventScheduler, registered bool, logger *slog.Logger) *beeperEventsRuntime {
 	if !cfg.Beeper.Enabled || !cfg.Beeper.Events || cfg.Beeper.Schedule == "" || !registered {
-		return func() {}
+		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	dirty := make(chan struct{}, 1)
 	client := beeper.NewClient(cfg.Beeper.URL, func(context.Context) (string, error) { return beeper.LoadToken(cfg.TokensDir()) }, cfg.Beeper.RateLimitQPS)
-	var workers sync.WaitGroup
-	workers.Go(func() {
+	rt := &beeperEventsRuntime{cancel: cancel}
+	rt.workers.Go(func() {
 		runBeeperWakeups(ctx, dirty, func() error { _, err := sched.StartJob(api.BeeperJobName, false); return err })
 	})
-	workers.Go(func() {
+	rt.workers.Go(func() {
 		lastState := ""
 		_ = client.WatchEvents(ctx, func() { markBeeperDirty(dirty) }, func(err error) {
 			state := "subscribed"
@@ -88,5 +102,5 @@ func startBeeperEvents(ctx context.Context, cfg *config.Config, sched beeperEven
 			}
 		})
 	})
-	return func() { cancel(); workers.Wait() }
+	return rt
 }

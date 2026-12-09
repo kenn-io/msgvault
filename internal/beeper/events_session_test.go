@@ -85,12 +85,12 @@ func TestEventsHandshakeHintsAndDisconnectCatchup(t *testing.T) {
 			return
 		}
 		// Pre-ack domain event must not wake.
-		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"message.upserted","seq":1,"chatID":"c1","ids":["m0"]}`))
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"message.upserted"}`))
 		// Now send matching ack.
 		_ = conn.Write(r.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"subscriptions.updated","requestID":%q,"chatIDs":["*"]}`, cmd.RequestID)))
 		// Unknown event ignored; real hint wakes; then drop connection to trigger recovery catchup.
 		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"future.kind"}`))
-		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"message.upserted","seq":2,"chatID":"c1","ids":["m1"]}`))
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"message.upserted"}`))
 		_ = conn.Close(websocket.StatusGoingAway, "bye")
 	})
 
@@ -228,11 +228,16 @@ func TestEventsBackoffGrowsOnFlapAndResetsAfterHealthySession(t *testing.T) {
 	defer cancel()
 
 	var attempt atomic.Int32
+	var clockMu sync.Mutex
+	fakeNow := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	subscribed := make(chan struct{}, 1)
 	srv := newEventTestServer(t, func(conn *websocket.Conn, r *http.Request) {
 		if attempt.Add(1) == 3 {
 			if completeTestHandshake(r.Context(), conn) {
-				// Stay subscribed past healthyAfter (1ns) before dropping.
-				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"future.ping"}`))
+				<-subscribed
+				clockMu.Lock()
+				fakeNow = fakeNow.Add(2 * time.Minute)
+				clockMu.Unlock()
 				_ = conn.Close(websocket.StatusGoingAway, "drop")
 			}
 			return
@@ -245,26 +250,38 @@ func TestEventsBackoffGrowsOnFlapAndResetsAfterHealthySession(t *testing.T) {
 	opts := defaultEventWatchOptions()
 	opts.minRetry = 2 * time.Second
 	opts.maxRetry = 16 * time.Second
-	opts.healthyAfter = time.Nanosecond
+	opts.healthyAfter = time.Minute
+	opts.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
 	opts.wait = func(_ context.Context, d time.Duration) error {
 		waits = append(waits, d)
-		if len(waits) == 3 {
+		if len(waits) == 4 {
 			cancel()
 			return context.Canceled
 		}
 		return nil
 	}
-	_ = c.watchEvents(ctx, nil, nil, opts)
-	require.Len(t, waits, 3)
+	_ = c.watchEvents(ctx, nil, func(err error) {
+		if err == nil {
+			subscribed <- struct{}{}
+		}
+	}, opts)
+	require.Len(t, waits, 4)
 	// Attempt 1 (flap): delay=2s -> wait in [1s, 2s)
 	assert.GreaterOrEqual(t, waits[0], time.Second)
 	assert.Less(t, waits[0], 2*time.Second)
 	// Attempt 2 (flap): delay=4s -> wait in [2s, 4s)
 	assert.GreaterOrEqual(t, waits[1], 2*time.Second)
 	assert.Less(t, waits[1], 4*time.Second)
-	// Attempt 3 (healthy session): reset to minRetry=2s -> wait in [1s, 2s)
+	// Attempt 3 (healthy 2m session): reset to minRetry=2s -> wait in [1s, 2s)
 	assert.GreaterOrEqual(t, waits[2], time.Second)
 	assert.Less(t, waits[2], 2*time.Second)
+	// Attempt 4 (flap right after healthy reset): doubles to 4s -> wait in [2s, 4s)
+	assert.GreaterOrEqual(t, waits[3], 2*time.Second)
+	assert.Less(t, waits[3], 4*time.Second)
 }
 
 func TestEventsOversizedMessageAndCancelSilentPeer(t *testing.T) {
@@ -277,17 +294,20 @@ func TestEventsOversizedMessageAndCancelSilentPeer(t *testing.T) {
 			if err != nil {
 				return
 			}
-			_, _ = w.Write([]byte(`{"type":"message.upserted","seq":1,"chatID":"c","ids":["`))
+			_, _ = w.Write([]byte(`{"type":"message.upserted","pad":"`))
 			chunk := strings.Repeat("a", 64<<10)
 			for range 5 {
 				_, _ = w.Write([]byte(chunk))
 			}
-			_, _ = w.Write([]byte(`"]}`))
+			_, _ = w.Write([]byte(`"}`))
 			_ = w.Close()
 		})
+		var wakes atomic.Int32
 		c := NewClient(srv.URL, func(context.Context) (string, error) { return "tok", nil }, 100)
-		_, err := c.eventAttempt(t.Context(), nil, nil, defaultEventWatchOptions())
+		_, err := c.eventAttempt(t.Context(), func() { wakes.Add(1) }, nil, defaultEventWatchOptions())
 		require.ErrorIs(t, err, errEventConnection)
+		// Exactly 2 wakes (subscribe + disconnect), never a 3rd from the oversized hint.
+		assert.Equal(t, int32(2), wakes.Load())
 	})
 
 	t.Run("cancel-silent-peer-returns-promptly", func(t *testing.T) {

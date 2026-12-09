@@ -8,8 +8,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -17,6 +17,7 @@ import (
 
 const (
 	eventControlTimeout = 15 * time.Second
+	eventPingInterval   = 5 * time.Minute
 	eventMessageLimit   = 256 << 10
 )
 
@@ -115,9 +116,6 @@ type eventEnvelope struct {
 	Version   int      `json:"version"`
 	RequestID string   `json:"requestID"`
 	ChatIDs   []string `json:"chatIDs"`
-	Seq       *uint64  `json:"seq"`
-	ChatID    string   `json:"chatID"`
-	IDs       []string `json:"ids"`
 }
 
 func (e eventEnvelope) isHint() bool {
@@ -133,30 +131,24 @@ func decodeEventEnvelope(b []byte) (eventEnvelope, error) {
 	if json.Unmarshal(b, &e) != nil || e.Type == "" {
 		return e, errEventProtocol
 	}
-	if e.isHint() {
-		if e.Seq == nil || e.ChatID == "" || len(e.IDs) == 0 {
-			return e, errEventProtocol
-		}
-		if slices.Contains(e.IDs, "") {
-			return e, errEventProtocol
-		}
-	}
 	return e, nil
 }
 
 type eventWatchOptions struct {
-	controlTimeout, readTimeout      time.Duration
+	controlTimeout, pingInterval     time.Duration
 	minRetry, maxRetry, healthyAfter time.Duration
+	now                              func() time.Time
 	wait                             func(context.Context, time.Duration) error
 }
 
 func defaultEventWatchOptions() eventWatchOptions {
 	return eventWatchOptions{
 		controlTimeout: eventControlTimeout,
-		readTimeout:    5 * time.Minute,
+		pingInterval:   eventPingInterval,
 		minRetry:       time.Second,
 		maxRetry:       time.Minute,
 		healthyAfter:   time.Minute,
+		now:            time.Now,
 		wait:           waitEventRetry,
 	}
 }
@@ -170,13 +162,6 @@ func waitEventRetry(ctx context.Context, delay time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
-}
-
-func nextEventRetry(previous, healthy time.Duration, o eventWatchOptions) time.Duration {
-	if healthy >= o.healthyAfter {
-		return o.minRetry
-	}
-	return min(previous*2, o.maxRetry)
 }
 
 // jitterEventRetry keeps retry waits in [delay/2, delay).
@@ -195,6 +180,9 @@ func (c *Client) WatchEvents(ctx context.Context, wake func(), report func(error
 }
 
 func (c *Client) watchEvents(ctx context.Context, wake func(), report func(error), o eventWatchOptions) error {
+	if o.now == nil {
+		o.now = time.Now
+	}
 	delay := o.minRetry
 	for ctx.Err() == nil {
 		healthy, err := c.eventAttempt(ctx, wake, report, o)
@@ -210,12 +198,16 @@ func (c *Client) watchEvents(ctx context.Context, wake func(), report func(error
 		if err := o.wait(ctx, jitterEventRetry(delay)); err != nil {
 			return err
 		}
-		delay = nextEventRetry(delay, healthy, o)
+		delay = min(delay*2, o.maxRetry)
 	}
 	return ctx.Err()
 }
 
 func (c *Client) eventAttempt(ctx context.Context, wake func(), report func(error), o eventWatchOptions) (time.Duration, error) {
+	now := o.now
+	if now == nil {
+		now = time.Now
+	}
 	token, err := c.token(ctx)
 	if err != nil {
 		return 0, errEventToken
@@ -285,17 +277,43 @@ func (c *Client) eventAttempt(ctx context.Context, wake func(), report func(erro
 		// Domain events observed before acknowledgement carry no admission authority.
 	}
 	handshakeCancel()
-	subscribed := time.Now()
+	subscribed := now()
 	if report != nil {
 		report(nil)
 	}
 	if wake != nil {
 		wake()
 	}
+	// Rely on WebSocket ping rather than a per-message read timeout so quiet
+	// connections stay open indefinitely without triggering periodic reconnects.
+	var pingWG sync.WaitGroup
+	if o.pingInterval > 0 {
+		pingCtx, stopPing := context.WithCancel(ctx)
+		defer func() {
+			stopPing()
+			pingWG.Wait()
+		}()
+		pingWG.Go(func() {
+			ticker := time.NewTicker(o.pingInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-pingCtx.Done():
+					return
+				case <-ticker.C:
+					pCtx, cancelPing := context.WithTimeout(pingCtx, o.controlTimeout)
+					err := conn.Ping(pCtx)
+					cancelPing()
+					if err != nil {
+						_ = conn.CloseNow()
+						return
+					}
+				}
+			}
+		})
+	}
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, o.readTimeout)
-		e, err := read(readCtx)
-		cancel()
+		e, err := read(ctx)
 		if err == nil && (e.Type == "ready" || e.Type == "subscriptions.updated" || e.Type == "error") {
 			err = errEventProtocol
 		}
@@ -303,10 +321,8 @@ func (c *Client) eventAttempt(ctx context.Context, wake func(), report func(erro
 			if ctx.Err() == nil && wake != nil {
 				wake()
 			} // established connection lost: recover through HTTP
-			return time.Since(subscribed), err
+			return now().Sub(subscribed), err
 		}
-		// Sequence gaps, repeats, and regressions all receive the same recovery hint.
-		// No sequence is a durable replay cursor, and entries never reach the Store.
 		if e.isHint() && wake != nil {
 			wake()
 		}

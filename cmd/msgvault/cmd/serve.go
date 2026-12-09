@@ -1123,8 +1123,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Start the schedulers
 	sched.Start()
-	stopBeeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
-	defer stopBeeperEvents()
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
+	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)
 	mediaSched.Start()
 
@@ -1499,7 +1499,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Stop background work first: vector init honors ctx, so cancelling
 	// lets the operation-gate drain inside shutdownServeRuntime complete.
 	cancel()
-	stopBeeperEvents()
+	beeperEvents.Stop()
 	emailPush.Stop()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), serveOperationDrainTimeout)

@@ -22,6 +22,37 @@ import (
 )
 
 func TestBeeperEventsDisabledWithoutScheduledJob(t *testing.T) {
+	newFixture := func(t *testing.T, events bool) (*config.Config, chan struct{}) {
+		t.Helper()
+		cfg := config.NewDefaultConfig()
+		cfg.Data.DataDir = t.TempDir()
+		cfg.HomeDir = t.TempDir()
+		cfg.Beeper.Enabled = true
+		cfg.Beeper.Events = events
+		cfg.Beeper.Schedule = "* * * * *"
+		require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
+		requests := make(chan struct{}, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			select {
+			case requests <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		t.Cleanup(server.Close)
+		cfg.Beeper.URL = server.URL
+		return cfg, requests
+	}
+
+	// Enabled control proves the fixture reaches discovery when both guards allow startup.
+	t.Run("enabled-control-reaches-discovery", func(t *testing.T) {
+		cfg, requests := newFixture(t, true)
+		rt := startBeeperEvents(t.Context(), cfg, &blockingBeeperScheduler{started: make(chan struct{}), release: make(chan struct{})}, true, testDiscardLogger())
+		require.NotNil(t, rt)
+		t.Cleanup(rt.Stop)
+		<-requests
+	})
+
 	for _, tt := range []struct {
 		name               string
 		events, registered bool
@@ -30,22 +61,11 @@ func TestBeeperEventsDisabledWithoutScheduledJob(t *testing.T) {
 		{"failed-registration", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := config.NewDefaultConfig()
-			cfg.Data.DataDir = t.TempDir()
-			cfg.HomeDir = t.TempDir()
-			cfg.Beeper.Enabled = true
-			cfg.Beeper.Events = tt.events
-			cfg.Beeper.Schedule = "* * * * *"
-			require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-				requests.Add(1)
-			}))
-			defer server.Close()
-			cfg.Beeper.URL = server.URL
-			stop := startBeeperEvents(t.Context(), cfg, nil, tt.registered, testDiscardLogger())
-			stop()
-			assert.Zero(t, requests.Load())
+			cfg, requests := newFixture(t, tt.events)
+			rt := startBeeperEvents(t.Context(), cfg, nil, tt.registered, testDiscardLogger())
+			require.Nil(t, rt, "disabled event watcher must not start runtime goroutines")
+			rt.Stop()
+			assert.Empty(t, requests)
 		})
 	}
 }
@@ -240,14 +260,15 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 	cfg.Beeper = config.BeeperConfig{Enabled: true, Events: true, Schedule: "* * * * *", URL: server.URL}
 	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
 	sched := &blockingBeeperScheduler{started: jobStarted, release: releaseJob}
-	stop := startBeeperEvents(t.Context(), cfg, sched, true, testDiscardLogger())
+	rt := startBeeperEvents(t.Context(), cfg, sched, true, testDiscardLogger())
+	require.NotNil(t, rt)
 	t.Cleanup(func() {
 		select {
 		case <-releaseJob:
 		default:
 			close(releaseJob)
 		}
-		stop()
+		rt.Stop()
 	})
 
 	<-subscribed
@@ -255,10 +276,10 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 
 	stopDone := make(chan struct{})
 	go func() {
-		stop()
+		rt.Stop()
 		close(stopDone)
 	}()
-	// WebSocket must disconnect while StartJob is still blocked, and stop()
+	// WebSocket must disconnect while StartJob is still blocked, and Stop()
 	// must NOT return until StartJob finishes.
 	<-disconnected
 	select {
@@ -269,5 +290,5 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 	close(releaseJob)
 	<-stopDone
 	// Repeated stop is safe.
-	stop()
+	rt.Stop()
 }

@@ -174,8 +174,9 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	sched.Start()
 	defer func() { <-sched.Stop().Done() }()
 
-	stop := startBeeperEvents(ctx, cfg, sched, true, testDiscardLogger())
-	defer stop()
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, true, testDiscardLogger())
+	require.NotNil(t, beeperEvents)
+	defer beeperEvents.Stop()
 
 	<-discovery
 	if !outage {
@@ -208,7 +209,7 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	assert.Zero(t, excludedRequests.Load())
 	assert.Zero(t, manualCompletions.Load(), "event admissions must retain background-job priority")
 
-	stop()
+	beeperEvents.Stop()
 	cancel()
 	if !outage {
 		<-wsDone
