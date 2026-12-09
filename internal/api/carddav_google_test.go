@@ -669,11 +669,13 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 	for _, tc := range []struct {
 		name, email, scopes, wantError string
 		cancel, profileUnavailable     bool
+		webClient                      bool
 	}{
 		{name: "authorized", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail},
 		{name: "cancel releases listener", cancel: true},
 		{name: "wrong account", email: "other@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
 		{name: "missing scope", email: "person@example.com", scopes: oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
+		{name: "web client without loopback redirect", webClient: true, wantError: "Google sign-in could not start. Make sure http://localhost:8089/callback is free on the computer running msgvault and, for a Web application client, registered as a redirect URI."},
 		{name: "provider unavailable", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, profileUnavailable: true, wantError: "Google authorization is temporarily unavailable. Start sign-in again to retry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -685,7 +687,11 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 			defer release()
 			cfg, st := savedGoogleCardDAVFixture(t)
 			cfg.CardDAV.Schedule = "0 3 * * *"
-			required.NoError(os.WriteFile(cfg.OAuth.ClientSecrets, []byte(`{"installed":{"client_id":"synthetic-client","client_secret":"synthetic-secret","auth_uri":"https://accounts.example/authorize","token_uri":"https://accounts.example/token","redirect_uris":["http://localhost"]}}`), 0600))
+			clientKind := "installed"
+			if tc.webClient {
+				clientKind = "web"
+			}
+			required.NoError(os.WriteFile(cfg.OAuth.ClientSecrets, fmt.Appendf(nil, `{%q:{"client_id":"synthetic-client","client_secret":"synthetic-secret","auth_uri":"https://accounts.example/authorize","token_uri":"https://accounts.example/token","redirect_uris":["http://localhost"]}}`, clientKind), 0600))
 			controller, err := NewCardDAVController(cfg, st, testLogger())
 			required.NoError(err)
 			reconciled := 0
@@ -727,6 +733,11 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 			decoder := json.NewDecoder(resp.Body)
 			var event mailSignInEvent
 			required.NoError(decoder.Decode(&event))
+			if tc.webClient {
+				assertions.Equal(mailSignInEvent{Type: "error", Error: tc.wantError}, event)
+				assertions.Equal(0, reconciled)
+				return
+			}
 			required.Equal("url", event.Type, event.Error)
 			authURL, err := url.Parse(event.URL)
 			required.NoError(err)

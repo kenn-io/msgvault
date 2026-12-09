@@ -153,7 +153,11 @@ func (s *Server) handleGoogleCardDAVSignIn(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	writeEvent := newCLINDJSONEventWriter[mailSignInEvent](w)
-	present := func(ctx context.Context, url string) error { return writeEvent(mailSignInEvent{Type: "url", URL: url}) }
+	presented := false
+	present := func(ctx context.Context, url string) error {
+		presented = true
+		return writeEvent(mailSignInEvent{Type: "url", URL: url})
+	}
 	var message string
 	switch err := mgr.WithAuthURLHandler(present).AuthorizePreservingGrantedScopes(ctx, req.Email); {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -162,6 +166,9 @@ func (s *Server) handleGoogleCardDAVSignIn(w http.ResponseWriter, r *http.Reques
 		message = oauth.ErrTokenChanged.Error()
 	case errors.As(err, new(*oauth.AuthorizationUnavailableError)):
 		message = "Google authorization is temporarily unavailable. Start sign-in again to retry"
+	case err != nil && !presented:
+		s.logger.Warn("Google Contacts sign-in could not start", "error", err)
+		message = "Google sign-in could not start. Make sure http://localhost:8089/callback is free on the computer running msgvault and, for a Web application client, registered as a redirect URI."
 	case err != nil:
 		s.logger.Warn("Google Contacts sign-in failed", "error", err)
 		message = "Google authorization failed. Select the requested account and grant all requested permissions, then try again"
