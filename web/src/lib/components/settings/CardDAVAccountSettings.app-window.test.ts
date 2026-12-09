@@ -107,4 +107,26 @@ describe('CardDAVAccountSettings in an app window', () => {
       expect(screen.queryByText(/Connect Google in CardDAV account settings/)).toBeNull();
     });
   });
+
+  it.each(['complete', 'cancel'])('releases the form without waiting on the status refresh (%s)', async (ending) => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const onAuthorized = vi.fn(() => new Promise<void>(() => undefined));
+    const client = createAPIClient(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      return signInStream(request, ending === 'complete' ? Promise.resolve() : new Promise(() => undefined));
+    });
+    render(CardDAVAccountSettings, { client, values, onAuthorized });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }));
+    if (ending === 'cancel') {
+      await screen.findByRole('link', { name: 'Open sign-in page' });
+      await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    }
+
+    const connect = await screen.findByRole('button', { name: 'Connect Google' });
+    await waitFor(() => expect(onAuthorized).toHaveBeenCalledOnce());
+    expect((connect as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Test CardDAV connection' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Save CardDAV account' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

@@ -159,18 +159,15 @@
     status = '';
     try {
       await authorizeGoogleContacts(client, username, oauthApp, controller.signal, connection, (url) => { if (current(generation)) googleSignInURL = url; });
-      if (current(generation)) {
-        await onAuthorized();
-        if (current(generation)) status = 'Google Contacts authorized. Test and save the connection to use it.';
-      }
+      if (current(generation)) status = 'Google Contacts authorized. Test and save the connection to use it.';
     } catch (cause) {
-      if (current(generation)) {
-        error = cause instanceof Error ? cause.message : 'Google sign-in failed.';
-        // A sign-in can save the token and still fail afterward, as when scheduling fails.
-        await onAuthorized();
-      }
+      if (current(generation)) error = cause instanceof Error ? cause.message : 'Google sign-in failed.';
     } finally {
-      if (current(generation)) { googleSignInURL = ''; activeAction = undefined; requestController = undefined; }
+      if (current(generation)) {
+        googleSignInURL = ''; activeAction = undefined; requestController = undefined;
+        // A sign-in can save the token and still fail afterward, as when scheduling fails.
+        void onAuthorized();
+      }
     }
   }
   async function connectMicrosoft() {
