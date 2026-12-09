@@ -135,7 +135,7 @@ func (s *Syncer) repairPendingAttachments(ctx context.Context, sourceID int64, m
 		if err != nil {
 			pendingErr = fmt.Errorf("%w: %w", errAttachmentMaterialization, err)
 		}
-		if inconclusive {
+		if inconclusive && err == nil {
 			s.pendingAttachmentRepairs[messageID] = work &^ materializeMIME
 		}
 	}

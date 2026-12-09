@@ -12,7 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
 
 func TestIncrementalAttachmentRepairDefersUndecodableRAW(t *testing.T) {
@@ -163,6 +165,82 @@ func TestHistoryDefersIncompleteMIMEOnFirstIngest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, items)
 	assert.Empty(t, e.Mock.GetMessageCalls)
+}
+
+func TestIncompleteMIMEAttachmentWriteRetriesWithUnchangedRAW(t *testing.T) {
+	e := attachmentPersistenceEnv(t)
+	ctx := t.Context()
+	dir := filepath.Join(e.TmpDir, "attachments")
+	require.NoError(t, os.WriteFile(dir, []byte("synthetic non-directory"), 0600))
+	const id = "partially-decoded"
+	raw := testemail.NewMessage().
+		WithAttachment("good.bin", "application/octet-stream", []byte("recoverable")).
+		WithAttachment("bad.bin", "application/octet-stream", []byte("Hello World!")).
+		Bytes()
+	raw = []byte(strings.Replace(string(raw), "SGVsbG8gV29ybGQh", "S", 1))
+	parsed, err := mime.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed.Incomplete)
+	require.Len(t, parsed.Attachments, 2)
+	require.Equal(t, []byte("recoverable"), parsed.Attachments[0].Content)
+	require.Empty(t, parsed.Attachments[1].Content)
+	e.Mock.AddMessage(id, raw, []string{"INBOX"})
+
+	opts := &Options{AttachmentsDir: dir}
+	first, err := New(e.Mock, e.Store, opts).Full(ctx, testEmail)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, first.Errors)
+	source := e.CreateSource(t)
+	ids, err := e.Store.MessageExistsBatchContext(ctx, source.ID, []string{id})
+	require.NoError(t, err)
+	require.Contains(t, ids, id)
+	messageID := ids[id]
+	refs, err := e.Store.MessageMIMEAttachmentsContext(ctx, messageID)
+	require.NoError(t, err)
+	require.Empty(t, refs)
+	attachmentCount := func() int {
+		t.Helper()
+		var count int
+		require.NoError(t, e.Store.DB().QueryRowContext(ctx, e.Store.Rebind(
+			"SELECT attachment_count FROM messages WHERE id = ?"), messageID).Scan(&count))
+		return count
+	}
+	require.Equal(t, 2, attachmentCount())
+	debt, err := e.Store.ListUnresolvedSyncItemErrors(ctx, source.ID)
+	require.NoError(t, err)
+	require.Len(t, debt, 1)
+	require.Equal(t, syncItemKindAttachmentError, debt[0].ErrorKind)
+
+	require.NoError(t, os.Remove(dir))
+	e.Mock.GetMessageCalls = nil
+	service := New(e.Mock, e.Store, opts)
+	require.ErrorIs(t, service.RepairMessageAttachments(ctx, RepairRequest{Reference: id}), errAttachmentRepairInconclusive)
+	refs, err = e.Store.MessageMIMEAttachmentsContext(ctx, messageID)
+	require.NoError(t, err)
+	require.Empty(t, refs, "manual repair must leave incomplete MIME untouched")
+
+	second, err := service.Incremental(ctx, source)
+	require.NoError(t, err)
+	assert.Zero(t, second.Errors)
+	refs, err = e.Store.MessageMIMEAttachmentsContext(ctx, messageID)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	assert.Equal(t, "good.bin", refs[0].Filename)
+	content, err := os.ReadFile(filepath.Join(dir, refs[0].StoragePath))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("recoverable"), content)
+	assert.Equal(t, 2, attachmentCount())
+	retained, err := e.Store.GetMessageRawContext(ctx, messageID)
+	require.NoError(t, err)
+	assert.Equal(t, raw, retained)
+	assert.Empty(t, e.Mock.GetMessageCalls)
+	deferred, err := e.Store.ListDeferredAttachmentRepairsContext(ctx, source.ID)
+	require.NoError(t, err)
+	require.Len(t, deferred, 1)
+	assert.Equal(t, attachmentRepairInput(raw, attachmentDecoderVersion), attachmentInputFromDetail(deferred[0].Detail))
+	pending, err := service.pendingAcquisitionReplayIDs(ctx, source.ID)
+	require.NoError(t, err)
+	assert.Empty(t, pending, "only the unchanged decode deferral should remain")
 }
 
 func TestInconclusiveAttachmentRepairPreservesRemoteImageWork(t *testing.T) {

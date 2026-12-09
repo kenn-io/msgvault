@@ -2291,6 +2291,11 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 		if outcomeErr != nil {
 			return messageID, &committedMessageError{messageID: messageID, err: outcomeErr}
 		}
+		if mimeIncomplete {
+			// Only the decode deferral remains. A later image error must
+			// not record the successful attachment writes as pending.
+			s.pendingAttachmentRepairs[data.message.SourceMessageID] &^= materializeMIME
+		}
 	}
 	if attachmentErr != nil {
 		attachmentErr = fmt.Errorf("%w: %w", errAttachmentMaterialization, attachmentErr)
