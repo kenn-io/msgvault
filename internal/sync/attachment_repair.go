@@ -169,25 +169,16 @@ func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageI
 	if err != nil {
 		return false, err
 	}
-	if parsed.Incomplete {
-		// Unchanged RAW suppresses a decode-only deferral when building the
-		// queue. Pending writes still need to publish the decodable parts, as
-		// on initial ingest, without recomputing the expected count.
-		parsed.OmitNULIdentities()
-		for _, att := range parsed.Attachments {
-			if err := s.storeAttachment(ctx, id, &att); err != nil {
-				return true, fmt.Errorf("store attachment %q: %w", att.Filename, err)
-			}
-		}
-		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
-	}
 	err = s.restoreMIMEAttachments(ctx, store.MessageIdentityGuard{
 		ID: id, SourceID: sourceID, SourceMessageID: messageID,
 	}, parsed)
-	if err == nil {
-		err = s.resolveAttachmentRepair(ctx, messageID)
+	if err != nil {
+		return parsed.Incomplete, err
 	}
-	return false, err
+	if parsed.Incomplete {
+		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
+	}
+	return false, s.resolveAttachmentRepair(ctx, messageID)
 }
 
 // RepairMessageAttachments restores nonempty MIME attachments from one retained
@@ -250,15 +241,23 @@ func (s *Syncer) restoreMIMEAttachments(ctx context.Context, target store.Messag
 		if ref.Size == 0 {
 			continue
 		}
-		matched := false
+		matched, decodedAtKey := false, false
 		for _, att := range parsed.Attachments {
-			if (ref.SourcePartKey == "" || ref.SourcePartKey == att.PartKey) &&
-				store.AttachmentContentHashesEqual(ref.ContentHash, att.ContentHash) && ref.Size == len(att.Content) {
+			if len(att.Content) == 0 || (ref.SourcePartKey != "" && ref.SourcePartKey != att.PartKey) {
+				continue
+			}
+			decodedAtKey = ref.SourcePartKey != ""
+			if store.AttachmentContentHashesEqual(ref.ContentHash, att.ContentHash) && ref.Size == len(att.Content) {
 				matched = true
 				break
 			}
 		}
 		if !matched {
+			// A partial parse may omit archived parts or lose their content.
+			// Without decoded bytes at the same key, keep the existing evidence.
+			if parsed.Incomplete && !decodedAtKey {
+				continue
+			}
 			return fmt.Errorf("saved message conflicts with attachment %q", ref.Filename)
 		}
 		if ref.State == "skipped" || ref.State == "unavailable" {
@@ -325,5 +324,5 @@ func (s *Syncer) restoreMIMEAttachments(ctx context.Context, target store.Messag
 		write.Filename, write.MIMEType = textutil.EnsureUTF8(write.Filename), textutil.EnsureUTF8(write.MIMEType)
 		writes = append(writes, write)
 	}
-	return s.store.RestoreMIMEAttachmentRecordsContext(ctx, target, writes)
+	return s.store.RestoreMIMEAttachmentRecordsContext(ctx, target, writes, parsed.Incomplete)
 }
