@@ -695,7 +695,8 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 			})
 			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), OperationGate: gate, CardDAV: controller})
 			provider := &http.Client{Transport: googleAuthorizationTransport(func(r *http.Request) (*http.Response, error) {
-				status, body := http.StatusOK, ""
+				status := http.StatusOK
+				var body string
 				switch r.URL.String() {
 				case "https://accounts.example/token":
 					body = fmt.Sprintf(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","token_type":"Bearer","expires_in":3600,"scope":%q}`, tc.scopes)
