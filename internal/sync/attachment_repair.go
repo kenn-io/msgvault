@@ -159,20 +159,31 @@ func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageI
 	if err != nil {
 		return false, fmt.Errorf("read saved message: %w", err)
 	}
-	previousInput := s.deferredAttachmentRepairs[messageID]
-	input := attachmentRepairInput(raw, attachmentDecoderVersion)
-	if input == previousInput {
-		return true, nil
-	}
 	if s.opts.AttachmentsDir == "" {
 		return false, errors.New("attachment repair requires an attachments directory")
 	}
+	parsed, err := parseAttachmentRepairMIME(raw)
+	if errors.Is(err, errAttachmentRepairInconclusive) {
+		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
+	}
+	if err != nil {
+		return false, err
+	}
+	if parsed.Incomplete {
+		// Unchanged RAW suppresses a decode-only deferral when building the
+		// queue. Pending writes still need to publish the decodable parts, as
+		// on initial ingest, without recomputing the expected count.
+		parsed.OmitNULIdentities()
+		for _, att := range parsed.Attachments {
+			if err := s.storeAttachment(ctx, id, &att); err != nil {
+				return true, fmt.Errorf("store attachment %q: %w", att.Filename, err)
+			}
+		}
+		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
+	}
 	err = s.restoreMIMEAttachments(ctx, store.MessageIdentityGuard{
 		ID: id, SourceID: sourceID, SourceMessageID: messageID,
-	}, raw)
-	if errors.Is(err, errAttachmentRepairInconclusive) {
-		return true, s.deferAttachmentRepair(ctx, messageID, input)
-	}
+	}, parsed)
 	if err == nil {
 		err = s.resolveAttachmentRepair(ctx, messageID)
 	}
@@ -207,21 +218,29 @@ func (s *Syncer) RepairMessageAttachments(ctx context.Context, request RepairReq
 	if err != nil {
 		return fmt.Errorf("read saved message: %w", err)
 	}
-	return s.restoreMIMEAttachments(ctx, target.MessageIdentityGuard, raw)
-}
-
-func (s *Syncer) restoreMIMEAttachments(ctx context.Context, target store.MessageIdentityGuard, raw []byte) (repairErr error) {
-	if len(raw) == 0 {
-		return errors.New("saved message is empty")
-	}
-	parsed, err := mime.Parse(raw)
+	parsed, err := parseAttachmentRepairMIME(raw)
 	if err != nil {
-		return fmt.Errorf("decode saved message: %w: %w", err, errAttachmentRepairInconclusive)
+		return err
 	}
 	// Partial parses cannot certify that every expected occurrence was restored.
 	if parsed.Incomplete {
 		return fmt.Errorf("saved message is incomplete: %w", errAttachmentRepairInconclusive)
 	}
+	return s.restoreMIMEAttachments(ctx, target.MessageIdentityGuard, parsed)
+}
+
+func parseAttachmentRepairMIME(raw []byte) (*mime.Message, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("saved message is empty")
+	}
+	parsed, err := mime.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode saved message: %w: %w", err, errAttachmentRepairInconclusive)
+	}
+	return parsed, nil
+}
+
+func (s *Syncer) restoreMIMEAttachments(ctx context.Context, target store.MessageIdentityGuard, parsed *mime.Message) (repairErr error) {
 	parsed.OmitNULIdentities()
 	existing, err := s.store.MessageMIMEAttachmentsContext(ctx, target.ID)
 	if err != nil {
