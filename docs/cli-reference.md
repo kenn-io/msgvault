@@ -2970,7 +2970,8 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 ## import-whatsapp
 
 Import messages from a decrypted Android `msgstore.db` or Apple
-`ChatStorage.sqlite` WhatsApp database. Apple imports include text and URL
+`ChatStorage.sqlite` WhatsApp database, or one unpacked per-chat TXT file with
+`--format text`. Apple imports include text and URL
 messages, participants, and available names. They link text and URL replies to
 quoted messages archived from the same Apple source, including messages imported
 in the same run. Native Apple attachments are skipped.
@@ -2983,18 +2984,30 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 
 | Flag | Required | Description |
 |---|---|---|
+| `--format` | No | `database` (default) or `text` |
+| `--chat-id` | Text | Stable caller-chosen key for this chat |
+| `--chat-type` | Text | `direct` or `group` |
+| `--chat-title` | No | Text only: display title |
+| `--me` | No | Text only: your sender display label in the export (marks matching messages as outgoing) |
+| `--date-order` | Text | `dmy`, `mdy` or `ymd`; no guessing; fixed per `--chat-id` |
+| `--timezone` | Text | Concrete IANA zone or UTC; caller assumption |
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
-| `--contacts` | No | Path to contacts `.vcf` file for name resolution |
-| `--media-dir` | No | Path to decrypted Media folder for attachments |
-| `--limit` | No | Limit number of messages (for testing) |
+| `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
+| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
+| `--limit` | No | Database only: limit number of messages (for testing) |
 | `--after` | No | Apple only: import messages on or after this date (`YYYY-MM-DD`, local time) |
 | `--before` | No | Apple only: import messages before this date (`YYYY-MM-DD`, local time) |
-| `--display-name` | No | Display name for the phone owner |
+| `--display-name` | No | Database only: display name for the phone owner |
 | `--full` | No | Apple only: compare every message, including chats unchanged since the last import |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
 
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
+
+`--format text` requires all flags marked Text and rejects database-only flags
+`--contacts`, `--limit`, `--display-name`, `--full`, `--after`, and `--before`.
+Text-specific flags require `--format text`. See [per-chat TXT exports](/docs/usage/text-messages/#per-chat-txt-exports)
+for supported grammar, bounds, timestamp assumptions, media, and repeat-import limits.
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
