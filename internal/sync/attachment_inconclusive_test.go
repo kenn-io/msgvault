@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
@@ -241,6 +242,110 @@ func TestIncompleteMIMEAttachmentWriteRetriesWithUnchangedRAW(t *testing.T) {
 	pending, err := service.pendingAcquisitionReplayIDs(ctx, source.ID)
 	require.NoError(t, err)
 	assert.Empty(t, pending, "only the unchanged decode deferral should remain")
+}
+
+func TestIncompleteMIMERepairRejectsConflictingAttachment(t *testing.T) {
+	e := attachmentPersistenceEnv(t)
+	ctx := t.Context()
+	dir := filepath.Join(e.TmpDir, "attachments")
+	opts := &Options{AttachmentsDir: dir}
+	const id = "part-conflict"
+	buildRAW := func(filename, content string, extra bool) []byte {
+		message := testemail.NewMessage().
+			WithAttachment(filename, "application/octet-stream", []byte(content)).
+			WithAttachment("bad.bin", "application/octet-stream", []byte("Hello World!"))
+		if extra {
+			message.WithAttachment("new.bin", "application/octet-stream", []byte("new bytes"))
+		}
+		return []byte(strings.Replace(string(message.Bytes()), "SGVsbG8gV29ybGQh", "S", 1))
+	}
+	e.Mock.AddMessage(id, buildRAW("original.bin", "original", false), []string{"INBOX"})
+	seed, err := New(e.Mock, e.Store, opts).Full(ctx, testEmail)
+	require.NoError(t, err)
+	require.Zero(t, seed.Errors)
+	source := e.CreateSource(t)
+	ids, err := e.Store.MessageExistsBatchContext(ctx, source.ID, []string{id})
+	require.NoError(t, err)
+	require.Contains(t, ids, id)
+	before, err := e.Store.MessageMIMEAttachmentsContext(ctx, ids[id])
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	raw := buildRAW("replacement.bin", "replaced", true)
+	parsed, err := mime.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed.Incomplete)
+	require.Len(t, parsed.Attachments, 3)
+	require.Equal(t, before[0].SourcePartKey, parsed.Attachments[0].PartKey)
+	require.NoError(t, e.Store.UpsertMessageRaw(ids[id], raw))
+	e.Mock.GetMessageCalls = nil
+	result, err := New(e.Mock, e.Store, opts).Incremental(ctx, source)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, result.Errors)
+	after, err := e.Store.MessageMIMEAttachmentsContext(ctx, ids[id])
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	for _, att := range []mime.Attachment{parsed.Attachments[0], parsed.Attachments[2]} {
+		assert.NoFileExists(t, filepath.Join(dir, att.ContentHash[:2], att.ContentHash))
+	}
+	content, err := os.ReadFile(filepath.Join(dir, before[0].StoragePath))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("original"), content)
+
+	// If that position is unreadable, preserve its evidence and save the new part.
+	raw = []byte(strings.Replace(string(buildRAW("original.bin", "original", true)), "b3JpZ2luYWw=", "S", 1))
+	require.NoError(t, e.Store.UpsertMessageRaw(ids[id], raw))
+	result, err = New(e.Mock, e.Store, opts).Incremental(ctx, source)
+	require.NoError(t, err)
+	assert.Zero(t, result.Errors)
+	after, err = e.Store.MessageMIMEAttachmentsContext(ctx, ids[id])
+	require.NoError(t, err)
+	require.Len(t, after, 2)
+	assert.Equal(t, before[0], after[0])
+	content, err = os.ReadFile(filepath.Join(dir, after[1].StoragePath))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("new bytes"), content)
+	assert.Empty(t, e.Mock.GetMessageCalls)
+}
+
+func TestIncompleteMIMERepairUpdatesAttachmentSummary(t *testing.T) {
+	e := attachmentPersistenceEnv(t)
+	ctx := t.Context()
+	dir := filepath.Join(e.TmpDir, "attachments")
+	opts := &Options{AttachmentsDir: dir}
+	const id = "newly-decodable"
+	e.Mock.AddMessage(id, []byte("not a MIME message\x00"), []string{"INBOX"})
+	seed, err := New(e.Mock, e.Store, opts).Full(ctx, testEmail)
+	require.NoError(t, err)
+	require.Zero(t, seed.Errors)
+	source := e.CreateSource(t)
+	ids, err := e.Store.MessageExistsBatchContext(ctx, source.ID, []string{id})
+	require.NoError(t, err)
+	require.Contains(t, ids, id)
+	query := search.Parse("has:attachment")
+	_, total, err := e.Store.SearchMessagesQuery(query, 0, 10)
+	require.NoError(t, err)
+	require.Zero(t, total)
+
+	raw := testemail.NewMessage().
+		WithAttachment("first.bin", "application/octet-stream", []byte("shared bytes")).
+		WithAttachment("second.bin", "application/octet-stream", []byte("shared bytes")).
+		WithAttachment("bad.bin", "application/octet-stream", []byte("Hello World!")).
+		Bytes()
+	require.NoError(t, e.Store.UpsertMessageRaw(ids[id], []byte(strings.Replace(string(raw), "SGVsbG8gV29ybGQh", "S", 1))))
+	result, err := New(e.Mock, e.Store, opts).Incremental(ctx, source)
+	require.NoError(t, err)
+	require.Zero(t, result.Errors)
+	refs, err := e.Store.MessageMIMEAttachmentsContext(ctx, ids[id])
+	require.NoError(t, err)
+	require.Len(t, refs, 2)
+	_, total, err = e.Store.SearchMessagesQuery(query, 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	var count int
+	require.NoError(t, e.Store.DB().QueryRowContext(ctx, e.Store.Rebind(
+		"SELECT attachment_count FROM messages WHERE id = ?"), ids[id]).Scan(&count))
+	assert.Equal(t, 2, count)
 }
 
 func TestInconclusiveAttachmentRepairPreservesRemoteImageWork(t *testing.T) {

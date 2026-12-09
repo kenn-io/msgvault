@@ -26,7 +26,8 @@ func AttachmentContentHashesEqual(left, right string) bool {
 // RestoreMIMEAttachmentRecordsContext adds missing MIME occurrences without
 // replacing existing attachment metadata or provider-owned references. Blobs
 // must already be published. Conflicting evidence leaves every row untouched.
-func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expected MessageIdentityGuard, writes []AttachmentWrite) error {
+// Incomplete MIME retains any larger expected attachment count.
+func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expected MessageIdentityGuard, writes []AttachmentWrite, incomplete bool) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.requireSyncMessageSourceTx(tx, expected.ID); err != nil {
 			return err
@@ -97,8 +98,14 @@ func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expecte
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`, expected.ID).Scan(&count); err != nil {
 			return err
 		}
-		if oldHas != (count > 0) || count != oldCount {
-			if err := recomputeMessageAttachmentStatsWith(tx, expected.ID); err != nil {
+		hasAttachments := count > 0
+		if incomplete {
+			count = max(count, oldCount)
+			hasAttachments = hasAttachments || oldHas
+		}
+		if oldHas != hasAttachments || count != oldCount {
+			if _, err := tx.Exec(`UPDATE messages SET has_attachments = ?, attachment_count = ? WHERE id = ?`,
+				hasAttachments, count, expected.ID); err != nil {
 				return err
 			}
 			changed = true
