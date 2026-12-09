@@ -78,7 +78,10 @@ func mcpOperationDescribed(operationID string) bool {
 		"getPersonStructuredProfile", "patchPersonStructuredProfile", "getPersonProfileHistory", "getPersonProfileMediaContent",
 		"getOperationStatus", "listOperationRuns", "getOperationRun",
 		"getDocbankAttachmentStatus",
-		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment":
+		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment",
+		"listRelationshipTypes", "getRelationshipType", "getPersonRelationship", "createRelationshipType", "patchRelationshipType", "deleteRelationshipType",
+		"createPersonRelationship", "patchPersonRelationship", "deletePersonRelationship",
+		"listPersonRelationships", "listPersonRelationshipReviews", "getPersonNetwork":
 		return true
 	default:
 		return false

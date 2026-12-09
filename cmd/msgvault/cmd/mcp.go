@@ -46,6 +46,7 @@ var mcpAllowImportWrites bool
 var mcpAllowAttributeWrites bool
 var mcpAllowCuratedWrites bool
 var mcpAllowBriefWrites bool
+var mcpAllowRelationshipWrites bool
 var serveMCPHTTPWithOptions = mcpserver.ServeHTTPWithOptions
 
 var mcpCmd = &cobra.Command{
@@ -587,6 +588,8 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 		"Expose bounded historical import jobs. Each call requires confirmation; HTTP also requires the general write opt-in.")
 	flags.BoolVar(bind(&mcpAllowCuratedWrites), prefix+"allow-curated-writes", false,
 		"Expose approved structured person profile writes")
+	flags.BoolVar(bind(&mcpAllowRelationshipWrites), prefix+"allow-relationship-writes", false,
+		"Expose approved person relationship and relationship type writes")
 	flags.BoolVar(bind(&mcpAllowSourceWrites), prefix+"allow-source-writes", false,
 		"Expose source synchronization and source policy writes. Each operation requires client confirmation; HTTP also requires the general write opt-in.")
 }
@@ -626,6 +629,9 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-curated-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyCurated)
+	}
+	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-relationship-writes"); enabled {
+		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyRelationshipRecords)
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-source-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilySources)
