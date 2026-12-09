@@ -103,7 +103,7 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 			if err != nil {
 				return err
 			}
-			if err = s.configureConversationPolicyTx(ctx, tx, settings, string(raw), time.Now().UTC(), &refreshed, true); err != nil {
+			if err = s.configureConversationPolicyTx(ctx, tx, settings, string(raw), time.Now().UTC(), &refreshed, true, true); err != nil {
 				return err
 			}
 		}
@@ -111,7 +111,10 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 		// override no longer names it does not keep that tier until the next
 		// expiry pass.
 		if len(state.sourceRooms) > 0 {
-			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{ids: state.sourceRooms})
+			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{
+				ids:                state.sourceRooms,
+				nonPolicyLifecycle: true,
+			})
 			if err != nil {
 				return err
 			}
