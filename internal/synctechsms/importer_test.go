@@ -12,10 +12,109 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func TestNativeContactNameRemainsEligibleAfterColdBeeperSighting(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="1">
+  <sms address="+15551234567" date="1717214400000" type="1" body="hello" read="1" status="-1" contact_name="Native Contact" />
+</smses>`)
+
+	imp := NewImporter(f.Store, ImportOptions{
+		OwnerPhone: "+15550000001",
+		IncludeSMS: true,
+	})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(err)
+
+	var participantID int64
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT id FROM participants WHERE phone_number=?`), "+15551234567").Scan(&participantID))
+	nativeSource, err := f.Store.GetOrCreateSource(SourceType, "+15550000001")
+	require.NoError(err)
+	var nativeNameObservations int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COUNT(*) FROM participant_contact_observations
+		WHERE participant_id=? AND source_id=? AND address_kind='display_name' AND normalized_value=?`),
+		participantID, nativeSource.ID, "Native Contact").Scan(&nativeNameObservations))
+	require.Equal(1, nativeNameObservations)
+
+	beeperSource, err := f.Store.GetOrCreateSource("beeper", "account")
+	require.NoError(err)
+	roomID, err := f.Store.EnsureConversation(t.Context(), beeperSource.ID, "chat-room", "Chat room")
+	require.NoError(err)
+	require.NoError(f.Store.SetConversationPolicyOverride(t.Context(), beeperSource.ID, "chat-room", conversationpolicy.Cold))
+	messageID, err := f.Store.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID: beeperSource.ID, ConversationID: roomID, SourceMessageID: "chat-sighting",
+		MessageType: "chat", SenderID: sql.NullInt64{Int64: participantID, Valid: true},
+	})
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name)
+		VALUES(?,?,'from',?)`), messageID, participantID, "Different Chat Name")
+	require.NoError(err)
+
+	eligibleNameCount := func(value string) int {
+		var count int
+		err := f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COUNT(*) FROM participants p WHERE p.id=? AND `+
+			store.FullParticipantNameWhere("p.id", "?")), participantID, value, value).Scan(&count)
+		require.NoError(err)
+		return count
+	}
+	assert.Equal(1, eligibleNameCount("Native Contact"))
+	assert.Zero(eligibleNameCount("Different Chat Name"))
+}
+
+func TestReimportOfUnchangedRecordsRestoresContactNameEvidence(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+  <sms address="+15551234567" date="1717214400000" type="1" body="hello" read="1" status="-1" contact_name="Native Contact" />
+  <sms address="+15551234567" date="1717214460000" type="2" body="hi back" read="1" status="-1" contact_name="Native Contact" />
+</smses>`)
+	writeFile(t, filepath.Join(dir, "calls.xml"), `<calls count="1">
+  <call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Native Contact" />
+</calls>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeCalls: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(err)
+	source, err := f.Store.GetOrCreateSource(SourceType, "+15550000001")
+	require.NoError(err)
+	nameConversations := func() []int64 {
+		rows, err := f.Store.DB().QueryContext(t.Context(), f.Store.Rebind(`SELECT c.conversation_id
+			FROM participant_contact_observations o
+			JOIN participant_contact_observation_conversations c ON c.observation_id = o.id
+			JOIN participants p ON p.id = o.participant_id
+			WHERE p.phone_number = ? AND o.source_id = ? AND o.address_kind = 'display_name' AND o.normalized_value = ?
+			ORDER BY c.conversation_id`), "+15551234567", source.ID, "Native Contact")
+		require.NoError(err)
+		defer func() { require.NoError(rows.Close()) }()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			require.NoError(rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(rows.Err())
+		return ids
+	}
+	recorded := nameConversations()
+	require.Len(recorded, 2, "the text and call conversations each attest the name")
+
+	// An archive imported before names carried their source has the messages
+	// but no name evidence. Reimporting the same backup must supply it.
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`DELETE FROM participant_contact_observations WHERE source_id = ?`), source.ID)
+	require.NoError(err)
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(err)
+	require.Empty(summary.MessageIDs, "every record was unchanged")
+	require.Equal(recorded, nameConversations())
+}
 
 func TestImporterImportsSMSMMSCallsAndIsIdempotent(t *testing.T) {
 	require := require.New(t)

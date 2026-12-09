@@ -10,6 +10,8 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
+// Generic packet bounds use independent identifiers; Cold/Full chat eligibility
+// is exercised with canonical provider observations in conversation_policy_people_test.go.
 func TestPersonMatchPairSummariesContainOnlyTwoBoundedEndpoints(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -18,8 +20,8 @@ func TestPersonMatchPairSummariesContainOnlyTwoBoundedEndpoints(t *testing.T) {
 	require.NoError(err)
 	right, err := st.EnsureParticipantByIdentifier("signal_aci", "00000000-0000-4000-8000-000000000002", "Pair Right")
 	require.NoError(err)
-	require.NoError(st.SetParticipantIdentifier(left, "beeper", "pair-left"))
-	require.NoError(st.SetParticipantIdentifier(right, "beeper", "pair-right"))
+	require.NoError(st.SetParticipantIdentifier(left, "imessage", "pair-left"))
+	require.NoError(st.SetParticipantIdentifier(right, "imessage", "pair-right"))
 	require.NoError(st.SetParticipantIdentifier(left, "signal", "+15555550101"))
 	summaries, err := st.PersonMatchPairSummariesContext(t.Context(), left, right)
 	require.NoError(err)
@@ -55,9 +57,9 @@ func TestPersonMatchPairSummariesFlagClippedFields(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			st := storetest.New(t).Store
-			left, err := st.EnsureParticipantByIdentifier("beeper", "clipped-left", "Clipped Left")
+			left, err := st.EnsureParticipantByIdentifier("imessage", "clipped-left", "Clipped Left")
 			require.NoError(err)
-			right, err := st.EnsureParticipantByIdentifier("beeper", "clipped-right", "Clipped Right")
+			right, err := st.EnsureParticipantByIdentifier("imessage", "clipped-right", "Clipped Right")
 			require.NoError(err)
 			value := strings.Repeat("é", tc.limit)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(tc.query), value, left)
@@ -79,9 +81,9 @@ func TestPersonMatchPairSummariesKeepIdentifiersFromBothEndpoints(t *testing.T) 
 	assert := assert.New(t)
 	require := require.New(t)
 	st := storetest.New(t).Store
-	left, err := st.EnsureParticipantByIdentifier("beeper", "many-identifiers-left", "Many Identifiers Left")
+	left, err := st.EnsureParticipantByIdentifier("imessage", "many-identifiers-left", "Many Identifiers Left")
 	require.NoError(err)
-	right, err := st.EnsureParticipantByIdentifier("beeper", "few-identifiers-right", "Few Identifiers Right")
+	right, err := st.EnsureParticipantByIdentifier("imessage", "few-identifiers-right", "Few Identifiers Right")
 	require.NoError(err)
 	for i := range 65 {
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO participant_identifiers

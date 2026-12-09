@@ -252,7 +252,7 @@ func (s *Server) handleGetParticipant(w http.ResponseWriter, r *http.Request) {
 		if len(identityIDs) == 0 {
 			identityIDs = []int64{id}
 		}
-		details, err := identityStore.GetParticipantIdentityContext(r.Context(), identityIDs)
+		details, err := identityStore.GetFullParticipantIdentityContext(r.Context(), identityIDs)
 		if err != nil {
 			s.logger.Warn("participant identity context lookup failed", "error", err, "participant_id", id)
 		} else {

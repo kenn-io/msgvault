@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
@@ -122,6 +123,7 @@ func TestPersonFactEvidenceInsertRejectsReusedMessageID(t *testing.T) {
 func TestMessageDeleteWaitsForSweepCommit(t *testing.T) {
 	cases := []struct {
 		name   string
+		dedup  bool
 		remove func(t *testing.T, st *Store, sourceID int64) error
 	}{
 		{name: "remove source", remove: func(t *testing.T, st *Store, sourceID int64) error {
@@ -133,12 +135,12 @@ func TestMessageDeleteWaitsForSweepCommit(t *testing.T) {
 			_, _, err := st.RemoveSourceSerialized(t.Context(), sourceID)
 			return err
 		}},
-		{name: "dedup batch", remove: func(t *testing.T, st *Store, _ int64) error {
+		{name: "dedup batch", dedup: true, remove: func(t *testing.T, st *Store, _ int64) error {
 			t.Helper()
 			_, err := st.DeleteDedupedBatchesContext(t.Context(), []string{"sweep-race"})
 			return err
 		}},
-		{name: "dedup all", remove: func(t *testing.T, st *Store, _ int64) error {
+		{name: "dedup all", dedup: true, remove: func(t *testing.T, st *Store, _ int64) error {
 			t.Helper()
 			_, _, err := st.DeleteAllDedupedContext(t.Context())
 			return err
@@ -151,30 +153,60 @@ func TestMessageDeleteWaitsForSweepCommit(t *testing.T) {
 				t.Skip("SQLite serializes writers, so the two transactions cannot overlap")
 			}
 			ctx := t.Context()
+			var participantID int64
+			require.NoError(t, f.store.db.QueryRowContext(ctx, f.store.Rebind(
+				`SELECT participant_id FROM person_participants WHERE person_id = ? ORDER BY participant_id LIMIT 1`),
+				f.personID).Scan(&participantID))
 			source, err := f.store.GetOrCreateSource("slack", "sweep-remove@example.test")
 			require.NoError(t, err)
+			const bodyText = "synthetic brief evidence"
 			persist := func(sourceMessageID string) int64 {
 				id, err := f.store.PersistMessage(&MessagePersistData{
-					Message:      &Message{SourceID: source.ID, SourceMessageID: sourceMessageID, MessageType: "chat"},
+					Message: &Message{
+						SourceID: source.ID, SourceMessageID: sourceMessageID, MessageType: "chat",
+						SenderID: sql.NullInt64{Int64: participantID, Valid: true},
+					},
 					Conversation: &ConversationPersistData{SourceConversationID: "channel", ConversationType: "channel"},
-					BodyText:     sql.NullString{String: "synthetic brief evidence", Valid: true},
+					BodyText:     sql.NullString{String: bodyText, Valid: true},
 				})
 				require.NoError(t, err)
 				return id
 			}
 			keptID := persist("kept-message")
 			messageID := persist("remove-message")
-			_, err = f.store.MergeDuplicates(ctx, keptID, []int64{messageID}, "sweep-race")
-			require.NoError(t, err)
-			ref, err := peoplesweep.EncodePersonSweepEvidenceRef(peoplesweep.EvidenceRef{
-				SourceLane: peoplesweep.SourceConversationText, SourceID: source.ID,
-				MessageID: messageID, SourceMessageID: "remove-message", SpanStart: 0, SpanEnd: 12,
-			})
-			require.NoError(t, err)
+			require.NoError(t, f.store.SetConversationPolicyOverride(ctx, source.ID, "channel", conversationpolicy.Full))
+			makeRef := func(id int64, sourceMessageID string) string {
+				ref, err := peoplesweep.EncodePersonSweepEvidenceRef(peoplesweep.EvidenceRef{
+					SourceLane: peoplesweep.SourceConversationText, SourceID: source.ID,
+					MessageID: id, SourceMessageID: sourceMessageID, SpanStart: 0, SpanEnd: 12,
+				})
+				require.NoError(t, err)
+				return ref
+			}
+			sourceVersion := "message/v1:" + sweepSHA256(canonicalSweepMessageText("", bodyText, ""))
+			erasedRef := makeRef(messageID, "remove-message")
+			sweepRef := erasedRef
+			if tc.dedup {
+				// Seed historical evidence before hiding the duplicate so the
+				// concurrent call exercises only dedup deletion against the
+				// maintenance gate, while the paused sweep cites the live copy.
+				seedBrief := briefApplyResult(f.personID, erasedRef)
+				seedBrief.Evidence[0].SourceVersion = sourceVersion
+				seedKey, err := personfacts.EvidenceKey(seedBrief.Evidence[0])
+				require.NoError(t, err)
+				require.NoError(t, f.store.withTxContext(ctx, func(tx *loggedTx) error {
+					_, err := f.store.insertPersonFactEvidenceTx(ctx, tx, f.personID, seedKey, seedBrief.Evidence[0])
+					return err
+				}))
+				_, err = f.store.MergeDuplicates(ctx, keptID, []int64{messageID}, "sweep-race")
+				require.NoError(t, err)
+				sweepRef = makeRef(keptID, "kept-message")
+			}
 			f.request.Batches = append(f.request.Batches, reserveBriefCall(t, f, strings.Repeat("1", 64)))
 			f.request.Usage = addBriefUsage(f.request.Usage, peoplesweep.Usage{Requests: 1,
 				InputTokens: 3, OutputTokens: 2, EstimatedCostMicroUSD: 5})
-			f.request.Brief = briefApplyResult(f.personID, ref)
+			f.request.Brief = briefApplyResult(f.personID, sweepRef)
+			f.request.Brief.Evidence[0].SourceVersion = sourceVersion
 
 			entered, release := make(chan struct{}), make(chan struct{})
 			var enterOnce, releaseOnce sync.Once
@@ -213,7 +245,7 @@ func TestMessageDeleteWaitsForSweepCommit(t *testing.T) {
 
 			var excerpt string
 			require.NoError(t, f.store.db.QueryRowContext(ctx, f.store.Rebind(
-				`SELECT excerpt FROM person_fact_evidence WHERE source_ref = ?`), ref).Scan(&excerpt))
+				`SELECT excerpt FROM person_fact_evidence WHERE source_ref = ?`), erasedRef).Scan(&excerpt))
 			assert.Empty(t, excerpt, "evidence committed before the delete kept the deleted text")
 		})
 	}

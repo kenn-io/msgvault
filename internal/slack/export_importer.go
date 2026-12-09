@@ -192,7 +192,15 @@ func ImportSlackdump(
 			if err = ctx.Err(); err != nil {
 				return err
 			}
-			if err = importer.processMessage(ctx, cc, message, &summary.ImportSummary); err != nil {
+			// Resolve every user the message names before writing it, as a
+			// live page does, so a later resolution that merges an earlier
+			// one cannot leave the earlier user's retired ID in the message.
+			if err = importer.res.resolvePage(ctx, conversationID, []Message{*message}); err != nil {
+				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
+			}
+			err = importer.processMessage(ctx, cc, message, &summary.ImportSummary)
+			importer.res.page = nil
+			if err != nil {
 				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
 			}
 			if message.Type == "message" && message.TS != "" {
@@ -330,6 +338,20 @@ func ensureSlackdumpMembership(ctx context.Context,
 		}
 		return nil, unknownMembershipCount(mediaPolicy), nil
 	}
+	// Normalize the retained membership before rich identity admission.
+	unique := make(map[string]struct{}, len(userIDs))
+	for _, id := range userIDs {
+		if id != "" {
+			unique[id] = struct{}{}
+		}
+	}
+	participantCount := max(len(unique), conversation.NumMembers)
+	if err := st.SetConversationMemberCountContext(ctx, conversationID, participantCount); err != nil {
+		return nil, 0, err
+	}
+	if _, err := st.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
+		return nil, 0, err
+	}
 	seen := make(map[string]struct{}, len(userIDs))
 	participants := make([]store.ConversationParticipantRef, 0, len(userIDs))
 	toRecipients := make([]messageRecipient, 0, len(userIDs))
@@ -341,7 +363,7 @@ func ensureSlackdumpMembership(ctx context.Context,
 			continue
 		}
 		seen[userID] = struct{}{}
-		participantID, err := resolver.resolveID(ctx, userID)
+		participantID, err := resolver.resolveID(ctx, userID, conversationID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -359,10 +381,12 @@ func ensureSlackdumpMembership(ctx context.Context,
 			})
 		}
 	}
+	// Two Slack users that resolve to one participant are still two members.
+	participantCount = max(len(participants), conversation.NumMembers)
+	participants, toRecipients = resolver.currentMembership(participants, toRecipients)
 	if err := st.ReplaceConversationParticipantsContext(ctx, conversationID, participants); err != nil {
 		return nil, 0, err
 	}
-	participantCount := max(len(participants), conversation.NumMembers)
 	if err := st.SetConversationMemberCountContext(ctx, conversationID, participantCount); err != nil {
 		return nil, 0, err
 	}

@@ -2,6 +2,7 @@ package teams
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -21,110 +22,128 @@ type resolvedParticipant struct {
 type participantResolver struct {
 	store  *store.Store
 	lookup userLookup
-	cache  map[string]resolvedParticipant
+	cache  map[string]int64
+	// mail contains only committed rich results; cached IDs never grant admission.
+	mail map[string]string
+	// fetched retains raw lookup results, including misses, for this resolver only.
+	// These values never grant profile admission or confirmed-self authority.
+	fetched map[string]string
+	// merged maps participants a later resolution folded into another to the
+	// survivor, so IDs collected earlier, such as a chat's roster, never name
+	// a deleted participant.
+	merged map[int64]int64
 }
 
 func newParticipantResolver(s *store.Store, lookup userLookup) *participantResolver {
-	return &participantResolver{store: s, lookup: lookup, cache: map[string]resolvedParticipant{}}
+	return &participantResolver{store: s, lookup: lookup, cache: map[string]int64{}, mail: map[string]string{}, fetched: map[string]string{}, merged: map[int64]int64{}}
 }
 
-func (r *participantResolver) resolve(ctx context.Context, id *Identity) (int64, error) {
-	resolved, err := r.resolveEntry(ctx, id)
-	return resolved.id, err
-}
-
-// resolveContact resolves id and fills any known email or phone stored on the
-// participant so meeting-note search indexing and recipient envelopes carry the
-// attendee's address alongside the participant link.
-func (r *participantResolver) resolveContact(ctx context.Context, id *Identity) (resolvedParticipant, error) {
-	resolved, err := r.resolveEntry(ctx, id)
-	if err != nil || resolved.id == 0 || resolved.contactChecked || resolved.email != "" || resolved.phone != "" {
-		return resolved, err
+func (r *participantResolver) recordMerge(oldID, newID int64) {
+	if oldID == 0 || newID == 0 || oldID == newID {
+		return
 	}
-	info, err := r.store.GetParticipantIdentityContext(ctx, []int64{resolved.id})
+	for retired, survivor := range r.merged {
+		if survivor == oldID {
+			r.merged[retired] = newID
+		}
+	}
+	r.merged[oldID] = newID
+	for key, pid := range r.cache {
+		if pid == oldID {
+			r.cache[key] = newID
+		}
+	}
+}
+
+// currentID returns the participant that now holds pid.
+func (r *participantResolver) currentID(pid int64) int64 {
+	if survivor, ok := r.merged[pid]; ok {
+		return survivor
+	}
+	return pid
+}
+
+// resolveContact resolves id under room policy and fills any eligible email or
+// phone stored on the participant so meeting-note search indexing and recipient
+// envelopes carry the attendee's address alongside the participant link.
+func (r *participantResolver) resolveContact(ctx context.Context, id *Identity, room int64) (resolvedParticipant, error) {
+	pid, err := r.resolve(ctx, id, room)
+	if err != nil || pid == 0 {
+		return resolvedParticipant{}, err
+	}
+	resolved := resolvedParticipant{id: pid}
+	info, err := r.store.GetFullParticipantIdentityContext(ctx, []int64{pid})
 	if err != nil {
 		return resolvedParticipant{}, err
 	}
 	for _, member := range info.Members {
-		if member.ParticipantID == resolved.id {
+		if member.ParticipantID == pid {
 			resolved.email = member.Email
 			resolved.phone = member.Phone
 			break
 		}
 	}
 	resolved.contactChecked = true
-	r.cache[id.ID] = resolved
 	return resolved, nil
 }
 
-func (r *participantResolver) resolveEntry(ctx context.Context, id *Identity) (resolvedParticipant, error) {
+func (r *participantResolver) resolve(ctx context.Context, id *Identity, room int64) (int64, error) {
 	if id == nil || id.ID == "" {
-		return resolvedParticipant{}, nil
+		return 0, nil
 	}
-	if cached, ok := r.cache[id.ID]; ok {
-		return cached, nil
-	}
-	var pid int64
-	var email string
-	var err error
+	email := ""
 	switch id.UserIdentityType {
 	case "emailUser":
-		email = strings.ToLower(id.ID)
-		pid, err = r.byEmail(ctx, id.ID, id.DisplayName)
+		email = id.ID
 	case "aadUser", "onPremiseAadUser":
-		email = strings.ToLower(r.lookupMail(ctx, id.ID))
-		if email != "" {
-			pid, err = r.resolveEmail(ctx, id.ID, email, id.DisplayName)
-		} else {
-			pid, err = r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id.ID, id.DisplayName)
+		email = r.lookupMail(ctx, id.ID)
+	}
+	return r.resolveIdentity(ctx, room, id.ID, id.DisplayName, email)
+}
+
+func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, id, name, email string) (int64, error) {
+	result, err := r.store.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: id, DisplayName: name, Email: email, PreserveEmailOwner: true})
+	if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
+		pid, fallbackErr := r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id, "")
+		if fallbackErr == nil {
+			r.cache[id] = pid
 		}
-	default:
-		pid, err = r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id.ID, id.DisplayName)
+		return pid, fallbackErr
 	}
 	if err != nil {
-		return resolvedParticipant{}, err
+		return 0, err
 	}
-	resolved := resolvedParticipant{id: pid, email: email}
-	r.cache[id.ID] = resolved
-	return resolved, nil
-}
-
-func (r *participantResolver) resolveEmail(ctx context.Context, objectID, email, displayName string) (int64, error) {
-	pid, err := r.byEmail(ctx, email, displayName)
-	if err != nil || objectID == "" {
-		return pid, err
-	}
-	return r.store.AssociateParticipantIdentifierContext(ctx, "teams", objectID, pid)
-}
-
-func (r *participantResolver) byEmail(ctx context.Context, email, displayName string) (int64, error) {
-	_, domain, _ := strings.CutLast(email, "@")
-	domain = strings.ToLower(domain)
-	return r.store.EnsureParticipantContext(ctx, strings.ToLower(email), displayName, domain)
+	r.recordMerge(result.MergedParticipantID, result.ParticipantID)
+	r.cache[id] = result.ParticipantID
+	r.mail[id] = email
+	return result.ParticipantID, nil
 }
 
 func (r *participantResolver) lookupMail(ctx context.Context, objectID string) string {
-	if r.lookup == nil {
-		return ""
+	if email, ok := r.fetched[objectID]; ok {
+		return email
 	}
-	u, err := r.lookup.GetUser(ctx, objectID)
-	if err != nil || u == nil {
-		return ""
+	if email, ok := r.mail[objectID]; ok {
+		return email
 	}
-	if u.Mail != "" {
-		return u.Mail
+	email := ""
+	if r.lookup != nil {
+		u, err := r.lookup.GetUser(ctx, objectID)
+		if err == nil && u != nil {
+			if u.Mail != "" {
+				email = u.Mail
+			} else if strings.Contains(u.UserPrincipalName, "@") && !strings.Contains(u.UserPrincipalName, "#EXT#") {
+				email = u.UserPrincipalName
+			}
+		}
 	}
-	if strings.Contains(u.UserPrincipalName, "@") && !strings.Contains(u.UserPrincipalName, "#EXT#") {
-		return u.UserPrincipalName
-	}
-	return ""
+	r.fetched[objectID] = email
+	return email
 }
 
-// resolveMember resolves a ChatMember to a participant ID, using the member's
-// email when available and falling back to identifier-based resolution otherwise.
-// The resolved ID is cached by the member's user object ID to enable mention
-// resolution to find the same participant via the participant cache.
-func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember) (int64, error) {
+// resolveMember retains raw roster metadata separately from admitted profiles.
+// Shared rich cache publication still requires this concrete room's admission.
+func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember, room int64) (int64, error) {
 	id := m.UserID
 	if id == "" {
 		id = m.ID
@@ -132,22 +151,18 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember) (
 	if id == "" {
 		return 0, nil
 	}
-	if cached, ok := r.cache[id]; ok {
-		return cached.id, nil
+	// Only concrete fetched roster proof may normalize existing confirmed self.
+	// Ordinary profile lookup cannot call this path or publish its mail cache.
+	if m.UserID != "" && m.Email != "" {
+		if _, _, err := r.store.NormalizeTeamsConversationSelfContext(ctx, room, m.UserID, m.Email); err != nil {
+			return 0, err
+		}
 	}
-	var resolved resolvedParticipant
-	var err error
-	if m.Email != "" {
-		resolved.email = strings.ToLower(m.Email)
-		resolved.id, err = r.resolveEmail(ctx, m.UserID, m.Email, m.DisplayName)
+	email := m.Email
+	if email == "" {
+		email = r.lookupMail(ctx, id)
 	} else {
-		resolved, err = r.resolveEntry(ctx, &Identity{ID: id, DisplayName: m.DisplayName, UserIdentityType: "aadUser"})
+		r.fetched[id] = email
 	}
-	if err != nil {
-		return 0, err
-	}
-	if resolved.id != 0 {
-		r.cache[id] = resolved
-	}
-	return resolved.id, nil
+	return r.resolveIdentity(ctx, room, id, m.DisplayName, email)
 }

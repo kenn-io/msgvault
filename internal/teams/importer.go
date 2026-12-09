@@ -278,7 +278,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if merr == nil {
 			toRecips = make([]recipientRef, 0, len(members))
 			for _, m := range members {
-				pid, rerr := imp.res.resolveMember(ctx, m)
+				pid, rerr := imp.res.resolveMember(ctx, m, convID)
 				if rerr != nil || pid == 0 {
 					continue
 				}
@@ -335,7 +335,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 				persistedIDs = append(persistedIDs, messageID)
 			}
 			if ch.ChatType == "meeting" {
-				if err := imp.persistCall(ctx, sourceID, opts, ch, gm, messageID, sum, &chatComplete); err != nil {
+				if err := imp.persistCall(ctx, sourceID, convID, opts, ch, gm, messageID, sum, &chatComplete); err != nil {
 					return fmt.Errorf("archive chat %s call: %w", ch.ID, err)
 				}
 			}
@@ -514,7 +514,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			sum.Errors++
 			continue
 		}
-		// Standard channels inherit the team roster, so resolve it once per
+		// Standard channels inherit the team roster, so fetch it once per
 		// team — lazily, since a team of only private channels never needs it —
 		// and mirror it onto every channel conversation the way chats persist
 		// their members. Media policy needs the count, and backfill/purge read
@@ -538,7 +538,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			}
 			// Private and shared channels are governed by their own membership,
 			// which can be far smaller — or larger — than the team's, so the
-			// team roster is resolved only for channels that inherit it.
+			// team roster is fetched only for channels that inherit it.
 			var roster *memberRoster
 			if channelHasOwnRoster(ch.MembershipType) {
 				roster = imp.resolveChannelRoster(ctx, team.ID, ch.ID)
@@ -554,16 +554,16 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err != nil {
 				return err
 			}
-			for _, pid := range roster.participantIDs {
-				if cerr := imp.store.EnsureConversationParticipantContext(ctx, convID, pid, "member"); cerr != nil {
-					sum.Errors++
-				}
-			}
 			if err := imp.recordRosterOutcome(ctx, convID, roster); err != nil {
 				return fmt.Errorf("record channel roster: %w", err)
 			}
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
+			}
+			for _, pid := range imp.resolveRosterMembers(ctx, convID, roster.members) {
+				if cerr := imp.store.EnsureConversationParticipant(convID, pid, "member"); cerr != nil {
+					sum.Errors++
+				}
 			}
 
 			prevDelta := state.ChannelDelta(key)
@@ -820,14 +820,13 @@ func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, 
 	})
 }
 
-// memberRoster is a membership as resolved from Graph: the raw member count
-// media policy evaluates, and the participant IDs to archive on the
-// conversations it governs. A non-nil err means the roster could not be read,
+// memberRoster retains Graph membership for replay at each concrete conversation.
+// Its raw count determines policy before rich participant resolution. A non-nil err means the roster could not be read,
 // which callers must treat as unknown membership rather than as an empty one.
 type memberRoster struct {
-	participantIDs []int64
-	memberCount    int
-	err            error
+	members     []ChatMember
+	memberCount int
+	err         error
 }
 
 // policyCount is the participant count media policy evaluates this roster
@@ -868,13 +867,13 @@ func channelHasOwnRoster(membershipType string) bool {
 	}
 }
 
-// resolveTeamRoster fetches a team's members and resolves them to participants.
+// resolveTeamRoster fetches a team's members without originless identity writes.
 func (imp *Importer) resolveTeamRoster(ctx context.Context, teamID string) *memberRoster {
 	members, err := imp.client.ListTeamMembers(ctx, teamID)
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return &memberRoster{members: members, memberCount: len(members)}
 }
 
 // resolveChannelRoster fetches the members of a private or shared channel.
@@ -883,7 +882,7 @@ func (imp *Importer) resolveChannelRoster(ctx context.Context, teamID, channelID
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return &memberRoster{members: members, memberCount: len(members)}
 }
 
 // resolveChatRoster fetches a chat's members.
@@ -892,22 +891,19 @@ func (imp *Importer) resolveChatRoster(ctx context.Context, chatID string) *memb
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return &memberRoster{members: members, memberCount: len(members)}
 }
 
-func (imp *Importer) resolveRosterMembers(ctx context.Context, members []ChatMember) *memberRoster {
-	roster := &memberRoster{
-		participantIDs: make([]int64, 0, len(members)),
-		memberCount:    len(members),
-	}
+func (imp *Importer) resolveRosterMembers(ctx context.Context, convID int64, members []ChatMember) []int64 {
+	ids := make([]int64, 0, len(members))
 	for _, m := range members {
-		pid, rerr := imp.res.resolveMember(ctx, m)
+		pid, rerr := imp.res.resolveMember(ctx, m, convID)
 		if rerr != nil || pid == 0 {
 			continue
 		}
-		roster.participantIDs = append(roster.participantIDs, pid)
+		ids = append(ids, pid)
 	}
-	return roster
+	return ids
 }
 
 // teamChannels is one team's channel list, which decides whether a channel is
@@ -1034,14 +1030,14 @@ func (imp *Importer) refreshMembership(
 		sum.Errors++
 		return unknownMembership
 	}
+	if roster.err != nil {
+		return unknownMembership
+	}
 	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{ref.ConversationID}, time.Now()); err != nil {
 		sum.Errors++
 		return unknownMembership
 	}
-	if roster.err != nil {
-		return unknownMembership
-	}
-	for _, pid := range roster.participantIDs {
+	for _, pid := range imp.resolveRosterMembers(ctx, ref.ConversationID, roster.members) {
 		if cerr := imp.store.EnsureConversationParticipantContext(ctx, ref.ConversationID, pid, "member"); cerr != nil {
 			sum.Errors++
 		}
@@ -1094,7 +1090,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	}
 	msg, text := mapMessage(gm, convID, sourceID, sourceMessageID)
 	if gm.From != nil {
-		pid, rerr := imp.res.resolve(ctx, identityOf(gm.From))
+		pid, rerr := imp.res.resolve(ctx, identityOf(gm.From), convID)
 		if rerr != nil {
 			return 0, false, rerr
 		}
@@ -1175,10 +1171,13 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		var toIDs []int64
 		var toNames []string
 		for _, r := range toRecips {
-			if r.ID == 0 || r.ID == senderPID {
+			// Resolving the sender can merge a roster member into another
+			// participant after the roster was read.
+			id := imp.res.currentID(r.ID)
+			if id == 0 || id == senderPID {
 				continue
 			}
-			toIDs = append(toIDs, r.ID)
+			toIDs = append(toIDs, id)
 			toNames = append(toNames, r.Name)
 		}
 		toIDs, toNames = dedupRecipients(toIDs, toNames)
@@ -1199,12 +1198,16 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		if id == nil {
 			continue
 		}
-		pid, rerr := imp.res.resolve(ctx, id)
+		pid, rerr := imp.res.resolve(ctx, id, convID)
 		if rerr != nil || pid == 0 {
 			continue
 		}
 		mentionIDs = append(mentionIDs, pid)
 		mentionNames = append(mentionNames, id.DisplayName)
+	}
+	// A later mention can merge an earlier one into another participant.
+	for i, pid := range mentionIDs {
+		mentionIDs[i] = imp.res.currentID(pid)
 	}
 	mentionIDs, mentionNames = dedupRecipients(mentionIDs, mentionNames)
 	if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "mention", mentionIDs, mentionNames); err != nil {
@@ -1213,7 +1216,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 
 	reactions := make([]store.ReactionRef, 0, len(gm.Reactions))
 	for _, rc := range gm.Reactions {
-		pid, _ := imp.res.resolve(ctx, identityOf(rc.User))
+		pid, _ := imp.res.resolve(ctx, identityOf(rc.User), convID)
 		if pid != 0 {
 			reactions = append(reactions, store.ReactionRef{
 				ParticipantID: pid,
@@ -1222,6 +1225,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 				CreatedAt:     rc.CreatedDateTime,
 			})
 		}
+	}
+	for i := range reactions {
+		reactions[i].ParticipantID = imp.res.currentID(reactions[i].ParticipantID)
 	}
 	if err := imp.store.ReplaceReactionsContext(ctx, messageID, reactions); err != nil {
 		sum.Errors++

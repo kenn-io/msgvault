@@ -30,6 +30,14 @@ import (
 type Importer struct {
 	store *store.Store
 	opts  ImportOptions
+	// recordedNames holds the contact names this import already recorded, so
+	// a reimport of unchanged records writes each name once, not per record.
+	recordedNames map[recordedName]struct{}
+}
+
+type recordedName struct {
+	conversationID, participantID int64
+	value                         string
 }
 
 func NewImporter(st *store.Store, opts ImportOptions) *Importer {
@@ -104,6 +112,7 @@ func (i *Importer) ImportPathIntoSource(ctx context.Context, sourceID int64, pat
 func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, files []BackupFile) (ImportSummary, error) {
 	var summary ImportSummary
 	summary.FilesSeen = len(files)
+	i.recordedNames = make(map[recordedName]struct{})
 	for _, file := range files {
 		rc, err := file.Opener()
 		if err != nil {
@@ -178,8 +187,13 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int6
 	}
 	expected := textMessage(sourceID, msgID, "sms", senderID, fromMe, !SMSUnsent(sms.Type), sms.Timestamp, sms.Body, sms.Body, 0)
 	unchanged, isNew, err := i.unchangedRecord(ctx, expected, sms, recipientIDs, nil, nil)
-	if err != nil || unchanged {
+	if err != nil {
 		return 0, isNew, err
+	}
+	if unchanged {
+		// Archives imported before names carried their source still need
+		// this source's name evidence.
+		return 0, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, sms.ContactName.String)
 	}
 	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey([]int64{ownerID, remoteID}), sms.ContactName.String)
 	if err != nil {
@@ -192,6 +206,11 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int6
 		return 0, false, err
 	}
 	expected.ConversationID = convID
+	// Record the name before the message, so a cancellation after the
+	// message commits cannot leave the name unrecorded.
+	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, sms.ContactName.String); err != nil {
+		return 0, false, err
+	}
 	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, sms)
 	return id, isNew, err
 }
@@ -263,8 +282,11 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 	}
 	expected := textMessage(sourceID, msgID, store.MessageTypeSynctechCall, senderID, fromMe, true, call.Timestamp, body, body, 0)
 	unchanged, isNew, err := i.unchangedRecord(ctx, expected, call, recipientIDs, nil, &connected)
-	if err != nil || unchanged {
+	if err != nil {
 		return 0, isNew, err
+	}
+	if unchanged {
+		return 0, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, call.ContactName.String)
 	}
 	convID, err := i.ensureConversation(ctx, sourceID, "calls:"+canonicalAddress(remoteAddress), call.ContactName.String)
 	if err != nil {
@@ -277,6 +299,9 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		return 0, false, err
 	}
 	expected.ConversationID = convID
+	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, call.ContactName.String); err != nil {
+		return 0, false, err
+	}
 	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, call)
 	if err != nil {
 		return id, isNew, err
@@ -285,6 +310,30 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		return id, isNew, fmt.Errorf("record call length: %w", err)
 	}
 	return id, isNew, nil
+}
+
+func (i *Importer) recordNativeContactName(ctx context.Context, sourceID, conversationID, participantID int64, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	key := recordedName{conversationID, participantID, value}
+	if _, ok := i.recordedNames[key]; ok {
+		return nil
+	}
+	_, err := i.store.RecordContactObservationContext(ctx, participantID, store.ParticipantContactObservationInput{
+		SourceID:       &sourceID,
+		ConversationID: &conversationID,
+		AddressKind:    store.ContactAddressDisplayName,
+		OriginalValue:  value,
+		Envelope:       store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	if err != nil {
+		return fmt.Errorf("record native contact name: %w", err)
+	}
+	if i.recordedNames != nil {
+		i.recordedNames[key] = struct{}{}
+	}
+	return nil
 }
 
 func (i *Importer) upsertTextMessage(ctx context.Context, msg *store.Message, recipientIDs []int64, raw any) (int64, error) {

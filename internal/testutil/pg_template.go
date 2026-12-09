@@ -90,7 +90,41 @@ type cloneDrop struct {
 	dbURL, name string
 }
 
-var cloneDrops = make(chan cloneDrop, 16)
+var (
+	defaultCloneDrops = make(chan cloneDrop, 512)
+	cloneDrops        = defaultCloneDrops
+	cloneDropMu       sync.Mutex
+	cloneDropDrained  = make(chan struct{})
+)
+
+const maxPendingCloneDrops = 24
+
+func notifyCloneDropped() {
+	cloneDropMu.Lock()
+	close(cloneDropDrained)
+	cloneDropDrained = make(chan struct{})
+	cloneDropMu.Unlock()
+}
+
+// waitForCloneDropBackpressure paces new database clones when the background
+// drop queue has accumulated finished clones, keeping tmpfs usage bounded on
+// parallel bursts without blocking test cleanup.
+func waitForCloneDropBackpressure(ctx context.Context) {
+	for {
+		cloneDropMu.Lock()
+		if len(defaultCloneDrops) < maxPendingCloneDrops {
+			cloneDropMu.Unlock()
+			return
+		}
+		drained := cloneDropDrained
+		cloneDropMu.Unlock()
+		select {
+		case <-drained:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
 
 func init() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -105,6 +139,7 @@ func init() {
 			if !ok {
 				config, err := pgx.ParseConfig(request.dbURL)
 				if err != nil {
+					notifyCloneDropped()
 					continue
 				}
 				config.ConnectTimeout = 5 * time.Second
@@ -112,6 +147,7 @@ func init() {
 				sessions[request.dbURL] = session
 			}
 			dropCloneLogged(session, request.name, logger)
+			notifyCloneDropped()
 		}
 	}()
 }

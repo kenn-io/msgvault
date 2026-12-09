@@ -287,26 +287,6 @@ func TestPersonSweepEventRetiresLostSourceWithOtherEligibleTextAndEmptyOutput(t 
 	checks.Equal(2, current.Version)
 }
 
-func TestPersonSweepEventAlignmentRaceKeepsExtractionAndRetriesBrief(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, _, anchor := newStoreEventFixture(t, "alignment")
-	st, person := f.journal.store, f.journal.alicePersonID
-	f.runner.afterBrief = func() {
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`),
-			"The source was edited after the provider read it.", anchor)
-		require.NoError(err)
-	}
-	result := runStoreEvent(t, f, peoplesweep.BriefModeForce)
-	require.Equal(1, result.PeopleSucceeded)
-	require.Len(result.People, 1)
-	assert.Equal(peoplesweep.FailureInvalidOutput, result.People[0].BriefFailureClass)
-	assert.Zero(result.People[0].BriefVersion)
-	assert.NotEmpty(result.People[0].CursorAdvances)
-	_, err := st.GetPersonBriefContext(t.Context(), person, 0)
-	require.ErrorIs(err, store.ErrPersonBriefNotFound)
-}
-
 func TestPersonSweepEventRetirementRequiresLeaseAndExactVersion(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

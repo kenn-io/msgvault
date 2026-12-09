@@ -3403,7 +3403,7 @@ CREATE INDEX IF NOT EXISTS idx_participant_observations_provider_user
 CREATE UNIQUE INDEX IF NOT EXISTS idx_participant_observations_identity
     ON participant_contact_observations(
         participant_id, source_id, address_kind, service_id, scope_kind, scope_value,
-        normalized_value
+        normalized_value, COALESCE(provider_user_id, ''), COALESCE(source_ref, '')
     ) WHERE active_until IS NULL AND superseded_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS identity_match_candidates (
@@ -4527,3 +4527,11 @@ AFTER DELETE ON imap_folder_state FOR EACH ROW
 WHEN UPPER(OLD.mailbox) = 'INBOX' BEGIN
     INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('mailbox_state', 0);
 END;
+
+CREATE TABLE IF NOT EXISTS participant_contact_observation_conversations (
+ observation_id INTEGER NOT NULL REFERENCES participant_contact_observations(id) ON DELETE CASCADE,
+ conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ PRIMARY KEY (observation_id, conversation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_participant_observation_conversations_conversation
+ ON participant_contact_observation_conversations(conversation_id, observation_id);

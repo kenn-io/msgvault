@@ -678,7 +678,7 @@ func (s *Store) loadPersonMergePageIdentities(ctx context.Context, tx *loggedTx,
 }
 
 func (s *Store) personMergeAddresses(ctx context.Context, tx *loggedTx, ids []int64) ([]ParticipantAddress, []int64, error) {
-	identities, err := s.getParticipantIdentityContext(ctx, tx.Tx, ids, false)
+	identities, err := s.getParticipantIdentityContext(ctx, tx.Tx, ids, false, false)
 	if err != nil {
 		return nil, nil, err
 	}

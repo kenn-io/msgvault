@@ -20,18 +20,24 @@ import (
 // of the request rather than being handed them by the test. Everything else on
 // the path — window, packet, parser, renderer, apply — is production code.
 type scriptedBriefRunner struct {
+	afterBrief    func()
+	beforePrepare func()
 	t             *testing.T
 	briefRequests int
 	briefPackets  []map[string]any
 
 	extractionRequests int
 	candidate          func(map[string]any) json.RawMessage
-	afterBrief         func()
 }
 
 func (r *scriptedBriefRunner) PrepareStructured(
 	_ context.Context, request peoplesweep.StructuredRequest,
 ) (peoplesweep.PreparedStructuredRequest, error) {
+	if r.beforePrepare != nil {
+		f := r.beforePrepare
+		r.beforePrepare = nil
+		f()
+	}
 	wire, err := json.Marshal(request)
 	if err != nil {
 		return peoplesweep.PreparedStructuredRequest{}, err

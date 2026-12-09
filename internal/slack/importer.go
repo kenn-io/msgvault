@@ -620,18 +620,10 @@ func unknownMembershipCount(policy attachmentpolicy.Policy) int {
 // rather than the workspace, so an unreadable listing has to be
 // distinguishable there from a conversation with few members.
 func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64, c *Conversation, opts ImportOptions, sum *ImportSummary) ([]messageRecipient, int, error) {
-	var members []store.ConversationParticipantRef
-	directRecipients := make([]messageRecipient, 0)
+	var userIDs []string
 	add := func(userID string) error {
-		pid, err := imp.res.resolveID(ctx, userID)
-		if err != nil {
-			return err
-		}
-		if pid != 0 {
-			members = append(members, store.ConversationParticipantRef{ParticipantID: pid, Role: "member"})
-			if c.IsIM || c.IsMpim {
-				directRecipients = append(directRecipients, messageRecipient{id: pid, name: imp.res.displayName(userID)})
-			}
+		if userID != "" {
+			userIDs = append(userIDs, userID)
 		}
 		return nil
 	}
@@ -670,13 +662,38 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 			return nil, unknownMembershipCount(opts.MediaPolicy), nil
 		}
 	}
+	// Complete the provider fetch before entering any rich mutation fence.
+	if err := imp.store.SetConversationMemberCountContext(ctx, convID, len(userIDs)); err != nil {
+		return nil, 0, err
+	}
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, imp.now()); err != nil {
+		return nil, 0, err
+	}
+	var members []store.ConversationParticipantRef
+	directRecipients := make([]messageRecipient, 0)
+	for _, userID := range userIDs {
+		pid, err := imp.res.resolveID(ctx, userID, convID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if pid == 0 {
+			continue
+		}
+		members = append(members, store.ConversationParticipantRef{ParticipantID: pid, Role: "member"})
+		if c.IsIM || c.IsMpim {
+			directRecipients = append(directRecipients, messageRecipient{id: pid, name: imp.res.displayName(userID)})
+		}
+	}
+	// Two Slack users that resolve to one participant are still two members.
+	memberCount := len(members)
+	members, directRecipients = imp.res.currentMembership(members, directRecipients)
 	if err := imp.store.ReplaceConversationParticipantsContext(ctx, convID, members); err != nil {
 		return nil, 0, err
 	}
-	if err := imp.store.SetConversationMemberCountContext(ctx, convID, len(members)); err != nil {
+	if err := imp.store.SetConversationMemberCountContext(ctx, convID, memberCount); err != nil {
 		return nil, 0, err
 	}
-	return directRecipients, len(members), nil
+	return directRecipients, memberCount, nil
 }
 
 // walkWindow walks one pinned window of the conversation's top-level
@@ -935,6 +952,9 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 				}
 			}
 			msgs = append(msgs, page.Messages[i])
+		}
+		if err := imp.res.resolvePage(ctx, cc.convID, msgs); err != nil {
+			return err
 		}
 		err = imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 			for i := range msgs {
@@ -1360,9 +1380,9 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	var senderPID int64
 	var err error
 	if m.User != "" {
-		senderPID, err = imp.res.resolveID(ctx, m.User)
+		senderPID, err = imp.res.resolveID(ctx, m.User, cc.convID)
 	} else if m.BotID != "" {
-		senderPID, err = imp.res.resolveBot(ctx, m.BotID, m.Username)
+		senderPID, err = imp.res.resolveBot(ctx, m.BotID, m.Username, cc.convID)
 	}
 	if err != nil {
 		return err
@@ -1408,10 +1428,10 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		}
 	}
 
-	if err := imp.persistRecipients(ctx, messageID, m, senderPID, cc.toRecipients); err != nil {
+	if err := imp.persistRecipients(ctx, cc.convID, messageID, m, senderPID, cc.toRecipients); err != nil {
 		return err
 	}
-	if err := imp.persistReactions(ctx, messageID, m); err != nil {
+	if err := imp.persistReactions(ctx, cc.convID, messageID, m); err != nil {
 		return err
 	}
 
@@ -1462,7 +1482,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 // persistRecipients writes the shared sender and mention recipient sets.
 // Conversation membership remains in conversation_participants rather than
 // being fanned out into a "to" row on every channel message.
-func (imp *Importer) persistRecipients(ctx context.Context, messageID int64, m *Message, senderPID int64, toRecipients []messageRecipient) error {
+func (imp *Importer) persistRecipients(ctx context.Context, room, messageID int64, m *Message, senderPID int64, toRecipients []messageRecipient) error {
 	var fromIDs []int64
 	var fromNames []string
 	if senderPID != 0 {
@@ -1483,10 +1503,11 @@ func (imp *Importer) persistRecipients(ctx context.Context, messageID int64, m *
 		var toIDs []int64
 		var toNames []string
 		for _, recipient := range toRecipients {
-			if recipient.id == 0 || recipient.id == senderPID {
+			id := imp.res.currentID(recipient.id)
+			if id == 0 || id == senderPID || slices.Contains(toIDs, id) {
 				continue
 			}
-			toIDs = append(toIDs, recipient.id)
+			toIDs = append(toIDs, id)
 			toNames = append(toNames, recipient.name)
 		}
 		if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames); err != nil {
@@ -1497,7 +1518,7 @@ func (imp *Importer) persistRecipients(ctx context.Context, messageID int64, m *
 	var ids []int64
 	var names []string
 	for _, uid := range m.MentionedUserIDs() {
-		pid, err := imp.res.resolveID(ctx, uid)
+		pid, err := imp.res.resolveID(ctx, uid, room)
 		if err != nil {
 			return err
 		}
@@ -1515,11 +1536,11 @@ func (imp *Importer) persistRecipients(ctx context.Context, messageID int64, m *
 // with the target message's timestamp (cosmetic only). The API may truncate
 // a reaction's user list on very popular messages — the archived raw JSON
 // preserves the counts.
-func (imp *Importer) persistReactions(ctx context.Context, messageID int64, m *Message) error {
+func (imp *Importer) persistReactions(ctx context.Context, room, messageID int64, m *Message) error {
 	var reactions []store.ReactionRef
 	for _, rc := range m.Reactions {
 		for _, uid := range rc.Users {
-			pid, err := imp.res.resolveID(ctx, uid)
+			pid, err := imp.res.resolveID(ctx, uid, room)
 			if err != nil {
 				return err
 			}

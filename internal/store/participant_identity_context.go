@@ -49,12 +49,21 @@ type ParticipantLinkContext struct {
 	Basis        string
 }
 
-// GetParticipantIdentityContext returns display and provenance context for a
-// participant cluster. loggedDB rebinds each query for PostgreSQL.
+// GetParticipantIdentityContext returns raw display and provenance context for
+// explicit archive inspection. loggedDB rebinds each query for PostgreSQL.
 func (s *Store) GetParticipantIdentityContext(
 	ctx context.Context, participantIDs []int64,
 ) (*ParticipantIdentityContext, error) {
-	return s.getParticipantIdentityContext(ctx, ReadDBContext(ctx, s.db.DB), participantIDs, true)
+	return s.getParticipantIdentityContext(ctx, ReadDBContext(ctx, s.db.DB), participantIDs, true, false)
+}
+
+// GetFullParticipantIdentityContext returns display and provenance context
+// filtered so names, contact values, and identifiers backed only by excluded
+// conversations are omitted.
+func (s *Store) GetFullParticipantIdentityContext(
+	ctx context.Context, participantIDs []int64,
+) (*ParticipantIdentityContext, error) {
+	return s.getParticipantIdentityContext(ctx, ReadDBContext(ctx, s.db.DB), participantIDs, true, true)
 }
 
 // presentParticipantIdentifiers hides opaque Beeper display text in a read copy.
@@ -68,7 +77,7 @@ func presentParticipantIdentifiers(identifiers []ParticipantIdentifierContext) {
 	}
 }
 
-func (s *Store) getParticipantIdentityContext(ctx context.Context, reader SQLReader, participantIDs []int64, links bool) (*ParticipantIdentityContext, error) {
+func (s *Store) getParticipantIdentityContext(ctx context.Context, reader SQLReader, participantIDs []int64, links, policyFilter bool) (*ParticipantIdentityContext, error) {
 	result := &ParticipantIdentityContext{}
 	if len(participantIDs) == 0 {
 		return result, nil
@@ -94,7 +103,7 @@ func (s *Store) getParticipantIdentityContext(ctx context.Context, reader SQLRea
 			args[i] = id
 		}
 		in := placeholders(len(chunk))
-		if err := s.readParticipantIdentityMembers(ctx, reader, &result.Members, in, args); err != nil {
+		if err := s.readParticipantIdentityMembers(ctx, reader, &result.Members, in, args, policyFilter); err != nil {
 			return nil, err
 		}
 		if err := s.readParticipantIdentifierContext(ctx, reader, &result.Identifiers, in, args); err != nil {
@@ -110,11 +119,23 @@ func (s *Store) getParticipantIdentityContext(ctx context.Context, reader SQLRea
 }
 
 func (s *Store) readParticipantIdentityMembers(
-	ctx context.Context, reader SQLReader, dest *[]ParticipantIdentityMember, in string, args []any,
+	ctx context.Context, reader SQLReader, dest *[]ParticipantIdentityMember, in string, args []any, policyFilter bool,
 ) error {
-	rows, err := reader.QueryContext(ctx, s.Rebind(fmt.Sprintf(`SELECT id,
-		COALESCE(display_name, ''), COALESCE(email_address, ''), COALESCE(phone_number, '')
-		FROM participants WHERE id IN (%s) ORDER BY id`, in)), args...)
+	query := fmt.Sprintf(`SELECT p.id,
+		COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')
+		FROM participants p WHERE p.id IN (%s) ORDER BY p.id`, in)
+	if policyFilter {
+		query = fmt.Sprintf(`SELECT p.id,
+			CASE WHEN COALESCE(p.display_name, '') <> '' AND %s THEN p.display_name ELSE '' END,
+			CASE WHEN COALESCE(p.email_address, '') <> '' AND %s THEN p.email_address ELSE '' END,
+			CASE WHEN COALESCE(p.phone_number, '') <> '' AND %s THEN p.phone_number ELSE '' END
+			FROM participants p WHERE p.id IN (%s) ORDER BY p.id`,
+			FullParticipantNameWhere("p.id", "p.display_name"),
+			FullParticipantValueWhere("p.id", "'email'", "p.email_address"),
+			FullParticipantValueWhere("p.id", "'phone'", "p.phone_number"),
+			in)
+	}
+	rows, err := reader.QueryContext(ctx, s.Rebind(query), args...)
 	if err != nil {
 		return fmt.Errorf("read participant identity members: %w", err)
 	}
