@@ -1,9 +1,11 @@
 package githubsync
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/go-github/v88/github"
@@ -15,18 +17,13 @@ type gqlPage struct {
 	EndCursor   *string `json:"endCursor"`
 }
 type gqlAuthor struct {
-	Login      string `json:"login"`
-	DatabaseID int64  `json:"databaseId"`
-}
-type gqlDiscussionRef struct {
-	ID string `json:"id"`
+	Login string `json:"login"`
 }
 type gqlPost struct {
-	ID         string     `json:"id"`
-	DatabaseID int64      `json:"databaseId"`
-	Body       string     `json:"body"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	Author     *gqlAuthor `json:"author"`
+	ID        string     `json:"id"`
+	Body      string     `json:"body"`
+	CreatedAt time.Time  `json:"createdAt"`
+	Author    *gqlAuthor `json:"author"`
 }
 type gqlReplies struct {
 	Nodes    []gqlPost `json:"nodes"`
@@ -54,20 +51,16 @@ type gqlDiscussion struct {
 type gqlEnvelope struct {
 	Data struct {
 		Viewer struct {
-			RepositoryDiscussions struct {
-				Nodes    []gqlDiscussionRef `json:"nodes"`
-				PageInfo gqlPage            `json:"pageInfo"`
-			} `json:"repositoryDiscussions"`
-			RepositoryDiscussionComments struct {
+			Activity struct {
 				Nodes []struct {
-					Discussion gqlDiscussionRef `json:"discussion"`
+					ID         string `json:"id"`
+					Discussion struct {
+						ID string `json:"id"`
+					} `json:"discussion"`
 				} `json:"nodes"`
 				PageInfo gqlPage `json:"pageInfo"`
-			} `json:"repositoryDiscussionComments"`
+			} `json:"activity"`
 		} `json:"viewer"`
-		Repository *struct {
-			Discussion *gqlDiscussion `json:"discussion"`
-		} `json:"repository"`
 		Node *gqlDiscussion `json:"node"`
 	} `json:"data"`
 	Errors []struct {
@@ -84,8 +77,12 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 	if jobctx.PreemptionRequested(ctx) {
 		return response, jobctx.ErrYieldedToWaiter
 	}
-	if err := c.GraphQL(ctx, map[string]any{"query": q, "variables": vars}, &response); err != nil {
+	req, err := c.api.NewRequest(ctx, http.MethodPost, "graphql", map[string]any{"query": q, "variables": vars})
+	if err != nil {
 		return response, err
+	}
+	if _, err := c.api.Do(req, &response); err != nil {
+		return response, fmt.Errorf("execute GitHub GraphQL request: %w", err)
 	}
 	if len(response.Errors) > 0 {
 		if response.Errors[0].Type == "RATE_LIMITED" {
@@ -96,39 +93,28 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 	return response, nil
 }
 
+// discoverDiscussions lists the discussions the account opened, then those it commented in.
 func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error) {
 	var result []threadState
-	for _, field := range []string{"repositoryDiscussions", "repositoryDiscussionComments"} {
-		node := "id"
-		if field == "repositoryDiscussionComments" {
-			node = "discussion { id }"
-		}
-		query := fmt.Sprintf(`query($after:String) { viewer { %s(first:100,after:$after) { nodes { %s } pageInfo { hasNextPage endCursor } } } }`, field, node)
+	for _, connection := range []string{"repositoryDiscussions(first:100,after:$after) { nodes { id }", "repositoryDiscussionComments(first:100,after:$after) { nodes { discussion { id } }"} {
+		query := fmt.Sprintf(`query($after:String) { viewer { activity: %s pageInfo { hasNextPage endCursor } } } }`, connection)
 		var after *string
 		for {
 			response, err := c.query(ctx, query, map[string]any{"after": after})
 			if err != nil {
 				return result, err
 			}
-			var page gqlPage
-			if field == "repositoryDiscussions" {
-				page = response.Data.Viewer.RepositoryDiscussions.PageInfo
-				for _, item := range response.Data.Viewer.RepositoryDiscussions.Nodes {
-					result = append(result, threadState{NodeID: item.ID, Discussion: true})
-				}
-			} else {
-				page = response.Data.Viewer.RepositoryDiscussionComments.PageInfo
-				for _, item := range response.Data.Viewer.RepositoryDiscussionComments.Nodes {
-					result = append(result, threadState{NodeID: item.Discussion.ID, Discussion: true})
-				}
+			activity := response.Data.Viewer.Activity
+			for _, item := range activity.Nodes {
+				result = append(result, threadState{NodeID: cmp.Or(item.ID, item.Discussion.ID), Discussion: true})
 			}
-			if !page.HasNextPage {
+			if !activity.PageInfo.HasNextPage {
 				break
 			}
-			if page.EndCursor == nil {
+			if activity.PageInfo.EndCursor == nil {
 				return result, errors.New("GitHub discussion page lacks cursor")
 			}
-			after = page.EndCursor
+			after = activity.PageInfo.EndCursor
 		}
 	}
 	return result, nil
@@ -137,14 +123,14 @@ func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error)
 func (p gqlPost) message(kind string) threadMessage {
 	var user *github.User
 	if p.Author != nil {
-		user = &github.User{Login: &p.Author.Login, ID: &p.Author.DatabaseID}
+		user = &github.User{Login: &p.Author.Login}
 	}
 	return threadMessage{key: kind + ":" + p.ID, kind: "github_comment", body: p.Body, sender: user, sent: p.CreatedAt, raw: p}
 }
 
 const discussionQuery = `query($id:ID!,$after:String) {
- node(id:$id) { ... on Discussion { id number repository { nameWithOwner } databaseId title body createdAt closed closedAt author { login ... on User { databaseId } ... on Bot { databaseId } } comments(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } replies(first:100) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } pageInfo { hasNextPage endCursor } } } } }`
-const replyQuery = `query($id:ID!,$after:String) { node(id:$id) { ... on DiscussionComment { replies(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } } }`
+ node(id:$id) { ... on Discussion { id number repository { nameWithOwner } title body createdAt closed closedAt author { login } comments(first:100,after:$after) { nodes { id body createdAt author { login } replies(first:100) { nodes { id body createdAt author { login } } pageInfo { hasNextPage endCursor } } } pageInfo { hasNextPage endCursor } } } } }`
+const replyQuery = `query($id:ID!,$after:String) { node(id:$id) { ... on DiscussionComment { replies(first:100,after:$after) { nodes { id body createdAt author { login } } pageInfo { hasNextPage endCursor } } } } }`
 
 func (c *Client) discussion(ctx context.Context, state *threadState) (string, []threadMessage, error) {
 	var title string

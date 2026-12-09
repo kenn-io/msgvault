@@ -12,14 +12,10 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func configuredGitHubSync(ctx context.Context, st *store.Store, state *invocation) (githubsync.Summary, error) {
-	if state == nil || state.cfg == nil {
-		return githubsync.Summary{}, errors.New("configuration is unavailable")
-	}
-	name := "MSGVAULT_GITHUB_TOKEN"
-	token := os.Getenv(name)
+func configuredGitHubSync(ctx context.Context, st *store.Store) (githubsync.Summary, error) {
+	token := os.Getenv("MSGVAULT_GITHUB_TOKEN")
 	if token == "" {
-		return githubsync.Summary{}, fmt.Errorf("GitHub token environment variable %s is empty", name)
+		return githubsync.Summary{}, errors.New("GitHub token environment variable MSGVAULT_GITHUB_TOKEN is empty")
 	}
 	client, err := githubsync.NewClient(token)
 	if err != nil {
@@ -28,24 +24,20 @@ func configuredGitHubSync(ctx context.Context, st *store.Store, state *invocatio
 	return githubsync.NewSyncer(st, client).Sync(ctx)
 }
 
+// runConfiguredGitHubSync is the [github] scheduler job.
 func runConfiguredGitHubSync(ctx context.Context, st *store.Store) error {
-	state := invocationFromContext(ctx)
-	summary, err := configuredGitHubSyncWithAttempts(ctx, st, state)
-	err = errors.Join(err, runExportPostImportMigrations(ctx, io.Discard, st, summary.SourceID, false, state))
-	// Refresh the cache after a cancelled sync to expose any messages already saved.
-	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), githubsync.SourceType))
-}
-
-func configuredGitHubSyncWithAttempts(ctx context.Context, st *store.Store, state *invocation) (githubsync.Summary, error) {
-	summary, err := configuredGitHubSync(ctx, st, state)
+	summary, err := configuredGitHubSync(ctx, st)
 	if err != nil {
+		// A sync that fails before it starts a run still counts toward failing-source alerts.
 		sources, listErr := st.ListSourcesContext(ctx, githubsync.SourceType)
 		for _, src := range sources {
 			recordSyncAttempt(ctx, githubsync.SourceType, src.Identifier, err)
 		}
 		err = errors.Join(err, listErr)
 	}
-	return summary, err
+	err = errors.Join(err, runExportPostImportMigrations(ctx, io.Discard, st, summary.SourceID, false, invocationFromContext(ctx)))
+	// Refresh the cache after a cancelled sync to expose any messages already saved.
+	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), githubsync.SourceType))
 }
 
 func newSyncGitHubCmd() *cobra.Command {
@@ -64,7 +56,7 @@ func newSyncGitHubCmd() *cobra.Command {
 		defer cleanup()
 		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving GitHub progress...")
 		defer stop()
-		summary, err := configuredGitHubSync(ctx, st, state)
+		summary, err := configuredGitHubSync(ctx, st)
 		err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, false, state))
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archived %d new GitHub messages. Failed: %d; Skipped: %d.\n", summary.Added, summary.Failed, summary.Skipped)
 		return errors.Join(err, rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))

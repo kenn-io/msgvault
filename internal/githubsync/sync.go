@@ -18,9 +18,8 @@ import (
 )
 
 type Summary struct {
-	SourceID       int64
-	Added, Skipped int
-	Failed         int
+	SourceID               int64
+	Added, Skipped, Failed int
 }
 type Syncer struct {
 	store  *store.Store
@@ -60,9 +59,9 @@ func gone(err error) bool {
 }
 
 func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
-	user, err := s.client.Account(ctx)
+	user, _, err := s.client.api.Users.Get(ctx, "")
 	if err != nil {
-		return summary, err
+		return summary, fmt.Errorf("get GitHub account: %w", err)
 	}
 	login := strings.ToLower(user.GetLogin())
 	if login == "" || user.GetID() == 0 {
@@ -110,47 +109,33 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	}
 	var collected error
 	var restLimited, graphLimited bool
-
-	found, discoveryErr := s.client.discoverEvents(ctx, login)
-	if err := addThreads(ctx, st, source.ID, found, &threads, known); err != nil {
-		return summary, err
+	// stopped ends the run on cancellation or a rejected token; preemption ends it cleanly.
+	stopped := func(err error) error {
+		if errors.Is(err, jobctx.ErrYieldedToWaiter) {
+			return collected
+		}
+		return errors.Join(collected, err)
 	}
-	if discoveryErr != nil {
-		if classify(discoveryErr) == stop {
-			if errors.Is(discoveryErr, jobctx.ErrYieldedToWaiter) {
-				return summary, nil
+	for _, discovery := range []struct {
+		find    func(context.Context) ([]threadState, error)
+		limited *bool
+	}{
+		{func(ctx context.Context) ([]threadState, error) { return s.client.discoverEvents(ctx, login) }, &restLimited},
+		{s.client.discoverDiscussions, &graphLimited},
+	} {
+		found, err := discovery.find(ctx)
+		if addErr := addThreads(ctx, st, source.ID, found, &threads, known); addErr != nil {
+			return summary, addErr
+		}
+		if err != nil {
+			if classify(err) == stop {
+				return summary, stopped(err)
 			}
-			return summary, discoveryErr
+			*discovery.limited = classify(err) == limited
+			collected = errors.Join(collected, err)
 		}
-		restLimited = classify(discoveryErr) == limited
-		collected = errors.Join(collected, discoveryErr)
 	}
-	found, discoveryErr = s.client.discoverDiscussions(ctx)
-	if err := addThreads(ctx, st, source.ID, found, &threads, known); err != nil {
-		return summary, err
-	}
-	if discoveryErr != nil {
-		if classify(discoveryErr) == stop {
-			if errors.Is(discoveryErr, jobctx.ErrYieldedToWaiter) {
-				return summary, collected
-			}
-			return summary, errors.Join(collected, discoveryErr)
-		}
-		graphLimited = classify(discoveryErr) == limited
-		collected = errors.Join(collected, discoveryErr)
-	}
-	slices.SortStableFunc(threads, func(a, b threadState) int {
-		switch {
-		case a.CheckedAt == nil && b.CheckedAt == nil:
-			return 0
-		case a.CheckedAt == nil:
-			return -1
-		case b.CheckedAt == nil:
-			return 1
-		default:
-			return a.CheckedAt.Compare(*b.CheckedAt)
-		}
-	})
+	slices.SortStableFunc(threads, func(a, b threadState) int { return a.CheckedAt.Compare(b.CheckedAt) })
 	if err := st.AddAccountIdentityContext(ctx, source.ID, login, "github"); err != nil {
 		return summary, err
 	}
@@ -170,21 +155,15 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		if (thread.Discussion && graphLimited) || (!thread.Discussion && restLimited) {
 			continue
 		}
-		var title, etag string
-		var messages []threadMessage
-		var unchanged bool
+		fetch := s.client.thread
 		if thread.Discussion {
-			title, messages, err = s.client.discussion(ctx, &thread)
-		} else {
-			title, etag, messages, unchanged, err = s.client.thread(ctx, &thread)
+			fetch = s.client.discussion
 		}
+		title, messages, err := fetch(ctx, &thread)
 		if err != nil {
 			switch classify(err) {
 			case stop:
-				if errors.Is(err, jobctx.ErrYieldedToWaiter) {
-					return summary, collected
-				}
-				return summary, errors.Join(collected, err)
+				return summary, stopped(err)
 			case limited:
 				if thread.Discussion {
 					graphLimited = true
@@ -193,44 +172,31 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 				}
 				collected = errors.Join(collected, err)
 				continue
-			default:
-				if gone(err) {
-					summary.Skipped++
-				} else {
-					summary.Failed++
-					collected = errors.Join(collected, fmt.Errorf("fetch %s: %w", thread.key(), err))
-				}
-				slog.Warn("unable to fetch GitHub thread", "thread", thread.key(), "error", err)
-				status := store.SyncRunItemStatusError
-				if gone(err) {
-					status = store.SyncRunItemStatusSkipped
-				}
-				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: status, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
-				if !gone(err) {
-					continue
-				}
 			}
-		} else if !unchanged {
-			n, archiveErr := archiveMessages(ctx, writer, thread, title, messages)
-			summary.Added += n
-			if archiveErr != nil {
-				if classify(archiveErr) == stop {
-					if errors.Is(archiveErr, jobctx.ErrYieldedToWaiter) {
-						return summary, collected
-					}
-					return summary, errors.Join(collected, archiveErr)
-				}
+			slog.Warn("unable to fetch GitHub thread", "thread", thread.key(), "error", err)
+			item := store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "fetch_error", ErrorMessage: err.Error()}
+			if !gone(err) {
+				item.Status = store.SyncRunItemStatusError
 				summary.Failed++
-				collected = errors.Join(collected, fmt.Errorf("archive %s: %w", thread.key(), archiveErr))
-				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "archive_error", ErrorMessage: archiveErr.Error()})
+				collected = errors.Join(collected, fmt.Errorf("fetch %s: %w", thread.key(), err))
+				_ = st.RecordSyncRunItemContext(ctx, item)
 				continue
 			}
-			if !thread.Discussion {
-				thread.ETag = etag
-			}
+			summary.Skipped++
+			_ = st.RecordSyncRunItemContext(ctx, item)
 		}
-		now := time.Now().UTC()
-		thread.CheckedAt = &now
+		n, err := archiveMessages(ctx, writer, thread, title, messages)
+		summary.Added += n
+		if err != nil {
+			if classify(err) == stop {
+				return summary, stopped(err)
+			}
+			summary.Failed++
+			collected = errors.Join(collected, fmt.Errorf("archive %s: %w", thread.key(), err))
+			_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "archive_error", ErrorMessage: err.Error()})
+			continue
+		}
+		thread.CheckedAt = time.Now().UTC()
 		if err := saveThread(ctx, st, source.ID, thread); err != nil {
 			return summary, err
 		}
@@ -243,11 +209,10 @@ func addThreads(ctx context.Context, st *store.Store, sourceID int64, found []th
 		if (thread.Discussion && thread.NodeID == "") || known[thread.key()] {
 			continue
 		}
-		id, err := st.EnsureConversationWithTypeContext(ctx, sourceID, thread.key(), "github_thread", "")
-		if err != nil {
+		// Ensure the conversation now so a thread whose first fetch fails stays followed.
+		if _, err := st.EnsureConversationWithTypeContext(ctx, sourceID, thread.key(), "github_thread", ""); err != nil {
 			return err
 		}
-		thread.ID = id
 		known[thread.key()] = true
 		*threads = append(*threads, thread)
 	}

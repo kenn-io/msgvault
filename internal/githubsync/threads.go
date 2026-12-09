@@ -15,17 +15,16 @@ import (
 const SourceType = "github"
 
 type threadState struct {
-	ID            int64      `json:"-"`
-	RepoID        int64      `json:"-"`
-	Number        int        `json:"-"`
-	NodeID        string     `json:"-"`
-	Discussion    bool       `json:"-"`
-	FutureVersion bool       `json:"-"`
-	Malformed     bool       `json:"-"`
-	ETag          string     `json:"etag,omitempty"`
-	PullETag      string     `json:"pull_etag,omitempty"`
-	PullRequest   bool       `json:"pull_request,omitempty"`
-	CheckedAt     *time.Time `json:"checked_at,omitempty"`
+	RepoID        int64     `json:"-"`
+	Number        int       `json:"-"`
+	NodeID        string    `json:"-"`
+	Discussion    bool      `json:"-"`
+	FutureVersion bool      `json:"-"`
+	Malformed     bool      `json:"-"`
+	ETag          string    `json:"etag,omitempty"`
+	PullETag      string    `json:"pull_etag,omitempty"`
+	PullRequest   bool      `json:"pull_request,omitempty"`
+	CheckedAt     time.Time `json:"checked_at,omitzero"`
 }
 
 func (t threadState) key() string {
@@ -36,13 +35,9 @@ func (t threadState) key() string {
 }
 
 func saveThread(ctx context.Context, st *store.Store, sourceID int64, state threadState) error {
-	id := state.ID
-	if id == 0 {
-		var err error
-		id, err = st.EnsureConversationWithTypeContext(ctx, sourceID, state.key(), "github_thread", "")
-		if err != nil {
-			return err
-		}
+	id, err := st.EnsureConversationWithTypeContext(ctx, sourceID, state.key(), "github_thread", "")
+	if err != nil {
+		return err
 	}
 	metadata, err := st.GetConversationMetadataContext(ctx, id)
 	if err != nil {
@@ -77,22 +72,9 @@ func followedThreads(ctx context.Context, st *store.Store, sourceID int64) ([]th
 	}
 	threads := make([]threadState, 0, len(ids))
 	for _, id := range ids {
-		var state threadState
-		if parts := strings.Split(id, "#"); len(parts) == 2 {
-			state.RepoID, err = strconv.ParseInt(parts[0], 10, 64)
-			if err == nil {
-				state.Number, err = strconv.Atoi(parts[1])
-			}
-		} else {
-			state.NodeID = id
-			state.Discussion = true
-		}
-		if err != nil || (!state.Discussion && (state.RepoID <= 0 || state.Number <= 0)) || (state.Discussion && state.NodeID == "") {
-			return nil, fmt.Errorf("invalid GitHub thread %q", id)
-		}
-		state.ID, err = st.EnsureConversationWithTypeContext(ctx, sourceID, id, "github_thread", "")
-		if err != nil {
-			return nil, err
+		state := threadState{NodeID: id, Discussion: !strings.Contains(id, "#")}
+		if _, err := fmt.Sscanf(id, "%d#%d", &state.RepoID, &state.Number); !state.Discussion && err != nil {
+			return nil, fmt.Errorf("invalid GitHub thread %q: %w", id, err)
 		}
 		state.Malformed = !decodeThreadMetadata(metadata[id], &state)
 		threads = append(threads, state)

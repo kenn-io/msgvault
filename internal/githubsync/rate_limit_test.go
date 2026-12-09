@@ -1,14 +1,11 @@
 package githubsync
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/google/go-github/v88/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
@@ -18,43 +15,24 @@ import (
 func TestSyncRateLimitRetriesUncheckedThread(t *testing.T) {
 	failed := true
 	var order []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/user":
-			_, _ = fmt.Fprint(w, `{"id":1,"login":"author"}`)
-		case "/graphql":
-			_, _ = fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}},"rateLimit":{"remaining":100,"cost":1}}}`)
-		case "/users/author/events":
-			_, _ = fmt.Fprint(w, `[{"id":"11","type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}},{"id":"10","type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":8}}}]`)
-		case "/repositories/123/issues/7", "/repositories/123/issues/8":
-			order = append(order, r.URL.Path)
-			if r.URL.Path == "/repositories/123/issues/8" && failed {
-				w.Header().Set("X-RateLimit-Remaining", "0")
-				http.Error(w, "rate limited", http.StatusForbidden)
-				return
-			}
-			if r.URL.Path == "/repositories/123/issues/7" {
-				_, _ = fmt.Fprint(w, `{"id":7,"number":7,"title":"First","user":{"login":"author"}}`)
-			} else {
-				_, _ = fmt.Fprint(w, `{"id":8,"number":8,"title":"Second","user":{"login":"author"}}`)
-			}
-		case "/repositories/123/issues/7/timeline", "/repositories/123/issues/8/timeline":
-			_, _ = fmt.Fprint(w, `[]`)
-		default:
-			http.NotFound(w, r)
+	issue := func(w http.ResponseWriter, r *http.Request) {
+		order = append(order, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/8") && failed {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			http.Error(w, "rate limited", http.StatusForbidden)
+			return
 		}
-	}))
-	t.Cleanup(server.Close)
-	base := server.URL + "/"
-	newClient := func() *Client {
-		api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
-		require.NoError(t, err)
-		return &Client{api: api}
+		_, _ = fmt.Fprint(w, `{"id":`+strings.TrimPrefix(r.URL.Path, "/repositories/123/issues/")+`,"user":{"login":"author"}}`)
 	}
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/users/author/events":       body(`[{"id":"11","type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}},{"id":"10","type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":8}}}]`),
+		"/repositories/123/issues/7": issue,
+		"/repositories/123/issues/8": issue,
+	})
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSourceContext(t.Context(), SourceType, "1")
 	require.NoError(t, err)
-	summary, err := NewSyncer(st, newClient()).Sync(t.Context())
+	summary, err := NewSyncer(st, client).Sync(t.Context())
 	require.Error(t, err)
 	assert.Equal(t, 1, summary.Added)
 	run, err := st.GetLatestSyncContext(t.Context(), source.ID, 0)
@@ -62,7 +40,7 @@ func TestSyncRateLimitRetriesUncheckedThread(t *testing.T) {
 	assert.Equal(t, store.SyncStatusFailed, run.Status)
 	failed = false
 	order = nil
-	summary, err = NewSyncer(st, newClient()).Sync(t.Context())
+	summary, err = NewSyncer(st, client).Sync(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, 1, summary.Added)
 	require.NotEmpty(t, order)
@@ -70,63 +48,34 @@ func TestSyncRateLimitRetriesUncheckedThread(t *testing.T) {
 }
 
 func TestGraphQLRateLimitDoesNotBlockREST(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/user":
-			fmt.Fprint(w, `{"id":1,"login":"author"}`)
-		case "/users/author/events":
-			fmt.Fprint(w, `[{"type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}}]`)
-		case "/graphql":
-			fmt.Fprint(w, `{"errors":[{"type":"RATE_LIMITED","message":"limited"}]}`)
-		case "/repositories/123/issues/7":
-			fmt.Fprint(w, `{"id":7,"title":"Issue","user":{"id":1,"login":"author"}}`)
-		case "/repositories/123/issues/7/timeline":
-			fmt.Fprint(w, `[]`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	base := server.URL + "/"
-	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
-	require.NoError(t, err)
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/users/author/events":       body(`[{"type":"IssuesEvent","repo":{"id":123,"name":"example/repo"},"payload":{"action":"opened","issue":{"number":7}}}]`),
+		"/graphql":                   body(`{"errors":[{"type":"RATE_LIMITED","message":"limited"}]}`),
+		"/repositories/123/issues/7": body(`{"id":7,"title":"Issue","user":{"id":1,"login":"author"}}`),
+	})
 	st := testutil.NewTestStore(t)
-	summary, err := NewSyncer(st, &Client{api: api}).Sync(t.Context())
+	summary, err := NewSyncer(st, client).Sync(t.Context())
 	require.ErrorIs(t, err, errGraphQLRateLimit)
 	assert.Equal(t, 1, summary.Added)
 }
 
 func TestRESTRateLimitDoesNotBlockDiscussions(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/user":
-			fmt.Fprint(w, `{"id":1,"login":"author"}`)
-		case "/users/author/events":
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/users/author/events": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			http.Error(w, "limited", http.StatusForbidden)
-		case "/graphql":
-			var request struct {
-				Query string `json:"query"`
-			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
-			switch {
-			case strings.Contains(request.Query, "repositoryDiscussionComments"):
-				fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}}}}`)
-			case strings.Contains(request.Query, "repositoryDiscussions"):
-				fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[{"id":"D1","number":5,"repository":{"nameWithOwner":"example/repo"}}],"pageInfo":{}}}}}`)
+		},
+		"/graphql": func(w http.ResponseWriter, r *http.Request) {
+			switch query := graphQLQuery(t, r); {
+			case strings.Contains(query, "repositoryDiscussions("):
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"activity":{"nodes":[{"id":"D1"}],"pageInfo":{}}}}}`)
 			default:
-				fmt.Fprint(w, `{"data":{"node":{"id":"D1","number":5,"repository":{"nameWithOwner":"Example/Repo"},"body":"Hello","author":{"login":"author","databaseId":1},"comments":{"nodes":[],"pageInfo":{}}}}}`)
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{},"node":{"id":"D1","number":5,"repository":{"nameWithOwner":"Example/Repo"},"body":"Hello","author":{"login":"author"},"comments":{"nodes":[],"pageInfo":{}}}}}`)
 			}
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	base := server.URL + "/"
-	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
-	require.NoError(t, err)
+		},
+	})
 	st := testutil.NewTestStore(t)
-	summary, err := NewSyncer(st, &Client{api: api}).Sync(t.Context())
+	summary, err := NewSyncer(st, client).Sync(t.Context())
 	require.Error(t, err)
 	assert.Equal(t, 1, summary.Added)
 }

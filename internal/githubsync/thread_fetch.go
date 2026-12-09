@@ -9,36 +9,37 @@ import (
 	"github.com/google/go-github/v88/github"
 )
 
-func (c *Client) thread(ctx context.Context, state *threadState) (string, string, []threadMessage, bool, error) {
-	pullETag := state.PullETag
+// thread fetches an issue or pull request when its validator changed. The
+// caller saves the updated validators only after the messages are archived.
+func (c *Client) thread(ctx context.Context, state *threadState) (string, []threadMessage, error) {
 	base := fmt.Sprintf("repositories/%d", state.RepoID)
 	issuePath := fmt.Sprintf("%s/issues/%d", base, state.Number)
 	raw, etag, unchanged, err := c.getRaw(ctx, issuePath, state.ETag)
 	if err != nil {
-		return "", "", nil, false, err
+		return "", nil, err
 	}
 	if unchanged {
 		if !state.PullRequest {
-			return "", state.ETag, nil, true, nil
+			return "", nil, nil
 		}
 		// Inline review comments may not change the issue validator; check the PR separately.
-		_, newPullETag, pullUnchanged, err := c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, state.Number), state.PullETag)
-		if err != nil {
-			return "", "", nil, false, err
+		_, _, pullUnchanged, err := c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, state.Number), state.PullETag)
+		if err != nil || pullUnchanged {
+			return "", nil, err
 		}
-		if pullUnchanged {
-			return "", state.ETag, nil, true, nil
-		}
-		pullETag = newPullETag
-		raw, etag, _, err = c.getRaw(ctx, issuePath, "")
-		if err != nil {
-			return "", "", nil, false, err
+		if raw, etag, _, err = c.getRaw(ctx, issuePath, ""); err != nil {
+			return "", nil, err
 		}
 	}
-
-	issue, pullETag, err := c.parseThread(ctx, raw, base, state.Number, pullETag)
-	if err != nil {
-		return "", "", nil, false, err
+	var issue github.Issue
+	if err := json.Unmarshal(raw, &issue); err != nil {
+		return "", nil, err
+	}
+	var pullETag string
+	if issue.IsPullRequest() {
+		if _, pullETag, _, err = c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, state.Number), ""); err != nil {
+			return "", nil, err
+		}
 	}
 	messages := []threadMessage{{key: fmt.Sprintf("issue:%d", issue.GetID()), kind: "github_thread", body: issue.GetBody(), sender: issue.User, sent: issue.GetCreatedAt().Time, raw: raw}}
 	err = c.eachPage(ctx, fmt.Sprintf("%s/issues/%d/timeline", base, state.Number), func(rows []json.RawMessage) error {
@@ -78,7 +79,7 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 		return nil
 	})
 	if err != nil {
-		return "", "", nil, false, err
+		return "", nil, err
 	}
 	if issue.IsPullRequest() {
 		err = c.eachPage(ctx, fmt.Sprintf("%s/pulls/%d/comments", base, state.Number), func(rows []json.RawMessage) error {
@@ -92,26 +93,10 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 			return nil
 		})
 		if err != nil {
-			return "", "", nil, false, err
+			return "", nil, err
 		}
 	}
-	state.PullRequest = issue.IsPullRequest()
-	state.PullETag = pullETag
+	state.ETag, state.PullETag, state.PullRequest = etag, pullETag, issue.IsPullRequest()
 	repo := strings.TrimPrefix(issue.GetRepositoryURL(), "https://api.github.com/repos/")
-	if repo == "" {
-		repo = fmt.Sprintf("%d", state.RepoID)
-	}
-	return fmt.Sprintf("%s#%d %s", repo, state.Number, issue.GetTitle()), etag, messages, false, nil
-}
-
-func (c *Client) parseThread(ctx context.Context, raw []byte, base string, number int, pullETag string) (github.Issue, string, error) {
-	var issue github.Issue
-	if err := json.Unmarshal(raw, &issue); err != nil {
-		return issue, "", err
-	}
-	if issue.IsPullRequest() {
-		_, tag, _, err := c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, number), "")
-		return issue, tag, err
-	}
-	return issue, pullETag, nil
+	return fmt.Sprintf("%s#%d %s", repo, state.Number, issue.GetTitle()), messages, nil
 }

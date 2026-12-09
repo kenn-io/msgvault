@@ -9,33 +9,28 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 )
 
-type threadRef struct {
-	RepoID int64
-	Number int
-}
-
-func eventThread(event *github.Event) (threadRef, bool, error) {
+func eventThread(event *github.Event) (threadState, bool, error) {
 	switch event.GetType() {
 	case "IssuesEvent", "IssueCommentEvent", "PullRequestEvent", "PullRequestReviewEvent", "PullRequestReviewCommentEvent":
 	default:
-		return threadRef{}, false, nil
+		return threadState{}, false, nil
 	}
 	payload, err := event.ParsePayload()
 	if err != nil {
-		return threadRef{}, false, fmt.Errorf("parse %s: %w", event.GetType(), err)
+		return threadState{}, false, fmt.Errorf("parse %s: %w", event.GetType(), err)
 	}
 	var number int
 	switch value := payload.(type) {
 	case *github.IssuesEvent:
 		if value.GetAction() != "opened" {
-			return threadRef{}, false, nil
+			return threadState{}, false, nil
 		}
 		number = value.GetIssue().GetNumber()
 	case *github.IssueCommentEvent:
 		number = value.GetIssue().GetNumber()
 	case *github.PullRequestEvent:
 		if value.GetAction() != "opened" {
-			return threadRef{}, false, nil
+			return threadState{}, false, nil
 		}
 		number = value.GetNumber()
 		if number == 0 {
@@ -48,9 +43,9 @@ func eventThread(event *github.Event) (threadRef, bool, error) {
 	}
 	repoID := event.GetRepo().GetID()
 	if number <= 0 || repoID <= 0 {
-		return threadRef{}, false, fmt.Errorf("invalid thread in %s", event.GetType())
+		return threadState{}, false, fmt.Errorf("invalid thread in %s", event.GetType())
 	}
-	return threadRef{RepoID: repoID, Number: number}, true, nil
+	return threadState{RepoID: repoID, Number: number}, true, nil
 }
 
 // discoverEvents reads the bounded activity feed on every run.
@@ -65,13 +60,13 @@ func (c *Client) discoverEvents(ctx context.Context, login string) ([]threadStat
 			return result, err
 		}
 		for _, event := range events {
-			ref, ok, err := eventThread(event)
+			thread, ok, err := eventThread(event)
 			if err != nil {
 				slog.Warn("skipping invalid GitHub event", "error", err)
 				continue
 			}
 			if ok {
-				result = append(result, threadState{RepoID: ref.RepoID, Number: ref.Number})
+				result = append(result, thread)
 			}
 		}
 		if response.NextPage == 0 {

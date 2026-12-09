@@ -25,27 +25,6 @@ func NewClient(token string) (*Client, error) {
 	return &Client{api: api}, nil
 }
 
-// Account returns the authenticated account.
-func (c *Client) Account(ctx context.Context) (*github.User, error) {
-	user, _, err := c.api.Users.Get(ctx, "")
-	if err != nil {
-		return nil, fmt.Errorf("get GitHub account: %w", err)
-	}
-	return user, nil
-}
-
-// GraphQL executes a GitHub GraphQL request and decodes its response.
-func (c *Client) GraphQL(ctx context.Context, request, response any) error {
-	req, err := c.api.NewRequest(ctx, http.MethodPost, "graphql", request)
-	if err != nil {
-		return fmt.Errorf("create GitHub GraphQL request: %w", err)
-	}
-	if _, err := c.api.Do(req, response); err != nil {
-		return fmt.Errorf("execute GitHub GraphQL request: %w", err)
-	}
-	return nil
-}
-
 // getRaw retains the original response for archival and supports validators.
 func (c *Client) getRaw(ctx context.Context, path, etag string) (json.RawMessage, string, bool, error) {
 	req, err := c.api.NewRequest(ctx, http.MethodGet, path, nil)

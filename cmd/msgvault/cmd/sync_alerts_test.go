@@ -129,6 +129,7 @@ func TestSyncAttemptsWaitForBaselineBeforeRunning(t *testing.T) {
 }
 
 func TestGitHubSyncRecordsFailureBeforeImporterStarts(t *testing.T) {
+	t.Setenv("MSGVAULT_GITHUB_TOKEN", "")
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 	_, err := st.GetOrCreateSourceContext(ctx, "github", "123")
