@@ -113,3 +113,23 @@ it('copies the agent prompt with its commands marked for the agent', async () =>
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard });
   }
 });
+
+it('opens the streamed Google sign-in page from its primary button', async () => {
+  const openPage = vi.spyOn(window, 'open').mockReturnValue(null);
+  const encoder = new TextEncoder();
+  const signInClient = createAPIClient(async input => {
+    const request = input as Request;
+    if (request.method === 'GET') return Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+    return new Response(new ReadableStream({ start: controller => controller.enqueue(encoder.encode(`${JSON.stringify({ type: 'url', url: 'https://example.com/authorize' })}\n`)) }));
+  });
+  try {
+    render(FirstRun, { ...props, onadded: () => {}, onpartial: () => {}, client: signInClient });
+    await screen.findByText('Uses the Google credentials saved in msgvault.');
+    await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open sign-in page' }));
+    expect(openPage).toHaveBeenCalledWith('https://example.com/authorize', '_blank', 'noreferrer');
+  } finally {
+    openPage.mockRestore();
+  }
+});
