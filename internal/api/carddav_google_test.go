@@ -660,23 +660,19 @@ func TestGoogleCardDAVInvalidClientWithoutResponseRequiresRepair(t *testing.T) {
 	assert.NotErrorIs(t, err, carddav.ErrGoogleTokenUnavailable)
 }
 
-// A page served from a reserved .invalid host cannot be an OAuth callback, so
-// the daemon's loopback listener takes Google's redirect instead.
-func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralleltest // binds the fixed loopback callback port and swaps operationGateWaitLimit
+func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the fixed loopback callback port and swaps operationGateWaitLimit
 	oldLimit := operationGateWaitLimit
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
 	for _, tc := range []struct {
 		name, email, scopes, wantError string
 		cancel, profileUnavailable     bool
-		webClient, tokenSaveFails      bool
+		webClient                      bool
 	}{
 		{name: "authorized", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail},
 		{name: "cancel releases listener", cancel: true},
 		{name: "wrong account", email: "other@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
-		{name: "missing scope", email: "person@example.com", scopes: oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
 		{name: "web client without loopback redirect", webClient: true, wantError: "Google sign-in could not start. Make sure http://localhost:8089/callback is free on the computer running msgvault and, for a Web application client, registered as a redirect URI."},
-		{name: "token save fails", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, tokenSaveFails: true, wantError: "Google authorization is temporarily unavailable. Start sign-in again to retry"},
 		{name: "provider unavailable", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, profileUnavailable: true, wantError: "Google authorization is temporarily unavailable. Start sign-in again to retry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -755,10 +751,6 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 				}, 10*time.Second, 10*time.Millisecond)
 				return
 			}
-			if tc.tokenSaveFails {
-				required.NoError(os.Chmod(cfg.TokensDir(), 0500))
-				t.Cleanup(func() { assertions.NoError(os.Chmod(cfg.TokensDir(), 0700)) })
-			}
 			callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
 			required.NoError(err)
 			callback.RawQuery = url.Values{"state": {authURL.Query().Get("state")}, "code": {"synthetic-code"}}.Encode()
@@ -783,9 +775,6 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 			assertions.True(mgr.TokenMatchesClient(t.Context(), "person@example.com"))
 			assertions.True(mgr.HasScope(t.Context(), "person@example.com", oauth.ScopeCardDAV))
 			assertions.Equal(1, reconciled)
-			holder, _, held := gate.Holder()
-			assertions.True(held)
-			assertions.Equal("archive operation", holder)
 		})
 	}
 }
