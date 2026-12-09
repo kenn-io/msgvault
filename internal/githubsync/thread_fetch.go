@@ -2,7 +2,8 @@ package githubsync
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 
@@ -42,7 +43,7 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, []thre
 		}
 	}
 	messages := []threadMessage{{key: fmt.Sprintf("issue:%d", issue.GetID()), kind: "github_thread", body: issue.GetBody(), sender: issue.User, sent: issue.GetCreatedAt().Time, raw: raw}}
-	err = c.eachPage(ctx, fmt.Sprintf("%s/issues/%d/timeline", base, state.Number), func(rows []json.RawMessage) error {
+	err = c.eachPage(ctx, fmt.Sprintf("%s/issues/%d/timeline", base, state.Number), func(rows []jsontext.Value) error {
 		for _, row := range rows {
 			var entry github.Timeline
 			if err := json.Unmarshal(row, &entry); err != nil {
@@ -82,7 +83,7 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, []thre
 		return "", nil, err
 	}
 	if issue.IsPullRequest() {
-		err = c.eachPage(ctx, fmt.Sprintf("%s/pulls/%d/comments", base, state.Number), func(rows []json.RawMessage) error {
+		err = c.eachPage(ctx, fmt.Sprintf("%s/pulls/%d/comments", base, state.Number), func(rows []jsontext.Value) error {
 			for _, row := range rows {
 				var comment github.PullRequestComment
 				if err := json.Unmarshal(row, &comment); err != nil {

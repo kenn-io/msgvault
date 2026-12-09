@@ -31,10 +31,12 @@ type gqlReplies struct {
 }
 type gqlComment struct {
 	gqlPost
+
 	Replies gqlReplies `json:"replies"`
 }
 type gqlDiscussion struct {
 	gqlPost
+
 	Number     int `json:"number"`
 	Repository struct {
 		NameWithOwner string `json:"nameWithOwner"`
@@ -79,7 +81,7 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 	}
 	req, err := c.api.NewRequest(ctx, http.MethodPost, "graphql", map[string]any{"query": q, "variables": vars})
 	if err != nil {
-		return response, err
+		return response, fmt.Errorf("create GitHub GraphQL request: %w", err)
 	}
 	if _, err := c.api.Do(req, &response); err != nil {
 		return response, fmt.Errorf("execute GitHub GraphQL request: %w", err)
@@ -147,7 +149,7 @@ func (c *Client) discussion(ctx context.Context, state *threadState) (string, []
 		discussion := result.Data.Node
 		if after == nil {
 			title = fmt.Sprintf("%s#%d %s", discussion.Repository.NameWithOwner, discussion.Number, discussion.Title)
-			first := discussion.gqlPost.message("discussion")
+			first := discussion.message("discussion")
 			first.raw = discussion
 			first.kind = "github_thread"
 			messages = append(messages, first)
@@ -156,7 +158,7 @@ func (c *Client) discussion(ctx context.Context, state *threadState) (string, []
 			}
 		}
 		for _, comment := range discussion.Comments.Nodes {
-			post := comment.gqlPost.message("discussion_comment")
+			post := comment.message("discussion_comment")
 			post.raw = comment
 			messages = append(messages, post)
 			replies := comment.Replies

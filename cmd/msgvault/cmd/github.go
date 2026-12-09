@@ -31,7 +31,7 @@ func runConfiguredGitHubSync(ctx context.Context, st *store.Store) error {
 		// A sync that fails before it starts a run still counts toward failing-source alerts.
 		sources, listErr := st.ListSourcesContext(ctx, githubsync.SourceType)
 		for _, src := range sources {
-			recordSyncAttempt(ctx, githubsync.SourceType, src.Identifier, err)
+			_ = recordSyncAttempt(ctx, githubsync.SourceType, src.Identifier, err)
 		}
 		err = errors.Join(err, listErr)
 	}

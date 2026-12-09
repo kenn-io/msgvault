@@ -162,6 +162,8 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		title, messages, err := fetch(ctx, &thread)
 		if err != nil {
 			switch classify(err) {
+			case ordinary:
+				// Record the failure below.
 			case stop:
 				return summary, stopped(err)
 			case limited:

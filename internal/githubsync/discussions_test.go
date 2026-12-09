@@ -16,11 +16,11 @@ func TestDiscussionCloseReopenClose(t *testing.T) {
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch phase {
 		case 0:
-			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-01T00:00:00Z","comments":{"pageInfo":{}}}}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-01T00:00:00Z","comments":{"pageInfo":{}}}}}`)
 		case 1:
-			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":false,"comments":{"pageInfo":{}}}}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":false,"comments":{"pageInfo":{}}}}}`)
 		default:
-			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-03T00:00:00Z","comments":{"pageInfo":{}}}}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-03T00:00:00Z","comments":{"pageInfo":{}}}}}`)
 		}
 	})
 	state := threadState{NodeID: "D1", Discussion: true}
@@ -38,7 +38,7 @@ func TestDiscussionCloseReopenClose(t *testing.T) {
 
 func TestDiscussionDiscoveryKeepsEarlierPageOnError(t *testing.T) {
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"data":{"viewer":{"activity":{"nodes":[{"id":"D1","number":5,"repository":{"nameWithOwner":"example/repo"}}],"pageInfo":{"hasNextPage":true}}}}}`)
+		_, _ = fmt.Fprint(w, `{"data":{"viewer":{"activity":{"nodes":[{"id":"D1","number":5,"repository":{"nameWithOwner":"example/repo"}}],"pageInfo":{"hasNextPage":true}}}}}`)
 	})
 	refs, err := client.discoverDiscussions(t.Context())
 	require.ErrorContains(t, err, "lacks cursor")
@@ -58,10 +58,10 @@ func TestDiscussionOverflowReplies(t *testing.T) {
 		}
 		if strings.Contains(request.Query, "... on DiscussionComment") {
 			assert.Equal(t, "next", request.Variables["after"])
-			fmt.Fprint(w, `{"data":{"node":{"replies":{"nodes":[{"id":"C2","body":"overflow"}],"pageInfo":{}}}}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"node":{"replies":{"nodes":[{"id":"C2","body":"overflow"}],"pageInfo":{}}}}}`)
 			return
 		}
-		fmt.Fprint(w, `{"data":{"node":{"id":"D1","comments":{"nodes":[{"id":"C1","replies":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}],"pageInfo":{}}}}}`)
+		_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","comments":{"nodes":[{"id":"C1","replies":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}],"pageInfo":{}}}}}`)
 	})
 	_, messages, err := client.discussion(t.Context(), &threadState{NodeID: "D1", Discussion: true})
 	require.NoError(t, err)

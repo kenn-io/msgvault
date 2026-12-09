@@ -1,7 +1,6 @@
 package githubsync
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -20,11 +19,15 @@ func TestSyncRateLimitRetriesUncheckedThread(t *testing.T) {
 	issue := func(w http.ResponseWriter, r *http.Request) {
 		order = append(order, r.URL.Path)
 		if strings.HasSuffix(r.URL.Path, "/8") && failed {
-			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-Ratelimit-Remaining", "0")
 			http.Error(w, "rate limited", http.StatusForbidden)
 			return
 		}
-		_, _ = fmt.Fprint(w, `{"id":`+strings.TrimPrefix(r.URL.Path, "/repositories/123/issues/")+`,"user":{"login":"author"},"created_at":"2026-01-01T00:00:00Z"}`)
+		id := 7
+		if strings.HasSuffix(r.URL.Path, "/8") {
+			id = 8
+		}
+		_, _ = fmt.Fprintf(w, `{"id":%d,"user":{"login":"author"},"created_at":"2026-01-01T00:00:00Z"}`, id)
 	}
 	client := fakeGitHub(t, map[string]http.HandlerFunc{
 		"/users/author/events": func(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +73,7 @@ func TestRateLimitDoesNotBlockOtherAPI(t *testing.T) {
 	t.Run("rest", func(t *testing.T) {
 		client := fakeGitHub(t, map[string]http.HandlerFunc{
 			"/users/author/events": func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-Ratelimit-Remaining", "0")
 				http.Error(w, "limited", http.StatusForbidden)
 			},
 			"/graphql": func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +88,7 @@ func TestRateLimitDoesNotBlockOtherAPI(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		summary, err := NewSyncer(st, client).Sync(t.Context())
 		var rate *github.RateLimitError
-		assert.True(t, errors.As(err, &rate), "expected REST rate limit, got %v", err)
+		require.ErrorAs(t, err, &rate, "expected REST rate limit")
 		assert.Equal(t, 1, summary.Added)
 	})
 }

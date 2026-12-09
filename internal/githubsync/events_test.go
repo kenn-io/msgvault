@@ -19,7 +19,7 @@ func TestEventThread(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			raw := json.RawMessage(tc.payload)
-			event := &github.Event{Type: &tc.kind, Repo: &github.Repository{ID: github.Ptr(int64(123)), Name: github.Ptr("Example/Repo")}, RawPayload: &raw}
+			event := &github.Event{Type: &tc.kind, Repo: &github.Repository{ID: new(int64(123)), Name: new("Example/Repo")}, RawPayload: &raw}
 			thread, ok, err := eventThread(event)
 			require.NoError(t, err)
 			require.True(t, ok)
@@ -32,7 +32,7 @@ func TestEventThreadRequiresWrittenActivity(t *testing.T) {
 	for _, kind := range []string{"IssuesEvent", "PullRequestEvent"} {
 		for _, action := range []string{"closed", "labeled", "assigned"} {
 			raw := json.RawMessage(`{"action":"` + action + `","number":7,"issue":{"number":7}}`)
-			event := &github.Event{Type: &kind, Repo: &github.Repository{ID: github.Ptr(int64(123)), Name: github.Ptr("example/repo")}, RawPayload: &raw}
+			event := &github.Event{Type: &kind, Repo: &github.Repository{ID: new(int64(123)), Name: new("example/repo")}, RawPayload: &raw}
 			_, ok, err := eventThread(event)
 			require.NoError(t, err)
 			assert.False(t, ok, "%s %s", kind, action)

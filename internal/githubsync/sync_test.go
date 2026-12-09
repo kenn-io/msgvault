@@ -32,6 +32,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) *Client {
 // "author", an empty events feed, no discussions and empty timelines; the
 // rest are 404.
 func fakeGitHub(t *testing.T, routes map[string]http.HandlerFunc) *Client {
+	t.Helper()
 	defaults := map[string]http.HandlerFunc{"/user": body(`{"id":1,"login":"author"}`), "/users/author/events": body(`[]`), "/graphql": body(`{"data":{"viewer":{}}}`)}
 	return testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		route, ok := routes[r.URL.Path]
@@ -54,6 +55,7 @@ func body(text string) http.HandlerFunc {
 }
 
 func graphQLQuery(t *testing.T, r *http.Request) string {
+	t.Helper()
 	var request struct {
 		Query string `json:"query"`
 	}
@@ -201,7 +203,7 @@ func TestArchiveSenderLogins(t *testing.T) {
 	source, err := st.GetOrCreateSourceContext(t.Context(), SourceType, "1")
 	require.NoError(t, err)
 	thread := threadState{RepoID: 123, Number: 7}
-	messages := []threadMessage{{key: "one", sender: &github.User{Login: github.Ptr("old")}}, {key: "two", sender: &github.User{Login: github.Ptr("new")}}, {key: "three", sender: &github.User{Login: github.Ptr("old")}}, {key: "deleted"}}
+	messages := []threadMessage{{key: "one", sender: &github.User{Login: new("old")}}, {key: "two", sender: &github.User{Login: new("new")}}, {key: "three", sender: &github.User{Login: new("old")}}, {key: "deleted"}}
 	for i := range messages {
 		messages[i].kind = "github_comment"
 		messages[i].sent = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

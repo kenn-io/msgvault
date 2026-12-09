@@ -3,7 +3,8 @@ package githubsync
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ func saveThread(ctx context.Context, st *store.Store, sourceID int64, state thre
 	if err != nil {
 		return err
 	}
-	obj := map[string]json.RawMessage{}
+	obj := map[string]jsontext.Value{}
 	if metadata.Valid && metadata.String != "" {
 		if err := json.Unmarshal([]byte(metadata.String), &obj); err != nil {
 			return err
@@ -86,7 +87,7 @@ func decodeThreadMetadata(raw sql.NullString, state *threadState) bool {
 	if !raw.Valid || raw.String == "" {
 		return true
 	}
-	obj := map[string]json.RawMessage{}
+	obj := map[string]jsontext.Value{}
 	if err := json.Unmarshal([]byte(raw.String), &obj); err != nil {
 		return false
 	}

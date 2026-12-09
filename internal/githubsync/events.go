@@ -57,7 +57,7 @@ func (c *Client) discoverEvents(ctx context.Context, login string) ([]threadStat
 		}
 		events, response, err := c.api.Activity.ListEventsPerformedByUser(ctx, login, false, &github.ListOptions{PerPage: 100, Page: page})
 		if err != nil {
-			return result, err
+			return result, fmt.Errorf("list GitHub events: %w", err)
 		}
 		for _, event := range events {
 			thread, ok, err := eventThread(event)
