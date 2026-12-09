@@ -62,6 +62,7 @@
   let status = $state('');
   let microsoftCode = $state<{ uri: string; code: string } | undefined>();
   let googleSignInURL = $state('');
+  const systemBrowserSignIn = pageUnreachable();
   let testedTuple = $state('');
   let requestController: AbortController | undefined;
   let actionGeneration = 0;
@@ -158,7 +159,10 @@
     status = '';
     try {
       await authorizeGoogleContacts(client, username, oauthApp, controller.signal, connection, (url) => { if (current(generation)) googleSignInURL = url; });
-      if (current(generation)) status = 'Google Contacts authorized. Test and save the connection to use it.';
+      if (current(generation)) {
+        await onAuthorized();
+        if (current(generation)) status = 'Google Contacts authorized. Test and save the connection to use it.';
+      }
     } catch (cause) {
       if (current(generation)) error = cause instanceof Error ? cause.message : 'Google sign-in failed.';
     } finally {
@@ -323,7 +327,7 @@
         {#if activeAction === 'authorize'}<Button label="Cancel sign-in" onclick={() => requestController?.abort()} />{/if}
       </div>
       {#if googleSignInURL}<a href={googleSignInURL} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
-      {#if pageUnreachable()}
+      {#if systemBrowserSignIn}
         <p>Using a Web application OAuth client? Register <code>http://localhost:8089/callback</code> as an authorized redirect URI. A Desktop app client needs none. Keep existing permissions checked when granting contacts access.</p>
       {:else}
         <p>Register <code>{window.location.origin}/</code> as an authorized redirect URI in your Google OAuth app. Keep existing permissions checked when granting contacts access.</p>

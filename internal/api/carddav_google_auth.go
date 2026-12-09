@@ -158,8 +158,13 @@ func (s *Server) handleGoogleCardDAVSignIn(w http.ResponseWriter, r *http.Reques
 	switch err := mgr.WithAuthURLHandler(present).AuthorizePreservingGrantedScopes(ctx, req.Email); {
 	case errors.Is(err, context.DeadlineExceeded):
 		message = "Google sign-in expired. Connect again."
+	case errors.Is(err, oauth.ErrTokenChanged):
+		message = oauth.ErrTokenChanged.Error()
+	case errors.As(err, new(*oauth.AuthorizationUnavailableError)):
+		message = "Google authorization is temporarily unavailable. Start sign-in again to retry"
 	case err != nil:
-		message = err.Error()
+		s.logger.Warn("Google Contacts sign-in failed", "error", err)
+		message = "Google authorization failed. Select the requested account and grant all requested permissions, then try again"
 	default:
 		if err := s.cardDAV.reconcileGoogleSchedules(ctx, cardDAVGoogleAuthorization{connection: req.Connection, email: req.Email, oauthApp: req.OAuthApp}); err != nil {
 			s.logger.Error("reconcile CardDAV schedule after Google authorization", "error", err)

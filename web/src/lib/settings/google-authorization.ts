@@ -26,14 +26,12 @@ export async function authorizeGoogleContacts(
   onURL: (url: string) => void = () => undefined
 ): Promise<void> {
   if (pageUnreachable()) {
-    let opened = false;
     try {
       const { data, error } = await startGoogleCardDAVSignIn({ connection, email, oauth_app: oauthApp }, { ...client, signal });
       if (!data) throw new Error(responseMessage(error, 'Unable to start Google sign-in.'));
       await readSignInEvents(data, (url) => {
         onURL(url);
-        if (!opened) window.open(url, '_blank', 'noreferrer');
-        opened = true;
+        window.open(url, '_blank', 'noreferrer');
       });
     } catch (cause) {
       throw signal.aborted ? new Error('Google sign-in canceled.') : cause;

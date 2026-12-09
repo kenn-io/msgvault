@@ -123,6 +123,7 @@ different OAuth client.
    accepted for local use. In an app window that blocks pop-ups, sign-in
    returns to `http://localhost:8089/callback` instead: register that address
    in a Web application client, or use a Desktop app client, which needs none.
+   Here `localhost` means the computer running the msgvault daemon.
 2. Click **Connect Google**. A new window opens for Google sign-in. Choose the
    requested account and keep existing permissions checked while granting
    contacts access, then return to settings when the window closes. In an app

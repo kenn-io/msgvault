@@ -668,12 +668,13 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
 	for _, tc := range []struct {
 		name, email, scopes, wantError string
-		cancel                         bool
+		cancel, profileUnavailable     bool
 	}{
 		{name: "authorized", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail},
 		{name: "cancel releases listener", cancel: true},
-		{name: "wrong account", email: "other@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, wantError: "other@example.com"},
-		{name: "missing scope", email: "person@example.com", scopes: oauth.ScopeUserinfoEmail, wantError: oauth.ScopeCardDAV},
+		{name: "wrong account", email: "other@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
+		{name: "missing scope", email: "person@example.com", scopes: oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
+		{name: "provider unavailable", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, profileUnavailable: true, wantError: "Google authorization is temporarily unavailable. Start sign-in again to retry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -694,16 +695,19 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 			})
 			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), OperationGate: gate, CardDAV: controller})
 			provider := &http.Client{Transport: googleAuthorizationTransport(func(r *http.Request) (*http.Response, error) {
-				var body string
+				status, body := http.StatusOK, ""
 				switch r.URL.String() {
 				case "https://accounts.example/token":
 					body = fmt.Sprintf(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","token_type":"Bearer","expires_in":3600,"scope":%q}`, tc.scopes)
 				case "https://www.googleapis.com/oauth2/v2/userinfo":
 					body = fmt.Sprintf(`{"email":%q}`, tc.email)
+					if tc.profileUnavailable {
+						status, body = http.StatusServiceUnavailable, `{"error":"temporarily unavailable"}`
+					}
 				default:
 					return nil, fmt.Errorf("unexpected OAuth request: %s", r.URL)
 				}
-				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 			})}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				srv.Router().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, provider)))
@@ -753,7 +757,7 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 			required.NoError(err)
 			if tc.wantError != "" {
 				assertions.Equal("error", event.Type)
-				assertions.Contains(event.Error, tc.wantError)
+				assertions.Equal(tc.wantError, event.Error)
 				assertions.False(mgr.HasScope(t.Context(), "person@example.com", oauth.ScopeCardDAV))
 				assertions.Equal(0, reconciled)
 				return

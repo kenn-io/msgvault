@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import type { CardDAVAccountValues } from '../../carddav/account-settings';
 import CardDAVAccountSettings from './CardDAVAccountSettings.svelte';
+import CardDAVConnectionSettings from './CardDAVConnectionSettings.svelte';
 
 const values: CardDAVAccountValues = { provider: 'google', oauthApp: 'Work App', baseURL: '', username: 'bob@example.com', passwordConfigured: false, enabled: false, schedule: '' };
 const consent = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8089%2Fcallback';
@@ -66,5 +67,39 @@ describe('CardDAVAccountSettings in an app window', () => {
     expect(await screen.findByText('Google sign-in canceled.')).toBeDefined();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Google' })).toBeDefined());
     expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
+  });
+
+  it('clears the repair notice after reauthorizing a saved connection', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    let authorized = false;
+    let statusReads = 0;
+    const client = createAPIClient(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/google/sign-in')) {
+        const response = signInStream(request, Promise.resolve());
+        authorized = true;
+        return response;
+      }
+      if (path.endsWith('/status')) {
+        statusReads++;
+        return Response.json({ configured: true, available: true, credential_configured: authorized, enabled: true, scheduled: false, schedule: '', ...(authorized ? {} : { repair_reason: 'google_authorization_required' }) });
+      }
+      if (path.endsWith('/books')) return Response.json({ books: [] });
+      return Response.json({ runs: [] });
+    });
+    render(CardDAVConnectionSettings, {
+      client,
+      values: { ...values, baseURL: 'https://www.googleapis.com/.well-known/carddav', enabled: true },
+      connection: 'default', orphaned: false, onSaved: () => undefined, onAvailabilityChange: () => undefined,
+    });
+    expect((await screen.findByRole('alert')).textContent).toContain('Connect Google in CardDAV account settings');
+    const readsBefore = statusReads;
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }));
+
+    expect(await screen.findByText('Google Contacts authorized. Test and save the connection to use it.')).toBeDefined();
+    expect(statusReads).toBeGreaterThan(readsBefore);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
