@@ -147,7 +147,7 @@ func TestImportRequestBoundsAccountMismatchAndTimestampNormalization(t *testing.
 	requirements := require.New(t)
 	_, err := DecodeImport(strings.NewReader(`{"unexpected_field":true}`))
 	requirements.ErrorIs(err, ErrMalformedImport)
-	assert.ErrorContains(t, err, "unexpected_field")
+	requirements.ErrorContains(err, "unexpected_field")
 	_, err = DecodeImport(strings.NewReader(strings.Repeat(" ", MaxRequestBytes+1)))
 	requirements.ErrorIs(err, ErrImportTooLarge)
 	o := exampleObservation()

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -99,10 +100,10 @@ func newCallsCommand(deps callCommandDeps) *cobra.Command {
 		}
 		command.RunE = func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("person-id") && q.PersonID <= 0 {
-				return fmt.Errorf("person-id must be positive")
+				return errors.New("person-id must be positive")
 			}
 			if q.Limit < 1 || q.Limit > 100 {
-				return fmt.Errorf("limit must be between 1 and 100")
+				return errors.New("limit must be between 1 and 100")
 			}
 			for _, bound := range []struct {
 				text   string
