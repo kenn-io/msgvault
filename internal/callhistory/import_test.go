@@ -130,12 +130,12 @@ func TestImportMissingAndUnsupportedFields(t *testing.T) {
 	for _, tc := range []struct {
 		format, raw string
 	}{
-		{"signal_desktop", `{"callId":"x","timestamp":0}`},
+		{"signal_desktop", `{"callId":"x","mode":"Direct","status":"Accepted","timestamp":0}`},
 		{"signal_desktop", `{"callId":"x","mode":"Direct","timestamp":1790841600000}`},
 		{"signal_desktop", `{"callId":"x","status":"Accepted","timestamp":1790841600000}`},
-		{"signal_desktop", `{"callId":"x","timestamp":null}`},
-		{"signal_desktop", `{"callId":"x"}`},
-		{"signal_desktop", `{"callId":"x","timestamp":"1790841600000"}`},
+		{"signal_desktop", `{"callId":"x","mode":"Direct","status":"Accepted","timestamp":null}`},
+		{"signal_desktop", `{"callId":"x","mode":"Direct","status":"Accepted"}`},
+		{"signal_desktop", `{"callId":"x","mode":"Direct","status":"Accepted","timestamp":"1790841600000"}`},
 		{"unsupported", `{}`},
 	} {
 		_, err := (ImportRequest{Format: tc.format, Account: "example", Record: []byte(tc.raw)}).Observation()
