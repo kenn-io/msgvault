@@ -524,6 +524,7 @@ or reply inside its original Gmail account. The daemon requires the matching
 operator grant. If you omit `--from`, the reply uses the confirmed identity the
 parent message was addressed to, or the source's only eligible identity. See
 [IMAP drafts](/docs/usage/imap/#drafts) for the full sender rules.
+See [draft lint and validation](#draft-lint-and-validation) for shared write options.
 
 ```bash
 msgvault draft-reply <message-id> --body <text>
@@ -592,11 +593,28 @@ confirmed response, the archive stores the Gmail draft with its `DRAFT` label.
 
 ---
 
+## Draft lint and validation
+
+All four draft write commands (`draft-reply`, `draft-compose`, `draft-forward`,
+and `draft-edit`) accept these options on unreleased `main`:
+
+| Option | Behavior |
+|---|---|
+| `--strict` | Refuse before writing when lint reports an error. |
+| `--validate-only` | Return the computed recipients and lint without provider or store writes. |
+
+Validation returns `status: "validated"` and a `valid` boolean; an invalid
+draft still exits successfully. `--strict` has no additional effect during
+validation.
+See [draft lint and validation](usage/chat.md#draft-lint-and-validation) for
+warning codes and permission rules.
+
 ## draft-compose
 
 Create a new plain-text IMAP or Gmail draft on one selected live source. Pass at least
 one `--to`, `--cc`, or `--bcc` value; these flags are repeatable and keep their
 envelope roles.
+See [draft lint and validation](#draft-lint-and-validation) for shared write options.
 
 ```bash
 msgvault draft-compose --account you@example.com \
@@ -685,6 +703,7 @@ attachment files. Select exactly one destination with `--account` or
 `--source-id`, and pass at least one explicit `--to`, `--cc`, or `--bcc`. The
 command never copies the parent message's Bcc recipients. This command requires
 owner access and cannot run with agent tokens.
+See [draft lint and validation](#draft-lint-and-validation) for shared write options.
 
 ```bash
 msgvault draft-forward <message-id> --account you@example.com \
@@ -751,6 +770,8 @@ msgvault draft-recover <draft-id> --revision <n> [--json]
 ```
 
 Creating a draft returns the opaque `draft_id` and its initial revision.
+`draft-edit` also accepts the shared [draft lint and validation](#draft-lint-and-validation)
+options.
 
 - `--revision` is required for edit, delete, and recover. Pass the current
   positive revision.

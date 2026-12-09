@@ -155,7 +155,8 @@ sensitive content, run `msgvault mcp --confirm-sensitive-drafts`, or use
 `msgvault serve --mcp-allow-writes --mcp-confirm-sensitive-drafts` for native
 daemon endpoints. This option is off by default. When you enable it, clients
 without elicitation support and HTTP clients on a protocol older than
-`2026-07-28` cannot write flagged drafts. The flag grants no tools on its own;
+`2026-07-28` cannot write flagged drafts. Validation previews report sensitive
+content without asking for approval. The flag grants no tools on its own;
 standalone HTTP writes still require `--http-allow-writes`.
 
 Detection follows specific patterns:
@@ -197,6 +198,21 @@ If you connect to an HTTP loopback daemon URL, add `--agent-allow-insecure`
 before `mcp`. Delegated MCP serves over stdio only; passing `--http` returns a
 usage error. In owner HTTP sessions, `draft_get` and `draft_send_as` are
 available by default, while draft writes require `--http-allow-writes`.
+
+### Draft lint and validation
+
+Draft creation and edits check the submitted body and the computed envelope. Findings appear in `warnings` with a code, severity, message, and, for placeholders, a code-point span. Clean receipts omit warnings.
+
+| Code | Severity | Channels |
+|---|---|---|
+| `empty_body` | error | All; forwards may have an empty note |
+| `unresolved_placeholder` | error; `<UPPER>` and `{name}` are warnings | All |
+| `recipient_provenance` | warn | Email creation |
+
+Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error. Technical text such as `see <URL>` and `use {id}` stays advisory.
+Quoted email history does not trigger placeholder findings.
+
+Set `validate_only: true` (`--validate-only`) to compute the envelope and lint without a provider call or write. The result includes `status: "validated"`, `valid`, `warnings`, and `recipients`. Email recipients contain `to`, `cc`, and `bcc` arrays; chat and Beeper return `recipients: null`. Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews don't inspect the live composer, so a valid preview doesn't guarantee creation will succeed. Validation succeeds even when `valid` is false, and uses the command's existing permissions and destination checks. Recipient provenance is computed after creation and is absent from previews and refusals.
 
 ### Recipient evidence on new drafts
 
