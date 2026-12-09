@@ -1771,7 +1771,7 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if participantsErr != nil {
 			return result, participantsErr
 		}
-		if err = s.queueConversationPolicyPeopleRefreshTx(ctx, tx, effectiveChangedIDs, result.Revision); err != nil {
+		if err = s.queueConversationPolicyPeopleRefreshTx(ctx, tx, effectiveChangedIDs, participants, result.Revision); err != nil {
 			return result, err
 		}
 		err = s.invalidateContextualParticipantMessagesTx(ctx, tx, participants)

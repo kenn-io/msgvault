@@ -34,11 +34,25 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 }
 
 // queueConversationPolicyPeopleRefreshTx records rooms whose tier changed so
-// their people's facts, briefs and enrichment revision are rebuilt after the
-// tier change commits. Doing that work here would take fact, definition and
+// their people's facts and briefs are rebuilt after the tier change commits. Doing that work here would take fact, definition and
 // person locks under the exclusive policy lock, in an order other fact writers
 // cannot share. A newer policy revision replaces a pending one.
-func (s *Store) queueConversationPolicyPeopleRefreshTx(ctx context.Context, tx *loggedTx, rooms []int64, revision int64) error {
+func (s *Store) queueConversationPolicyPeopleRefreshTx(ctx context.Context, tx *loggedTx, rooms, participants []int64, revision int64) error {
+	// An in-flight enrichment lookup checks the person's revision at dispatch
+	// and at result commit, so bump it now: a lookup built from a value the
+	// room no longer supports must not publish before the rebuild runs. The
+	// tier change takes no fact lock after this, so it adds no lock cycle.
+	var people []int64
+	for start := 0; start < len(participants); start += conversationPolicyRoomBatchSize {
+		chunk, err := personIDsForParticipantsTx(ctx, tx, participants[start:min(start+conversationPolicyRoomBatchSize, len(participants))])
+		if err != nil {
+			return err
+		}
+		people = append(people, chunk...)
+	}
+	if err := s.bumpAuthorizedPersonEnrichmentRevisionsTx(ctx, tx, sortedInt64Set(mapInt64Set(people))...); err != nil {
+		return err
+	}
 	for _, room := range sortedInt64Set(mapInt64Set(rooms)) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_policy_people_refresh(conversation_id, policy_revision)
 			VALUES (?, ?) ON CONFLICT(conversation_id) DO UPDATE SET policy_revision = excluded.policy_revision`,
@@ -107,8 +121,6 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 // room. It takes the shared policy lock and the maintenance gate, then the
 // person's fact-generation lock and the attribute definition lock, and only
 // then writes person rows, the order fact commits and definition changes use.
-// A person authorized for enrichment gets a new revision, which makes an
-// in-flight lookup stale.
 func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, person, room, revision int64) error {
 	_, err := retryContendedWrite(ctx, s, "refresh policy person", func() (*struct{}, error) {
 		return nil, s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
@@ -123,9 +135,6 @@ func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, pers
 				if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, false); err != nil {
 					return err
 				}
-			}
-			if err := s.bumpAuthorizedPersonEnrichmentRevisionsTx(ctx, tx, person); err != nil {
-				return err
 			}
 			if len(evidence) == 0 {
 				return nil
