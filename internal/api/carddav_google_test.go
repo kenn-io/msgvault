@@ -669,13 +669,14 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 	for _, tc := range []struct {
 		name, email, scopes, wantError string
 		cancel, profileUnavailable     bool
-		webClient                      bool
+		webClient, tokenSaveFails      bool
 	}{
 		{name: "authorized", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail},
 		{name: "cancel releases listener", cancel: true},
 		{name: "wrong account", email: "other@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
 		{name: "missing scope", email: "person@example.com", scopes: oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
 		{name: "web client without loopback redirect", webClient: true, wantError: "Google sign-in could not start. Make sure http://localhost:8089/callback is free on the computer running msgvault and, for a Web application client, registered as a redirect URI."},
+		{name: "token save fails", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, tokenSaveFails: true, wantError: "Google authorization is temporarily unavailable. Start sign-in again to retry"},
 		{name: "provider unavailable", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, profileUnavailable: true, wantError: "Google authorization is temporarily unavailable. Start sign-in again to retry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -753,6 +754,10 @@ func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralle
 					return true
 				}, 10*time.Second, 10*time.Millisecond)
 				return
+			}
+			if tc.tokenSaveFails {
+				required.NoError(os.Chmod(cfg.TokensDir(), 0500))
+				t.Cleanup(func() { assertions.NoError(os.Chmod(cfg.TokensDir(), 0700)) })
 			}
 			callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
 			required.NoError(err)
