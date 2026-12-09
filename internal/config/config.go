@@ -1870,6 +1870,8 @@ type BeeperConfig struct {
 	Enabled bool `toml:"enabled"`
 	// Schedule is a 5-field cron expression; empty = not daemon-scheduled.
 	Schedule string `toml:"schedule"`
+	// Events opts into live event hints for the successfully scheduled importer.
+	Events bool `toml:"events"`
 	// Accounts is an accountID include filter (empty = sync all accounts).
 	Accounts []string `toml:"accounts"`
 	// ExcludeAccounts skips specific accountIDs — e.g. ["whatsapp"] when the
