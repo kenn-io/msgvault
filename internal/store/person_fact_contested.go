@@ -98,7 +98,7 @@ func (s *Store) ListPersonFactContestsContext(ctx context.Context, personID int6
 				claim := byKey[d.ClaimKey]
 				evidence := make([]personfacts.Evidence, 0)
 				for _, item := range claim.Evidence {
-					if item.Supported {
+					if item.Supported && !item.PolicyExcluded {
 						evidence = append(evidence, item)
 					}
 				}

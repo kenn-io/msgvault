@@ -1,12 +1,18 @@
 package store
 
 import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
 
@@ -311,4 +317,57 @@ func TestPersonFactContestsSurvivesDefinitionDescriptionChange(t *testing.T) {
 	requirements.Len(contests, 1)
 	assertions.Equal(current.Revision, contests[0].Target.Revision)
 	assertions.Equal(target.Revision, contests[0].ResolutionRevision)
+}
+
+func TestPersonFactContestsDropCitationsFromColdConversation(t *testing.T) {
+	requirements := require.New(t)
+	st, personID, targets := newPersonFactProjectionStore(t)
+	target := targets[AttributeSlugPrimaryChannel]
+	source, err := st.GetOrCreateSource("slack", "contest-cold@example.test")
+	requirements.NoError(err)
+	archiveClaim := func(value, id string) personfacts.ProposedClaim {
+		const body = "Synthetic archive text"
+		messageID, err := st.PersistMessage(&MessagePersistData{
+			Message:      &Message{SourceID: source.ID, SourceMessageID: id, MessageType: "chat"},
+			Conversation: &ConversationPersistData{SourceConversationID: "channel", ConversationType: "channel"},
+			BodyText:     sql.NullString{String: body, Valid: true},
+		})
+		requirements.NoError(err)
+		ref, err := peoplesweep.EncodePersonSweepEvidenceRef(peoplesweep.EvidenceRef{
+			SourceLane: peoplesweep.SourceConversationText, SourceID: source.ID,
+			MessageID: messageID, SourceMessageID: id, SpanStart: 0, SpanEnd: 5,
+		})
+		requirements.NoError(err)
+		digest := sha256.Sum256([]byte(body))
+		start, end := int64(0), int64(5)
+		claim := personFactProjectionClaim(personID, target, value, id)
+		evidence := &claim.Evidence[0]
+		evidence.SourceClass = personfacts.EvidenceArchive
+		evidence.SourceURL = ""
+		evidence.SourceRef = ref
+		evidence.SpanStart, evidence.SpanEnd = &start, &end
+		evidence.Excerpt = body
+		evidence.ContentSHA256 = hex.EncodeToString(digest[:])
+		return claim
+	}
+	input := personFactProjectionInput(personID, "contest-cold", []personfacts.ProposedClaim{
+		archiveClaim(`"chat"`, "cold-chat"),
+		archiveClaim(`"email"`, "cold-email"),
+	}, nil)
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "channel", conversationpolicy.Full))
+	aligner := projectionAlignerFunc(func(_ context.Context, evidence personfacts.EvidenceInput) (personfacts.AlignmentResult, error) {
+		return personfacts.AlignmentResult{
+			Accepted: true, SourceVersion: evidence.SourceVersion, ContentSHA256: evidence.ContentSHA256,
+		}, nil
+	})
+	_, err = st.ApplyPersonFactGenerationContext(t.Context(), input, aligner)
+	requirements.NoError(err)
+	contests, err := st.ListPersonFactContestsContext(t.Context(), personID, false)
+	requirements.NoError(err)
+	requirements.Len(contests, 1)
+
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "channel", conversationpolicy.Cold))
+	contests, err = st.ListPersonFactContestsContext(t.Context(), personID, false)
+	requirements.NoError(err)
+	requirements.Empty(contests)
 }
