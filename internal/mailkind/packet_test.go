@@ -18,7 +18,6 @@ func TestBuildPacketProjection(t *testing.T) {
 	assert.Equal(t, Packet{SchemaVersion: PacketSchema, SenderDomain: "shop.example",
 		Subject: "receipt [other]", Excerpt: "paid [other]",
 		Attachments: map[string]int{"application/pdf": 2, "other": 1}}, packet)
-
 }
 
 func TestBuildPacketHTMLAndBounds(t *testing.T) {

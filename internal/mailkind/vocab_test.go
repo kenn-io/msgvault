@@ -87,7 +87,7 @@ func TestTokenizeProperty(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		value := rapid.String().Draw(t, "text")
 		out, _ := tokenize(value, 1500)
-		for _, word := range strings.Fields(out) {
+		for word := range strings.FieldsSeq(out) {
 			assert.True(t, word == "[other]" || slices.Contains(vocabulary, word), "%q", word)
 		}
 	})
