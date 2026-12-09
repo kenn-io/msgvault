@@ -89,7 +89,7 @@ func (s *Store) ApplyPersonFactGenerationContext(
 			var result *personfacts.GenerationResult
 			// Archive evidence checks its cited message; see
 			// applyPersonSweepWithAligner for why the maintenance gate comes first.
-			err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			err := s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
 				var applyErr error
 				result, applyErr = s.applyPreparedPersonFactGenerationTx(ctx, tx, prepared)
 				return applyErr

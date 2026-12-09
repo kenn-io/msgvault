@@ -107,7 +107,9 @@ func (s *Store) ApplyPersonSweepStatusOnly(
 	if err != nil {
 		return peoplesweep.Lease{}, fmt.Errorf("prepare person sweep status-only generation: %w", err)
 	}
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	// Take the shared policy lock before work and person rows, the order a
+	// tier change uses.
+	err = s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
 		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, request.AttemptID)
 		if err != nil {
 			return err
@@ -297,10 +299,29 @@ func (s *Store) applyPersonSweepWithAligner(
 	}
 
 	var result peoplesweep.ApplyResult
-	// The maintenance gate keeps message deletes out until this commit ends,
-	// so the evidence inserts can trust their cited-message check. It comes
-	// first because source removal locks messages before persons.
-	err = s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+	// The shared policy lock comes first, as a tier change takes it before
+	// person rows; the maintenance gate then keeps message deletes out until
+	// this commit ends, so the evidence inserts can trust their cited-message
+	// check. Both precede row locks because source removal locks messages
+	// before persons.
+	err = s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
+		// A brief built from a room that has since turned Cold, or from a
+		// message edited or unlinked since, must not publish: dropping its
+		// citations would leave text derived from them.
+		if request.Brief != nil {
+			for _, input := range request.Brief.Evidence {
+				if _, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef); err != nil {
+					continue // Other archive references retain their own aligner contract.
+				}
+				valid, err := s.personFactPolicyPromotionValidTx(ctx, tx, input)
+				if err != nil {
+					return err
+				}
+				if !valid {
+					return ErrConversationPolicyStale
+				}
+			}
+		}
 		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, request.AttemptID)
 		if err != nil {
 			return err
