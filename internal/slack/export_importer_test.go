@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -557,4 +558,60 @@ func assertSlackdumpConversation(t *testing.T, st *store.Store, sourceConversati
 		WHERE source_conversation_id = ?`), sourceConversationID).Scan(&title, &conversationType))
 	assert.Equal(t, wantTitle, title)
 	assert.Equal(t, wantType, conversationType)
+}
+
+// Two users once shared an email, and an earlier room mapped one of them to
+// the participant that owns it. When one message mentions the other user and
+// then that one, now under a new email, the second resolution merges the
+// first mention's participant away. The message must save only the survivor.
+func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(sourceTypeSlackdump, "T_TEST:UALICE")
+	requirements.NoError(err)
+	earlier, err := st.EnsureConversation(t.Context(), source.ID, "C_EARLIER", "Synthetic earlier")
+	requirements.NoError(err)
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "C_EARLIER", conversationpolicy.Full))
+	_, err = st.EnsureConversation(t.Context(), source.ID, "C001", "general")
+	requirements.NoError(err)
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "C001", conversationpolicy.Full))
+	prior := NewImporter(st, nil, "T_TEST")
+	prior.res.loadUserSnapshot([]User{{ID: "UBOB", Profile: UserProfile{Email: "shared@example.test"}}})
+	shared, err := prior.res.resolveID(t.Context(), "UBOB", earlier)
+	requirements.NoError(err)
+
+	root := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		requirements.NoError(os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755))
+		requirements.NoError(os.WriteFile(filepath.Join(root, name), []byte(content), 0o644))
+	}
+	write("users.json", `[
+		{"id":"UALICE","team_id":"T_TEST","name":"alice","profile":{"email":"alice@example.test"}},
+		{"id":"UBOB","team_id":"T_TEST","name":"bob","profile":{"email":"bob-new@example.test"}},
+		{"id":"UCAROL","team_id":"T_TEST","name":"carol","profile":{"email":"shared@example.test"}}
+	]`)
+	write("channels.json", `[{"id":"C001","name":"general","is_channel":true,"is_member":true,"members":["UALICE"]}]`)
+	write("general/2024-01-01.json", `[{"type":"message","ts":"1704067200.000001","user":"UALICE","text":"hello <@UCAROL> and <@UBOB>"}]`)
+
+	_, err = ImportSlackdump(t.Context(), st, root, SlackdumpImportOptions{Me: "UALICE"})
+	requirements.NoError(err)
+
+	survivor, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UBOB")
+	requirements.NoError(err)
+	requirements.NotEqual(shared, survivor, "the later mention merged the shared participant away")
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT mr.participant_id FROM message_recipients mr
+		JOIN messages m ON m.id = mr.message_id WHERE mr.recipient_type = 'mention' ORDER BY mr.participant_id`)
+	requirements.NoError(err)
+	defer func() { _ = rows.Close() }()
+	var mentions []int64
+	for rows.Next() {
+		var id int64
+		requirements.NoError(rows.Scan(&id))
+		mentions = append(mentions, id)
+	}
+	requirements.NoError(rows.Err())
+	assertions.Equal([]int64{survivor}, mentions)
 }

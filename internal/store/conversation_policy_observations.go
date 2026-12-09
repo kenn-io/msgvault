@@ -292,10 +292,10 @@ func FullParticipantValueWhere(id, kind, value string) string {
 }
 
 // A participant keeps the phone number its source sent, which can be
-// formatted, while observations store E.164; a phone observation therefore
-// also supports the exact original value it recorded.
+// formatted, while observations store E.164. Phone support therefore compares
+// the stored number with its formatting characters removed.
 func fullParticipantChatValueSupportWhere(id, kind, value string) string {
-	return `(EXISTS(SELECT 1 FROM participant_contact_observations value_observation WHERE value_observation.participant_id=` + id + ` AND value_observation.address_kind=` + kind + ` AND (value_observation.normalized_value=LOWER(` + value + `) OR (` + kind + `='phone' AND value_observation.original_value=` + value + `)) AND value_observation.active_until IS NULL AND value_observation.superseded_at IS NULL AND ` + FullObservationWhere("value_observation") + `) OR EXISTS(SELECT 1 FROM person_participants value_person JOIN person_contact_points value_contact ON value_contact.person_id=value_person.person_id WHERE value_person.participant_id=` + id + ` AND value_contact.address_kind=` + kind + ` AND value_contact.normalized_value=LOWER(` + value + `) AND value_contact.source IN ('user','carddav_import','vcard_import') AND value_contact.active_until IS NULL AND value_contact.superseded_at IS NULL) OR (` + kind + `='email' AND EXISTS(SELECT 1 FROM message_recipients value_recipient JOIN messages value_message ON value_message.id=value_recipient.message_id WHERE value_recipient.participant_id=` + id + ` AND LOWER(value_recipient.email_address)=LOWER(` + value + `) AND ` + LiveMessagesWhere("value_message", true) + ` AND ` + FullMessageWhere("value_message") + `)) OR (` + kind + `='phone' AND EXISTS(SELECT 1 FROM participant_identifiers native_phone WHERE native_phone.participant_id=` + id + ` AND native_phone.identifier_value=` + value + ` AND native_phone.identifier_type IN ('imessage','whatsapp','sms','synctech_sms','imazing_csv','google_voice','google-voice','google_messages','google-messages','signal') AND ` + nativeParticipantIdentifierHistoryWhere("native_phone") + `)))`
+	return `(EXISTS(SELECT 1 FROM participant_contact_observations value_observation WHERE value_observation.participant_id=` + id + ` AND value_observation.address_kind=` + kind + ` AND (value_observation.normalized_value=LOWER(` + value + `) OR (` + kind + `='phone' AND value_observation.normalized_value=` + strippedPhoneSQL(value) + `)) AND value_observation.active_until IS NULL AND value_observation.superseded_at IS NULL AND ` + FullObservationWhere("value_observation") + `) OR EXISTS(SELECT 1 FROM person_participants value_person JOIN person_contact_points value_contact ON value_contact.person_id=value_person.person_id WHERE value_person.participant_id=` + id + ` AND value_contact.address_kind=` + kind + ` AND value_contact.normalized_value=LOWER(` + value + `) AND value_contact.source IN ('user','carddav_import','vcard_import') AND value_contact.active_until IS NULL AND value_contact.superseded_at IS NULL) OR (` + kind + `='email' AND EXISTS(SELECT 1 FROM message_recipients value_recipient JOIN messages value_message ON value_message.id=value_recipient.message_id WHERE value_recipient.participant_id=` + id + ` AND LOWER(value_recipient.email_address)=LOWER(` + value + `) AND ` + LiveMessagesWhere("value_message", true) + ` AND ` + FullMessageWhere("value_message") + `)) OR (` + kind + `='phone' AND EXISTS(SELECT 1 FROM participant_identifiers native_phone WHERE native_phone.participant_id=` + id + ` AND native_phone.identifier_value=` + value + ` AND native_phone.identifier_type IN ('imessage','whatsapp','sms','synctech_sms','imazing_csv','google_voice','google-voice','google_messages','google-messages','signal') AND ` + nativeParticipantIdentifierHistoryWhere("native_phone") + `)))`
 }
 
 // SenderEligibility permits a sender value with Full-room or independent
@@ -434,4 +434,14 @@ func mapInt64Set(values []int64) map[int64]struct{} {
 		}
 	}
 	return set
+}
+
+// strippedPhoneSQL removes the separators a formatted phone number carries,
+// so "+1 (202) 555-0123" compares equal to its E.164 form.
+func strippedPhoneSQL(value string) string {
+	stripped := value
+	for _, separator := range []string{" ", "(", ")", "-", "."} {
+		stripped = "REPLACE(" + stripped + ",'" + separator + "','')"
+	}
+	return stripped
 }

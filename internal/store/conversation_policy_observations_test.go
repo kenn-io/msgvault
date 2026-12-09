@@ -1420,24 +1420,36 @@ func TestFullRoomSupportsFormattedPhoneNumber(t *testing.T) {
 	s, source, full, cold, _ := policyObservationFixture(t)
 	ctx := t.Context()
 	whatsapp := "whatsapp"
-	for _, room := range []struct {
-		id      int64
-		phone   string
-		visible bool
-	}{{full, "+1 (202) 555-0123", true}, {cold, "+1 (202) 555-0199", false}} {
-		pid, err := s.EnsureParticipantByPhone(ctx, room.phone, "", "beeper")
+	type sighting struct {
+		room  int64
+		phone string
+	}
+	for _, tc := range []struct {
+		phone     string
+		sightings []sighting
+		visible   bool
+	}{
+		{"+1 (202) 555-0123", []sighting{{full, "+1 (202) 555-0123"}}, true},
+		{"+1 (202) 555-0199", []sighting{{cold, "+1 (202) 555-0199"}}, false},
+		// The observation keeps its first spelling when the Full sighting
+		// deduplicates into it.
+		{"+1 (202) 555-0177", []sighting{{cold, "+12025550177"}, {full, "+1 (202) 555-0177"}}, true},
+	} {
+		pid, err := s.EnsureParticipantByPhone(ctx, tc.phone, "", "beeper")
 		requirements.NoError(err)
-		_, err = s.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
-			SourceID: &source, ConversationID: &room.id, AddressKind: store.ContactAddressPhone,
-			ServiceSlug: &whatsapp, OriginalValue: room.phone,
-			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
-		})
-		requirements.NoError(err)
+		for _, seen := range tc.sightings {
+			_, err = s.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
+				SourceID: &source, ConversationID: &seen.room, AddressKind: store.ContactAddressPhone,
+				ServiceSlug: &whatsapp, OriginalValue: seen.phone,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+			})
+			requirements.NoError(err)
+		}
 		identity, err := s.GetFullParticipantIdentityContext(ctx, []int64{pid})
 		requirements.NoError(err)
 		requirements.Len(identity.Members, 1)
-		if room.visible {
-			assertions.Equal(room.phone, identity.Members[0].Phone)
+		if tc.visible {
+			assertions.Equal(tc.phone, identity.Members[0].Phone)
 		} else {
 			assertions.Empty(identity.Members[0].Phone)
 		}

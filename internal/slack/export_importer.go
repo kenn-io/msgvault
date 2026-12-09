@@ -192,7 +192,15 @@ func ImportSlackdump(
 			if err = ctx.Err(); err != nil {
 				return err
 			}
-			if err = importer.processMessage(ctx, cc, message, &summary.ImportSummary); err != nil {
+			// Resolve every user the message names before writing it, as a
+			// live page does, so a later resolution that merges an earlier
+			// one cannot leave the earlier user's retired ID in the message.
+			if err = importer.res.resolvePage(ctx, conversationID, []Message{*message}); err != nil {
+				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
+			}
+			err = importer.processMessage(ctx, cc, message, &summary.ImportSummary)
+			importer.res.page = nil
+			if err != nil {
 				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
 			}
 			if message.Type == "message" && message.TS != "" {
