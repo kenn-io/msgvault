@@ -1523,7 +1523,7 @@ func (s *Store) lockSyncSourceTx(ctx context.Context, tx *loggedTx, sourceID int
 		return fmt.Errorf("lock source %d for sync generation: inspect update: %w", sourceID, err)
 	}
 	if rows != 1 {
-		return fmt.Errorf("lock source %d for sync generation: source not found", sourceID)
+		return fmt.Errorf("lock source %d for sync generation: %w", sourceID, ErrSourceNotFound)
 	}
 	return nil
 }
