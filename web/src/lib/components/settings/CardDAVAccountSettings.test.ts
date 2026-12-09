@@ -67,6 +67,20 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.getByText(/Start Command Prompt with/).textContent).toBe('Start Command Prompt with cmd /d /v:off, then paste:');
   });
 
+  it('keeps the pop-up Google sign-in in a browser tab', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const fetchFn = vi.fn(async () => Response.json({}));
+    render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'google', username: 'bob@example.com' } });
+    expect(screen.getByText(`${window.location.origin}/`)).toBeDefined();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }));
+
+    expect(await screen.findByText('Allow pop-up windows for msgvault, then connect Google again.')).toBeDefined();
+    expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank', 'popup,width=540,height=720');
+    expect(fetchFn).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
   it('shows the Microsoft code and cancels sign-in', async () => {
     const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);

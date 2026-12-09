@@ -3383,6 +3383,54 @@ func (c *Client) CompleteGoogleCardDAVAuthorizationWithResponse(ctx context.Cont
 	}
 }
 
+// StartGoogleCardDAVSignIn Sign in to Google Contacts through the daemon's loopback callback
+func (c *Client) StartGoogleCardDAVSignInWithResponse(ctx context.Context, options *StartGoogleCardDAVSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartGoogleCardDAVSignInResp, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/carddav/google/sign-in",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/carddav/google/sign-in")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+
+	out := &StartGoogleCardDAVSignInResp{
+		HTTPResponse: resp.Raw,
+		Body:         resp.Content,
+		StatusCode:   resp.StatusCode,
+	}
+
+	switch resp.StatusCode {
+	case 200:
+		return out, nil
+	default:
+		out.JSONDefault = new(StartGoogleCardDAVSignInErrorResponse)
+		bodyBytes := resp.Content
+		if len(bodyBytes) > 0 {
+			if err := json.Unmarshal(bodyBytes, out.JSONDefault); err != nil {
+				return out, &runtime.ResponseDecodeError{
+					StatusCode:    resp.StatusCode,
+					ContentType:   resp.Headers.Get("Content-Type"),
+					ContentLength: len(bodyBytes),
+					TargetType:    "StartGoogleCardDAVSignInErrorResponse",
+					Body:          bodyBytes,
+					Err:           err,
+				}
+			}
+		}
+		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
+	}
+}
+
 // BeginMicrosoftCardDAVAuthorization Start Microsoft Contacts authorization
 func (c *Client) BeginMicrosoftCardDAVAuthorizationWithResponse(ctx context.Context, options *BeginMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMicrosoftCardDAVAuthorizationResp, error) {
 	var err error

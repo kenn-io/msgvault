@@ -7,7 +7,7 @@
   import { onDestroy, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { CardDAVAccountRequest as GeneratedCardDAVAccountRequest } from '../../api/generated/models';
-  import { authorizeGoogleContacts } from '../../settings/google-authorization';
+  import { authorizeGoogleContacts, pageUnreachable } from '../../settings/google-authorization';
   import { shellQuote } from '../../settings/shell-quote';
   import { authorizeMicrosoftContacts, type CardDAVAccountValues } from '../../carddav/account-settings';
   import CronField from './CronField.svelte';
@@ -61,6 +61,7 @@
   let error = $state('');
   let status = $state('');
   let microsoftCode = $state<{ uri: string; code: string } | undefined>();
+  let googleSignInURL = $state('');
   let testedTuple = $state('');
   let requestController: AbortController | undefined;
   let actionGeneration = 0;
@@ -156,12 +157,12 @@
     error = '';
     status = '';
     try {
-      await authorizeGoogleContacts(client, username, oauthApp, controller.signal, connection);
+      await authorizeGoogleContacts(client, username, oauthApp, controller.signal, connection, (url) => { if (current(generation)) googleSignInURL = url; });
       if (current(generation)) status = 'Google Contacts authorized. Test and save the connection to use it.';
     } catch (cause) {
       if (current(generation)) error = cause instanceof Error ? cause.message : 'Google sign-in failed.';
     } finally {
-      if (current(generation)) { activeAction = undefined; requestController = undefined; }
+      if (current(generation)) { googleSignInURL = ''; activeAction = undefined; requestController = undefined; }
     }
   }
   async function connectMicrosoft() {
@@ -321,7 +322,12 @@
         <Button label={activeAction === 'authorize' ? 'Waiting for Google…' : 'Connect Google'} disabled={activeAction !== undefined} onclick={() => void connectGoogle()} />
         {#if activeAction === 'authorize'}<Button label="Cancel sign-in" onclick={() => requestController?.abort()} />{/if}
       </div>
-      <p>Register <code>{window.location.origin}/</code> as an authorized redirect URI in your Google OAuth app. Keep existing permissions checked when granting contacts access.</p>
+      {#if googleSignInURL}<a href={googleSignInURL} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
+      {#if pageUnreachable()}
+        <p>Using a Web application OAuth client? Register <code>http://localhost:8089/callback</code> as an authorized redirect URI. A Desktop app client needs none. Keep existing permissions checked when granting contacts access.</p>
+      {:else}
+        <p>Register <code>{window.location.origin}/</code> as an authorized redirect URI in your Google OAuth app. Keep existing permissions checked when granting contacts access.</p>
+      {/if}
       <p>Your contacts account and OAuth app can differ from your mail accounts. A matching Google authorization is reused; otherwise, CardDAV stores separate credentials.</p>
       <Disclosure variant="plain">{#snippet summary()}Authorize from the terminal instead{/snippet}
         {@render terminalCommands()}

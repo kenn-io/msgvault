@@ -1104,6 +1104,7 @@ func (s *Server) registerCardDAVRoutes(api huma.API) {
 	addErrorResponses(api, authorize.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
 	addCardDAVRetryAfterHeader(authorize.Responses)
 	registerRawHumaRoute(api, authorize, s.handleGoogleCardDAVAuthorize)
+	registerAPIV1RawHumaNDJSONRouteWithRequest[CardDAVGoogleSignInRequest, mailSignInEvent](api, "startGoogleCardDAVSignIn", http.MethodPost, "/carddav/google/sign-in", "Sign in to Google Contacts through the daemon's loopback callback", s.handleGoogleCardDAVSignIn)
 	registerCardDAVJSONRouteWithRequest[CardDAVGoogleCallbackRequest, StatusMessageResponse](api, "completeGoogleCardDAVAuthorization", http.MethodPost, "/carddav/google/callback", "Complete Google Contacts authorization", s.handleGoogleCardDAVCallback, http.StatusBadRequest, http.StatusServiceUnavailable)
 	registerCardDAVJSONRoute[CardDAVConnectionsResponse](api, "listCardDAVConnections", http.MethodGet, "/carddav/connections", "List saved CardDAV connections", s.handleCardDAVConnections, http.StatusInternalServerError, http.StatusServiceUnavailable)
 	registerCardDAVJSONRoute[CardDAVStatusResponse](api, "getCardDAVStatus", http.MethodGet, "/carddav/status", "Get CardDAV synchronization status", s.handleCardDAVStatus, http.StatusInternalServerError, http.StatusServiceUnavailable)

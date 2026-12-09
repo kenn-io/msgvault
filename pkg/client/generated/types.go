@@ -2012,6 +2012,16 @@ func (c CardDAVGoogleCallbackRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
+type CardDAVGoogleSignInRequest struct {
+	Connection *string `json:"connection,omitzero"`
+	Email      string  `json:"email" validate:"required"`
+	OauthApp   *string `json:"oauth_app,omitzero"`
+}
+
+func (c CardDAVGoogleSignInRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type CardDAVMicrosoftAuthorizationStatus struct {
 	Message *string                                   `json:"message,omitzero"`
 	Status  CardDAVMicrosoftAuthorizationStatusStatus `json:"status" validate:"required"`

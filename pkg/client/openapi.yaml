@@ -2162,6 +2162,18 @@ components:
         - state
         - code
       type: object
+    CardDAVGoogleSignInRequest:
+      additionalProperties: false
+      properties:
+        connection:
+          type: string
+        email:
+          type: string
+        oauth_app:
+          type: string
+      required:
+        - email
+      type: object
     CardDAVMicrosoftAuthorizationStatus:
       properties:
         message:
@@ -19976,6 +19988,33 @@ paths:
       security:
         - apiKey: []
       summary: Complete Google Contacts authorization
+      tags:
+        - API
+  /api/v1/carddav/google/sign-in:
+    post:
+      operationId: startGoogleCardDAVSignIn
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CardDAVGoogleSignInRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/MailSignInEvent"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Sign in to Google Contacts through the daemon's loopback callback
       tags:
         - API
   /api/v1/carddav/microsoft/authorize:

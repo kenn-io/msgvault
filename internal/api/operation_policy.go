@@ -82,6 +82,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"publishCardDAVPerson":                {},
 	"resolveCardDAVConflict":              {},
 	"saveCardDAVAccount":                  {},
+	"startGoogleCardDAVSignIn":            {},
 	"syncCardDAV":                         {},
 	"testCardDAVAccount":                  {},
 	"unpublishCardDAVPerson":              {},

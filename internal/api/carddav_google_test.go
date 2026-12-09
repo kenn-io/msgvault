@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -657,4 +658,113 @@ func TestGoogleCardDAVInvalidClientWithoutResponseRequiresRepair(t *testing.T) {
 	err := googleCardDAVTokenError(&oauth2.RetrieveError{ErrorCode: "invalid_client"})
 	require.ErrorIs(t, err, carddav.ErrGoogleAuthorizationRequired)
 	assert.NotErrorIs(t, err, carddav.ErrGoogleTokenUnavailable)
+}
+
+// A page served from a reserved .invalid host cannot be an OAuth callback, so
+// the daemon's loopback listener takes Google's redirect instead.
+func TestGoogleCardDAVSignInFromUnreachablePage(t *testing.T) { //nolint:paralleltest // binds the fixed loopback callback port and swaps operationGateWaitLimit
+	oldLimit := operationGateWaitLimit
+	operationGateWaitLimit = 20 * time.Millisecond
+	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
+	for _, tc := range []struct {
+		name, email, scopes, wantError string
+		cancel                         bool
+	}{
+		{name: "authorized", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail},
+		{name: "cancel releases listener", cancel: true},
+		{name: "wrong account", email: "other@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, wantError: "other@example.com"},
+		{name: "missing scope", email: "person@example.com", scopes: oauth.ScopeUserinfoEmail, wantError: oauth.ScopeCardDAV},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertions := assert.New(t)
+			required := require.New(t)
+			gate := NewSerialOperationGate()
+			release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive operation")
+			required.True(ok)
+			defer release()
+			cfg, st := savedGoogleCardDAVFixture(t)
+			cfg.CardDAV.Schedule = "0 3 * * *"
+			required.NoError(os.WriteFile(cfg.OAuth.ClientSecrets, []byte(`{"installed":{"client_id":"synthetic-client","client_secret":"synthetic-secret","auth_uri":"https://accounts.example/authorize","token_uri":"https://accounts.example/token","redirect_uris":["http://localhost"]}}`), 0600))
+			controller, err := NewCardDAVController(cfg, st, testLogger())
+			required.NoError(err)
+			reconciled := 0
+			controller.SetScheduleReconciler(func(config.CardDAVConfig, CardDAVOperations) error {
+				reconciled++
+				return nil
+			})
+			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), OperationGate: gate, CardDAV: controller})
+			provider := &http.Client{Transport: googleAuthorizationTransport(func(r *http.Request) (*http.Response, error) {
+				var body string
+				switch r.URL.String() {
+				case "https://accounts.example/token":
+					body = fmt.Sprintf(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","token_type":"Bearer","expires_in":3600,"scope":%q}`, tc.scopes)
+				case "https://www.googleapis.com/oauth2/v2/userinfo":
+					body = fmt.Sprintf(`{"email":%q}`, tc.email)
+				default:
+					return nil, fmt.Errorf("unexpected OAuth request: %s", r.URL)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				srv.Router().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, provider)))
+			}))
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			start, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/carddav/google/sign-in", strings.NewReader(`{"email":"person@example.com"}`))
+			required.NoError(err)
+			start.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(start)
+			required.NoError(err)
+			defer func() { assertions.NoError(resp.Body.Close()) }()
+			required.Equal(http.StatusOK, resp.StatusCode)
+			decoder := json.NewDecoder(resp.Body)
+			var event mailSignInEvent
+			required.NoError(decoder.Decode(&event))
+			required.Equal("url", event.Type, event.Error)
+			authURL, err := url.Parse(event.URL)
+			required.NoError(err)
+			assertions.Equal("http://localhost:8089/callback", authURL.Query().Get("redirect_uri"))
+			if tc.cancel {
+				cancel()
+				required.Eventually(func() bool {
+					listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:8089")
+					if err != nil {
+						return false
+					}
+					_ = listener.Close()
+					return true
+				}, 10*time.Second, 10*time.Millisecond)
+				return
+			}
+			callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
+			required.NoError(err)
+			callback.RawQuery = url.Values{"state": {authURL.Query().Get("state")}, "code": {"synthetic-code"}}.Encode()
+			callbackReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, callback.String(), nil)
+			required.NoError(err)
+			callbackResp, err := http.DefaultClient.Do(callbackReq)
+			required.NoError(err)
+			required.NoError(callbackResp.Body.Close())
+			required.Equal(http.StatusOK, callbackResp.StatusCode)
+			event = mailSignInEvent{}
+			required.NoError(decoder.Decode(&event))
+			mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(t.Context(), config.OAuthApp{ClientSecrets: cfg.OAuth.ClientSecrets}, cfg.TokensDir(), config.OAuthTokenCommands{}, "", "person@example.com", testLogger())
+			required.NoError(err)
+			if tc.wantError != "" {
+				assertions.Equal("error", event.Type)
+				assertions.Contains(event.Error, tc.wantError)
+				assertions.False(mgr.HasScope(t.Context(), "person@example.com", oauth.ScopeCardDAV))
+				assertions.Equal(0, reconciled)
+				return
+			}
+			assertions.Equal(cliStreamEventTypeComplete, event.Type, event.Error)
+			assertions.True(mgr.TokenMatchesClient(t.Context(), "person@example.com"))
+			assertions.True(mgr.HasScope(t.Context(), "person@example.com", oauth.ScopeCardDAV))
+			assertions.Equal(1, reconciled)
+			holder, _, held := gate.Holder()
+			assertions.True(held)
+			assertions.Equal("archive operation", holder)
+		})
+	}
 }

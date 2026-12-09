@@ -120,10 +120,15 @@ different OAuth client.
    register the Web UI's root URL, including its trailing slash, as an
    authorized redirect URI in a **Web application** OAuth client (the settings
    form shows the exact URL). Remote Web UIs need HTTPS, while loopback HTTP is
-   accepted for local use.
+   accepted for local use. In an app window that blocks pop-ups, sign-in
+   returns to `http://localhost:8089/callback` instead: register that address
+   in a Web application client, or use a Desktop app client, which needs none.
 2. Click **Connect Google**. A new window opens for Google sign-in. Choose the
    requested account and keep existing permissions checked while granting
-   contacts access, then return to settings when the window closes.
+   contacts access, then return to settings when the window closes. In an app
+   window that blocks pop-ups, Google's consent page opens in your system
+   browser instead, and **Open sign-in page** reopens it; settings reports the
+   authorization once you approve.
 3. Click **Test CardDAV connection**, then click **Save CardDAV account**.
    Review the discovered book's roles before the first sync.
 
