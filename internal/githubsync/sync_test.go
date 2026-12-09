@@ -205,7 +205,7 @@ func TestSyncContinuesAfterDiscoveryAndThreadErrors(t *testing.T) {
 	assert.Equal(t, 1, count)
 	threads, err := followedThreads(t.Context(), st, summary.SourceID)
 	require.NoError(t, err)
-	require.Len(t, threads, 1)
+	require.Len(t, threads, 2)
 	for _, thread := range threads {
 		assert.NotNil(t, thread.CheckedAt)
 	}
@@ -368,7 +368,8 @@ func TestSyncGoneDiscussionIsSkipped(t *testing.T) {
 	assert.Equal(t, 1, summary.Skipped)
 	threads, err := followedThreads(t.Context(), st, summary.SourceID)
 	require.NoError(t, err)
-	assert.Empty(t, threads)
+	require.Len(t, threads, 1)
+	assert.Equal(t, "D1", threads[0].key())
 }
 
 func TestSyncRetryRepairsConversationStats(t *testing.T) {
@@ -441,5 +442,61 @@ func TestSyncNewGoneThreadDoesNotFollow(t *testing.T) {
 				assert.Empty(t, ids)
 			}
 		})
+	}
+}
+
+func TestSyncRetriesNewThreadAfterFeedExpires(t *testing.T) {
+	first := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			fmt.Fprint(w, `{"id":1,"login":"author"}`)
+		case "/graphql":
+			fmt.Fprint(w, `{"data":{"viewer":{"repositoryDiscussions":{"nodes":[],"pageInfo":{}},"repositoryDiscussionComments":{"nodes":[],"pageInfo":{}}}}}`)
+		case "/users/author/events":
+			if first {
+				fmt.Fprint(w, `[{"id":"1","type":"IssuesEvent","repo":{"id":123},"payload":{"action":"opened","issue":{"number":7}}}]`)
+			} else {
+				fmt.Fprint(w, `[]`)
+			}
+		case "/repositories/123/issues/7":
+			if first {
+				http.Error(w, "temporary", 500)
+			} else {
+				fmt.Fprint(w, `{"id":7,"body":"Opening","user":{"login":"author"},"created_at":"2026-01-01T00:00:00Z"}`)
+			}
+		case "/repositories/123/issues/7/timeline":
+			fmt.Fprint(w, `[]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	syncer := NewSyncer(testutil.NewTestStore(t), &Client{api: api})
+	_, err = syncer.Sync(t.Context())
+	require.Error(t, err)
+	first = false
+	summary, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Added)
+}
+
+func TestFollowedThreadsSkipsMalformedState(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), SourceType, "1")
+	require.NoError(t, err)
+	bad, err := st.EnsureConversationWithTypeContext(t.Context(), source.ID, "123#7", "github_thread", "")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationMetadataContext(t.Context(), bad, sql.NullString{String: `{"github_v1":{"etag":42}}`, Valid: true}))
+	_, err = st.EnsureConversationWithTypeContext(t.Context(), source.ID, "123#8", "github_thread", "")
+	require.NoError(t, err)
+	threads, err := followedThreads(t.Context(), st, source.ID)
+	require.NoError(t, err)
+	require.Len(t, threads, 2)
+	for _, thread := range threads {
+		assert.Equal(t, thread.key() == "123#7", thread.Malformed)
 	}
 }

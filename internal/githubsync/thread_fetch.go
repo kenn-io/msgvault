@@ -36,8 +36,8 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 		}
 	}
 
-	var issue github.Issue
-	if err := json.Unmarshal(raw, &issue); err != nil {
+	issue, pullETag, err := c.parseThread(ctx, raw, base, state.Number, pullETag)
+	if err != nil {
 		return "", "", nil, false, err
 	}
 	messages := []threadMessage{{key: fmt.Sprintf("issue:%d", issue.GetID()), kind: "github_thread", body: issue.GetBody(), sender: issue.User, sent: issue.GetCreatedAt().Time, raw: raw}}
@@ -102,4 +102,16 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, string
 		repo = fmt.Sprintf("%d", state.RepoID)
 	}
 	return fmt.Sprintf("%s#%d %s", repo, state.Number, issue.GetTitle()), etag, messages, false, nil
+}
+
+func (c *Client) parseThread(ctx context.Context, raw []byte, base string, number int, pullETag string) (github.Issue, string, error) {
+	var issue github.Issue
+	if err := json.Unmarshal(raw, &issue); err != nil {
+		return issue, "", err
+	}
+	if issue.IsPullRequest() {
+		_, tag, _, err := c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, number), "")
+		return issue, tag, err
+	}
+	return issue, pullETag, nil
 }

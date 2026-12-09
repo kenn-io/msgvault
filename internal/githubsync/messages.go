@@ -1,9 +1,7 @@
 package githubsync
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -31,21 +29,11 @@ func archiveMessages(ctx context.Context, writer *messageimport.Writer, thread t
 				sender = messageimport.MessageImportSender{Name: "ghost", ID: "ghost"}
 			}
 		}
-		raw, err := json.Marshal(message.raw)
-		if err != nil {
-			return added, err
-		}
-		var payload any
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		if err := decoder.Decode(&payload); err != nil {
-			return added, err
-		}
 		write, err := writer.Write(ctx, messageimport.ImportedMessage{
 			ExternalID: message.key, MessageType: message.kind,
 			Conversation: messageimport.MessageImportConversation{ExternalID: thread.key(), Title: title},
 			Sender:       sender, Title: title, BodyMarkdown: message.body,
-			SentAt: message.sent.Format(time.RFC3339Nano), Metadata: map[string]any{"github": payload},
+			SentAt: message.sent.Format(time.RFC3339Nano), Metadata: map[string]any{"github": message.raw},
 		})
 		if err != nil {
 			return added, fmt.Errorf("archive %s: %w", message.key, err)

@@ -34,7 +34,6 @@ or merging someone else's thread without writing in it does not.
 GitHub participants use lowercased logins, matching GitHub notification email.
 A renamed account starts a new participant; link them through people curation.
 Edits can be reflected when a thread is fetched again. Notifications and
-releases are outside this source. Discussion close and reopen events have no
-recorded actor. A second reopen of the same discussion is not recorded as a
-separate event; the reopen timestamp reflects its latest observed update.
+releases are outside this source. Discussion closes have no recorded actor. Discussion reopens are not recorded
+because GitHub does not provide their time.
 Closed threads remain followed, so polling costs grow with the number of followed threads.

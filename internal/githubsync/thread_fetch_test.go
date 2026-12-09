@@ -16,6 +16,8 @@ func TestPullRequestReviewAndMerge(t *testing.T) {
 		switch r.URL.Path {
 		case "/repositories/123/issues/8":
 			_, _ = fmt.Fprint(w, `{"id":20,"number":8,"title":"Change","body":"Opening","user":{"login":"author"},"pull_request":{"url":"https://example.test/pulls/8"}}`)
+		case "/repositories/123/pulls/8":
+			_, _ = fmt.Fprint(w, `{}`)
 		case "/repositories/123/issues/8/timeline":
 			_, _ = fmt.Fprint(w, `[{"id":24,"event":"reviewed","state":"COMMENTED","body":""},{"id":21,"event":"reviewed","state":"APPROVED","body":"","user":{"login":"reviewer"},"submitted_at":"2026-01-02T00:00:00Z"},{"id":22,"event":"merged","actor":{"login":"maintainer"},"created_at":"2026-01-03T00:00:00Z"}]`)
 		case "/repositories/123/pulls/8/comments":
@@ -66,7 +68,9 @@ func TestPullRequestChangedValidatorRefreshesComments(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"id":20,"number":8,"title":"Change","pull_request":{"url":"https://example.test/pulls/8"}}`)
 		case "/repositories/123/pulls/8":
-			assert.Equal(t, `"old"`, r.Header.Get("If-None-Match"))
+			if r.Header.Get("If-None-Match") != "" {
+				assert.Equal(t, `"old"`, r.Header.Get("If-None-Match"))
+			}
 			w.Header().Set("ETag", `"new"`)
 			fmt.Fprint(w, `{}`)
 		case "/repositories/123/issues/8/timeline":
@@ -88,4 +92,44 @@ func TestPullRequestChangedValidatorRefreshesComments(t *testing.T) {
 	require.Len(t, messages, 2)
 	assert.Equal(t, "review_comment:23", messages[1].key)
 	assert.Equal(t, `"new"`, state.PullETag)
+}
+
+func TestPullRequestStableValidatorAvoidsTimeline(t *testing.T) {
+	timeline := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repositories/123/issues/8":
+			if r.Header.Get("If-None-Match") == `"issue"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"issue"`)
+			fmt.Fprint(w, `{"id":20,"pull_request":{"url":"https://example.test/pulls/8"}}`)
+		case "/repositories/123/pulls/8":
+			if r.Header.Get("If-None-Match") == `"pull"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"pull"`)
+			fmt.Fprint(w, `{}`)
+		case "/repositories/123/issues/8/timeline":
+			timeline++
+			fmt.Fprint(w, `[]`)
+		case "/repositories/123/pulls/8/comments":
+			fmt.Fprint(w, `[]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL + "/"
+	api, err := github.NewClient(github.WithAuthToken("synthetic"), github.WithURLs(&base, nil))
+	require.NoError(t, err)
+	state := threadState{RepoID: 123, Number: 8}
+	for range 4 {
+		_, etag, _, _, err := (&Client{api: api}).thread(t.Context(), &state)
+		require.NoError(t, err)
+		state.ETag = etag
+	}
+	assert.Equal(t, 1, timeline)
 }

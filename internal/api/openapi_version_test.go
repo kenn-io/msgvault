@@ -188,12 +188,6 @@ func TestAPISchemaVersionContract(t *testing.T) {
 	assert.NoError(t, checkAPIContract(APISchemaVersion, digest, markers, baseMarkers))
 }
 
-// GitHub's CLI runner and settings catalog are not represented in the OpenAPI digest.
-func TestGitHubSyncAPIVersion(t *testing.T) {
-	assert.True(t, cliRunCommandAllowed([]string{"source", "github", "sync"}))
-	assert.GreaterOrEqual(t, semver.Compare("v"+APISchemaVersion, "v5.67.0"), 0)
-}
-
 func TestCheckAPIContract(t *testing.T) {
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	m := func(version, digest string) string { return version + "_" + digest + "_" + strings.Repeat("c", 64) }

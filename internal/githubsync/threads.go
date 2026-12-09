@@ -21,6 +21,7 @@ type threadState struct {
 	NodeID        string     `json:"-"`
 	Discussion    bool       `json:"-"`
 	FutureVersion bool       `json:"-"`
+	Malformed     bool       `json:"-"`
 	ETag          string     `json:"etag,omitempty"`
 	PullETag      string     `json:"pull_etag,omitempty"`
 	PullRequest   bool       `json:"pull_request,omitempty"`
@@ -93,24 +94,27 @@ func followedThreads(ctx context.Context, st *store.Store, sourceID int64) ([]th
 		if err != nil {
 			return nil, err
 		}
-		raw := metadata[id]
-		if raw.Valid && raw.String != "" {
-			obj := map[string]json.RawMessage{}
-			if err := json.Unmarshal([]byte(raw.String), &obj); err != nil {
-				return nil, err
-			}
-			for key := range obj {
-				if version, err := strconv.Atoi(strings.TrimPrefix(key, "github_v")); strings.HasPrefix(key, "github_v") && err == nil && version > 1 {
-					state.FutureVersion = true
-				}
-			}
-			if value, ok := obj["github_v1"]; ok && !state.FutureVersion {
-				if err := json.Unmarshal(value, &state); err != nil {
-					return nil, err
-				}
-			}
-		}
+		state.Malformed = !decodeThreadMetadata(metadata[id], &state)
 		threads = append(threads, state)
 	}
 	return threads, nil
+}
+
+func decodeThreadMetadata(raw sql.NullString, state *threadState) bool {
+	if !raw.Valid || raw.String == "" {
+		return true
+	}
+	obj := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(raw.String), &obj); err != nil {
+		return false
+	}
+	for key := range obj {
+		if version, err := strconv.Atoi(strings.TrimPrefix(key, "github_v")); strings.HasPrefix(key, "github_v") && err == nil && version > 1 {
+			state.FutureVersion = true
+		}
+	}
+	if value, ok := obj["github_v1"]; ok && !state.FutureVersion {
+		return json.Unmarshal(value, state) == nil
+	}
+	return true
 }

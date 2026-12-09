@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/go-github/v88/github"
 	"github.com/stretchr/testify/assert"
@@ -71,7 +70,6 @@ func TestDiscussionCloseReopenClose(t *testing.T) {
 			Query string `json:"query"`
 		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
-		assert.Contains(t, request.Query, "stateReason")
 		switch phase {
 		case 0:
 			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-01T00:00:00Z","comments":{"pageInfo":{}}}}}`)
@@ -96,10 +94,7 @@ func TestDiscussionCloseReopenClose(t *testing.T) {
 	_, third, err := client.discussion(t.Context(), &state)
 	require.NoError(t, err)
 	assert.NotEqual(t, first[1].key, third[1].key)
-	require.Len(t, second, 2)
-	assert.Equal(t, "discussion_reopened:D1", second[1].key)
-	assert.Equal(t, "reopened this discussion", second[1].body)
-	assert.Equal(t, "2026-01-02T00:00:00Z", second[1].sent.Format(time.RFC3339))
+	require.Len(t, second, 1)
 }
 
 func TestDiscussionDiscoveryKeepsEarlierPageOnError(t *testing.T) {

@@ -110,21 +110,9 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	}
 	var collected error
 	var restLimited, graphLimited bool
-	add := func(found []threadState) error {
-		for _, thread := range found {
-			if (thread.Discussion && thread.NodeID == "") || (!thread.Discussion && (thread.RepoID <= 0 || thread.Number <= 0)) {
-				continue
-			}
-			if known[thread.key()] {
-				continue
-			}
-			known[thread.key()] = true
-			threads = append(threads, thread)
-		}
-		return nil
-	}
+
 	found, discoveryErr := s.client.discoverEvents(ctx, login)
-	if err := add(found); err != nil {
+	if err := addThreads(ctx, st, source.ID, found, &threads, known); err != nil {
 		return summary, err
 	}
 	if discoveryErr != nil {
@@ -138,7 +126,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		collected = errors.Join(collected, discoveryErr)
 	}
 	found, discoveryErr = s.client.discoverDiscussions(ctx)
-	if err := add(found); err != nil {
+	if err := addThreads(ctx, st, source.ID, found, &threads, known); err != nil {
 		return summary, err
 	}
 	if discoveryErr != nil {
@@ -174,9 +162,9 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		if jobctx.PreemptionRequested(ctx) {
 			return summary, collected
 		}
-		if thread.FutureVersion {
+		if thread.FutureVersion || thread.Malformed {
 			summary.Skipped++
-			slog.Warn("skipping GitHub thread with newer metadata", "thread", thread.key())
+			slog.Warn("skipping GitHub thread with malformed or newer metadata", "thread", thread.key())
 			continue
 		}
 		if (thread.Discussion && graphLimited) || (!thread.Discussion && restLimited) {
@@ -218,17 +206,11 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 					status = store.SyncRunItemStatusSkipped
 				}
 				_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: status, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
-				if !gone(err) || thread.ID == 0 {
+				if !gone(err) {
 					continue
 				}
 			}
 		} else if !unchanged {
-			if thread.ID == 0 {
-				thread.ID, err = st.EnsureConversationWithTypeContext(ctx, source.ID, thread.key(), "github_thread", "")
-				if err != nil {
-					return summary, err
-				}
-			}
 			n, archiveErr := archiveMessages(ctx, writer, thread, title, messages)
 			summary.Added += n
 			if archiveErr != nil {
@@ -254,4 +236,20 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		}
 	}
 	return summary, collected
+}
+
+func addThreads(ctx context.Context, st *store.Store, sourceID int64, found []threadState, threads *[]threadState, known map[string]bool) error {
+	for _, thread := range found {
+		if (thread.Discussion && thread.NodeID == "") || known[thread.key()] {
+			continue
+		}
+		id, err := st.EnsureConversationWithTypeContext(ctx, sourceID, thread.key(), "github_thread", "")
+		if err != nil {
+			return err
+		}
+		thread.ID = id
+		known[thread.key()] = true
+		*threads = append(*threads, thread)
+	}
+	return nil
 }

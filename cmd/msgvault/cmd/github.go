@@ -30,10 +30,22 @@ func configuredGitHubSync(ctx context.Context, st *store.Store, state *invocatio
 
 func runConfiguredGitHubSync(ctx context.Context, st *store.Store) error {
 	state := invocationFromContext(ctx)
-	summary, err := configuredGitHubSync(ctx, st, state)
+	summary, err := configuredGitHubSyncWithAttempts(ctx, st, state)
 	err = errors.Join(err, runExportPostImportMigrations(ctx, io.Discard, st, summary.SourceID, false, state))
 	// Refresh the cache after a cancelled sync to expose any messages already saved.
 	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), githubsync.SourceType))
+}
+
+func configuredGitHubSyncWithAttempts(ctx context.Context, st *store.Store, state *invocation) (githubsync.Summary, error) {
+	summary, err := configuredGitHubSync(ctx, st, state)
+	if err != nil {
+		sources, listErr := st.ListSourcesContext(ctx, githubsync.SourceType)
+		for _, src := range sources {
+			recordSyncAttempt(ctx, githubsync.SourceType, src.Identifier, err)
+		}
+		err = errors.Join(err, listErr)
+	}
+	return summary, err
 }
 
 func newSyncGitHubCmd() *cobra.Command {
@@ -54,7 +66,7 @@ func newSyncGitHubCmd() *cobra.Command {
 		defer stop()
 		summary, err := configuredGitHubSync(ctx, st, state)
 		err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, false, state))
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archived %d new GitHub messages.\n", summary.Added)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archived %d new GitHub messages. Failed: %d; Skipped: %d.\n", summary.Added, summary.Failed, summary.Skipped)
 		return errors.Join(err, rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
 	}}
 	return addManualSyncCacheFlags(cmd)

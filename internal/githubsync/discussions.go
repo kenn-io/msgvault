@@ -42,13 +42,11 @@ type gqlDiscussion struct {
 	Repository struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"repository"`
-	StateReason string     `json:"stateReason"`
-	Closed      bool       `json:"closed"`
-	ClosedAt    *time.Time `json:"closedAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
-	Title       string     `json:"title"`
-	Replies     gqlReplies `json:"replies"`
-	Comments    struct {
+	Closed   bool       `json:"closed"`
+	ClosedAt *time.Time `json:"closedAt"`
+	Title    string     `json:"title"`
+	Replies  gqlReplies `json:"replies"`
+	Comments struct {
 		Nodes    []gqlComment `json:"nodes"`
 		PageInfo gqlPage      `json:"pageInfo"`
 	} `json:"comments"`
@@ -145,7 +143,7 @@ func (p gqlPost) message(kind string) threadMessage {
 }
 
 const discussionQuery = `query($id:ID!,$after:String) {
- node(id:$id) { ... on Discussion { id number repository { nameWithOwner } databaseId title body createdAt updatedAt closed closedAt stateReason author { login ... on User { databaseId } ... on Bot { databaseId } } comments(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } replies(first:100) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } pageInfo { hasNextPage endCursor } } } } }`
+ node(id:$id) { ... on Discussion { id number repository { nameWithOwner } databaseId title body createdAt closed closedAt author { login ... on User { databaseId } ... on Bot { databaseId } } comments(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } replies(first:100) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } pageInfo { hasNextPage endCursor } } } } }`
 const replyQuery = `query($id:ID!,$after:String) { node(id:$id) { ... on DiscussionComment { replies(first:100,after:$after) { nodes { id databaseId body createdAt author { login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor } } } } }`
 
 func (c *Client) discussion(ctx context.Context, state *threadState) (string, []threadMessage, error) {
@@ -169,8 +167,6 @@ func (c *Client) discussion(ctx context.Context, state *threadState) (string, []
 			messages = append(messages, first)
 			if discussion.Closed && discussion.ClosedAt != nil {
 				messages = append(messages, threadMessage{key: fmt.Sprintf("discussion_closed:%s:%d", discussion.ID, discussion.ClosedAt.Unix()), kind: "github_event", body: "closed this discussion", sent: *discussion.ClosedAt, raw: discussion})
-			} else if !discussion.Closed && discussion.StateReason == "REOPENED" {
-				messages = append(messages, threadMessage{key: "discussion_reopened:" + discussion.ID, kind: "github_event", body: "reopened this discussion", sent: discussion.UpdatedAt, raw: discussion})
 			}
 		}
 		for _, comment := range discussion.Comments.Nodes {
