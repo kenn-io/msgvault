@@ -18,7 +18,7 @@ func TestDiscussionCloseReopenClose(t *testing.T) {
 		case 0:
 			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-01T00:00:00Z","comments":{"pageInfo":{}}}}}`)
 		case 1:
-			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":false,"stateReason":"REOPENED","updatedAt":"2026-01-02T00:00:00Z","comments":{"pageInfo":{}}}}}`)
+			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":false,"comments":{"pageInfo":{}}}}}`)
 		default:
 			fmt.Fprint(w, `{"data":{"node":{"id":"D1","closed":true,"closedAt":"2026-01-03T00:00:00Z","comments":{"pageInfo":{}}}}}`)
 		}
@@ -52,7 +52,10 @@ func TestDiscussionOverflowReplies(t *testing.T) {
 			Query     string         `json:"query"`
 			Variables map[string]any `json:"variables"`
 		}
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
 		if strings.Contains(request.Query, "... on DiscussionComment") {
 			assert.Equal(t, "next", request.Variables["after"])
 			fmt.Fprint(w, `{"data":{"node":{"replies":{"nodes":[{"id":"C2","body":"overflow"}],"pageInfo":{}}}}}`)

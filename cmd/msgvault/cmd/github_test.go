@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
-func TestGitHubSyncSummaryShowsFailuresAndSkips(t *testing.T) {
+func TestGitHubSyncEmptyTokenPrintsSummary(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	t.Setenv("MSGVAULT_GITHUB_TOKEN", "")
 	cfg := config.NewDefaultConfig()
@@ -24,6 +24,5 @@ func TestGitHubSyncSummaryShowsFailuresAndSkips(t *testing.T) {
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
 	require.Error(t, cmd.Execute())
-	assert.Contains(t, output.String(), "Failed: 0")
-	assert.Contains(t, output.String(), "Skipped: 0")
+	assert.Contains(t, output.String(), "Archived 0 new GitHub messages. Failed: 0; Skipped: 0.")
 }

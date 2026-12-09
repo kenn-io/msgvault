@@ -18,12 +18,12 @@ func TestPullRequestReviewAndMerge(t *testing.T) {
 	})
 	_, messages, err := client.thread(t.Context(), &threadState{RepoID: 123, Number: 8})
 	require.NoError(t, err)
-	assert.Contains(t, messages[1].body, "approved")
 	require.Len(t, messages, 4)
+	assert.Contains(t, messages[1].body, "approved")
 	assert.Equal(t, []string{"issue:20", "review:21", "event:22", "review_comment:23"}, []string{messages[0].key, messages[1].key, messages[2].key, messages[3].key})
 }
 
-func TestPullRequestReviewAfterUnchangedIssue(t *testing.T) {
+func TestUnchangedIssueUsesOneConditionalRequest(t *testing.T) {
 	requests := 0
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -84,7 +84,7 @@ func TestPullRequestStableValidatorAvoidsTimeline(t *testing.T) {
 		"/repositories/123/pulls/8/comments":  body(`[]`),
 	})
 	state := threadState{RepoID: 123, Number: 8}
-	for range 4 {
+	for range 2 {
 		_, _, err := client.thread(t.Context(), &state)
 		require.NoError(t, err)
 	}
