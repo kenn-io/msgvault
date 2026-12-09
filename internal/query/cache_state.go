@@ -61,7 +61,9 @@ import (
 // publications must be rebuilt to correct offset-shifted event times and buckets.
 // Version 42 adds the mailbox_state dataset for provider Inbox and read filters.
 // Version 43 adds the message_records projection of schema.org mail records.
-const CacheSchemaVersion = 43
+// Version 44 exports participant values only with per-value room support, so
+// older publications must be rebuilt to drop values only a Cold room supported.
+const CacheSchemaVersion = 44
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only

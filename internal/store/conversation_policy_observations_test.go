@@ -1408,3 +1408,38 @@ func TestConversationResolutionSupportsWhitespacePaddedLegacyName(t *testing.T) 
 	requirements.Equal(participantID, resolved.ParticipantID)
 	assert.True(t, nameEligible(), "the Full room supports the stored name")
 }
+
+// Beeper stores the phone number the provider sends, which can be
+// formatted, while the observation keeps its E.164 normalization. Support
+// from a Full room must still cover the stored number, and Cold support
+// must not.
+func TestFullRoomSupportsFormattedPhoneNumber(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s, source, full, cold, _ := policyObservationFixture(t)
+	ctx := t.Context()
+	whatsapp := "whatsapp"
+	for _, room := range []struct {
+		id      int64
+		phone   string
+		visible bool
+	}{{full, "+1 (202) 555-0123", true}, {cold, "+1 (202) 555-0199", false}} {
+		pid, err := s.EnsureParticipantByPhone(ctx, room.phone, "", "beeper")
+		requirements.NoError(err)
+		_, err = s.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
+			SourceID: &source, ConversationID: &room.id, AddressKind: store.ContactAddressPhone,
+			ServiceSlug: &whatsapp, OriginalValue: room.phone,
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+		})
+		requirements.NoError(err)
+		identity, err := s.GetFullParticipantIdentityContext(ctx, []int64{pid})
+		requirements.NoError(err)
+		requirements.Len(identity.Members, 1)
+		if room.visible {
+			assertions.Equal(room.phone, identity.Members[0].Phone)
+		} else {
+			assertions.Empty(identity.Members[0].Phone)
+		}
+	}
+}
