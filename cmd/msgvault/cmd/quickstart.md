@@ -20,14 +20,14 @@ explore, search, and manage their archive.
 
 All data is stored in `~/.msgvault/` by default (override with `MSGVAULT_HOME`).
 
-For current search and reading options, run `msgvault search --help`, `msgvault show --help`, and `msgvault show-thread --help`.
+For current search and reading options, run `msgvault search --help`, `msgvault show --help`, and `msgvault thread show --help`.
 
 ## Setup and account management
 
 ### Initialize the database
 
 ```bash
-msgvault init-db
+msgvault database init
 ```
 
 Creates the SQLite database and schema at `~/.msgvault/msgvault.db`. Safe to
@@ -37,10 +37,10 @@ run multiple times — tables are only created if they don't exist.
 
 ```bash
 # Browser-based OAuth (default)
-msgvault add-account user@gmail.com
+msgvault source gmail add user@gmail.com
 
 # Headless / device code flow (for SSH sessions, no browser)
-msgvault add-account user@gmail.com --headless
+msgvault source gmail add user@gmail.com --headless
 ```
 
 Requires `oauth.client_secrets` to be set in `~/.msgvault/config.toml` pointing
@@ -109,10 +109,10 @@ can also build it manually:
 
 ```bash
 # Incremental update (only new messages)
-msgvault build-cache
+msgvault cache build
 
 # Full rebuild from scratch
-msgvault build-cache --full-rebuild
+msgvault cache build --full-rebuild
 ```
 
 Cache files are stored in `~/.msgvault/analytics/`.
@@ -182,21 +182,21 @@ and `"quoted phrases"` perform full-text search across subject and body.
 Existing archives can backfill List-Id values without contacting providers:
 
 ```bash
-msgvault repair-list-ids          # dry run
-msgvault repair-list-ids --apply  # write changes
+msgvault repair list-ids          # dry run
+msgvault repair list-ids --apply  # write changes
 ```
 
 ## View a single message
 
 ```bash
 # By internal ID (from search results)
-msgvault show-message 12345
+msgvault show 12345
 
 # By Gmail message ID
-msgvault show-message 18f0abc123def
+msgvault show 18f0abc123def
 
 # Structured output
-msgvault show-message 12345 --json
+msgvault show 12345 --json
 ```
 
 The JSON output includes: `id`, `source_message_id`, `subject`, `from`, `to`,
@@ -209,13 +209,13 @@ All support `--limit` (`-n`), `--after`, `--before`, and `--json`.
 
 ```bash
 # Top senders by email address
-msgvault list-senders --limit 20 --json
+msgvault sender list --limit 20 --json
 
 # Top sender domains
-msgvault list-domains --after 2024-01-01 --json
+msgvault domain list --after 2024-01-01 --json
 
 # Labels with message counts
-msgvault list-labels --json
+msgvault label list --json
 ```
 
 Each row in JSON output contains: `key`, `count`, `total_size`, `attachment_size`.
@@ -223,8 +223,8 @@ Each row in JSON output contains: `key`, `count`, `total_size`, `attachment_size
 ## Export a message as .eml
 
 ```bash
-msgvault export-eml 12345
-msgvault export-eml 12345 --output message.eml
+msgvault export eml 12345
+msgvault export eml 12345 --output message.eml
 ```
 
 Exports the raw MIME data as a standard `.eml` file compatible with most email
@@ -232,39 +232,40 @@ clients.
 
 ## Deletion management
 
-Messages are staged for deletion in the TUI (select messages, press `d`).
-Staged deletions are stored as manifests and must be explicitly executed.
+Messages are staged for deletion in the TUI (select messages, press `d`) or with
+`msgvault deletion stage`. Staged deletions are stored as manifests and must be
+explicitly executed.
 
 ```bash
 # List all deletion batches (pending, in-progress, completed, failed)
-msgvault list-deletions
+msgvault deletion list
 
 # Show details of a specific batch
-msgvault show-deletion <batch-id>
+msgvault deletion show <batch-id>
 
 # Cancel a pending batch
-msgvault cancel-deletion <batch-id>
+msgvault deletion cancel <batch-id>
 
 # List staged batches without executing (always allowed)
-msgvault delete-staged --list
+msgvault deletion execute --list
 
 # Execute pending deletions (default = trash, recoverable for 30 days)
-msgvault delete-staged --yes
+msgvault deletion execute --yes
 
 # Execute a specific batch
-msgvault delete-staged <batch-id>
+msgvault deletion execute <batch-id>
 
 # Permanently delete via batch API (fast, no recovery — opt-in)
-msgvault delete-staged --permanent
+msgvault deletion execute --permanent
 
 # Dry run — show what would be deleted without doing it (always allowed)
-msgvault delete-staged --dry-run
+msgvault deletion execute --dry-run
 
 # Specify which account to delete from
-msgvault delete-staged --account user@gmail.com
+msgvault deletion execute --account user@gmail.com
 
 # One-command alternative to durable config consent
-MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged <batch-id>
+MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute <batch-id>
 ```
 
 **Note:** Starting in v0.20.0, remote deletion remains permanently opt-in. The
@@ -275,7 +276,7 @@ daemon's own `[deletion]` section is not policy for a command invoked
 elsewhere. Staging, listing, inspecting, and dry-running deletion batches
 remain ungated.
 
-**Warning:** `delete-staged --permanent` permanently deletes messages from
+**Warning:** `deletion execute --permanent` permanently deletes messages from
 Gmail with no Gmail-side recovery. The default mode moves messages to Gmail
 trash, which is recoverable for 30 days. Always verify with `--dry-run`
 first regardless of mode.
@@ -294,7 +295,7 @@ samples random messages to verify they can be decompressed.
 
 ```bash
 # Repair invalid UTF-8 encoding in message text fields
-msgvault repair-encoding
+msgvault repair encoding
 
 # Self-update to latest release
 msgvault update
@@ -359,20 +360,28 @@ file on the CLI machine.
 ## Typical agent workflow
 
 1. **Check status**: `msgvault stats` — see what's in the archive.
-2. **Search**: `msgvault search <query> --json` — find relevant messages.
-3. **Read details**: `msgvault show-message <id> --json` — get full message content.
-4. **Analyze**: `list-senders`, `list-domains`, `list-labels` with `--json` for patterns.
-5. **Sync new mail**: `msgvault sync user@gmail.com` if archive is stale.
+2. **List accounts**: `msgvault account list --json` — find identifiers and numeric source IDs.
+3. **Search**: `msgvault search <query> --json` — find relevant messages.
+4. **Read details**: `msgvault show <id> --json` and `msgvault thread show <id> --json`.
+5. **Analyze**: `sender list`, `domain list`, `label list` with `--json` for patterns.
+6. **Sync new mail**: `msgvault sync user@gmail.com` if archive is stale.
 
 ## Tips
 
-- **Always use `--json`** for programmatic access. Available on: `search`,
-  `show-message`, `list-senders`, `list-domains`, `list-labels`.
-- Search results return an `id` field — use it with `show-message` for full content.
+- **Always use `--json`** for programmatic access. Available on: `account list`,
+  `search`, `show`, `thread show`, `sender list`, `domain list`, `label list`.
+- Search results return an `id` field — use it with `show` and `thread show`.
+- Errors go to stderr with a `hint:` recovery line, or a structured JSON error
+  line under `--json` (`{"error":{"code":...,"message":...,"hint":...,"exit_code":...}}`).
+- Exit codes: `0` success, `1` internal/unclassified, `2` usage, `3` invalid value,
+  `4` not found, `5` not initialized, `6` conflict, `7` unavailable/auth,
+  `75` sync paused, `130` interrupted.
 - Date filters use `YYYY-MM-DD` format.
 - Relative date units: `d` (days), `w` (weeks), `m` (months), `y` (years).
 - All query/search commands are read-only and never modify data.
-- Deletion requires explicit staging (TUI) + execution (`delete-staged`).
+- Deletion requires explicit staging (TUI or `deletion stage`) + execution (`deletion execute`).
+- Previous flat command names (`list-accounts`, `show-message`, `add-slack`, etc.)
+  still work as hidden aliases and print a one-line notice on stderr.
 - Use `--verbose` (`-v`) on any command for debug logging.
 
 ## Restricted remote reads
@@ -385,7 +394,7 @@ their optional expiry, or when the daemon restarts.
 ```bash
 msgvault agent-token issue --label researcher --permissions search.read,message.read --source-ids 1,2 --expires 24h
 msgvault --agent-url https://archive.example.test --agent-token-file ./reader.token search 'subject:meeting' --json
-msgvault --agent-url https://archive.example.test --agent-token-file ./reader.token show-message 42 --json
+msgvault --agent-url https://archive.example.test --agent-token-file ./reader.token show 42 --json
 ```
 
 Add `stats.read` for source statistics, `attachment.read` for attachment

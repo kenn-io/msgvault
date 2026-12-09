@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
+	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/config"
@@ -1469,6 +1470,7 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
+	args = cligrammar.Legacy(args)
 	if name == clirun.EnvInlineOAuth {
 		return len(args) > 0 && args[0] == "add-inline"
 	}
@@ -1707,13 +1709,17 @@ func validateCLIDeletionManifest(manifest *deletion.Manifest) *apiHTTPError {
 
 const cliRunPersonCommand = "person"
 
-// cliRunCommandAllowed reports whether a proxied CLI command may run through
+// CLIRunCommandAllowed reports whether a proxied CLI command may run through
 // the daemon CLI runner. Most commands are admitted by their leading word
 // alone; command groups whose subcommand matters are checked against their
 // nested command path. Backup admits only the frozen create path, and person
 // admits only the provider consent boundary and sweep operations.
+func CLIRunCommandAllowed(args []string) bool {
+	return cliRunCommandAllowed(args)
+}
 
 func cliRunCommandAllowed(args []string) bool {
+	args = cligrammar.Legacy(args)
 	if len(args) == 0 {
 		return false
 	}

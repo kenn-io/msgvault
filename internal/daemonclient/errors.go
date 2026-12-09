@@ -29,12 +29,16 @@ type apiErrorBody struct {
 // and sanitized message. Error retains the historical client-facing text.
 type APIError struct {
 	Details jsontext.Value
+	cli     bool
 	Status  int
 	Code    string
 	Message string
 }
 
 func (e *APIError) Error() string {
+	if e.cli {
+		return e.Message
+	}
 	return fmt.Sprintf("API error (%d): %s", e.Status, e.Message)
 }
 
@@ -98,6 +102,14 @@ func (e *CLIRunError) Error() string { return e.err.Error() }
 
 func (e *CLIRunError) Unwrap() error { return e.err }
 
+// APIErrorCode returns the daemon error code carried by a wrapped APIError.
+func (e *CLIRunError) APIErrorCode() string {
+	if apiErr, ok := errors.AsType[*APIError](e.err); ok {
+		return apiErr.Code
+	}
+	return ""
+}
+
 // operationInProgressCode is the daemon's error code for "the operation gate
 // is held by other work"; clients wait and retry instead of failing.
 const operationInProgressCode = "operation_in_progress"
@@ -152,9 +164,11 @@ func handleCLIErrorBody(status int, body []byte) error {
 	if err := operationInProgressFromBody(body); err != nil {
 		return err
 	}
-	message, _, decoded := apiErrorMessage(body)
+	message, code, decoded := apiErrorMessage(body)
 	if decoded {
-		return errors.New(message)
+		var detail apiErrorBody
+		_ = json.Unmarshal(body, &detail)
+		return &APIError{Status: status, Code: code, Message: message, Details: detail.Details, cli: true}
 	}
 
 	return fmt.Errorf("API error (%d): %s", status, message)

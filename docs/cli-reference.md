@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-05"
+last_edited: "2026-12-09"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -17,21 +17,21 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-reddit](#import-reddit), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-line](#import-line), [import-imazing-csv](#import-imazing-csv), [import-messages](#import-messages), [text imports](usage/text-messages.md) |
-| Search and browse | [search](#search), [find-chat](#find-chat), [tui](#tui), [show-message](#show-message), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
+| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
+| Search and browse | [search](#search), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
 | Archive or restore a Gmail message or Beeper chat | [archive and unarchive](#archive-and-unarchive) |
-| Edit live email tags | [message-tags](#message-tags) |
+| Edit live email tags | [message tags](#message-tags) |
 | Find a partial address | [address](#address) |
 | Inspect room policy | [policy](#policy) |
-| Organize accounts | [identity](#identity), [collection](#collection), [update-account](#update-account), [merge-account](#merge-account) |
+| Organize accounts | [account list](#list-accounts), [identity](#identity), [collection](#collection), [account update](#update-account), [account merge](#merge-account) |
 | Read meeting evidence | [meetings](#meetings), [meeting workflow](usage/meetings.md) |
-| Export | [export-messages](#export-messages), [export-eml](#export-eml), [export-attachments](#export-attachments), [create-subset](#create-subset) |
-| Review and remove mail | [stage-delete](#stage-delete), [delete-staged](#delete-staged), [deduplicate](#deduplicate), [gc](#gc) |
-| Back up and manage attachment storage | [backup](#backup), [pack-attachments](#pack-attachments), [purge-excluded-media](#purge-excluded-media) |
-| Compare Gmail presence | [diagnose-gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
-| Repair older records | [repair-identity](#repair-identity), [repair-senders](#repair-senders), [repair-message](#repair-message), [repair-derived](#repair-derived), [repair-attachment-roles](#repair-attachment-roles), [repair-labels](#repair-labels), [repair-list-ids](#repair-list-ids), [repair-dates](#repair-dates) |
+| Export | [export messages](#export-messages), [export eml](#export-eml), [export attachments](#export-attachments), [export subset](#create-subset) |
+| Review and remove mail | [deletion stage](#stage-delete), [deletion execute](#delete-staged), [deduplicate](#deduplicate), [gc](#gc) |
+| Back up and manage attachment storage | [backup](#backup), [attachment pack](#pack-attachments), [attachment purge-excluded](#purge-excluded-media) |
+| Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
+| Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
 | Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
 
 ## loops
@@ -90,14 +90,80 @@ Search excludes hidden, deprecated, help-only, interactive setup, and browser or
 device login commands, while noninteractive children of excluded groups stay
 searchable. Exclusion depends on whether a command requires interaction, not
 whether its default path can prompt. Commands that accept supported credential
-files or piped input stay searchable. `add-matrix` stays eligible because its
+files or piped input stay searchable. `source matrix add` stays eligible because its
 login secret can come from `--password-file`, `--login-token-file`, or stdin,
 its recovery secret can come from `--recovery-file` or stdin, and
 `--skip-key-backup` skips key backup. A suggested command may still require a
 running daemon or a configured source. If nothing matches, the command succeeds
 with an empty `results` array in JSON or a root-help hint in text. A blank task
-or invalid limit exits with code 1 as a usage error. Running `msgvault cli` on
+or invalid limit exits with code 2 as a usage error. Running `msgvault cli` on
 its own prints group help.
+
+## Command grammar and compatibility
+
+Related commands are grouped under noun groups while primary archive verbs stay
+at the root:
+
+| Group or verb | Examples |
+|---|---|
+| `source <provider> <action>` | `source gmail add`, `source slack add`, `source slack sync`, `source imap folders`, `source telegram chats`, `source beeper sync reanchor` |
+| `import <format>` | `import mbox`, `import maildir`, `import eml`, `import whatsapp`, `import ics`, `import slackdump` |
+| `export <target>` | `export eml`, `export messages`, `export attachment`, `export attachments`, `export discord`, `export subset` |
+| `draft <action>` | `draft reply`, `draft compose`, `draft forward`, `draft get`, `draft edit`, `draft delete`, `draft recover`, `draft send-as` |
+| `account <action>` | `account list` (`ls`), `account update`, `account remove` (`rm`, `delete`), `account merge`, `account export-token` |
+| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge-deduped` |
+| `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment purge-excluded`, `attachment archive-remote-images` |
+| `cache <action>` | `cache build`, `cache stats` |
+| `database <action>` | `database init`, `database migrate`, `database version` |
+| `diagnose <target>` | `diagnose acquisition`, `diagnose gmail-inventory` |
+| `repair <target>` | `repair dates`, `repair derived`, `repair encoding`, `repair identity`, `repair labels`, `repair list-ids`, `repair message`, `repair senders`, `repair attachment-roles` |
+| `fts rebuild` | Rebuild the full-text search index |
+| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
+
+Gmail, IMAP, and Microsoft mail continue to sync with `msgvault sync` and
+`msgvault sync-full`. `msgvault sync full` still syncs an account named `full`.
+
+Previous flat command names (`add-slack`, `draft-reply`, `list-accounts`,
+`import-mbox`, `show-message`, and the rest) remain available as hidden
+compatibility commands for at least one release. They print a one-line notice on
+stderr naming the grouped command, keeping stdout and `--json` output clean.
+Flags, positional arguments, confirmation checks, output payloads, HTTP routes,
+token permissions, and MCP tool names stay unchanged.
+
+New CLI clients keep sending the existing flat wire names to daemons so they
+work with older daemons. New daemons accept both flat and grouped command paths
+before authorization and dispatch.
+
+The legacy `import <path> --type whatsapp` form still works. If the relative
+path matches a format subcommand name, write `./whatsapp` instead of `whatsapp`
+so Cobra does not select the `whatsapp` subcommand.
+
+## Error recovery and exit codes
+
+Successful command data goes to stdout. Diagnostics, progress, and errors go to
+stderr. Human-readable errors end with a `hint: <next step>` line. On commands
+that declare `--json`, the terminal diagnostic is one JSON object on stderr:
+
+```json
+{"error":{"code":"usage","message":"unknown flag: --typo","hint":"run 'msgvault search --help' for flags and examples","exit_code":2}}
+```
+
+Warnings or progress lines may precede the final error line. Draft reconciliation
+failures keep their existing structured payload on stderr. Automate on
+`error.code` and the exit code rather than human message prose.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Internal or unclassified error |
+| 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
+| 3 | Invalid value |
+| 4 | Missing resource |
+| 5 | Archive or provider not initialized |
+| 6 | Conflicting state |
+| 7 | Unavailable daemon/provider or authentication failure |
+| 75 | Sync paused (daemon streams may report a paused outcome instead) |
+| 130 | Interrupted by a signal |
 
 ## meetings
 
@@ -210,10 +276,10 @@ while using the same HTTP API path as remote access:
    configured. It does not open SQLite inside the CLI process.
 4. When you pass both `--agent-url` and `--agent-token-file`, the CLI connects
    to a remote daemon as a restricted caller. You can run `search`,
-   `show-message`, `show-thread`, `stats`, `mcp`, `calendar`, `archive`,
-   `unarchive`, `draft-reply`, `draft-compose`,
-   `draft-get`, `draft-edit`, `draft-delete`, and `draft-recover` with their
-   required permissions, as described in
+   `show`, `thread show`, `stats`, `mcp`, `calendar`, `archive`,
+   `unarchive`, `draft reply`, `draft compose`,
+   `draft get`, `draft edit`, `draft delete`, and `draft recover` (and their
+   legacy flat names) with their required permissions, as described in
    [scoped archive reads](#scoped-archive-reads) and
    [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover). In
    this mode, the CLI rejects owner configuration (`--config`, `--home`,

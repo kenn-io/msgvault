@@ -218,7 +218,7 @@ func TestInvocationPanicCleanup(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	require.ErrorAs(err, &exitErr)
-	assert.Equal(2, exitErr.ExitCode(), string(output))
+	assert.Equal(1, exitErr.ExitCode(), string(output))
 	data, readErr := os.ReadFile(logPath)
 	require.NoError(readErr)
 	assert.Contains(string(data), `"msg":"msgvault panic"`)
@@ -240,8 +240,8 @@ func TestInvocationPanicHelper(t *testing.T) {
 		"--home", filepath.Dir(os.Getenv("MSGVAULT_INVOCATION_PANIC_LOG")),
 		"--log-file", os.Getenv("MSGVAULT_INVOCATION_PANIC_LOG"), "panic",
 	})
-	_ = executeRootContext(t.Context(), root)
-	os.Exit(3)
+	err := executeRootContext(t.Context(), root)
+	os.Exit(ExitCode(err))
 }
 
 func TestTUILoggerRestoration(t *testing.T) {
@@ -285,7 +285,9 @@ func TestInvocationUsageContract(t *testing.T) {
 		RunE: func(*cobra.Command, []string) error { return nil },
 	}, "required")
 	require.Error(err)
-	assert.Contains(usage, "Usage:")
+	assert.Equal(2, ExitCode(err))
+	assert.Contains(usage, "hint:")
+	assert.NotContains(usage, "Usage:")
 
 	usage, err = newRoot(&cobra.Command{
 		Use: "contract",
@@ -294,13 +296,16 @@ func TestInvocationUsageContract(t *testing.T) {
 		},
 	}, "--no-log-file", "--log-level", "error", "contract")
 	require.ErrorContains(err, "contract failure")
-	assert.Contains(usage, "Usage:")
+	assert.Equal(2, ExitCode(err))
+	assert.Contains(usage, "hint:")
+	assert.NotContains(usage, "Usage:")
 
 	usage, err = newRoot(&cobra.Command{
 		Use:  "runtime",
 		RunE: func(*cobra.Command, []string) error { return errors.New("runtime failure") },
 	}, "--no-log-file", "--log-level", "error", "runtime")
 	require.ErrorContains(err, "runtime failure")
+	assert.Equal(1, ExitCode(err))
 	assert.NotContains(usage, "Usage:")
 }
 
