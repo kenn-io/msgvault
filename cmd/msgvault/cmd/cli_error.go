@@ -13,7 +13,10 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-const cliUnavailableKind = "unavailable"
+const (
+	cliNotFoundKind    = "not_found"
+	cliUnavailableKind = "unavailable"
+)
 
 type hintedError struct {
 	err  error
@@ -29,6 +32,17 @@ func withHint(err error, hint string) error {
 		return nil
 	}
 	return &hintedError{err: err, hint: hint}
+}
+
+func notFoundMessageErr(ref string) error {
+	return &cliError{
+		Kind:     cliNotFoundKind,
+		Code:     "message_not_found",
+		Message:  "message not found: " + ref,
+		Hint:     "find message IDs with 'msgvault search <query> --json'",
+		ExitCode: 4,
+		Err:      store.ErrMessageNotFound,
+	}
 }
 
 func validationErr(cmd *cobra.Command, err error) error {
@@ -100,7 +114,7 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 		} else if code != "" {
 			result.Code = code
 		} else if errors.Is(err, store.ErrMessageNotFound) {
-			result.Kind = "not_found"
+			result.Kind = cliNotFoundKind
 			result.Code = "message_not_found"
 			result.ExitCode = 4
 			result.Hint = "find message IDs with 'msgvault search <query> --json'"
@@ -235,6 +249,8 @@ func hintForAPICode(code string) string {
 	switch code {
 	case "message_not_found", "raw_message_not_found":
 		return "find message IDs with 'msgvault search <query> --json'; read available content with 'msgvault show <id> --json'"
+	case "draft_not_found":
+		return "check the draft ID returned by 'msgvault draft reply' or 'msgvault draft compose'"
 	case "vector_not_enabled":
 		return "run 'msgvault setup providers' and check 'msgvault embeddings status'"
 	case "index_stale", "index_building", "index_scope_mismatch":
@@ -269,7 +285,7 @@ func kindForExit(code int) string {
 	case 3:
 		return "validation"
 	case 4:
-		return "not_found"
+		return cliNotFoundKind
 	case 5:
 		return "not_initialized"
 	case 6:

@@ -133,6 +133,9 @@ func newRootCommand() *cobra.Command {
 				levelString = inv.cfg.Log.Level
 			}
 			if err := logging.ValidateLevel(levelString); err != nil {
+				if inv.options.logLevel != "" {
+					return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
+				}
 				return err
 			}
 			logsDir := inv.cfg.LogsDir()

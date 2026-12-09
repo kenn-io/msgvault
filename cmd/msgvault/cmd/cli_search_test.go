@@ -315,14 +315,19 @@ func TestCLISearchHelpLayoutStable(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
-	ensureHelpLayout(rootCmd)
+	// Capture discovery results after grammar registration, then apply help
+	// layout for the first time and verify rankings and canonical paths stay identical.
+	ensureCommandGrammar(rootCmd)
 	before := make([][]clisearch.Result, len(cliSearchTasks))
 	for i, task := range cliSearchTasks {
 		before[i] = clisearch.Search(rootCmd, task.query, 20, cliSearchOptions())
+		require.NotEmpty(t, before[i], "%s", task.query)
+		assert.Equal(t, task.command, before[i][0].Command, "canonical command before help layout for %q", task.query)
 	}
 	ensureHelpLayout(rootCmd)
 	for i, task := range cliSearchTasks {
-		assert.Equal(t, before[i], clisearch.Search(rootCmd, task.query, 20, cliSearchOptions()), "%s", task.query)
+		after := clisearch.Search(rootCmd, task.query, 20, cliSearchOptions())
+		assert.Equal(t, before[i], after, "%s", task.query)
 	}
 }
 

@@ -95,19 +95,41 @@ func (e *APIError) Unwrap() error {
 
 // CLIRunError marks a decoded daemon CLI refusal or stream error event.
 type CLIRunError struct {
-	err error
+	code string
+	err  error
 }
 
 func (e *CLIRunError) Error() string { return e.err.Error() }
 
 func (e *CLIRunError) Unwrap() error { return e.err }
 
-// APIErrorCode returns the daemon error code carried by a wrapped APIError.
+// APIErrorCode returns the daemon error code carried by a wrapped APIError or
+// a recognized fixed error code streamed by an in-process daemon command.
 func (e *CLIRunError) APIErrorCode() string {
+	if e.code != "" {
+		return e.code
+	}
 	if apiErr, ok := errors.AsType[*APIError](e.err); ok {
 		return apiErr.Code
 	}
 	return ""
+}
+
+// recognizedStreamErrorCode extracts fixed machine codes emitted by in-process
+// daemon CLI handlers (such as draft operations) while leaving arbitrary error
+// prose unclassified.
+func recognizedStreamErrorCode(raw string) string {
+	switch raw {
+	case "invalid_args", "from_ambiguous",
+		"invalid_from", "invalid_source", "invalid_parent", "invalid_mailbox",
+		"message_not_found", "draft_not_found", "source_not_found",
+		"draft_disabled",
+		"revision_mismatch", "draft_exists", "draft_conflict",
+		"not_permitted", "permission_denied", "insufficient_scope":
+		return raw
+	default:
+		return ""
+	}
 }
 
 // operationInProgressCode is the daemon's error code for "the operation gate

@@ -51,7 +51,7 @@ Examples:
 	RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := resolveMessageIDArg(args[0])
 		if err != nil {
-			return err
+			return validationErr(cmd, err)
 		}
 		return showHTTPMessage(cmd, id)
 	},
@@ -86,13 +86,13 @@ func showHTTPMessage(cmd *cobra.Command, idStr string) (result error) {
 
 	msg, err := s.GetCLIMessage(cmd.Context(), idStr)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", idStr)
+		return notFoundMessageErr(idStr)
 	}
 	if err != nil {
 		return fmt.Errorf("get message: %w", err)
 	}
 	if msg == nil {
-		return fmt.Errorf("message not found: %s", idStr)
+		return notFoundMessageErr(idStr)
 	}
 
 	if showMessageJSON {

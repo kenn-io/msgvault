@@ -6,11 +6,15 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
@@ -219,4 +223,103 @@ func TestExecuteRootContextRendersJSONErrorOnMisuse(t *testing.T) {
 	assert.Equal("usage", envelope.Error.Code)
 	assert.Equal(2, envelope.Error.ExitCode)
 	assert.Contains(envelope.Error.Hint, "msgvault search --help")
+}
+
+func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	assert := assert.New(t)
+	require := require.New(t)
+
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"` + api.APISchemaVersion + `"}`))
+		case "/api/v1/cli/message", "/api/v1/cli/attachment":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
+		case "/api/v1/cli/run":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(`{"type":"error","error":"revision_mismatch"}` + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.toml")
+	require.NoError(os.WriteFile(cfgPath, []byte("[remote]\nurl = \""+server.URL+"\"\nallow_insecure = true\n"), 0o600))
+
+	run := func(args ...string) (string, error) {
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		full := append([]string{"--home", home, "--config", cfgPath, "--no-log-file"}, args...)
+		rootCmd.SetArgs(full)
+		inv := newInvocation()
+		inv.rawArgs = full
+		err := executeRootContext(withInvocation(t.Context(), inv), rootCmd)
+		return stderr.String(), err
+	}
+
+	t.Run("invalid message id exits 3 with JSON diagnostic", func(t *testing.T) {
+		stderr, err := run("show", "42.5", "--json")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		var env struct {
+			Error cliErrorRecord `json:"error"`
+		}
+		require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+		assert.Equal("validation", env.Error.Code)
+		assert.Equal(3, env.Error.ExitCode)
+		assert.Contains(env.Error.Hint, "msgvault show --help")
+	})
+
+	t.Run("invalid attachment hash exits 3", func(t *testing.T) {
+		stderr, err := run("export", "attachment", "not-a-hash")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		assert.Contains(stderr, "hint: run 'msgvault export attachment --help'")
+	})
+
+	t.Run("explicit invalid log level exits 3", func(t *testing.T) {
+		stderr, err := run("--log-level", "bogus", "stats")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		assert.Contains(stderr, "hint: choose one of: debug, info, warn, error")
+	})
+
+	t.Run("missing message exits 4 with JSON diagnostic", func(t *testing.T) {
+		stderr, err := run("show", "999999", "--json")
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
+		var env struct {
+			Error cliErrorRecord `json:"error"`
+		}
+		require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+		assert.Equal("message_not_found", env.Error.Code)
+		assert.Equal(4, env.Error.ExitCode)
+		assert.Contains(env.Error.Hint, "msgvault search")
+	})
+
+	t.Run("missing attachment exits 4 with hint", func(t *testing.T) {
+		hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		stderr, err := run("export", "attachment", hash)
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
+		assert.Contains(stderr, "attachments[].content_hash")
+	})
+
+	t.Run("streamed draft revision_mismatch exits 6 with reload hint", func(t *testing.T) {
+		stderr, err := run("draft", "edit", "draft-1", "--revision", "1", "--body", "updated")
+		require.Error(err)
+		assert.Equal(6, ExitCode(err))
+		assert.Contains(stderr, "msgvault draft get <draft-id> --json")
+	})
 }

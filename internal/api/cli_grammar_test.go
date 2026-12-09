@@ -93,10 +93,23 @@ func TestCLIRunGateNormalizesCanonicalDelegatedDraft(t *testing.T) {
 	grant := &agentgrant.Grant{
 		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
 	}
-	body, err := json.Marshal(map[string]any{"args": []string{"draft", "delete", "d1"}})
+
+	// Authorized canonical draft creation must wait on the operation gate with
+	// the normalized legacy operation label. Without cligrammar.Legacy in
+	// cliRunGateDecision, delegatedCLIRunAdmitted would reject it and skip=true.
+	allowedBody, err := json.Marshal(map[string]any{"args": []string{"draft", "reply", "123"}})
 	require.NoError(err)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(body))
-	_, skip, err := cliRunGateDecision(req, requestAuthentication{Mode: AuthModeDelegated, Grant: grant})
+	allowedReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(allowedBody))
+	label, skip, err := cliRunGateDecision(allowedReq, requestAuthentication{Mode: AuthModeDelegated, Grant: grant})
+	require.NoError(err)
+	assert.False(skip, "authorized canonical delegated draft creation must acquire the operation gate")
+	assert.Equal("msgvault draft-reply", label)
+
+	// Unauthorized canonical draft deletion must skip the gate so it never blocks work.
+	deniedBody, err := json.Marshal(map[string]any{"args": []string{"draft", "delete", "d1"}})
+	require.NoError(err)
+	deniedReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(deniedBody))
+	_, skip, err = cliRunGateDecision(deniedReq, requestAuthentication{Mode: AuthModeDelegated, Grant: grant})
 	require.NoError(err)
 	assert.True(skip, "unadmitted canonical delegated draft command must skip the operation gate")
 }
