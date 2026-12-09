@@ -94,7 +94,7 @@ func (s *Store) ConfigureConversationPolicy(ctx context.Context, settings conver
 	}
 	if writableSnapshot(ctx, s.db.DB) != nil {
 		err = s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
-			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false)
+			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false, false)
 		})
 		return result, err
 	}
@@ -117,7 +117,7 @@ func (s *Store) reconfigureConversationPolicy(ctx context.Context, now time.Time
 			if err != nil {
 				return err
 			}
-			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false)
+			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false, false)
 		})
 		return result, err
 	}
@@ -494,7 +494,7 @@ func (s *Store) readPolicyAttributionMetaWith(ctx context.Context, q contextStat
 // already holds the exclusive lock. It never reads room history there: rooms
 // whose activity needs a read get a full hint, and the next refresh computes
 // them in a read snapshot.
-func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time, result *ConversationPolicyRefresh, forceSelfCheck bool) error {
+func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time, result *ConversationPolicyRefresh, forceSelfCheck, nonPolicyLifecycle bool) error {
 	_, old, err := s.conversationPolicySettingsTx(ctx, tx)
 	if err != nil {
 		return err
@@ -527,8 +527,9 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	if !changed {
 		if len(dirty) > 0 {
 			*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
-				ids:        slices.Sorted(maps.Keys(dirty)),
-				dirtyHints: dirty,
+				ids:                slices.Sorted(maps.Keys(dirty)),
+				dirtyHints:         dirty,
+				nonPolicyLifecycle: nonPolicyLifecycle,
 			})
 			return err
 		}
@@ -544,9 +545,10 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 		}
 	}
 	*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
-		settingsChanged: true,
-		recomputeAll:    selfChanged,
-		dirtyHints:      dirty,
+		settingsChanged:    true,
+		recomputeAll:       selfChanged,
+		dirtyHints:         dirty,
+		nonPolicyLifecycle: nonPolicyLifecycle,
 	})
 	if err != nil {
 		return err
@@ -1302,10 +1304,11 @@ type conversationPolicyRefreshPlan struct {
 	settingsChanged bool
 	recomputeAll    bool
 	// tierOnly re-evaluates tiers from saved activity and never reads history.
-	tierOnly   bool
-	dirtyHints map[int64]activityDirtyState
-	future     map[int64]time.Time
-	fullIDs    map[int64]bool
+	tierOnly           bool
+	nonPolicyLifecycle bool
+	dirtyHints         map[int64]activityDirtyState
+	future             map[int64]time.Time
+	fullIDs            map[int64]bool
 }
 
 type conversationPolicyCandidate struct {
@@ -1689,8 +1692,14 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err := s.bumpConversationPolicyRevision(ctx, tx); err != nil {
 			return result, err
 		}
-		if err := s.bumpPolicyDerivedDataRevisionContext(ctx, tx); err != nil {
-			return result, err
+		if plan.nonPolicyLifecycle {
+			if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+				return result, err
+			}
+		} else {
+			if err := s.bumpPolicyDerivedDataRevisionContext(ctx, tx); err != nil {
+				return result, err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_contact_state SET dirty_at=COALESCE(dirty_at,%s) WHERE dirty_at IS NULL`, s.dialect.Now())); err != nil {
 			return result, err

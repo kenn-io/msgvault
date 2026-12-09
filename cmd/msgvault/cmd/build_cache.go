@@ -194,6 +194,11 @@ func wrapError(err error, message string) error {
 	return fmt.Errorf("%s: %w", message, err)
 }
 
+// buildCacheBeforeSnapshotHook is a deterministic test seam for writes that
+// commit after identityStore reads revisions but before the export snapshot is
+// pinned.
+var buildCacheBeforeSnapshotHook func()
+
 // buildCacheAfterSnapshotHook is a deterministic test seam for writes that
 // race with cache construction after its source watermark is captured.
 var buildCacheAfterSnapshotHook func()
@@ -1156,7 +1161,7 @@ func buildCacheLockedAttempt(
 		_ = identityStore.Close()
 		return nil, fmt.Errorf("read identity revision: %w", err)
 	}
-	derivedDataRevision, err := identityStore.DerivedDataRevisionContext(ctx)
+	derivedDataRevision, policyDerivedRevisionCount, err := readStoreDerivedPolicyMetadata(ctx, identityStore)
 	if err != nil {
 		_ = identityStore.Close()
 		return nil, fmt.Errorf("read derived-data revision: %w", err)
@@ -1227,6 +1232,9 @@ func buildCacheLockedAttempt(
 	if err := registerCacheTextFunctions(ctx, db, textRepairs); err != nil {
 		return nil, err
 	}
+	if buildCacheBeforeSnapshotHook != nil {
+		buildCacheBeforeSnapshotHook()
+	}
 	sourceSnapshot, err := openCacheSourceSnapshot(ctx, db, dbPath)
 	if err != nil {
 		return nil, err
@@ -1242,6 +1250,15 @@ func buildCacheLockedAttempt(
 	conversationPolicyRevision, snapshotDerivedDataRevision, snapshotPolicyDerivedCount, err := readSnapshotPolicyMetadata(ctx, sourceSnapshot)
 	if err != nil {
 		return nil, err
+	}
+	// If only pure conversation policy transitions occurred between reading
+	// identityStore and pinning sourceSnapshot, advance our baseline pair to
+	// match sourceSnapshot so the build already accounts for those transitions.
+	if snapshotDerivedDataRevision >= derivedDataRevision &&
+		snapshotPolicyDerivedCount >= policyDerivedRevisionCount &&
+		(snapshotDerivedDataRevision-snapshotPolicyDerivedCount) == (derivedDataRevision-policyDerivedRevisionCount) {
+		derivedDataRevision = snapshotDerivedDataRevision
+		policyDerivedRevisionCount = snapshotPolicyDerivedCount
 	}
 	if hasPreviousState && conversationPolicyRevision != previousState.ConversationPolicyRevision {
 		fullRebuild = true
@@ -1775,12 +1792,12 @@ func buildCacheLockedAttempt(
 	publishErr := publishCache(ctx, staging, analyticsDir, publicationPlan, stateData)
 	if publishErr != nil && replaceAll && errors.Is(publishErr, store.ErrConversationPolicyStale) {
 		reconcileState := fullBuildPolicyReconcileState{
-			snapshotDerivedRevision:    snapshotDerivedDataRevision,
-			snapshotPolicyDerivedCount: snapshotPolicyDerivedCount,
-			hasRelatedChangeJournal:    hasRelatedChangeJournal > 0,
-			expectedBatchCount:         expectedBatchCount,
-			builderOverrides:           builderOverrides,
-			textRepairs:                textRepairs,
+			baseDerivedRevision:     derivedDataRevision,
+			basePolicyDerivedCount:  policyDerivedRevisionCount,
+			hasRelatedChangeJournal: hasRelatedChangeJournal > 0,
+			expectedBatchCount:      expectedBatchCount,
+			builderOverrides:        builderOverrides,
+			textRepairs:             textRepairs,
 		}
 		for attempt := 1; attempt <= maxFullBuildPolicyReconcileAttempts; attempt++ {
 			if mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](publishErr); ok {

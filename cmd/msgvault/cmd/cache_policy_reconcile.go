@@ -26,12 +26,24 @@ const maxFullBuildPolicyReconcileAttempts = 3
 const maxReconcileCheckedMessageFactIDs = 10_000
 
 type fullBuildPolicyReconcileState struct {
-	snapshotDerivedRevision    int64
-	snapshotPolicyDerivedCount int64
-	hasRelatedChangeJournal    bool
-	expectedBatchCount         int64
-	builderOverrides           []duckdbutil.BuilderOverrides
-	textRepairs                *cacheTextRepairs
+	baseDerivedRevision     int64
+	basePolicyDerivedCount  int64
+	hasRelatedChangeJournal bool
+	expectedBatchCount      int64
+	builderOverrides        []duckdbutil.BuilderOverrides
+	textRepairs             *cacheTextRepairs
+}
+
+func readStoreDerivedPolicyMetadata(ctx context.Context, st *store.Store) (derivedRev, policyDerivedCount int64, err error) {
+	querySQL := `SELECT
+		COALESCE(MAX(CASE WHEN key = 'derived_data_revision' THEN CAST(value AS BIGINT) END), 0),
+		COALESCE(MAX(CASE WHEN key = '` + store.ConversationPolicyDerivedRevisionCountKey + `' THEN CAST(value AS BIGINT) END), 0)
+	FROM archive_metadata
+	WHERE key IN ('derived_data_revision', '` + store.ConversationPolicyDerivedRevisionCountKey + `')`
+	if err := st.DB().QueryRowContext(ctx, querySQL).Scan(&derivedRev, &policyDerivedCount); err != nil {
+		return 0, 0, fmt.Errorf("read store derived policy metadata: %w", err)
+	}
+	return derivedRev, policyDerivedCount, nil
 }
 
 type reconcileMessageFactCheck struct {
@@ -252,17 +264,17 @@ func reconcileFullBuildConversationPolicy(
 
 	state.ConversationPolicyRevision = newPolicyRev
 	// Advance DerivedDataRevision only when every derived_data_revision bump
-	// since the initial snapshot was emitted strictly by conversation policy
+	// since our baseline pair was emitted strictly by conversation policy
 	// transitions (so (D - P) stayed constant). Any non-policy derived mutation
-	// leaves state.DerivedDataRevision conservative so the next staleness check
+	// (either before the initial snapshot or during the build) leaves
+	// state.DerivedDataRevision conservative so the next staleness check
 	// schedules normal catch-up.
-	if state.DerivedDataRevision == reconcileState.snapshotDerivedRevision &&
-		s2Derived >= reconcileState.snapshotDerivedRevision &&
-		s2PolicyDerived >= reconcileState.snapshotPolicyDerivedCount &&
-		(s2Derived-s2PolicyDerived) == (reconcileState.snapshotDerivedRevision-reconcileState.snapshotPolicyDerivedCount) {
+	if s2Derived >= reconcileState.baseDerivedRevision &&
+		s2PolicyDerived >= reconcileState.basePolicyDerivedCount &&
+		(s2Derived-s2PolicyDerived) == (reconcileState.baseDerivedRevision-reconcileState.basePolicyDerivedCount) {
 		state.DerivedDataRevision = s2Derived
-		reconcileState.snapshotDerivedRevision = s2Derived
-		reconcileState.snapshotPolicyDerivedCount = s2PolicyDerived
+		reconcileState.baseDerivedRevision = s2Derived
+		reconcileState.basePolicyDerivedCount = s2PolicyDerived
 	}
 
 	return true, "", nil

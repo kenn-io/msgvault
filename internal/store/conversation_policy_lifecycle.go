@@ -103,7 +103,7 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 			if err != nil {
 				return err
 			}
-			if err = s.configureConversationPolicyTx(ctx, tx, settings, string(raw), time.Now().UTC(), &refreshed, true); err != nil {
+			if err = s.configureConversationPolicyTx(ctx, tx, settings, string(raw), time.Now().UTC(), &refreshed, true, true); err != nil {
 				return err
 			}
 		}
@@ -111,7 +111,10 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 		// override no longer names it does not keep that tier until the next
 		// expiry pass.
 		if len(state.sourceRooms) > 0 {
-			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{ids: state.sourceRooms})
+			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{
+				ids:                state.sourceRooms,
+				nonPolicyLifecycle: true,
+			})
 			if err != nil {
 				return err
 			}
@@ -124,17 +127,12 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 		if err = s.bumpConversationPolicyRevision(ctx, tx); err != nil {
 			return err
 		}
+		if err = s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+			return err
+		}
 		if err = tx.QueryRowContext(ctx, `SELECT CAST(value AS BIGINT) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&refreshed.Revision); err != nil {
 			return err
 		}
-	}
-	// Always emit an unconditional non-policy derived_data_revision bump for
-	// lifecycle mutations (source merge, source removal, channel purge), even
-	// when the policy refresh above also moved conversation_policy_revision, so
-	// full-build policy reconciliation never misclassifies lifecycle changes as
-	// policy-only transitions.
-	if err = s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
-		return err
 	}
 	_, err = tx.ExecContext(ctx, advanceConversationPolicyCleanupSQL)
 	return err

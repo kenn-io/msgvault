@@ -584,6 +584,75 @@ func TestBuildCacheFullRebuildPolicyReconcilePreservesNonPolicyDerivedDrift(t *t
 	assertions.True(stale.HasUsablePublication)
 }
 
+func TestBuildCacheFullRebuildConvergesWhenPolicyMovesBeforeAndDuringSnapshot(t *testing.T) {
+	t.Run("policy-only-before-and-during-snapshot", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		c, s := policyCacheFixture(t)
+		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		buildCacheBeforeSnapshotHook = func() {
+			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+		}
+		buildCacheAfterSnapshotHook = func() {
+			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "cold-room", conversationpolicy.Full))
+		}
+		t.Cleanup(func() {
+			buildCacheBeforeSnapshotHook = nil
+			buildCacheAfterSnapshotHook = nil
+		})
+
+		_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+		requirements.NoError(err)
+		liveRev, err := s.ConversationPolicyRevision(t.Context())
+		requirements.NoError(err)
+		assertions.Equal(liveRev, state.ConversationPolicyRevision)
+		assertions.False(cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild,
+			"pure policy transitions before and during the export snapshot must converge without forcing another full rebuild")
+
+		e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+		requirements.NoError(err)
+		t.Cleanup(func() { require.NoError(t, e.Close()) })
+		res, err := e.QuerySQL(t.Context(), "SELECT id FROM messages")
+		requirements.NoError(err)
+		requirements.Len(res.Rows, 1)
+		assertions.EqualValues(2, res.Rows[0][0])
+	})
+
+	t.Run("non-policy-before-snapshot-is-still-detected", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		c, s := policyCacheFixture(t)
+		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		buildCacheBeforeSnapshotHook = func() {
+			require.NoError(t, s.AdvanceDerivedDataRevisionContext(t.Context()))
+		}
+		buildCacheAfterSnapshotHook = func() {
+			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+		}
+		t.Cleanup(func() {
+			buildCacheBeforeSnapshotHook = nil
+			buildCacheAfterSnapshotHook = nil
+		})
+
+		_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		stale := cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
+		assertions.True(stale.NeedsBuild)
+		assertions.True(stale.HasDerivedDataDrift)
+		assertions.True(stale.HasUsablePublication)
+	})
+}
+
 func TestIdentityRefreshPolicyChangeForcesRebuild(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
