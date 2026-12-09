@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/senderclass"
 )
@@ -35,17 +37,17 @@ func (c SenderClassCeilings) of(kind string) map[int64]senderclass.Relationship 
 	return c.Participants
 }
 
-// unfoldableAddress reports an address whose Unicode lowercase differs from
-// the ASCII-only fold SQL LOWER applies to recorded envelopes, so a none for it
-// cannot be trusted.
+// unfoldableAddress reports an address containing a non-ASCII rune with
+// distinct Unicode case forms (such as É or é). SQLite's ASCII-only LOWER
+// cannot match non-ASCII case across recorded envelopes or participant rows,
+// so a negative ("none") result for such an address cannot be trusted.
 func unfoldableAddress(address string) bool {
-	folded := []byte(address)
-	for i, c := range folded {
-		if c >= 'A' && c <= 'Z' {
-			folded[i] = c + 'a' - 'A'
+	for _, r := range address {
+		if r >= utf8.RuneSelf && (unicode.ToLower(r) != r || unicode.ToUpper(r) != r || unicode.SimpleFold(r) != r) {
+			return true
 		}
 	}
-	return address != "" && strings.ToLower(address) != string(folded)
+	return false
 }
 
 // SenderClassCeilingsContext derives ceilings from exact participant primary addresses,

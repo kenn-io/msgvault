@@ -191,6 +191,44 @@ func TestSenderClassCeilingsUnfoldableAddress(t *testing.T) {
 	assert.NotContains(t, got.Persons, person.ID)
 }
 
+func TestSenderClassCeilingsLowercaseUnicodeParticipantWithUppercaseRecipient(t *testing.T) {
+	f := storetest.New(t)
+	senderRelationshipMessage(t, f, true, "to", "Élodie@example.test")
+	senderRelationshipMessage(t, f, true, "to", "renée@example.test")
+	elodie := f.EnsureParticipant("élodie@example.test", "Elodie", "example.test")
+	renee := f.EnsureParticipant("renée@example.test", "Renee", "example.test")
+	control := f.EnsureParticipant("control@example.test", "Control", "example.test")
+
+	got, err := f.Store.SenderClassCeilingsContext(t.Context(), []int64{elodie, renee, control}, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, senderclass.RelationshipKnown, got.Participants[renee], "positive lowercase Unicode matches stay reported")
+	assert.Equal(t, senderclass.RelationshipNone, got.Participants[control])
+	if f.Store.IsPostgreSQL() {
+		assert.Equal(t, senderclass.RelationshipKnown, got.Participants[elodie])
+	} else {
+		assert.NotContains(t, got.Participants, elodie, "SQLite cannot rule out uppercase Unicode historical recipients")
+	}
+
+	person, _, err := f.Store.CreatePersonFromParticipant(elodie)
+	require.NoError(t, err)
+	_, err = f.Store.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "elodie-ascii@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	got, err = f.Store.SenderClassCeilingsContext(t.Context(), nil, []int64{person.ID}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, senderclass.RelationshipContact, got.Persons[person.ID], "positive contact from another address stays reported")
+
+	got, err = f.Store.SenderClassCeilingsContext(t.Context(), nil, []int64{person.ID}, []int64{f.Source.ID})
+	require.NoError(t, err)
+	if f.Store.IsPostgreSQL() {
+		assert.Equal(t, senderclass.RelationshipContact, got.Persons[person.ID])
+	} else {
+		assert.NotContains(t, got.Persons, person.ID, "scoped person with unfoldable lowercase Unicode omits negative result on SQLite")
+	}
+}
+
 func TestSenderClassCeilingsSkipInvalidAddresses(t *testing.T) {
 	f := storetest.New(t)
 	senderRelationshipMessage(t, f, true, "to", "known@example.test")
