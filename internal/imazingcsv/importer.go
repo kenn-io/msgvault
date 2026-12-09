@@ -822,7 +822,7 @@ func recordParticipantEmailObservations(
 			if originalValue == "" {
 				originalValue = identity.Value
 			}
-			sourceRef := "imazing_csv:participant:" + stableHash(string(identity.Kind), identity.Value)
+			sourceRef := "imazing_csv:participant:" + StableHash(string(identity.Kind), identity.Value)
 			if _, err := st.RecordContactObservationContext(ctx, participantID, store.ParticipantContactObservationInput{
 				SourceID: &sourceID, AddressKind: store.ContactAddressEmail,
 				OriginalValue: originalValue,
