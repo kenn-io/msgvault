@@ -557,6 +557,71 @@ func (c CardDAVStatusResponseRepairReason) Validate() error {
 	}
 }
 
+// CliMessageResponseSenderClass Authentication-gated sender identity class, derived at read time.
+type CliMessageResponseSenderClass string
+
+const (
+	CliMessageResponseSenderClassContact    CliMessageResponseSenderClass = "contact"
+	CliMessageResponseSenderClassKnown      CliMessageResponseSenderClass = "known"
+	CliMessageResponseSenderClassSelf       CliMessageResponseSenderClass = "self"
+	CliMessageResponseSenderClassUnverified CliMessageResponseSenderClass = "unverified"
+	CliMessageResponseSenderClassVerified   CliMessageResponseSenderClass = "verified"
+)
+
+// Validate checks if the CliMessageResponseSenderClass value is valid
+func (c CliMessageResponseSenderClass) Validate() error {
+	switch c {
+	case CliMessageResponseSenderClassContact, CliMessageResponseSenderClassKnown, CliMessageResponseSenderClassSelf, CliMessageResponseSenderClassUnverified, CliMessageResponseSenderClassVerified:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CliMessageResponseSenderClass value, got: %v", c))
+	}
+}
+
+// CliMessageResponseSenderClassBasis Why sender_class was returned.
+type CliMessageResponseSenderClassBasis string
+
+const (
+	CliMessageResponseSenderClassBasisAuthFailed          CliMessageResponseSenderClassBasis = "auth_failed"
+	CliMessageResponseSenderClassBasisCuratedPerson       CliMessageResponseSenderClassBasis = "curated_person"
+	CliMessageResponseSenderClassBasisDmarcPass           CliMessageResponseSenderClassBasis = "dmarc_pass"
+	CliMessageResponseSenderClassBasisEvidenceUnavailable CliMessageResponseSenderClassBasis = "evidence_unavailable"
+	CliMessageResponseSenderClassBasisInvalidRelationship CliMessageResponseSenderClassBasis = "invalid_relationship"
+	CliMessageResponseSenderClassBasisNoAuthEvidence      CliMessageResponseSenderClassBasis = "no_auth_evidence"
+	CliMessageResponseSenderClassBasisOwnerSentTo         CliMessageResponseSenderClassBasis = "owner_sent_to"
+	CliMessageResponseSenderClassBasisPlatform            CliMessageResponseSenderClassBasis = "platform"
+	CliMessageResponseSenderClassBasisSourceOwned         CliMessageResponseSenderClassBasis = "source_owned"
+)
+
+// Validate checks if the CliMessageResponseSenderClassBasis value is valid
+func (c CliMessageResponseSenderClassBasis) Validate() error {
+	switch c {
+	case CliMessageResponseSenderClassBasisAuthFailed, CliMessageResponseSenderClassBasisCuratedPerson, CliMessageResponseSenderClassBasisDmarcPass, CliMessageResponseSenderClassBasisEvidenceUnavailable, CliMessageResponseSenderClassBasisInvalidRelationship, CliMessageResponseSenderClassBasisNoAuthEvidence, CliMessageResponseSenderClassBasisOwnerSentTo, CliMessageResponseSenderClassBasisPlatform, CliMessageResponseSenderClassBasisSourceOwned:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CliMessageResponseSenderClassBasis value, got: %v", c))
+	}
+}
+
+// CliMessageResponseSenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+type CliMessageResponseSenderRelationship string
+
+const (
+	CliMessageResponseSenderRelationshipContact CliMessageResponseSenderRelationship = "contact"
+	CliMessageResponseSenderRelationshipKnown   CliMessageResponseSenderRelationship = "known"
+	CliMessageResponseSenderRelationshipNone    CliMessageResponseSenderRelationship = "none"
+)
+
+// Validate checks if the CliMessageResponseSenderRelationship value is valid
+func (c CliMessageResponseSenderRelationship) Validate() error {
+	switch c {
+	case CliMessageResponseSenderRelationshipContact, CliMessageResponseSenderRelationshipKnown, CliMessageResponseSenderRelationshipNone:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CliMessageResponseSenderRelationship value, got: %v", c))
+	}
+}
+
 type ConnectionSyncOutcomeStatus string
 
 const (
@@ -1473,6 +1538,71 @@ func (m MeetingScopeRequestDeletion) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MeetingScopeRequestDeletion value, got: %v", m))
+	}
+}
+
+// MessageDetailSenderClass Authentication-gated sender identity class, derived at read time.
+type MessageDetailSenderClass string
+
+const (
+	MessageDetailSenderClassContact    MessageDetailSenderClass = "contact"
+	MessageDetailSenderClassKnown      MessageDetailSenderClass = "known"
+	MessageDetailSenderClassSelf       MessageDetailSenderClass = "self"
+	MessageDetailSenderClassUnverified MessageDetailSenderClass = "unverified"
+	MessageDetailSenderClassVerified   MessageDetailSenderClass = "verified"
+)
+
+// Validate checks if the MessageDetailSenderClass value is valid
+func (m MessageDetailSenderClass) Validate() error {
+	switch m {
+	case MessageDetailSenderClassContact, MessageDetailSenderClassKnown, MessageDetailSenderClassSelf, MessageDetailSenderClassUnverified, MessageDetailSenderClassVerified:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageDetailSenderClass value, got: %v", m))
+	}
+}
+
+// MessageDetailSenderClassBasis Why sender_class was returned.
+type MessageDetailSenderClassBasis string
+
+const (
+	MessageDetailSenderClassBasisAuthFailed          MessageDetailSenderClassBasis = "auth_failed"
+	MessageDetailSenderClassBasisCuratedPerson       MessageDetailSenderClassBasis = "curated_person"
+	MessageDetailSenderClassBasisDmarcPass           MessageDetailSenderClassBasis = "dmarc_pass"
+	MessageDetailSenderClassBasisEvidenceUnavailable MessageDetailSenderClassBasis = "evidence_unavailable"
+	MessageDetailSenderClassBasisInvalidRelationship MessageDetailSenderClassBasis = "invalid_relationship"
+	MessageDetailSenderClassBasisNoAuthEvidence      MessageDetailSenderClassBasis = "no_auth_evidence"
+	MessageDetailSenderClassBasisOwnerSentTo         MessageDetailSenderClassBasis = "owner_sent_to"
+	MessageDetailSenderClassBasisPlatform            MessageDetailSenderClassBasis = "platform"
+	MessageDetailSenderClassBasisSourceOwned         MessageDetailSenderClassBasis = "source_owned"
+)
+
+// Validate checks if the MessageDetailSenderClassBasis value is valid
+func (m MessageDetailSenderClassBasis) Validate() error {
+	switch m {
+	case MessageDetailSenderClassBasisAuthFailed, MessageDetailSenderClassBasisCuratedPerson, MessageDetailSenderClassBasisDmarcPass, MessageDetailSenderClassBasisEvidenceUnavailable, MessageDetailSenderClassBasisInvalidRelationship, MessageDetailSenderClassBasisNoAuthEvidence, MessageDetailSenderClassBasisOwnerSentTo, MessageDetailSenderClassBasisPlatform, MessageDetailSenderClassBasisSourceOwned:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageDetailSenderClassBasis value, got: %v", m))
+	}
+}
+
+// MessageDetailSenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+type MessageDetailSenderRelationship string
+
+const (
+	MessageDetailSenderRelationshipContact MessageDetailSenderRelationship = "contact"
+	MessageDetailSenderRelationshipKnown   MessageDetailSenderRelationship = "known"
+	MessageDetailSenderRelationshipNone    MessageDetailSenderRelationship = "none"
+)
+
+// Validate checks if the MessageDetailSenderRelationship value is valid
+func (m MessageDetailSenderRelationship) Validate() error {
+	switch m {
+	case MessageDetailSenderRelationshipContact, MessageDetailSenderRelationshipKnown, MessageDetailSenderRelationshipNone:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageDetailSenderRelationship value, got: %v", m))
 	}
 }
 

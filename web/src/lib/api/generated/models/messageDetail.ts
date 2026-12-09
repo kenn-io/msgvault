@@ -4,6 +4,9 @@
 import type { AttachmentInfo } from "./attachmentInfo";
 import type { CalendarProjection } from "./calendarProjection";
 import type { ConversationParticipant } from "./conversationParticipant";
+import type { MessageDetailSenderClass } from "./messageDetailSenderClass";
+import type { MessageDetailSenderClassBasis } from "./messageDetailSenderClassBasis";
+import type { MessageDetailSenderRelationship } from "./messageDetailSenderRelationship";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface MessageDetail {
@@ -35,6 +38,12 @@ export interface MessageDetail {
   message_type?: string;
   related_message_id?: number;
   sender_auth?: SenderAuthVerdict;
+  /** Authentication-gated sender identity class, derived at read time. */
+  sender_class?: MessageDetailSenderClass;
+  /** Why sender_class was returned. */
+  sender_class_basis?: MessageDetailSenderClassBasis;
+  /** Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable. */
+  sender_relationship?: MessageDetailSenderRelationship;
   sent_at: string;
   size_bytes: number;
   snippet: string;

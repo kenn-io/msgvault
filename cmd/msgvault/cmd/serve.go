@@ -2720,6 +2720,10 @@ func (a *storeAPIAdapter) MessageHeaderBlockContext(ctx context.Context, id int6
 	return a.store.MessageHeaderBlockContext(ctx, id)
 }
 
+func (a *storeAPIAdapter) MessageSenderEvidenceContext(ctx context.Context, messageID int64, sourceIDs []int64) (store.MessageSenderEvidence, error) {
+	return a.store.MessageSenderEvidenceContext(ctx, messageID, sourceIDs)
+}
+
 func (a *storeAPIAdapter) GetArchivedMessageRaw(ctx context.Context, id int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

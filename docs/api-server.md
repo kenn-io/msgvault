@@ -197,7 +197,12 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.66.0**.
+it is separate from the binary release version. The current schema is **5.74.0**.
+
+Schema 5.74.0 adds `sender_class`, `sender_class_basis`, and
+`sender_relationship` to message details and `GET /api/v1/cli/message`; see
+[sender class](configuration.md#sender-class). List and search responses omit
+these fields.
 
 Schema 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 

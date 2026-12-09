@@ -3054,6 +3054,55 @@ components:
           type: string
         sender_auth:
           $ref: "#/components/schemas/SenderAuthVerdict"
+        sender_class:
+          description: Authentication-gated sender identity class, derived at read time.
+          enum:
+            - unverified
+            - verified
+            - known
+            - contact
+            - self
+          type: string
+          x-enum-names:
+            - CliMessageResponseSenderClassUnverified
+            - CliMessageResponseSenderClassVerified
+            - CliMessageResponseSenderClassKnown
+            - CliMessageResponseSenderClassContact
+            - CliMessageResponseSenderClassSelf
+        sender_class_basis:
+          description: Why sender_class was returned.
+          enum:
+            - source_owned
+            - auth_failed
+            - no_auth_evidence
+            - curated_person
+            - owner_sent_to
+            - dmarc_pass
+            - platform
+            - invalid_relationship
+            - evidence_unavailable
+          type: string
+          x-enum-names:
+            - CliMessageResponseSenderClassBasisSourceOwned
+            - CliMessageResponseSenderClassBasisAuthFailed
+            - CliMessageResponseSenderClassBasisNoAuthEvidence
+            - CliMessageResponseSenderClassBasisCuratedPerson
+            - CliMessageResponseSenderClassBasisOwnerSentTo
+            - CliMessageResponseSenderClassBasisDmarcPass
+            - CliMessageResponseSenderClassBasisPlatform
+            - CliMessageResponseSenderClassBasisInvalidRelationship
+            - CliMessageResponseSenderClassBasisEvidenceUnavailable
+        sender_relationship:
+          description: Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+          enum:
+            - contact
+            - known
+            - none
+          type: string
+          x-enum-names:
+            - CliMessageResponseSenderRelationshipContact
+            - CliMessageResponseSenderRelationshipKnown
+            - CliMessageResponseSenderRelationshipNone
         sent_at:
           format: date-time
           type: string
@@ -8861,6 +8910,55 @@ components:
           type: integer
         sender_auth:
           $ref: "#/components/schemas/SenderAuthVerdict"
+        sender_class:
+          description: Authentication-gated sender identity class, derived at read time.
+          enum:
+            - unverified
+            - verified
+            - known
+            - contact
+            - self
+          type: string
+          x-enum-names:
+            - MessageDetailSenderClassUnverified
+            - MessageDetailSenderClassVerified
+            - MessageDetailSenderClassKnown
+            - MessageDetailSenderClassContact
+            - MessageDetailSenderClassSelf
+        sender_class_basis:
+          description: Why sender_class was returned.
+          enum:
+            - source_owned
+            - auth_failed
+            - no_auth_evidence
+            - curated_person
+            - owner_sent_to
+            - dmarc_pass
+            - platform
+            - invalid_relationship
+            - evidence_unavailable
+          type: string
+          x-enum-names:
+            - MessageDetailSenderClassBasisSourceOwned
+            - MessageDetailSenderClassBasisAuthFailed
+            - MessageDetailSenderClassBasisNoAuthEvidence
+            - MessageDetailSenderClassBasisCuratedPerson
+            - MessageDetailSenderClassBasisOwnerSentTo
+            - MessageDetailSenderClassBasisDmarcPass
+            - MessageDetailSenderClassBasisPlatform
+            - MessageDetailSenderClassBasisInvalidRelationship
+            - MessageDetailSenderClassBasisEvidenceUnavailable
+        sender_relationship:
+          description: Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+          enum:
+            - contact
+            - known
+            - none
+          type: string
+          x-enum-names:
+            - MessageDetailSenderRelationshipContact
+            - MessageDetailSenderRelationshipKnown
+            - MessageDetailSenderRelationshipNone
         sent_at:
           type: string
         size_bytes:
@@ -18064,7 +18162,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.66.0
+  version: 5.74.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

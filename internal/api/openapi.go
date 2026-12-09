@@ -476,7 +476,8 @@ import (
 // 5.61.0 adds PST import omissions to source status: folders and attachments_too_large causes, from_pst, and imports_need_attachments.
 // 5.62.0 includes Discord package skips in the source summary.
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
-const APISchemaVersion = "5.66.0"
+// 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
+const APISchemaVersion = "5.74.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1413,11 +1414,12 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			mime.Nullable = true
 		}
 	}
-	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow"} {
+	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail"} {
 		if schema := schemas[name]; schema != nil {
 			for property, suffix := range map[string]string{
 				"mime_families": "MimeFamilies", "mime_family": "MimeFamily",
 				"directions": "Directions", "content_state": "ContentState", "filename_match": "FilenameMatch",
+				"sender_class": "SenderClass", "sender_class_basis": "SenderClassBasis", "sender_relationship": "SenderRelationship",
 			} {
 				field := schema.Properties[property]
 				if field == nil {
@@ -1430,7 +1432,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				for i, value := range field.Enum {
 					text, ok := value.(string)
 					if !ok {
-						panic("filename suggestion enum must contain strings")
+						panic("client codegen enum must contain strings")
 					}
 					values[i] = text
 				}

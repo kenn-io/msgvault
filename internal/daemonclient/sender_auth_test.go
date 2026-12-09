@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/senderclass"
 )
 
 func TestRemoteMessageReadsKeepSenderAuth(t *testing.T) {
@@ -28,12 +29,14 @@ func TestRemoteMessageReadsKeepSenderAuth(t *testing.T) {
 				if tc.name == "CLI" {
 					from = []any{map[string]any{"email": "sender@example.test"}}
 				}
-				writeJSONResponse(t, w, map[string]any{"id": 42, "sent_at": "2026-11-03T12:00:00Z", "from": from, "sender_auth": map[string]any{"verified": true, "domain": "example.test", "authserv_id": "mx.google.com", "spf": "pass", "dkim": "policy", "dmarc": "pass"}})
+				writeJSONResponse(t, w, map[string]any{"id": 42, "sent_at": "2026-11-03T12:00:00Z", "from": from, "sender_auth": map[string]any{"verified": true, "domain": "example.test", "authserv_id": "mx.google.com", "spf": "pass", "dkim": "policy", "dmarc": "pass"},
+					"sender_class": "verified", "sender_class_basis": "dmarc_pass", "sender_relationship": "none"})
 			})
 			got, err := tc.read(t.Context(), client)
 			require.NoError(t, err)
 			require.NotNil(t, got)
 			assert.Equal(t, &senderauth.Verdict{Verified: true, Domain: "example.test", AuthservID: "mx.google.com", SPF: "pass", DKIM: "policy", DMARC: "pass"}, got.SenderAuth)
+			assert.Equal(t, senderclass.Readout{SenderClass: senderclass.Verified, SenderClassBasis: senderclass.DMARCPass, SenderRelationship: senderclass.RelationshipNone}, got.Readout)
 		})
 	}
 }
