@@ -75,9 +75,12 @@ func (s *Server) registerParticipantRoutes(api huma.API) {
 	registerExploreRoute[IdentitySearchHTTPRequest, ParticipantSearchHTTPResponse](
 		api, "searchParticipants", "/participants/search", "Search observed participant clusters", s.handleSearchParticipants,
 	)
-	registerAnalyticalDetailRoute[query.PersonSummary](
-		api, "getParticipant", http.MethodGet, "/participants/{id}", "Get one observed participant cluster", s.handleGetParticipant,
-	)
+	getParticipantOp := rawAPIV1Operation("getParticipant", http.MethodGet, "/participants/{id}", "Get one observed participant cluster")
+	getParticipantOp.Parameters = append(getParticipantOp.Parameters,
+		queryBooleanParam("include_sender_ceiling", "Include sender_class_ceiling and sender_class_ceiling_basis (defaults to true)"))
+	getParticipantOp.Responses = jsonResponsesFor[query.PersonSummary](api)
+	getParticipantOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
+	registerRawHumaRoute(api, getParticipantOp, s.handleGetParticipant)
 	registerAnalyticalDetailRoute[query.PersonInboxResponse](
 		api, "listParticipantInboxes", http.MethodGet, "/participants/{id}/inboxes", "List one participant cluster's messaging inboxes", s.handleParticipantInboxes,
 	)
@@ -231,6 +234,13 @@ func (s *Server) handleGetParticipant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	includeSenderCeiling := true
+	if parsed, present, err := queryBool(r, "include_sender_ceiling"); err != nil {
+		s.rejectBadParam(w, err)
+		return
+	} else if present {
+		includeSenderCeiling = parsed
+	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.PeopleAnalyzer)
 	if !ok {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
@@ -260,7 +270,9 @@ func (s *Server) handleGetParticipant(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.attachPersonProfile(r.Context(), person, id, members)
-	s.fillParticipantSenderCeiling(r.Context(), person, id)
+	if includeSenderCeiling {
+		s.fillParticipantSenderCeiling(r.Context(), person, id)
+	}
 	writeJSON(w, http.StatusOK, person)
 }
 

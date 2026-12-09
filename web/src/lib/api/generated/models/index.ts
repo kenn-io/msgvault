@@ -419,6 +419,7 @@ export * from "./getOrganizationHistoryPathParameters";
 export * from "./getOrganizationPathParameters";
 export * from "./getOrganizationProfileMediaContentPathParameters";
 export * from "./getParticipantContextSummaryPathParameters";
+export * from "./getParticipantParams";
 export * from "./getParticipantPathParameters";
 export * from "./getParticipantTimelinePathParameters";
 export * from "./getPersonActivityDayParams";

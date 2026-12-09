@@ -189,6 +189,7 @@ import type {
   GetOrganizationHistoryPathParameters,
   GetOrganizationPathParameters,
   GetOrganizationProfileMediaContentPathParameters,
+  GetParticipantParams,
   GetParticipantPathParameters,
   GetPersonActivityDayParams,
   GetPersonActivityDayPathParameters,
@@ -3089,12 +3090,14 @@ export const completeParticipants = (
  */
 export const getParticipant = (
   { id }: GetParticipantPathParameters,
+  params?: GetParticipantParams,
   options?: SecondParameter<typeof orvalFetch<PersonSummary>>,
 ) => {
   return orvalFetch<PersonSummary>(
     {
       url: `/api/v1/participants/${encodeURIComponent(String(id))}`,
       method: "GET",
+      params,
     },
     options,
   );

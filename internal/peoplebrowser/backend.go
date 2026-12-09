@@ -36,6 +36,12 @@ type ProfileLister interface {
 	ListProfiles(ctx context.Context) ([]store.Person, error)
 }
 
+// ContactSummaryReader fetches an observed participant summary without
+// computing sender relationship ceilings, for search and list preparation.
+type ContactSummaryReader interface {
+	GetContactSummary(ctx context.Context, participantID int64) (*query.PersonSummary, error)
+}
+
 type CalendarRequest struct {
 	ParticipantID int64
 	Year          int

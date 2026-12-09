@@ -8300,6 +8300,7 @@ func (o *SearchParticipantsRequestOptions) GetHeader() (map[string]string, error
 // GetParticipantRequestOptions is the options needed to make a request to GetParticipant.
 type GetParticipantRequestOptions struct {
 	PathParams *GetParticipantPath
+	Query      *GetParticipantQuery
 }
 
 // Validate validates all the fields in the options.
@@ -8311,6 +8312,14 @@ func (o *GetParticipantRequestOptions) Validate() error {
 		if v, ok := any(o.PathParams).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("PathParams", err)
+			}
+		}
+	}
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
 			}
 		}
 	}
@@ -8328,7 +8337,7 @@ func (o *GetParticipantRequestOptions) GetPathParams() (map[string]any, error) {
 
 // GetQuery returns the query params as a map.
 func (o *GetParticipantRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	return runtime.AsMap[any](o.Query)
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.

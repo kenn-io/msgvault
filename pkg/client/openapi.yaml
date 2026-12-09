@@ -29074,6 +29074,11 @@ paths:
           schema:
             format: int64
             type: integer
+        - description: Include sender_class_ceiling and sender_class_ceiling_basis (defaults to true)
+          in: query
+          name: include_sender_ceiling
+          schema:
+            type: boolean
       responses:
         "200":
           content:

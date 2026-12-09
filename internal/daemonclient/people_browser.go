@@ -159,12 +159,29 @@ func validatePeopleRelationshipYear(year int, timezone string, now time.Time) er
 func (b *PeopleBrowser) GetContact(
 	ctx context.Context, participantID int64,
 ) (*query.PersonSummary, error) {
+	return b.getContact(ctx, participantID, nil)
+}
+
+func (b *PeopleBrowser) GetContactSummary(
+	ctx context.Context, participantID int64,
+) (*query.PersonSummary, error) {
+	return b.getContact(ctx, participantID, new(false))
+}
+
+func (b *PeopleBrowser) getContact(
+	ctx context.Context, participantID int64, includeSenderCeiling *bool,
+) (*query.PersonSummary, error) {
+	options := &generated.GetParticipantRequestOptions{
+		PathParams: &generated.GetParticipantPath{ID: participantID},
+	}
+	if includeSenderCeiling != nil {
+		options.Query = &generated.GetParticipantQuery{
+			IncludeSenderCeiling: includeSenderCeiling,
+		}
+	}
 	resp, err := APIResponse(b.engine.store,
 		func(client *apiclient.Client) (*generated.GetParticipantResp, error) {
-			return client.GetParticipantWithResponse(ctx,
-				&generated.GetParticipantRequestOptions{
-					PathParams: &generated.GetParticipantPath{ID: participantID},
-				})
+			return client.GetParticipantWithResponse(ctx, options)
 		})
 	if err != nil {
 		var apiErr *APIError
