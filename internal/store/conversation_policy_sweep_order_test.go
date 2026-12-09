@@ -158,3 +158,53 @@ func TestPostgresTierChangeWaitsForEnrichmentResultPolicyLock(t *testing.T) {
 	requirements.NoError(<-committed)
 	requirements.NoError(<-changed)
 }
+
+// A tier change that resolves facts again takes the attribute definition lock
+// before any person row, the order definition activation and fact commits
+// use. While a definition change holds that lock, the tier change waits on it
+// without holding the person's row.
+func TestPostgresTierChangeLocksDefinitionsBeforePeople(t *testing.T) {
+	requirements := require.New(t)
+
+	s, person, source, _, _ := policyFactFixture(t)
+	if !s.IsPostgreSQL() {
+		t.Skip("PostgreSQL lock ordering")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	holder, err := s.DB().BeginTx(ctx, nil)
+	requirements.NoError(err)
+	defer func() { _ = holder.Rollback() }()
+	_, err = holder.ExecContext(ctx, `LOCK TABLE attribute_definitions IN EXCLUSIVE MODE`)
+	requirements.NoError(err)
+
+	peer, err := OpenForTest(t.Context(), s.dbPath)
+	requirements.NoError(err)
+	defer func() { require.NoError(t, peer.Close()) }()
+	peer.DB().SetMaxOpenConns(1)
+	var peerPID int
+	requirements.NoError(peer.DB().QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&peerPID))
+	changed := make(chan error, 1)
+	go func() {
+		changed <- peer.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Cold)
+	}()
+	var waiting string
+	for waiting == "" {
+		select {
+		case err := <-changed:
+			requirements.NoError(err)
+			requirements.FailNow("the tier change finished without waiting for the definition lock")
+		default:
+		}
+		requirements.NoError(ctx.Err())
+		requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT COALESCE(MIN(query), '')
+			FROM pg_stat_activity WHERE pid = $1 AND cardinality(pg_blocking_pids(pid)) > 0`, peerPID).Scan(&waiting))
+	}
+	requirements.Contains(waiting, "attribute_definitions", "the tier change waits on the definition lock")
+	var locked int64
+	requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT id FROM persons WHERE id = $1 FOR UPDATE NOWAIT`, person).Scan(&locked),
+		"the waiting tier change holds no person row")
+
+	requirements.NoError(holder.Rollback())
+	requirements.NoError(<-changed)
+}

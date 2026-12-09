@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -49,15 +51,38 @@ func (s *Store) invalidateConversationPolicyPeopleTx(ctx context.Context, tx *lo
 	if len(people) == 0 {
 		return nil
 	}
-	if err := s.bumpAuthorizedPersonEnrichmentRevisionsTx(ctx, tx, people...); err != nil {
-		return err
-	}
+	// Find the rebuild set first. A fact-generation apply locks the person's
+	// generation key, then the attribute definitions, then person rows, so
+	// take those locks in that order before any person row is updated.
+	cited := make(map[int64][]int64)
 	for _, person := range people {
 		evidence, err := s.personFactEvidenceCitingRoomsTx(ctx, tx, person, conversationIDs)
 		if err != nil {
 			return err
 		}
-		if len(evidence) == 0 {
+		if len(evidence) > 0 {
+			cited[person] = evidence
+		}
+	}
+	for _, person := range people {
+		if _, ok := cited[person]; !ok {
+			continue
+		}
+		if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", person); err != nil {
+			return err
+		}
+	}
+	if len(cited) > 0 {
+		if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, false); err != nil {
+			return err
+		}
+	}
+	if err := s.bumpAuthorizedPersonEnrichmentRevisionsTx(ctx, tx, people...); err != nil {
+		return err
+	}
+	for _, person := range people {
+		evidence, ok := cited[person]
+		if !ok {
 			continue
 		}
 		if err := execInChunksContext(ctx, tx, evidence, []any{person},
@@ -137,9 +162,7 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 	if len(targets) == 0 {
 		return nil
 	}
-	if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", person); err != nil {
-		return err
-	}
+	// The caller holds this person's generation key and the definition lock.
 	catalog, err := s.buildPersonFactCatalogContext(ctx, tx, false)
 	if err != nil {
 		return err
@@ -182,7 +205,9 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 			if err != nil {
 				return err
 			}
-			policy = latest.Policy
+			if policy, err = s.personFactProfilePolicyTx(ctx, tx, latest.Policy.ProviderPolicyFingerprint); err != nil {
+				return err
+			}
 		}
 		descriptor, eligibility, err := s.loadPersonFactTargetDescriptorTx(
 			ctx, tx, target.Kind, target.Key, target.Fallback, policy.AllowSensitive)
@@ -202,4 +227,29 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 		}
 	}
 	return s.invalidateResolverInferenceExportTx(ctx, tx, person, inferenceBefore[person], systemRetirements)
+}
+
+// personFactProfilePolicyTx recovers the policy a claim generation ran under.
+// The ledger keeps only the provider policy fingerprint, which names the
+// durable sweep or enrichment profile that set the sensitive permission.
+func (s *Store) personFactProfilePolicyTx(ctx context.Context, tx *loggedTx, fingerprint string) (personfacts.PolicyContext, error) {
+	policy := personfacts.PolicyContext{ProviderPolicyFingerprint: fingerprint}
+	err := tx.QueryRowContext(ctx, `SELECT allow_sensitive FROM person_inference_profiles WHERE fingerprint=?`, fingerprint).Scan(&policy.AllowSensitive)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return policy, err
+	}
+	var policyJSON string
+	err = tx.QueryRowContext(ctx, `SELECT CAST(policy_json AS TEXT) FROM person_enrichment_profiles WHERE fingerprint=?`, fingerprint).Scan(&policyJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return policy, nil
+	}
+	if err != nil {
+		return policy, err
+	}
+	var stored storedPersonEnrichmentPolicy
+	if err := json.Unmarshal([]byte(policyJSON), &stored); err != nil {
+		return policy, fmt.Errorf("decode person enrichment profile policy: %w", err)
+	}
+	policy.AllowSensitive = stored.AllowSensitiveTargets
+	return policy, nil
 }

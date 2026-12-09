@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,14 @@ import (
 
 func policyFactFixture(t *testing.T) (*Store, int64, int64, int64, personfacts.ProposedClaim) {
 	t.Helper()
-	s, person, targets := newPersonFactProjectionStore(t)
+	return policyFactFixtureFor(t, AttributeSlugPrimaryChannel, `"chat"`, nil)
+}
+
+// policyFactFixtureFor projects one fact for the target from a Full room's
+// message. A non-nil policy replaces the default generation policy.
+func policyFactFixtureFor(t *testing.T, slug, value string, policy *personfacts.PolicyContext) (*Store, int64, int64, int64, personfacts.ProposedClaim) {
+	t.Helper()
+	s, person, _ := newPersonFactProjectionStore(t)
 	pid, err := s.EnsureParticipant("policy@example.test", "Policy Person", "example.test")
 	require.NoError(t, err)
 	_, err = s.db.Exec(`INSERT INTO person_participants(person_id,participant_id) VALUES(?,?)`, person, pid)
@@ -36,10 +44,13 @@ func policyFactFixture(t *testing.T) (*Store, int64, int64, int64, personfacts.P
 	alignment, err := (PersonSweepEvidenceAligner{Store: s}).Align(t.Context(), evidence)
 	require.NoError(t, err)
 	require.True(t, alignment.Accepted, "%+v", alignment.Failure)
-	claim := personFactProjectionClaim(person, targets[AttributeSlugPrimaryChannel], `"chat"`, "policy")
+	claim := personFactProjectionClaim(person, projectionTargetBySlug(t, s, slug), value, "policy")
 	claim.Evidence = []personfacts.EvidenceInput{evidence}
 	input := personFactProjectionInput(person, "policy-initial", []personfacts.ProposedClaim{claim}, nil)
 	input.ResolvedAt = time.Now().UTC()
+	if policy != nil {
+		input.Policy = *policy
+	}
 	result, err := s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
 	require.NoError(t, err)
 	require.NotEmpty(t, result.Projections)
@@ -180,4 +191,31 @@ func TestConversationPolicyPeoplePreservesIndependentFullEvidence(t *testing.T) 
 	assertions.Len(policyFactValues(t, s, person), 1)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "independent-full", conversationpolicy.Cold))
 	assertions.Empty(policyFactValues(t, s, person))
+}
+
+// A sensitive fact keeps its run's permission when its room changes tier.
+// The ledger does not store that permission, so the rebuild recovers it from
+// the sweep profile; without it the Cold room's value would stay projected.
+func TestConversationPolicyPeopleSensitiveFactFollowsTier(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	fingerprint := strings.Repeat("c", 64)
+	s, person, source, _, _ := policyFactFixtureFor(t, AttributeSlugReligion, `"Buddhist"`,
+		&personfacts.PolicyContext{AllowSensitive: true, ProviderPolicyFingerprint: fingerprint})
+	_, err := s.db.Exec(`INSERT INTO person_inference_profiles (fingerprint, provider_kind, endpoint, model, api_key_env,
+		retention_posture, training_posture, allowed_sources, source_since, allow_sensitive, policy_json)
+		VALUES (?, 'openai_chat', 'https://api.example.test/v1', 'model', 'TEST_KEY', 'zero_retention', 'no_training', '[]', '2025-01-01', TRUE, '{}')`, fingerprint)
+	requirements.NoError(err)
+	values := func() []PersonAttributeValue {
+		t.Helper()
+		current, err := s.ListPersonAttributeValuesContext(t.Context(), person, PersonAttributeQuery{DefinitionSlug: AttributeSlugReligion})
+		requirements.NoError(err)
+		return current
+	}
+	requirements.NotEmpty(values())
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
+	assertions.Empty(values(), "the Cold room's sensitive value is withdrawn")
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Full))
+	assertions.NotEmpty(values(), "promotion restores the permitted value")
 }
