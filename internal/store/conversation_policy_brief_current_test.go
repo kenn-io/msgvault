@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,18 +42,4 @@ func TestPeopleWorkersColdPolicyWithdrawsPersistedCurrentBrief(t *testing.T) {
 	requirements.NoError(st.SetConversationPolicyOverride(ctx, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Full))
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	requirements.ErrorIs(err, store.ErrPersonBriefNotFound, "promotion cannot resurrect a superseded brief")
-}
-
-// Exercise the actual public commit with a fresh caller context, as durable
-// callers do; the original cited evidence must still be checked in its TX.
-type coldBriefCommitSink struct {
-	*store.Store
-
-	before func()
-	ctx    context.Context
-}
-
-func (s coldBriefCommitSink) ApplyPersonSweep(_ context.Context, request peoplesweep.ApplyRequest) (peoplesweep.ApplyResult, error) {
-	s.before()
-	return s.Store.ApplyPersonSweep(s.ctx, request)
 }

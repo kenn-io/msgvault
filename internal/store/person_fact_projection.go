@@ -328,7 +328,7 @@ func (s *Store) applyPreparedPersonFactGenerationTrackingTx(
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&revision); err != nil {
 			return nil, metadata, err
 		}
-		if _, err := s.reconcileConversationPolicyFactsTx(ctx, tx, input.PersonID, revision); err != nil {
+		if err := s.reconcileConversationPolicyFactsTx(ctx, tx, input.PersonID, revision); err != nil {
 			return nil, metadata, err
 		}
 	}

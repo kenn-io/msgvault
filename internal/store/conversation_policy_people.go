@@ -91,7 +91,7 @@ func (s *Store) invalidateConversationPolicyPeopleTx(ctx context.Context, tx *lo
 		return err
 	}
 	for _, person := range people {
-		if _, err = s.reconcileConversationPolicyFactsTx(ctx, tx, person, revision); err != nil {
+		if err = s.reconcileConversationPolicyFactsTx(ctx, tx, person, revision); err != nil {
 			return err
 		}
 	}
@@ -154,11 +154,11 @@ func (s *Store) conversationPolicyPeopleForRoomsTx(ctx context.Context, tx *logg
 }
 
 // reconcileConversationPolicyFactsTx records evidence whose room or message
-// changed and reports whether it recorded any.
-func (s *Store) reconcileConversationPolicyFactsTx(ctx context.Context, tx *loggedTx, person, revision int64) (bool, error) {
+// changed.
+func (s *Store) reconcileConversationPolicyFactsTx(ctx context.Context, tx *loggedTx, person, revision int64) error {
 	rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e WHERE e.person_id=? ORDER BY e.id`, person)
 	if err != nil {
-		return false, err
+		return err
 	}
 	var evidence []personfacts.Evidence
 	for rows.Next() {
@@ -174,10 +174,10 @@ func (s *Store) reconcileConversationPolicyFactsTx(ctx context.Context, tx *logg
 	}
 	_ = rows.Close()
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err = s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence); err != nil {
-		return false, err
+		return err
 	}
 	var changes []personfacts.EvidenceStatusChange
 	var latestStatusID int64
@@ -190,7 +190,7 @@ func (s *Store) reconcileConversationPolicyFactsTx(ctx context.Context, tx *logg
 		if !e.PolicyExcluded {
 			missing, err := s.personFactArchiveMessageMissingTx(ctx, tx, e.Input)
 			if err != nil {
-				return false, err
+				return err
 			}
 			if missing {
 				if !supported {
@@ -203,7 +203,7 @@ func (s *Store) reconcileConversationPolicyFactsTx(ctx context.Context, tx *logg
 				}
 				valid, err := s.personFactPolicyPromotionValidTx(ctx, tx, e.Input)
 				if err != nil {
-					return false, err
+					return err
 				}
 				if !valid {
 					continue
@@ -216,14 +216,14 @@ func (s *Store) reconcileConversationPolicyFactsTx(ctx context.Context, tx *logg
 		changes = append(changes, personfacts.EvidenceStatusChange{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: reason == personfacts.EvidenceStatusConversationFull, Reason: reason})
 	}
 	if len(changes) == 0 {
-		return false, nil
+		return nil
 	}
 	cursor := strconv.FormatInt(revision, 10) + ":" + strconv.FormatInt(latestStatusID, 10)
 	input := personfacts.GenerationInput{PersonID: person, SourceCursors: []personfacts.SourceCursor{{Lane: "conversation-policy", Start: cursor, End: cursor}}, ProgramID: "conversation-policy", ProgramVersion: "v1", ProgramFingerprint: sweepSHA256("conversation-policy/v1"), CatalogFingerprint: "current", Provider: "msgvault", ProviderVersion: "v1", ResolvedAt: time.Now().UTC(), Policy: personfacts.PolicyContext{AllowSensitive: true, ProviderPolicyFingerprint: "conversation-policy/v1"}, EvidenceStatusChanges: changes}
 	prepared, err := personfacts.PreparePersonFactGeneration(ctx, input, nil)
 	if err != nil {
-		return false, fmt.Errorf("prepare policy fact changes: %w", err)
+		return fmt.Errorf("prepare policy fact changes: %w", err)
 	}
 	_, _, err = s.applyPreparedPersonFactGenerationTrackingTx(ctx, tx, prepared, nil, false)
-	return err == nil, err
+	return err
 }
