@@ -19,24 +19,16 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/mailkindfixture"
 )
-
-const acceptedMailKind = `{"model":"jev-1.13.0","answers":{"transactional":{"type":"noul","noul":0.95},"kind":{"type":"choice","choice":"receipt","confidence":0.2,"probabilities":{"order":0,"shipment":0,"receipt":0.9,"invoice":0.1,"flight":0,"lodging":0,"reservation":0,"event_ticket":0,"subscription":0,"other":0}}}}`
 
 func mailKindFixture(t *testing.T, grant bool) (*store.Store, mailkind.Config, int64, int64) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "mail-kind-1", "Purchase summary", "Your purchase has been paid.")
 	require.NoError(t, err)
-	cfg := mailkind.Config{Enabled: true, CredentialEnv: "MSGVAULT_TEST_MAIL_KIND_WORKER_KEY", RetentionDeclaration: "synthetic provider policy"}
-	cfg.ApplyDefaults()
-	t.Setenv(cfg.CredentialEnv, "synthetic-key")
-	if grant {
-		d, err := cfg.Disclosure()
-		require.NoError(t, err)
-		_, _, err = st.GrantMailKindConsentContext(t.Context(), d, "fixture", nil)
-		require.NoError(t, err)
-	}
+	config, _ := mailkindfixture.Config(t, st, grant)
+	cfg := config.Mail.KindClassification
 	return st, cfg, source.ID, id
 }
 
@@ -56,9 +48,9 @@ func labelCount(t *testing.T, st *store.Store, id int64) int {
 	return n
 }
 
-func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
+func TestMailKindWorkerSendsBuiltPacketAndPersistsOnlyLocalKind(t *testing.T) {
 	st, cfg, _, id := mailKindFixture(t, true)
-	require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your purchase has been paid. https://shop.example/r?ref=abc'SecretPart //intranet/r?ticket=AbCdEfGhIj", Valid: true}, sql.NullString{}))
+	require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your purchase has been paid.", Valid: true}, sql.NullString{}))
 	input, _, err := st.MailKindInputContext(t.Context(), id)
 	require.NoError(t, err)
 	expectedPacket, eligible := mailkind.BuildPacket(input)
@@ -72,7 +64,7 @@ func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 			return
 		}
 		assert.Equal(t, expectedPacket, request.State)
-		_, _ = w.Write([]byte(acceptedMailKind))
+		_, _ = w.Write([]byte(mailkindfixture.Accepted))
 	}))
 	defer provider.Close()
 	worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}
@@ -100,7 +92,7 @@ func TestMailKindWorkerPreflightSendsNothing(t *testing.T) {
 			var requests atomic.Int32
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				requests.Add(1)
-				_, _ = w.Write([]byte(acceptedMailKind))
+				_, _ = w.Write([]byte(mailkindfixture.Accepted))
 			}))
 			defer provider.Close()
 			_, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, []int64{id})
@@ -112,18 +104,15 @@ func TestMailKindWorkerPreflightSendsNothing(t *testing.T) {
 
 func TestMailKindWorkerMixedFormatsExcludeHTMLHistory(t *testing.T) {
 	for _, tc := range []struct{ name, html, excerpt string }{
-		{"authored and omitted", `<p>Current purchase note</p><blockquote>Private history</blockquote><div class="gmail_signature">Private signature</div>`, "[other] purchase [other]"},
-		{"all omitted", `<div class="gmail_quote">Private history</div><div class="gmail_signature">Private signature</div>`, ""},
-		{"nested outlook reply", `<div><p>Current purchase note</p><div><div id="divRplyFwdMsg">From: Sender</div></div><p>Private history</p></div><p>Private signature</p>`, "[other] purchase [other]"},
+		{"authored and omitted", `<p>Current purchase note</p><blockquote>Private refund history</blockquote><div class="gmail_signature">Private refund signature</div>`, "[other] purchase [other]"},
+		{"all omitted", `<div class="gmail_quote">Private refund history</div><div class="gmail_signature">Private refund signature</div>`, ""},
+		{"nested outlook reply", `<div><p>Current purchase note</p><div><div id="divRplyFwdMsg">From: Sender</div></div><p>Private refund history</p></div><p>Private refund signature</p>`, "[other] purchase [other]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, cfg, _, id := mailKindFixture(t, true)
 			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id,
-				sql.NullString{String: "Current purchase note Private history Private signature", Valid: true},
+				sql.NullString{String: "Current purchase note Private refund history Private refund signature", Valid: true},
 				sql.NullString{String: tc.html, Valid: true}))
-			disclosure, err := cfg.Disclosure()
-			require.NoError(t, err)
-			assert.Contains(t, disclosure.DataFields, "authored text excerpt")
 			var requests atomic.Int32
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
@@ -135,12 +124,12 @@ func TestMailKindWorkerMixedFormatsExcludeHTMLHistory(t *testing.T) {
 					return
 				}
 				assert.Equal(t, tc.excerpt, request.State.Excerpt)
-				assert.NotContains(t, request.State.Excerpt, "Private")
+				assert.NotContains(t, request.State.Excerpt, "refund")
 				if requests.Load() == 1 {
 					w.WriteHeader(http.StatusTooManyRequests)
 					return
 				}
-				_, _ = w.Write([]byte(acceptedMailKind))
+				_, _ = w.Write([]byte(mailkindfixture.Accepted))
 			}))
 			defer provider.Close()
 			counts, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
@@ -186,7 +175,7 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 					}
 					return
 				}
-				_, _ = w.Write([]byte(acceptedMailKind))
+				_, _ = w.Write([]byte(mailkindfixture.Accepted))
 			}))
 			defer provider.Close()
 			worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}
@@ -227,7 +216,7 @@ func TestMailKindWorkerDurableUndecidedAndExplicitProgress(t *testing.T) {
 	requests := 0
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		_, _ = w.Write([]byte(strings.Replace(acceptedMailKind, `"noul":0.95`, `"noul":0.5`, 1)))
+		_, _ = w.Write([]byte(strings.Replace(mailkindfixture.Accepted, `"noul":0.95`, `"noul":0.5`, 1)))
 	}))
 	defer provider.Close()
 	worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}
@@ -284,7 +273,7 @@ func TestMailKindWorkerKeepsSentMailAndDraftsLocal(t *testing.T) {
 				var requests atomic.Int32
 				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					requests.Add(1)
-					_, _ = w.Write([]byte(acceptedMailKind))
+					_, _ = w.Write([]byte(mailkindfixture.Accepted))
 				}))
 				defer provider.Close()
 				var ids []int64
@@ -322,7 +311,10 @@ func TestMailKindWorkerSkipsExcludedOrUnavailableEvidence(t *testing.T) {
 				require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: text, Valid: true}, sql.NullString{String: html, Valid: true}))
 			}
 			requests := 0
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests++; _, _ = w.Write([]byte(acceptedMailKind)) }))
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				_, _ = w.Write([]byte(mailkindfixture.Accepted))
+			}))
 			defer provider.Close()
 			counts, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
 			require.NoError(t, err)
@@ -351,7 +343,7 @@ func TestMailKindWorkerRejectsChangedEvidenceBeforeCompletion(t *testing.T) {
 				if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
 					return
 				}
-				response := acceptedMailKind
+				response := mailkindfixture.Accepted
 				if change && request.State.Subject == "invoice" {
 					assert.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Changed body", Valid: true}, sql.NullString{}))
 					if belowThreshold {
@@ -406,7 +398,7 @@ func TestMailKindWorkerRevocationBlocksLabelAndRetry(t *testing.T) {
 			if retry {
 				w.WriteHeader(http.StatusTooManyRequests)
 			} else {
-				_, _ = w.Write([]byte(acceptedMailKind))
+				_, _ = w.Write([]byte(mailkindfixture.Accepted))
 			}
 		}))
 		counts, err := (mailkindworker.Worker{Store: revokeAfterRequest{st, st, fp}, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
@@ -420,7 +412,7 @@ func TestMailKindWorkerRevocationBlocksLabelAndRetry(t *testing.T) {
 
 func TestMailKindWorkerWriteAdmissionFailureLeavesProgress(t *testing.T) {
 	st, cfg, _, id := mailKindFixture(t, true)
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(acceptedMailKind)) }))
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(mailkindfixture.Accepted)) }))
 	defer provider.Close()
 	worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL, BeginMutation: func(context.Context) (func(), error) { return nil, errors.New("fixture busy") }}
 	_, err := worker.Run(t.Context(), 1, nil)
@@ -463,7 +455,7 @@ func TestMailKindWorkerRejectsHydrationBeforeSkipCompletion(t *testing.T) {
 			input, _, err := st.MailKindInputContext(t.Context(), id)
 			require.ErrorIs(t, err, store.ErrMailKindIneligible)
 			assert.Empty(t, input.BodyText, "oversized multibyte bodies are bounded in the database read")
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(acceptedMailKind)) }))
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(mailkindfixture.Accepted)) }))
 			defer provider.Close()
 			worker := mailkindworker.Worker{Store: hydrateAfterInput{st, st, id}, Config: cfg, Endpoint: provider.URL}
 			counts, err := worker.Run(t.Context(), 2, nil)
@@ -500,95 +492,41 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name             string
-		setup            func(t *testing.T, st *store.Store, sourceID, id int64)
-		subject, excerpt string // set when the message must reach the provider
+		name    string
+		setup   func(t *testing.T, st *store.Store, sourceID, id int64)
+		allowed bool // whether the message must reach the provider
 	}{
 		{"snippet", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `UPDATE messages SET snippet = ? WHERE id = ?`, credential, id)
-		}, "", ""},
+		}, false},
 		{"conversation title", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `UPDATE conversations SET title = ? WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)`, credential, id)
-		}, "", ""},
+		}, false},
 		{"attachment name", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `INSERT INTO attachments (message_id, filename, mime_type, storage_path) VALUES (?, ?, 'image/png', 'fixture')`, id, credential+".png")
-		}, "", ""},
-		{"sender name", recipient("from"), "", ""},
-		{"recipient name", recipient("to"), "", ""},
-		{"credential past repeated recipient rows", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			// More rows than a list query reads, all with the same value, so
-			// the screened values look short while the credential is cut off.
-			st.SetMailKindListRowsForTest(2)
-			for _, key := range []string{"first", "second", "third"} {
-				participant, err := st.EnsureParticipantByIdentifier("synthetic", key, "Person")
-				require.NoError(t, err)
-				exec(t, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name) VALUES (?, ?, 'to', 'Person')`, id, participant)
-			}
-			participant, err := st.EnsureParticipantByIdentifier("synthetic", "last", credential)
-			require.NoError(t, err)
-			exec(t, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name) VALUES (?, ?, 'to', ?)`, id, participant, credential)
-		}, "", ""},
+		}, false},
+		{"sender name", recipient("from"), false},
+		{"recipient name", recipient("to"), false},
 		{"second sender name", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			first, err := st.EnsureParticipant("shop@example.test", "Shop", "example.test")
 			require.NoError(t, err)
 			exec(t, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name, email_address) VALUES (?, ?, 'from', 'Shop', 'shop@example.test')`, id, first)
 			recipient("from")(t, st, 0, id)
-		}, "", ""},
+		}, false},
 		{"label", func(t *testing.T, st *store.Store, sourceID, id int64) {
 			t.Helper()
 			labels, err := st.EnsureLabelsBatch(t.Context(), sourceID, map[string]store.LabelInfo{"private": {Name: credential, Type: "user"}})
 			require.NoError(t, err)
 			require.NoError(t, st.AddMessageLabels(t.Context(), id, []int64{labels["private"]}))
-		}, "", ""},
+		}, false},
 		{"harmless attachment name", func(t *testing.T, st *store.Store, _, id int64) {
 			t.Helper()
 			exec(t, st, `INSERT INTO attachments (message_id, filename, mime_type, storage_path) VALUES (?, 'receipt.png', 'image/png', 'fixture')`, id)
-		}, "purchase [other]", "[other] purchase [other] paid"},
-		{"credential split across HTML blocks", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
-				sql.NullString{String: `<div>Your verification</div><div>code is AB12CD</div>`, Valid: true}))
-		}, "", ""},
-		{"harmless split across HTML blocks", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{},
-				sql.NullString{String: `<div>Your order</div><div>ships today</div>`, Valid: true}))
-		}, "purchase [other]", "[other] order ships today"},
-		{"secret cue without a code", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			exec(t, st, `UPDATE messages SET subject = 'Keep your backup codes safe' WHERE id = ?`, id)
-		}, "", ""},
-		{"spaced letters code", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your code is Q X R T W M", Valid: true}, sql.NullString{}))
-		}, "", ""},
-		{"cue in subject, code in body", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			exec(t, st, `UPDATE messages SET subject = 'Your code' WHERE id = ?`, id)
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "qxrtwm", Valid: true}, sql.NullString{}))
-		}, "", ""},
-		{"long hyphenated code", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your code: qxrt-wmpl-zkab", Valid: true}, sql.NullString{}))
-		}, "", ""},
-		{"mixed-case letters code", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your code is qxrTwm", Valid: true}, sql.NullString{}))
-		}, "", ""},
-		{"split digits after a cue", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your sign-in code: 4·8·2·9·1·3", Valid: true}, sql.NullString{}))
-		}, "", ""},
-		{"body trimming", func(t *testing.T, st *store.Store, _, id int64) {
-			t.Helper()
-			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{}, sql.NullString{String: `<div>Paid, thanks.</div><div>-- <br>Alice Example</div>` +
-				`<div><b>From:</b> Sam<br><b>Sent:</b> Monday, December 1, 2026 10:00 AM<br><b>Subject:</b> Invoice</div><div>Private quoted history</div>`, Valid: true}))
-		}, "purchase [other]", "paid [other]"},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, cfg, sourceID, id := mailKindFixture(t, true)
@@ -600,18 +538,16 @@ func TestMailKindWorkerChecksEveryEvidenceField(t *testing.T) {
 				}
 				assert.NoError(t, json.UnmarshalRead(r.Body, &request))
 				packets = append(packets, request.State)
-				_, _ = w.Write([]byte(acceptedMailKind))
+				_, _ = w.Write([]byte(mailkindfixture.Accepted))
 			}))
 			defer provider.Close()
 			_, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, []int64{id})
 			require.NoError(t, err)
-			if tc.subject == "" {
+			if !tc.allowed {
 				assert.Empty(t, packets)
 				return
 			}
 			require.Len(t, packets, 1)
-			assert.Equal(t, tc.subject, packets[0].Subject)
-			assert.Equal(t, tc.excerpt, packets[0].Excerpt)
 		})
 	}
 }

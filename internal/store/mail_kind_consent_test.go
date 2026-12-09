@@ -94,14 +94,11 @@ func TestMailKindRevokeWaitsForDispatch(t *testing.T) {
 	}()
 	<-entered
 	revoking, revoked := make(chan struct{}), make(chan error, 1)
+	admitted := make(chan struct{})
 	go func() {
 		close(revoking)
 		_, revokeErr := st.RevokeMailKindConsentContext(ctx, fingerprint, "fixture", func(context.Context) (func(), error) {
-			select {
-			case <-release:
-			default:
-				assert.Fail(t, "revocation acquired archive admission during provider dispatch")
-			}
+			close(admitted)
 			return func() {}, nil
 		})
 		revoked <- revokeErr
@@ -111,6 +108,13 @@ func TestMailKindRevokeWaitsForDispatch(t *testing.T) {
 	// finish during dispatch; the revoke admission callback verifies ordering.
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO participants (display_name) VALUES ('Unrelated Example')`)
 	require.NoError(t, err)
+	select {
+	case <-admitted:
+		assert.Fail(t, "revocation acquired archive admission during dispatch")
+	case <-revoked:
+		assert.Fail(t, "revocation returned during dispatch")
+	default:
+	}
 	close(release)
 	require.NoError(t, <-dispatchDone)
 	require.NoError(t, <-revoked)
@@ -307,6 +311,21 @@ func TestMailKindInputReadsOneSnapshot(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "snapshot", "Notice", "Body")
 	require.NoError(t, err)
+	// The evidence read must not truncate later recipients after repeated rows.
+	st.SetMailKindListRowsForTest(2)
+	for _, key := range []string{"first", "second", "third", "last"} {
+		name := "Person"
+		if key == "last" {
+			name = "Keep your backup codes safe"
+		}
+		participant, err := st.EnsureParticipantByIdentifier("synthetic", key, name)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name) VALUES (?, ?, 'to', ?)`), id, participant, name)
+		require.NoError(t, err)
+	}
+	_, _, err = st.MailKindInputContext(t.Context(), id)
+	require.ErrorIs(t, err, store.ErrMailKindIneligible)
+	st.SetMailKindListRowsForTest(1000)
 	// An import that replaces the message between evidence reads must not
 	// pair the earlier subject with the replacement body, so every read
 	// shares the caller's snapshot.

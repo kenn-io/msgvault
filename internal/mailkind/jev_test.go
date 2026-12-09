@@ -52,7 +52,7 @@ func TestJevMailKindWire(t *testing.T) {
 			return
 		}
 		assert.Equal(t, ModelID, request.Model)
-		assert.Equal(t, "masked fixture", request.State.Excerpt)
+		assert.Equal(t, "[other] receipt", request.State.Excerpt)
 		assert.Len(t, request.Questions, 2)
 		assert.Equal(t, "noul", request.Questions["transactional"]["type"])
 		assert.Equal(t, "choice", request.Questions["kind"]["type"])
@@ -64,7 +64,7 @@ func TestJevMailKindWire(t *testing.T) {
 	gateCalls := 0
 	client := JevClient{Endpoint: provider.URL, Key: "synthetic-key", HTTPClient: provider.Client(),
 		RequestGate: func(_ context.Context, dispatch func() error) (bool, error) { gateCalls++; return true, dispatch() }}
-	result, err := client.Decide(t.Context(), Packet{SchemaVersion: PacketSchema, Excerpt: "masked fixture"})
+	result, err := client.Decide(t.Context(), Packet{SchemaVersion: PacketSchema, Excerpt: "[other] receipt"})
 	require.NoError(t, err)
 	assert.Equal(t, "receipt", result.Kind)
 	assert.InDelta(t, 0.9, result.Probability, 1e-12) // Choice probability, not the confidence score.

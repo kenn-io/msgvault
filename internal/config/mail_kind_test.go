@@ -22,7 +22,7 @@ credential_env="FIXTURE_MAIL_KIND_KEY"`, true},
 		{"endpoint override", `endpoint="https://unreviewed.example"`, false},
 		{"unknown provider", `provider="unknown"`, false},
 		{"zero batch", "batch_size=0", false},
-		{"zero choice", "minimum_choice_probability=0.0", false},
+		{"unknown key", "unexpected=true", false},
 		{"low threshold", "minimum_transactional=0.8", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
