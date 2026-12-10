@@ -35,6 +35,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"getPersonMessagingRoutes":   {},
 	"getDeliveryPolicy":          {},
 	"writeDeliveryPolicy":        {},
+	"getTimeline":                {AgentReadPermission: agentgrant.PermissionMessageRead},
 	"importMessage":              {},
 	"importMuesliRecording":      {},
 	"listCalendarEvents":         {AgentReadPermission: agentgrant.PermissionCalendarEventRead},

@@ -17944,6 +17944,364 @@ components:
         - account
         - source_type
       type: object
+    TimelineAmbiguityResponse:
+      properties:
+        candidates:
+          items:
+            $ref: "#/components/schemas/TimelineCandidate"
+          type: array
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - candidates
+        - error
+      type: object
+    TimelineAnchor:
+      properties:
+        kind:
+          type: string
+        ref:
+          type: string
+        time:
+          format: date-time
+          type: string
+      required:
+        - ref
+        - kind
+        - time
+      type: object
+    TimelineBurstEntry:
+      properties:
+        anchor_message_id:
+          format: int64
+          type: integer
+        channel:
+          type: string
+        first_at:
+          format: date-time
+          type: string
+        inbound:
+          format: int64
+          type: integer
+        last_at:
+          format: date-time
+          type: string
+        message_count:
+          format: int64
+          type: integer
+        outbound:
+          format: int64
+          type: integer
+        people:
+          items:
+            $ref: "#/components/schemas/TimelinePerson"
+          type: array
+        subject:
+          type: string
+        untrusted_text:
+          $ref: "#/components/schemas/TimelineUntrustedText"
+      required:
+        - channel
+        - inbound
+        - outbound
+        - message_count
+        - first_at
+        - last_at
+        - untrusted_text
+        - anchor_message_id
+      type: object
+    TimelineCalendarWarning:
+      properties:
+        reason:
+          type: string
+        ref:
+          type: string
+      required:
+        - ref
+        - reason
+      type: object
+    TimelineCandidate:
+      properties:
+        address:
+          type: string
+        display_name:
+          type: string
+        participant_id:
+          format: int64
+          type: integer
+        person_id:
+          format: int64
+          type: integer
+      required:
+        - display_name
+        - address
+      type: object
+    TimelineDay:
+      properties:
+        bursts:
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+          type: array
+        date:
+          type: string
+        meetings:
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+          type: array
+        notes:
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+          type: array
+      required:
+        - date
+      type: object
+    TimelineEntry:
+      properties:
+        anchor:
+          type: boolean
+        anchor_ref:
+          type: string
+        burst:
+          $ref: "#/components/schemas/TimelineBurstEntry"
+        hidden_text:
+          type: boolean
+        kind:
+          type: string
+        loop:
+          $ref: "#/components/schemas/TimelineLoopEntry"
+        meeting:
+          $ref: "#/components/schemas/TimelineMeetingEntry"
+        message:
+          $ref: "#/components/schemas/TimelineMessageEntry"
+        note:
+          $ref: "#/components/schemas/TimelineNoteEntry"
+        open:
+          items:
+            $ref: "#/components/schemas/TimelineOpen"
+          type: array
+        ref:
+          type: string
+        time:
+          format: date-time
+          type: string
+      required:
+        - kind
+        - ref
+        - anchor_ref
+        - time
+        - open
+      type: object
+    TimelineLoopEntry:
+      properties:
+        channel:
+          type: string
+        kind:
+          type: string
+        owed_since:
+          format: date-time
+          type: string
+        person:
+          $ref: "#/components/schemas/TimelinePerson"
+        untrusted_text:
+          $ref: "#/components/schemas/TimelineUntrustedText"
+      required:
+        - kind
+        - channel
+        - person
+        - owed_since
+        - untrusted_text
+      type: object
+    TimelineMeetingEntry:
+      properties:
+        all_day:
+          type: boolean
+        attendees:
+          items:
+            $ref: "#/components/schemas/TimelinePerson"
+          type: array
+        end:
+          format: date-time
+          type: string
+        end_date:
+          type: string
+        linked_transcript_ids:
+          items:
+            format: int64
+            type: integer
+          type: array
+        start:
+          format: date-time
+          type: string
+        start_date:
+          type: string
+        status:
+          type: string
+        untrusted_text:
+          $ref: "#/components/schemas/TimelineUntrustedText"
+      required:
+        - untrusted_text
+        - start
+        - end
+      type: object
+    TimelineMessageEntry:
+      properties:
+        channel:
+          type: string
+        direction:
+          type: string
+        people:
+          items:
+            $ref: "#/components/schemas/TimelinePerson"
+          type: array
+        subject:
+          type: string
+        untrusted_text:
+          $ref: "#/components/schemas/TimelineUntrustedText"
+      required:
+        - channel
+        - direction
+        - untrusted_text
+      type: object
+    TimelineNoteEntry:
+      properties:
+        author:
+          type: string
+        untrusted_text:
+          $ref: "#/components/schemas/TimelineUntrustedText"
+      required:
+        - untrusted_text
+      type: object
+    TimelineOpen:
+      properties:
+        args:
+          additionalProperties: true
+          type: object
+          x-go-type: map[string]jsontext.Value
+          x-go-type-import:
+            path: encoding/json/jsontext
+        tool:
+          type: string
+      required:
+        - tool
+        - args
+      type: object
+    TimelinePerson:
+      properties:
+        address:
+          type: string
+        name:
+          type: string
+        participant_id:
+          format: int64
+          type: integer
+        person_id:
+          format: int64
+          type: integer
+      required:
+        - name
+      type: object
+    TimelinePersonHeader:
+      properties:
+        address:
+          type: string
+        agenda:
+          items:
+            type: string
+          type: array
+        brief:
+          $ref: "#/components/schemas/TimelineUntrustedText"
+        cadence_due_at:
+          format: date-time
+          type: string
+        cadence_status:
+          type: string
+        first_contact_at:
+          format: date-time
+          type: string
+        inferred_channel:
+          type: string
+        interaction_count:
+          format: int64
+          type: integer
+        last_contact_at:
+          format: date-time
+          type: string
+        last_inbound_at:
+          format: date-time
+          type: string
+        last_outbound_at:
+          format: date-time
+          type: string
+        name:
+          type: string
+        participant_id:
+          format: int64
+          type: integer
+        person_id:
+          format: int64
+          type: integer
+      required:
+        - name
+      type: object
+    TimelineResult:
+      properties:
+        activity_uninitialized:
+          type: boolean
+        anchor:
+          $ref: "#/components/schemas/TimelineAnchor"
+        calendar_warnings:
+          items:
+            $ref: "#/components/schemas/TimelineCalendarWarning"
+          type: array
+        days:
+          items:
+            $ref: "#/components/schemas/TimelineDay"
+          type: array
+        history:
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+          type: array
+        loops_incomplete:
+          type: boolean
+        loops_skipped_unparseable:
+          format: int64
+          type: integer
+        mode:
+          type: string
+        now:
+          format: date-time
+          type: string
+        omitted_sections:
+          items:
+            type: string
+          type: array
+        open_loops:
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+          type: array
+        person:
+          $ref: "#/components/schemas/TimelinePersonHeader"
+        timezone:
+          type: string
+        timezone_is_default:
+          type: boolean
+        truncated:
+          type: boolean
+        upcoming:
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+          type: array
+        window:
+          $ref: "#/components/schemas/TimelineWindow"
+      required:
+        - mode
+        - timezone
+        - timezone_is_default
+        - window
+        - now
+      type: object
     TimelineRow:
       properties:
         anchor_message_id:
@@ -17983,6 +18341,25 @@ components:
         - message_count
         - source_id
         - has_attachments
+      type: object
+    TimelineUntrustedText:
+      properties:
+        text:
+          type: string
+        truncated:
+          type: boolean
+      required:
+        - text
+      type: object
+    TimelineWindow:
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+      required:
+        - from
+        - to
       type: object
     TokenUploadRequest:
       additionalProperties: false
@@ -18432,7 +18809,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.89.0
+  version: 5.90.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -37395,6 +37772,120 @@ paths:
       summary: Get text message totals
       tags:
         - API
+  /api/v1/timeline:
+    get:
+      operationId: getTimeline
+      parameters:
+        - description: "View: day, relationship, or anchor; inferred from with or around when omitted"
+          in: query
+          name: mode
+          schema:
+            type: string
+        - description: One local date (YYYY-MM-DD)
+          in: query
+          name: date
+          schema:
+            type: string
+        - description: First local date, inclusive; requires to
+          in: query
+          name: from
+          schema:
+            type: string
+        - description: Last local date, inclusive; requires from
+          in: query
+          name: to
+          schema:
+            type: string
+        - description: Days ending today (1-31); defaults to two without other date bounds
+          in: query
+          name: days
+          schema:
+            format: int64
+            type: integer
+        - description: Person, participant, email, or exact display name reference
+          in: query
+          name: with
+          schema:
+            type: string
+        - description: Message, conversation, event, date, or RFC3339 datetime reference
+          in: query
+          name: around
+          schema:
+            type: string
+        - description: Anchor neighbors before the target (0-50); default five
+          in: query
+          name: before
+          schema:
+            format: int64
+            type: integer
+        - description: Anchor neighbors after the target (0-50); default five
+          in: query
+          name: after
+          schema:
+            format: int64
+            type: integer
+        - description: "Response encoding: json (default) or markdown"
+          in: query
+          name: format
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TimelineResult"
+            text/markdown:
+              schema:
+                type: string
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TimelineAmbiguityResponse"
+          description: Error
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Read bounded activity by day, person, or anchor
+      tags:
+        - Timeline
   /health:
     get:
       operationId: health

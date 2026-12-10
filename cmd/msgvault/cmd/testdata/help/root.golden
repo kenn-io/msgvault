@@ -42,6 +42,7 @@ Search and read:
   show        Show full message details
   stats       Show archive message, thread, attachment and account totals
   thread      Show archived threads
+  timeline    Read activity by day, person, or anchor
   tui         Open the interactive terminal UI
 
 Export:

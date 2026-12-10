@@ -202,6 +202,8 @@ type ServeOptions struct {
 	SavedViews savedview.Service
 	// CalEvents exposes archived calendar event reads.
 	CalEvents CalendarEventsBackend
+	// Timeline exposes bounded day, relationship, and anchor timeline reads.
+	Timeline TimelineBackend
 	// Meetings exposes daemon-backed archived meeting context, action, and
 	// metric reads. Leave it nil when the daemon predates those routes.
 	Meetings           MeetingBackend
@@ -526,6 +528,7 @@ func newMCPServerWithPolicy(
 		meetings:             opts.Meetings,
 		calendar:             opts.Calendar,
 		calEvents:            opts.CalEvents,
+		timelineBackend:      opts.Timeline,
 		personAgendaBackend:  opts.PersonAgendaBackend,
 		personTierBackend:    opts.PersonTierBackend,
 		kata:                 opts.Kata,
@@ -766,7 +769,7 @@ func agentToolPermission(name string) (agentgrant.Permission, bool) {
 	switch name {
 	case ToolSearchMessages, ToolSearchMetadata, ToolSearchMessageBodies, ToolListMessages, ToolAggregate, ToolSearchByDomains, ToolListChanges:
 		return agentgrant.PermissionSearchRead, true
-	case ToolGetMessage, ToolGetMessageRecords, ToolListThread, ToolSearchInMessage, ToolGetMeetingRecord, ToolSuggestMeetingLinks:
+	case ToolGetMessage, ToolGetMessageRecords, ToolListThread, ToolSearchInMessage, ToolGetMeetingRecord, ToolSuggestMeetingLinks, ToolTimeline:
 		return agentgrant.PermissionMessageRead, true
 	case ToolGetAttachment:
 		return agentgrant.PermissionAttachmentRead, true

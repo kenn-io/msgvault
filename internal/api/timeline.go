@@ -1,0 +1,217 @@
+package api
+
+import (
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/timeline"
+)
+
+type timelineSourceProvider interface {
+	TimelineSources() (timeline.Sources, error)
+}
+
+// TimelineAmbiguityResponse lets a caller choose a person without guessing.
+type TimelineAmbiguityResponse struct {
+	ErrorResponse
+
+	Candidates []timeline.Candidate `json:"candidates"`
+}
+
+func (s *Server) registerTimelineRoute(api huma.API) {
+	op := rawAPIV1Operation("getTimeline", http.MethodGet, "/timeline", "Read bounded activity by day, person, or anchor")
+	op.Tags = []string{"Timeline"}
+	op.Parameters = timelineParameters()
+	op.Responses = jsonResponsesFor[timeline.Timeline](api)
+	op.Responses["200"].Content["text/markdown"] = &huma.MediaType{Schema: &huma.Schema{Type: huma.TypeString}}
+	op.Errors = []int{400, 401, 403, 409, 500, 503}
+	addErrorResponses(api, op.Responses, op.Errors...)
+	op.Responses["409"].Content = jsonResponsesFor[TimelineAmbiguityResponse](api)["200"].Content
+	registerRawHumaRoute(api, op, s.handleTimeline)
+}
+
+func timelineParameters() []*huma.Param {
+	return []*huma.Param{
+		queryStringParam("mode", "View: day, relationship, or anchor; inferred from with or around when omitted", false),
+		queryStringParam("date", "One local date (YYYY-MM-DD)", false),
+		queryStringParam("from", "First local date, inclusive; requires to", false),
+		queryStringParam("to", "Last local date, inclusive; requires from", false),
+		queryIntegerParam("days", "Days ending today (1-31); defaults to two without other date bounds"),
+		queryStringParam("with", "Person, participant, email, or exact display name reference", false),
+		queryStringParam("around", "Message, conversation, event, date, or RFC3339 datetime reference", false),
+		queryIntegerParam("before", "Anchor neighbors before the target (0-50); default five"),
+		queryIntegerParam("after", "Anchor neighbors after the target (0-50); default five"),
+		queryStringParam("format", "Response encoding: json (default) or markdown", false),
+	}
+}
+
+func parseTimelineRequest(rawQuery string) (timeline.Request, error) {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return timeline.Request{}, timeline.ErrInvalidRequest
+	}
+	for _, p := range timelineParameters() {
+		if len(q[p.Name]) > 1 {
+			return timeline.Request{}, timeline.ErrInvalidRequest
+		}
+	}
+	req := timeline.Request{
+		Mode:      timeline.Mode(q.Get("mode")),
+		Date:      q.Get("date"),
+		From:      q.Get("from"),
+		To:        q.Get("to"),
+		With:      q.Get("with"),
+		Around:    q.Get("around"),
+		Format:    q.Get("format"),
+		BeforeSet: q.Has("before"),
+		AfterSet:  q.Has("after"),
+	}
+	if req.Format == "" {
+		req.Format = "json"
+	}
+	if req.Format != "json" && req.Format != "markdown" {
+		return req, timeline.ErrInvalidRequest
+	}
+	for name, dst := range map[string]*int{"days": &req.Days, "before": &req.Before, "after": &req.After} {
+		if !q.Has(name) {
+			continue
+		}
+		*dst, err = strconv.Atoi(q.Get(name))
+		if err != nil {
+			return req, timeline.ErrInvalidRequest
+		}
+		if name == "days" && *dst == 0 {
+			return req, timeline.ErrInvalidRequest
+		}
+	}
+	return req, nil
+}
+
+func (s *Server) timelineSources() (timeline.Sources, error) {
+	if provider, ok := s.store.(timelineSourceProvider); ok {
+		return provider.TimelineSources()
+	}
+	if st, ok := s.store.(*store.Store); ok {
+		return timeline.NewStoreSources(st, s.cfg)
+	}
+	return timeline.Sources{}, errors.New("timeline readers unavailable")
+}
+
+func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	req, err := parseTimelineRequest(r.URL.RawQuery)
+	if err != nil {
+		s.writeTimelineError(w, err)
+		return
+	}
+	grant := s.requestAuthentication(r).Grant
+	if grant == nil {
+		req.Scope = timeline.Scope{Owner: true, AllowCalendar: true}
+	} else {
+		if req.With != "" || req.Mode == timeline.ModeRelationship {
+			writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionMessageRead))
+			return
+		}
+		ids := agentReadSourceIDs(r)
+		admitted := false
+		for _, id := range ids {
+			admitted = admitted || id > 0
+		}
+		if !admitted {
+			writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionMessageRead))
+			return
+		}
+		ctx = sourcescope.WithSourceIDs(ctx, ids)
+		req.Scope = timeline.Scope{
+			Owner:         false,
+			AllowCalendar: grant.HasPermission(agentgrant.PermissionCalendarEventRead),
+			OpenTools:     timelineOpenTools(*grant),
+		}
+	}
+	src, err := s.timelineSources()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "timeline_unavailable", "Timeline readers are unavailable")
+		return
+	}
+	src.Clock = s.clockNow
+	src.Agenda = s.personAgendaOperations
+	if src.Store != nil {
+		src.Loops = &gatedLoopEvidence{Store: src.Store, gate: s.operationGate}
+	}
+	if s.withholdsVerification(r) {
+		src.MaskMessages = s.classifyVerification
+		src.MaskCalendarOccurrences = s.maskCalendarOccurrencesContext
+	}
+	result, err := timeline.Build(ctx, src, req)
+	if err != nil {
+		s.writeTimelineError(w, err)
+		return
+	}
+	var data []byte
+	contentType := "application/json; charset=utf-8"
+	if req.Format == "markdown" {
+		data = []byte(timeline.Markdown(result))
+		contentType = "text/markdown; charset=utf-8"
+	} else {
+		data, err = jsonv2.Marshal(result, jsonv2.Deterministic(true), jsonv2.FormatNilSliceAsNull(false), jsontext.AllowInvalidUTF8(true))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to encode timeline")
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	// #nosec G705 -- Encoded JSON or Markdown is served as non-HTML with nosniff.
+	_, _ = w.Write(data)
+}
+
+func timelineOpenTools(grant agentgrant.Grant) []string {
+	tools := []string{}
+	if grant.HasPermission(agentgrant.PermissionMessageRead) {
+		tools = append(tools, "get_message")
+		if grant.HasPermission(agentgrant.PermissionCalendarEventRead) {
+			tools = append(tools, "get_meeting_record")
+		}
+	}
+	if grant.HasPermission(agentgrant.PermissionSearchRead) {
+		tools = append(tools, "list_messages")
+	}
+	return tools
+}
+
+func (s *Server) writeTimelineError(w http.ResponseWriter, err error) {
+	if ambiguous, ok := errors.AsType[*timeline.ErrAmbiguousReference](err); ok {
+		detail := ErrorResponse{Error: "ambiguous_reference", Message: "Choose a person from candidates"}
+		writeJSON(w, http.StatusConflict, TimelineAmbiguityResponse{ErrorResponse: detail, Candidates: ambiguous.Candidates})
+		return
+	}
+	switch {
+	case errors.Is(err, timeline.ErrVerificationUnavailable):
+		writeAPIHTTPError(w, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Message content classification is unavailable"))
+	case errors.Is(err, timeline.ErrActivityRebuildRequired):
+		writeAPIHTTPError(w, newAPIHTTPError(http.StatusServiceUnavailable, "activity_rebuild_required", err.Error()))
+	case errors.Is(err, timeline.ErrForbidden):
+		writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
+	case errors.Is(err, store.ErrMeetingOccurrenceRequired):
+		writeError(w, http.StatusBadRequest, "invalid_request", store.ErrMeetingOccurrenceRequired.Error())
+	case errors.Is(err, store.ErrQueryTooBroad):
+		writeError(w, http.StatusBadRequest, "query_too_broad", err.Error())
+	case errors.Is(err, timeline.ErrInvalidRequest),
+		errors.Is(err, timeline.ErrWindowTooLarge),
+		errors.Is(err, timeline.ErrUnknownReference),
+		errors.Is(err, store.ErrInvalidActivityRequest):
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to build timeline")
+	}
+}

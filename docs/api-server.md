@@ -27,6 +27,26 @@ browser login, secure remote deployment, search states, and keyboard controls.
 
 Connect AI assistants through the [native MCP endpoints](usage/chat.md#native-daemon-endpoints).
 
+### Timeline
+
+API schema `5.90.0` adds `GET /api/v1/timeline` (`operationId: getTimeline`) for
+bounded day, relationship, and anchor reads over archived messages, meetings,
+linked transcripts, open loops, briefs, and daily notes.
+
+- **Query parameters**: `mode` (`day`, `relationship`, or `anchor`; inferred
+  from `with` or `around`), `date`, `from` + `to` (max 31 days), `days`
+  (1–31, default 2), `with`, `around` (`msg:<id>`, `conv:<id>`,
+  `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339), `before`/`after` (0–50,
+  default 5), and `format` (`json` default, or `markdown`).
+- **Ambiguity**: when `with` matches multiple saved people or participants, the
+  endpoint returns `409 Conflict` (`ambiguous_reference`) with bounded
+  `candidates`.
+- **Authorization**: delegated agent tokens require `message.read` on granted
+  sources, cannot use `with` / relationship mode or incoming-sender-restricted
+  grants, and omit calendar meetings, upcoming events, `evt:` anchors, and
+  `get_meeting_record` open targets unless the grant also holds
+  `calendar.event.read`.
+
 ### Person fact decisions
 
 Call `GET /api/v1/people/{id}/fact-decisions` to list decisions in newest-first order. Pass `claim_key` to narrow the list to one claim before applying `limit` and `offset`. Each decision includes its target, resolver version, score, and the score maxima for that version, though an unknown resolver version omits score maxima. The outcome is `saved`, `value-retired`, `current-value-kept`, `pinned-value-kept`, `too-close-to-choose`, or `not-used`, and `reason` explains the decision. Older decisions return a `null` outcome when their history cannot establish the result.
