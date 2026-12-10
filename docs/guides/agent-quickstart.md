@@ -357,6 +357,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_person_relationship_reviews` | read | — | owner-only |
 | `list_person_relationships` | read | — | owner-only |
 | `list_relationship_types` | read | — | owner-only |
+| `list_relationships` | read | — | owner-only |
 | `list_saved_views` | read | — | owner-only |
 | `list_source_status` | read | — | owner-only |
 | `list_thread` | read | — | message.read |

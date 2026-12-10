@@ -835,6 +835,7 @@ type recordingMessageIdentityTestStore interface {
 	visualRevisionSource
 	ClusterLookupStore
 	PersonProfileStore
+	relationshipDirectoryStore
 	ConversationPolicyRevision(ctx context.Context) (int64, error)
 }
 

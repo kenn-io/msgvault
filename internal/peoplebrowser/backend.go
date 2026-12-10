@@ -26,6 +26,7 @@ type Backend interface {
 	ListMeetings(ctx context.Context, request ContactPageRequest) (*MessagePage, error)
 	ListFiles(ctx context.Context, request ContactPageRequest) (*FilePage, error)
 	ListActivity(ctx context.Context, request ActivityPageRequest) (*ActivityPage, error)
+	ListRelationships(ctx context.Context, request RelationshipListRequest) (*RelationshipListPage, error)
 	RelationshipCalendar(ctx context.Context, request CalendarRequest) (*query.RelationshipCalendarResponse, error)
 	GetMessage(ctx context.Context, messageID int64) (*query.MessageDetail, error)
 }

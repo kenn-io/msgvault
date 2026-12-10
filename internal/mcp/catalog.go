@@ -305,6 +305,7 @@ func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 		searchSemanticPeopleDefinition(),
 		listOrganizationsDefinition(),
 		findChatDefinition(),
+		listRelationshipsDefinition(nil),
 		listSavedViewsDefinition(nil),
 		querySQLDefinition(),
 		runSavedViewDefinition(nil),
