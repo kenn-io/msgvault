@@ -112,8 +112,10 @@ enabled = true
 schedule = "*/30 * * * *"
 ```
 
-Restart a running daemon after you change `[telegram]`. Each run syncs every
-Telegram account, one after the other, with the same chat selection as
+You can also set these keys in **Settings > Sources > Telegram** in the Web
+UI. Restart a running daemon after you change
+`[telegram]`. Each run syncs every Telegram account, one after the other,
+with the same chat selection as
 `sync-telegram`. A scheduled run has no `--after` or `--limit`: a chat with no
 stored messages downloads its whole history. If Telegram asks an account to
 wait more than five minutes, that account pauses until the wait ends; the
