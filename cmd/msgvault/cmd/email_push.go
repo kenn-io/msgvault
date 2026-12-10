@@ -297,6 +297,9 @@ func runIMAPPushListener(ctx context.Context, binding emailPushBinding, st *stor
 				logger.Info("email push source unavailable; polling fallback retained", "source_id", binding.sourceID)
 				return
 			}
+			if listenerCtx.Err() != nil {
+				return
+			}
 			if !retry(attempt) {
 				return
 			}
