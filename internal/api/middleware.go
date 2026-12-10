@@ -1,6 +1,10 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -199,15 +203,35 @@ func (rl *RateLimiter) evictLoop() {
 
 // Allow checks if a request from the given key should be allowed.
 func (rl *RateLimiter) Allow(key string) bool {
+	allowed, _ := rl.AllowWithRetryAfter(key)
+	return allowed
+}
+
+// AllowWithRetryAfter checks whether a request from key is allowed and, when
+// rejected, returns the rounded-up wait duration until the next token is
+// available (at least 1 second).
+func (rl *RateLimiter) AllowWithRetryAfter(key string) (bool, time.Duration) {
 	rl.mu.Lock()
 	entry, exists := rl.limiters[key]
 	if !exists {
 		entry = &rateLimiterEntry{limiter: rate.NewLimiter(rl.rate, rl.burst)}
 		rl.limiters[key] = entry
 	}
-	entry.lastSeen = time.Now()
+	now := time.Now()
+	entry.lastSeen = now
+	limiter := entry.limiter
 	rl.mu.Unlock()
-	return entry.limiter.Allow()
+
+	if limiter.AllowN(now, 1) {
+		return true, 0
+	}
+	limit := limiter.Limit()
+	if limit <= 0 {
+		return false, time.Second
+	}
+	deficit := max(1.0-limiter.TokensAt(now), 0.0)
+	seconds := max(int(math.Ceil(deficit/float64(limit))), 1)
+	return false, time.Duration(seconds) * time.Second
 }
 
 // clientIP extracts the host IP from RemoteAddr, stripping the port.
@@ -237,11 +261,65 @@ type requestAuthentication struct {
 	RemoteClient          *config.RemoteClientConfig
 }
 
+type preclassifiedAuthContextKey struct{}
+
+func withPreclassifiedAuth(ctx context.Context, auth requestAuthentication) context.Context {
+	return context.WithValue(ctx, preclassifiedAuthContextKey{}, auth)
+}
+
+func preclassifiedAuthFromRequest(r *http.Request) (requestAuthentication, bool) {
+	auth, ok := r.Context().Value(preclassifiedAuthContextKey{}).(requestAuthentication)
+	return auth, ok
+}
+
 func (s *Server) requestAuthentication(r *http.Request) requestAuthentication {
 	if security, ok := securityFromRequest(r); ok {
 		return security.auth
 	}
+	if auth, ok := preclassifiedAuthFromRequest(r); ok {
+		return auth
+	}
 	return s.classifyAPIRequestDirect(r)
+}
+
+// credentialRateLimitKey returns a stable per-credential bucket key for an
+// authenticated request. Unauthenticated requests, failed credentials, and
+// keyless mode return ("", false) so callers fall back to the client IP.
+func credentialRateLimitKey(auth requestAuthentication) (string, bool) {
+	switch auth.Mode {
+	case AuthModeAPIKey:
+		return "owner", true
+	case AuthModeRemoteClient:
+		if auth.RemoteClient != nil && auth.RemoteClient.ClientID != "" {
+			return "remote:" + auth.RemoteClient.ClientID, true
+		}
+		return "", false
+	case AuthModeDelegated:
+		if auth.Grant != nil && auth.Grant.ID != "" {
+			return "grant:" + auth.Grant.ID, true
+		}
+		return "", false
+	case AuthModeSession:
+		if auth.SessionID != "" {
+			sum := sha256.Sum256([]byte(auth.SessionID))
+			return "session:" + hex.EncodeToString(sum[:16]), true
+		}
+		return "", false
+	case AuthModeCaller:
+		return "caller", true
+	default:
+		return "", false
+	}
+}
+
+// routeRateLimitKey keys per-route limiters on the authenticated credential
+// when one is present, falling back to the client IP for unauthenticated or
+// keyless requests.
+func (s *Server) routeRateLimitKey(r *http.Request) string {
+	if key, ok := credentialRateLimitKey(s.requestAuthentication(r)); ok {
+		return key
+	}
+	return "ip:" + clientIP(r)
 }
 
 func (s *Server) classifyAPIRequestDirect(r *http.Request) requestAuthentication {
@@ -393,8 +471,8 @@ func RateLimitMiddleware(
 			}
 
 			ip := clientIP(r)
-			if !limiter.Allow(ip) {
-				writeRateLimitExceeded(w)
+			if allowed, retryAfter := limiter.AllowWithRetryAfter(ip); !allowed {
+				writeRateLimitExceededWithScope(w, rateLimitScopeIP, retryAfter)
 				return
 			}
 
@@ -403,9 +481,64 @@ func RateLimitMiddleware(
 	}
 }
 
-func writeRateLimitExceeded(w http.ResponseWriter) {
+const (
+	rateLimitScopeHeader         = "X-Msgvault-Rate-Limit-Scope"
+	rateLimitScopeIP             = "ip"
+	rateLimitScopeCredential     = "credential"
+	rateLimitScopeChangeFeed     = "change_feed"
+	rateLimitScopeMediaSearch    = "media_search"
+	rateLimitScopeVisualCoverage = "visual_coverage"
+)
+
+// generalRateLimitMiddleware classifies request authentication once, enforces
+// the strict per-IP bucket on unauthenticated, failed-auth, non-loopback
+// keyless, and session-login traffic, and enforces a separate per-credential
+// bucket (when enabled) on authenticated callers.
+func (s *Server) generalRateLimitMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := s.classifyAPIRequestDirect(r)
+		r = r.WithContext(withPreclassifiedAuth(r.Context(), auth))
+
+		if r.Method == http.MethodPost && r.URL.Path == sessionLoginPath {
+			if allowed, retryAfter := s.rateLimiter.AllowWithRetryAfter(clientIP(r)); !allowed {
+				writeRateLimitExceededWithScope(w, rateLimitScopeIP, retryAfter)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if s.loopbackRateLimitExemptWithAuth(r, auth) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if credKey, ok := credentialRateLimitKey(auth); ok {
+			if s.authRateLimiter != nil {
+				if allowed, retryAfter := s.authRateLimiter.AllowWithRetryAfter(credKey); !allowed {
+					writeRateLimitExceededWithScope(w, rateLimitScopeCredential, retryAfter)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if allowed, retryAfter := s.rateLimiter.AllowWithRetryAfter(clientIP(r)); !allowed {
+			writeRateLimitExceededWithScope(w, rateLimitScopeIP, retryAfter)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeRateLimitExceededWithScope(w http.ResponseWriter, scope string, retryAfter time.Duration) {
+	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
 	w.Header().Set("Content-Type", applicationJSONMediaType)
-	w.Header().Set("Retry-After", "1")
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	if scope != "" {
+		w.Header().Set(rateLimitScopeHeader, scope)
+	}
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = w.Write([]byte(`{"error":"rate_limit_exceeded","message":"Too many requests. Please slow down."}`))
 }

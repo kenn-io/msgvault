@@ -483,7 +483,7 @@ import (
 // 5.86.0 adds owner-only opt-in native MCP Events subscription routes.
 // 5.87.0 adds Google Contacts sign-in through the daemon's loopback callback.
 // 5.88.0 adds person_id, cadence and last_contact_channel to relationship rows, and cadence filters to POST /api/v1/relationships.
-const APISchemaVersion = "5.88.0"
+const APISchemaVersion = "5.89.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/httpretry"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 	"go.opentelemetry.io/otel/propagation"
@@ -327,6 +328,11 @@ func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, er
 	return doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes)
 }
 
+const (
+	rateLimitRetryMaxElapsed  = time.Minute
+	rateLimitRetryMaxAttempts = 60
+)
+
 func doRequestWithRootContext(
 	rootContext context.Context,
 	client *http.Client,
@@ -334,41 +340,99 @@ func doRequestWithRootContext(
 	errorBodyLimit int64,
 ) (*http.Response, error) {
 	requestContext := req.Context()
+	var (
+		mergedCtx            context.Context
+		stopRootCancellation func() bool
+		cancelMerged         context.CancelCauseFunc
+	)
 	switch {
 	case rootContext == nil || rootContext.Done() == nil:
 		// The per-call context remains the only cancellation source.
+		mergedCtx = requestContext
 	case requestContext.Done() == nil:
+		mergedCtx = rootContext
 		req = req.WithContext(rootContext)
 	default:
-		mergedContext, cancel := context.WithCancelCause(requestContext)
-		stopRootCancellation := context.AfterFunc(rootContext, func() {
-			cancel(context.Cause(rootContext))
+		mergedCtx, cancelMerged = context.WithCancelCause(requestContext)
+		stopRootCancellation = context.AfterFunc(rootContext, func() {
+			cancelMerged(context.Cause(rootContext))
 		})
-		req = req.WithContext(mergedContext)
+		req = req.WithContext(mergedCtx)
+	}
+	cleanupMerged := func() {
+		if stopRootCancellation != nil {
+			stopRootCancellation()
+			cancelMerged(nil)
+		}
+	}
 
+	canRetry := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+	start := time.Now()
+	attemptReq := req
+
+	for attempt := 0; ; attempt++ {
 		// #nosec G704 -- daemonclient intentionally sends requests to the
 		// caller-resolved msgvault daemon URL after New validates the scheme.
-		resp, err := client.Do(req)
+		resp, err := client.Do(attemptReq)
 		if err != nil {
-			stopRootCancellation()
-			cancel(nil)
+			cleanupMerged()
 			return nil, err
 		}
-		resp.Body = &cancelOnCloseBody{
-			ReadCloser:           resp.Body,
-			stopRootCancellation: stopRootCancellation,
-			cancel:               cancel,
+		if resp.StatusCode == http.StatusTooManyRequests && canRetry && attempt < rateLimitRetryMaxAttempts {
+			if delay, ok := httpretry.ParseRetryAfter(resp.Header.Get("Retry-After"), 0, time.Now()); ok {
+				if time.Since(start)+delay <= rateLimitRetryMaxElapsed {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+					if err := waitRetryAfter(mergedCtx, delay); err != nil {
+						cleanupMerged()
+						return nil, err
+					}
+					nextReq, err := cloneRetryRequest(mergedCtx, req)
+					if err != nil {
+						cleanupMerged()
+						return nil, err
+					}
+					attemptReq = nextReq
+					continue
+				}
+			}
+		}
+
+		if stopRootCancellation != nil {
+			resp.Body = &cancelOnCloseBody{
+				ReadCloser:           resp.Body,
+				stopRootCancellation: stopRootCancellation,
+				cancel:               cancelMerged,
+			}
 		}
 		return boundErrorBody(resp, errorBodyLimit), nil
 	}
+}
 
-	// #nosec G704 -- daemonclient intentionally sends requests to the
-	// caller-resolved msgvault daemon URL after New validates the scheme.
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+func waitRetryAfter(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
 	}
-	return boundErrorBody(resp, errorBodyLimit), nil
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func cloneRetryRequest(ctx context.Context, req *http.Request) (*http.Request, error) {
+	clone := req.Clone(ctx)
+	if req.Body != nil && req.Body != http.NoBody {
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		clone.Body = body
+	}
+	return clone, nil
 }
 
 const maxErrorBodyBytes = 64 << 10

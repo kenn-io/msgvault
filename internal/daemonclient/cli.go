@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
-	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/jsonexact"
 	"go.kenn.io/msgvault/internal/opserr"
@@ -1336,44 +1335,19 @@ func (c *Client) RebuildCLIFTS(
 }
 
 func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDetail, error) {
-	// Thread pages can exhaust a remote daemon's shared request burst.
-	policy := backoff.NewExponentialBackOff()
-	policy.InitialInterval = time.Second
-	policy.MaxInterval = 10 * time.Second
-	resp, err := backoff.Retry(ctx, func() (*generated.GetCLIMessageResp, error) {
-		var retryAfter string
-		resp, err := APIResponseWithNotFound(
-			c,
-			func(client *apiclient.Client) (*generated.GetCLIMessageResp, error) {
-				resp, err := client.GetCLIMessageWithResponse(ctx, &generated.GetCLIMessageRequestOptions{
-					Query: &generated.GetCLIMessageQuery{ID: id},
-				})
-				if resp != nil && resp.HTTPResponse != nil {
-					retryAfter = resp.HTTPResponse.Header.Get("Retry-After")
-				}
-				return resp, err
-			},
-			func(*generated.GetCLIMessageResp) error {
-				return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
-			},
-		)
-		if err == nil {
-			return resp, nil
-		}
-		apiErr, ok := errors.AsType[*APIError](err)
-		if !ok || apiErr.Status != http.StatusTooManyRequests {
-			return nil, backoff.Permanent(err)
-		}
-		if delay, ok := httpretry.ParseRetryAfter(retryAfter, 0, time.Now()); ok {
-			return nil, backoff.RetryAfter(delay, err)
-		}
-		return nil, err
-	}, backoff.WithBackOff(policy), backoff.WithMaxElapsedTime(time.Minute))
+	resp, err := APIResponseWithNotFound(
+		c,
+		func(client *apiclient.Client) (*generated.GetCLIMessageResp, error) {
+			return client.GetCLIMessageWithResponse(ctx, &generated.GetCLIMessageRequestOptions{
+				Query: &generated.GetCLIMessageQuery{ID: id},
+			})
+		},
+		func(*generated.GetCLIMessageResp) error {
+			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
+		},
+	)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, backoff.AsRetryError(err).LastErr
+		return nil, err
 	}
 	message := cliMessageDetailFromGenerated(resp.JSON200)
 	if message != nil {

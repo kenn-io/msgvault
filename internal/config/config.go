@@ -269,19 +269,88 @@ type ServerConfig struct {
 	APIKey                  string        `toml:"api_key"`   // API authentication key
 	APIKeyFile              string        `toml:"api_key_file"`
 	APIKeyEnv               string        `toml:"api_key_env"`
-	AllowInsecure           bool          `toml:"allow_insecure"`      // Allow unauthenticated non-loopback access
-	AgentAccess             bool          `toml:"agent_access"`        // Enable restricted agent grant tokens (requires an effective API key)
-	CORSOrigins             []string      `toml:"cors_origins"`        // Allowed CORS origins (empty = disabled)
-	CORSCredentials         bool          `toml:"cors_credentials"`    // Allow credentials in CORS
-	CORSMaxAge              int           `toml:"cors_max_age"`        // Preflight cache duration in seconds
-	TrustedProxies          []string      `toml:"trusted_proxies"`     // Reverse proxy IP/CIDR allowlist for forwarded scheme and host
-	DaemonIdleTimeout       time.Duration `toml:"daemon_idle_timeout"` // Automatically started daemon idle timeout (0 disables)
-	DaemonAutoRestart       string        `toml:"daemon_auto_restart"` // never, newer, or always
-	DaemonAutoStart         *bool         `toml:"daemon_auto_start"`   // Let CLI commands start a local daemon when none is running; unset means true
+	AllowInsecure           bool          `toml:"allow_insecure"`            // Allow unauthenticated non-loopback access
+	AgentAccess             bool          `toml:"agent_access"`              // Enable restricted agent grant tokens (requires an effective API key)
+	CORSOrigins             []string      `toml:"cors_origins"`              // Allowed CORS origins (empty = disabled)
+	CORSCredentials         bool          `toml:"cors_credentials"`          // Allow credentials in CORS
+	CORSMaxAge              int           `toml:"cors_max_age"`              // Preflight cache duration in seconds
+	TrustedProxies          []string      `toml:"trusted_proxies"`           // Reverse proxy IP/CIDR allowlist for forwarded scheme and host
+	DaemonIdleTimeout       time.Duration `toml:"daemon_idle_timeout"`       // Automatically started daemon idle timeout (0 disables)
+	DaemonAutoRestart       string        `toml:"daemon_auto_restart"`       // never, newer, or always
+	DaemonAutoStart         *bool         `toml:"daemon_auto_start"`         // Let CLI commands start a local daemon when none is running; unset means true
+	RateLimitRPS            float64       `toml:"rate_limit_rps,omitzero"`   // Per-IP requests/sec for unauthenticated, failed-auth, and session-login requests; 0 uses default (10)
+	RateLimitBurst          int           `toml:"rate_limit_burst,omitzero"` // Per-IP burst for unauthenticated, failed-auth, and session-login requests; 0 uses default (20 or 2x rate_limit_rps)
+	AuthRateLimitRPS        *float64      `toml:"auth_rate_limit_rps"`       // Per-credential requests/sec for authenticated requests; unset uses default (100), 0 disables authenticated rate limiting
+	AuthRateLimitBurst      *int          `toml:"auth_rate_limit_burst"`     // Per-credential burst for authenticated requests; unset uses default (200 or 2x auth_rate_limit_rps)
 
 	credential runtimeCredential
 
 	RemoteClients []RemoteClientConfig `toml:"remote_clients,omitzero"` // Read-only API keys for remote CLIs (requires an effective API key)
+}
+
+const (
+	// DefaultServerRateLimitRPS is the default per-IP rate limit for
+	// unauthenticated, failed-auth, and session-login requests.
+	DefaultServerRateLimitRPS = 10.0
+	// DefaultServerRateLimitBurst is the default per-IP burst size for
+	// unauthenticated, failed-auth, and session-login requests.
+	DefaultServerRateLimitBurst = 20
+	// DefaultServerAuthRateLimitRPS is the default per-credential rate limit
+	// for authenticated remote and delegated callers.
+	DefaultServerAuthRateLimitRPS = 100.0
+	// DefaultServerAuthRateLimitBurst is the default per-credential burst size
+	// for authenticated remote and delegated callers.
+	DefaultServerAuthRateLimitBurst = 200
+)
+
+func derivedRateLimitBurst(rps float64) int {
+	doubled := math.Ceil(rps * 2)
+	if doubled >= float64(math.MaxInt32) {
+		return math.MaxInt32
+	}
+	return max(int(doubled), 1)
+}
+
+// EffectiveRateLimit returns the per-IP requests/second and burst applied to
+// unauthenticated, failed-auth, and session-login requests.
+func (s *ServerConfig) EffectiveRateLimit() (rps float64, burst int) {
+	rps = s.RateLimitRPS
+	if rps == 0 {
+		rps = DefaultServerRateLimitRPS
+	}
+	burst = s.RateLimitBurst
+	if burst == 0 {
+		if s.RateLimitRPS == 0 {
+			burst = DefaultServerRateLimitBurst
+		} else {
+			burst = derivedRateLimitBurst(rps)
+		}
+	}
+	return rps, burst
+}
+
+// EffectiveAuthRateLimit returns the per-credential requests/second, burst,
+// and whether authenticated rate limiting is enabled. An explicit
+// auth_rate_limit_rps = 0 disables authenticated rate limiting.
+func (s *ServerConfig) EffectiveAuthRateLimit() (rps float64, burst int, enabled bool) {
+	if s.AuthRateLimitRPS != nil && *s.AuthRateLimitRPS == 0 {
+		return 0, 0, false
+	}
+	if s.AuthRateLimitRPS == nil {
+		rps = DefaultServerAuthRateLimitRPS
+	} else {
+		rps = *s.AuthRateLimitRPS
+	}
+	if s.AuthRateLimitBurst == nil {
+		if s.AuthRateLimitRPS == nil {
+			burst = DefaultServerAuthRateLimitBurst
+		} else {
+			burst = derivedRateLimitBurst(rps)
+		}
+	} else {
+		burst = *s.AuthRateLimitBurst
+	}
+	return rps, burst, true
 }
 
 // RemoteClientConfig grants a remote CLI read-only API access with its own key.
@@ -317,6 +386,23 @@ func (s *ServerConfig) Validate() error {
 func (s *ServerConfig) validateDaemonSettings() error {
 	if s.APIPort < 0 || s.APIPort > 65535 {
 		return fmt.Errorf("invalid [server] api_port %d: must be between 0 and 65535 (0 auto-selects an open port)", s.APIPort)
+	}
+	if s.RateLimitRPS < 0 || math.IsNaN(s.RateLimitRPS) || math.IsInf(s.RateLimitRPS, 0) {
+		return fmt.Errorf("invalid [server] rate_limit_rps %v: must be zero or a finite positive number", s.RateLimitRPS)
+	}
+	if s.RateLimitBurst < 0 {
+		return fmt.Errorf("invalid [server] rate_limit_burst %d: must be zero or positive", s.RateLimitBurst)
+	}
+	if s.AuthRateLimitRPS != nil && (*s.AuthRateLimitRPS < 0 || math.IsNaN(*s.AuthRateLimitRPS) || math.IsInf(*s.AuthRateLimitRPS, 0)) {
+		return fmt.Errorf("invalid [server] auth_rate_limit_rps %v: must be zero or a finite positive number", *s.AuthRateLimitRPS)
+	}
+	if s.AuthRateLimitBurst != nil {
+		if *s.AuthRateLimitBurst < 0 {
+			return fmt.Errorf("invalid [server] auth_rate_limit_burst %d: must be zero or positive", *s.AuthRateLimitBurst)
+		}
+		if *s.AuthRateLimitBurst == 0 && (s.AuthRateLimitRPS == nil || *s.AuthRateLimitRPS > 0) {
+			return errors.New("invalid [server] auth_rate_limit_burst 0: must be positive when authenticated rate limiting is enabled")
+		}
 	}
 	clientIDs := make(map[string]bool, len(s.RemoteClients))
 	for _, client := range s.RemoteClients {
