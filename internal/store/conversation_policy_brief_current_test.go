@@ -2,7 +2,11 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
+	"go.kenn.io/msgvault/internal/personfacts"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,10 +62,12 @@ func TestPeopleWorkersColdPolicyRejectsBriefFromColdRoom(t *testing.T) {
 	requirements.ErrorIs(err, store.ErrPersonBriefNotFound, "the late provider response cannot publish")
 }
 
-// A tier change retires only briefs that cite the changed room. A brief built
-// from another room stays current even though its person belongs to both.
+// A tier change retires only briefs that cite the changed room. Here the
+// person also has a fact from the other room, so the rebuild reaches the brief
+// check: the fact goes, and the brief built from the first room stays current.
 func TestPeopleWorkersColdPolicyKeepsBriefFromOtherRoom(t *testing.T) {
 	requirements := require.New(t)
+	assertions := assert.New(t)
 
 	f := newBriefWorkerEndToEndFixture(t, "policy-other-room")
 	st := f.journal.store
@@ -77,12 +83,56 @@ func TestPeopleWorkersColdPolicyKeepsBriefFromOtherRoom(t *testing.T) {
 	other, err := st.EnsureConversation(ctx, f.journal.sourceID, "person-sweep-other", "Synthetic other chat")
 	requirements.NoError(err)
 	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-other", conversationpolicy.Full))
-	requirements.NoError(st.EnsureConversationParticipant(other, f.journal.aliceID, "member"))
+	message, err := st.UpsertMessage(&store.Message{SourceID: f.journal.sourceID, ConversationID: other,
+		SourceMessageID: "other-room-fact", MessageType: "chat",
+		SenderID: sql.NullInt64{Int64: f.journal.aliceID, Valid: true},
+		SentAt:   sql.NullTime{Time: time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(st.UpsertMessageBodyContext(ctx, message, sql.NullString{String: "Ask me about distributed systems.", Valid: true}, sql.NullString{}))
+	inputs, err := st.HydratePersonSweepMessages(ctx, person, []int64{message}, 0)
+	requirements.NoError(err)
+	requirements.Len(inputs, 1)
+	evidence, err := peoplesweep.PersonFactEvidenceInput(inputs[0])
+	requirements.NoError(err)
+	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
+	requirements.NoError(err)
+	var target personfacts.TargetDescriptor
+	for _, candidate := range catalog.Targets {
+		if candidate.Slug == store.AttributeSlugAskMeAbout {
+			target = candidate
+		}
+	}
+	requirements.NotEmpty(target.Key)
+	applied, err := st.ApplyPersonFactGenerationContext(ctx, personfacts.GenerationInput{
+		PersonID: person, SourceCursors: []personfacts.SourceCursor{{Lane: "fixture", Start: "other-room", End: "other-room-end"}},
+		ProgramID: "other-room", ProgramVersion: "v1", ProgramFingerprint: strings.Repeat("a", 64), CatalogFingerprint: "catalog-fixture",
+		Provider: "fixture", ProviderVersion: "v1", Model: "fixture", ModelVersion: "v1", ResolvedAt: time.Now().UTC(),
+		Policy: personfacts.PolicyContext{ProviderPolicyFingerprint: "policy-v1"},
+		Claims: []personfacts.ProposedClaim{{Target: target, Relation: personfacts.RelationSupport,
+			SubmittedValue: []byte(`"distributed systems"`), Evidence: []personfacts.EvidenceInput{evidence},
+			Origin: personfacts.OriginExtraction, Confidence: personfacts.ConfidenceInputs{ReportedScore: 900}}},
+	}, store.PersonSweepEvidenceAligner{Store: st})
+	requirements.NoError(err)
+	requirements.NotEmpty(applied.Projections)
+	otherRoomFact := func() bool {
+		t.Helper()
+		values, err := st.ListPersonAttributeValuesContext(ctx, person, store.PersonAttributeQuery{DefinitionSlug: store.AttributeSlugAskMeAbout})
+		requirements.NoError(err)
+		for _, value := range values {
+			if value.Value.Text != nil && *value.Value.Text == "distributed systems" {
+				return true
+			}
+		}
+		return false
+	}
+	requirements.True(otherRoomFact())
+
 	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-other", conversationpolicy.Cold))
 
+	assertions.False(otherRoomFact(), "the other room's fact is withdrawn")
 	still, err := st.GetPersonBriefContext(ctx, person, 0)
 	requirements.NoError(err)
-	requirements.Equal(current.Version, still.Version, "a brief that never cited the room stays current")
+	assertions.Equal(current.Version, still.Version, "a brief that never cited the room stays current")
 }
 
 // setPolicyTierAndRefresh changes a room's tier and runs the people rebuild
