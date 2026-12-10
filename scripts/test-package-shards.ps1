@@ -197,6 +197,7 @@ try {
                         Write-Error ("shard {0}, batch {1} failed with exit code {2}" -f ($i + 1), ($run.Batch + 1), $run.Process.ExitCode) -ErrorAction Continue
                         if ($stdout) { Write-Output $stdout }
                         if ($stderr) { Write-Error $stderr -ErrorAction Continue }
+                        Write-Output "-test.run=$($batches[$i][$run.Batch])"
                         Write-Output "FAIL`t$importPath`t$duration"
                     }
                     $run.Process.Dispose()

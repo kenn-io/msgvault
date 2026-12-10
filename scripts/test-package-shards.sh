@@ -142,6 +142,7 @@ for ((i = 0; i < active_shards; i++)); do
 		failed=1
 		echo "shard $((i + 1)) failed" >&2
 		cat "$work/shard-$i.out"
+		echo "-test.run=^($(paste -sd '|' "$work/shard-$i.names"))$"
 		printf 'FAIL\t%s\t%s\n' "$import_path" "$(elapsed "$i")"
 	fi
 done

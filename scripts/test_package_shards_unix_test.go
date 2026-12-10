@@ -62,6 +62,7 @@ func TestSilent(t *testing.T) {}
 			if fail == "1" {
 				assert.Contains(blocks[2], "=== RUN   TestNested/routes/get")
 				assert.Contains(blocks[2], "nested failure sentinel")
+				assert.Contains(result, "-test.run=^(TestNested)$")
 				assert.Contains(blocks[2], "--- FAIL: TestNested/routes/get (")
 				assert.Regexp(`(?m)^FAIL\texample\.com/shardfixture\t\d+\.\d{3}s$`, blocks[2])
 			} else {

@@ -406,7 +406,9 @@ gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* 
 Make targets, shard scripts, and CI's whole-package test steps run Go tests in
 random order (`-shuffle=on`), so Go does not cache their results. To repeat a
 failing order, pass the seed from the `-test.shuffle <seed>` output to
-`go test -shuffle=<seed>`.
+`go test -shuffle=<seed>`. A failed shard also prints its `-test.run=<pattern>`;
+replay it with
+`go test -tags "fts5 sqlite_vec" -run '<pattern>' -shuffle=<seed> <package>`.
 
 The [Race detector](../.github/workflows/race.yml) workflow runs the SQLite
 suite with `-race` every night and on manual dispatch, without reruns. It does
