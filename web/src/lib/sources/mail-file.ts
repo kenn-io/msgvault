@@ -15,15 +15,13 @@ export function unquoteMailPath(path: string): string {
   return path.length >= 2 && path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path;
 }
 
-const resultLine = /^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m;
-
 /**
  * One sentence from the `Result:` line `import-mbox` and `import-pst` print right after their header (printImportResult in
  * cmd/msgvault/cmd/import_mbox.go), or undefined when there is none. Only the first match counts, since text from the
  * imported file prints later. The importer percent-encodes the file's base name; one that isn't UTF-8 shows encoded.
  */
 export function importSummary(stdout: string): string | undefined {
-  const result = stdout.match(resultLine);
+  const result = stdout.match(/^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m);
   if (!result) return undefined;
   const added = Number(result[1]);
   let file = result[3];
