@@ -477,8 +477,14 @@ import (
 // 5.62.0 includes Discord package skips in the source summary.
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
-// 5.75.0 lets entry exploration and Saved Views sort oldest first (occurred_at asc).
-const APISchemaVersion = "5.75.0"
+// 5.78.0 adds person fact kinds and evidence freshness.
+// 5.79.0 adds exact-mailbox relationship ceilings to single-person and observed-participant reads.
+// 5.85.0 adds draft lint warnings, --strict, and --validate-only previews to the draft commands of the CLI runner.
+// 5.86.0 adds owner-only opt-in native MCP Events subscription routes.
+// 5.87.0 adds Google Contacts sign-in through the daemon's loopback callback.
+// 5.88.0 adds person_id, cadence and last_contact_channel to relationship rows, and cadence filters to POST /api/v1/relationships.
+// 5.89.0 lets entry exploration and Saved Views sort oldest first (occurred_at asc).
+const APISchemaVersion = "5.89.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1415,12 +1421,13 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			mime.Nullable = true
 		}
 	}
-	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail"} {
+	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail", "Person", "PersonSummary"} {
 		if schema := schemas[name]; schema != nil {
 			for property, suffix := range map[string]string{
 				"mime_families": "MimeFamilies", "mime_family": "MimeFamily",
 				"directions": "Directions", "content_state": "ContentState", "filename_match": "FilenameMatch",
 				"sender_class": "SenderClass", "sender_class_basis": "SenderClassBasis", "sender_relationship": "SenderRelationship",
+				"sender_class_ceiling": "SenderClassCeiling", "sender_class_ceiling_basis": "SenderClassCeilingBasis",
 			} {
 				field := schema.Properties[property]
 				if field == nil {

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-19"
+last_edited: "2026-12-07"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -155,7 +155,8 @@ sensitive content, run `msgvault mcp --confirm-sensitive-drafts`, or use
 `msgvault serve --mcp-allow-writes --mcp-confirm-sensitive-drafts` for native
 daemon endpoints. This option is off by default. When you enable it, clients
 without elicitation support and HTTP clients on a protocol older than
-`2026-07-28` cannot write flagged drafts. The flag grants no tools on its own;
+`2026-07-28` cannot write flagged drafts. Validation previews report sensitive
+content without asking for approval. The flag grants no tools on its own;
 standalone HTTP writes still require `--http-allow-writes`.
 
 Detection follows specific patterns:
@@ -197,6 +198,21 @@ If you connect to an HTTP loopback daemon URL, add `--agent-allow-insecure`
 before `mcp`. Delegated MCP serves over stdio only; passing `--http` returns a
 usage error. In owner HTTP sessions, `draft_get` and `draft_send_as` are
 available by default, while draft writes require `--http-allow-writes`.
+
+### Draft lint and validation
+
+Draft creation and edits check the submitted body and the computed envelope. Findings appear in `warnings` with a code, severity, message, and, for placeholders, a code-point span. Clean receipts omit warnings.
+
+| Code | Severity | Channels |
+|---|---|---|
+| `empty_body` | error | All; forwards may have an empty note |
+| `unresolved_placeholder` | error; `<UPPER>` and `{name}` are warnings | All |
+| `recipient_provenance` | warn | Email creation |
+
+Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error. Technical text such as `see <URL>` and `use {id}` stays advisory.
+Quoted email history does not trigger placeholder findings.
+
+Set `validate_only: true` (`--validate-only`) to compute the envelope and lint without a provider call or write. The result includes `status: "validated"`, `valid`, `warnings`, and `recipients`. Email recipients contain `to`, `cc`, and `bcc` arrays; chat and Beeper return `recipients: null`. Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews don't inspect the live composer, so a valid preview doesn't guarantee creation will succeed. Validation succeeds even when `valid` is false, and uses the command's existing permissions and destination checks. Recipient provenance is computed after creation and is absent from previews and refusals.
 
 ### Recipient evidence on new drafts
 
@@ -666,6 +682,7 @@ The MCP server exposes these tools to connected AI clients:
 | `list_organizations` | Find active organizations by canonical name or current saved name (alias, former, legal, or abbreviation) prefix. Returns canonical IDs and names. Preserve ambiguous names as separate candidates. Follow `has_more` with `offset + limit`; pages reflect live data. | `query`, `limit` (1–100, default 20), `offset` |
 | `search_semantic_people` | Rank saved profiles by supported current searchable non-sensitive fields. Sends query text to the configured embedding provider with separate people-embedding consent. Provider, consent and current index coverage are checked at call time. `organization_id` restricts membership to current employment at an active canonical organization. Returns IDs, names, vCard UIDs and scores; `exhaustive=false`. Excludes sensitive fields, Notes and observations. Use `get_person_profile` for values and provenance. | `query` (required), `organization_id`, `limit` (1–100, default 20) |
 | `list_directory_people` | List durable Directory people with filtering and last-contact ordering when the daemon supports API schema 2.13.0 or newer. `organization_id` selects current employment at an active canonical organization; unknown, merged or retired IDs return no people. `address` requires API schema 3.29.0 or newer and matches a literal, case-insensitive substring of current bound participant addresses and identifiers or curated contact points on saved people. Sparse or absent address matches can scan all saved people; combine a known `query` to narrow candidates. `last_contact_after` and `last_contact_before` accept inclusive RFC3339 timestamps or `YYYY-MM-DD` dates (midnight UTC). Pages default to 50 rows and are capped at 100. Sort defaults to `last_contact_desc`; allowed values are `last_contact_desc`, `last_contact_asc`, `name`, `most_overdue`, and `next_due`. Cadence filters require API schema 5.18.0 or newer; see [contact lists](people.md#keep-in-touch-with-contact-lists). Rows include identity, revision, contact state, last contact time, primary channel, categories, and organizations; API schema 3.10.0 or newer also provides the vCard UID and CardDAV bindings. Older daemons return empty values for those fields. `next_cursor` is opaque and belongs to the same filter set. `search_people` remains the separate observed-contact and profile search on older compatible daemons. | `query`, `address`, `cursor`, `limit`, `sort`, `last_contact_after`, `last_contact_before`, `contact_state`, `category`, `organization`, `organization_id`, `primary_channel`, `cadence`, `due_within_days` |
+| `list_relationships` | List ranked observed relationships, strongest first, with the saved person ID, contact-list cadence, and last-contact channel when the counterpart is a saved person. Unsaved contacts stay in the ranking without cadence. `cadence` (`overdue`, `due`, `no_list`, `unknown`) keeps only saved people and filters the full ranking before paging; `due_within_days` (0–3660) applies only with `cadence=due`. `show_all` includes inbound-only relationships. Pages default to 50 rows and are capped at 500. See [contact lists](people.md#keep-in-touch-with-contact-lists). | `cadence`, `due_within_days`, `show_all`, `cursor`, `limit` |
 
 On unreleased `main`, owner sessions can use `list_carddav_connections`,
 `list_carddav_books`, `list_carddav_runs`, `list_carddav_conflicts` and
@@ -782,7 +799,10 @@ from one message's HTML. It makes no provider calls and stores nothing, and
 malformed or oversized HTML returns no records. Records represent sender
 claims: `typed` trust means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
-identify who wrote it, field origin is `unknown`. Text and URLs stay untrusted,
+identify who wrote it, field origin is `unknown`. For email sources with
+[receiver pins](../configuration.md#sender-authentication), the response
+includes the same `sender_auth` verdict as `get_message`; it covers the sender
+domain only and does not verify the records. Text and URLs stay untrusted,
 and msgvault never fetches those URLs. Verification messages return kind
 `verification` and no records. Delegated callers require `message.read` for the
 message's source.

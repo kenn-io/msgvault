@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -103,7 +104,7 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 			if err != nil {
 				return err
 			}
-			if err = s.configureConversationPolicyTx(ctx, tx, settings, string(raw), time.Now().UTC(), &refreshed, true); err != nil {
+			if err = s.configureConversationPolicyTx(ctx, tx, settings, string(raw), time.Now().UTC(), &refreshed, true, true); err != nil {
 				return err
 			}
 		}
@@ -111,7 +112,10 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 		// override no longer names it does not keep that tier until the next
 		// expiry pass.
 		if len(state.sourceRooms) > 0 {
-			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{ids: state.sourceRooms})
+			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{
+				ids:                state.sourceRooms,
+				nonPolicyLifecycle: true,
+			})
 			if err != nil {
 				return err
 			}
@@ -133,4 +137,79 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 	}
 	_, err = tx.ExecContext(ctx, advanceConversationPolicyCleanupSQL)
 	return err
+}
+
+// conversationPolicyRoomParticipantsTx returns the participants a room's
+// tier controls: its members, its senders and recipients, and the owners of
+// observations the room supports.
+func (s *Store) conversationPolicyRoomParticipantsTx(ctx context.Context, tx *loggedTx, rooms []int64) ([]int64, error) {
+	var participants []int64
+	err := queryInChunksContext(ctx, tx, rooms, nil,
+		`WITH target_rooms AS (SELECT id FROM conversations WHERE id IN (%s))
+		 SELECT cp.participant_id FROM conversation_participants cp
+		 WHERE EXISTS (SELECT 1 FROM target_rooms WHERE id=cp.conversation_id)
+		 UNION SELECT m.sender_id FROM messages m
+		 WHERE m.sender_id IS NOT NULL AND EXISTS (SELECT 1 FROM target_rooms WHERE id=m.conversation_id)
+		 UNION SELECT mr.participant_id FROM message_recipients mr
+		 WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id
+		               AND EXISTS (SELECT 1 FROM target_rooms WHERE id=m.conversation_id))
+		 UNION SELECT o.participant_id FROM participant_contact_observations o
+		 WHERE EXISTS (SELECT 1 FROM participant_contact_observation_conversations edge
+		               WHERE edge.observation_id=o.id
+		                 AND EXISTS (SELECT 1 FROM target_rooms WHERE id=edge.conversation_id))
+		 ORDER BY participant_id`,
+		func(rows *loggedRows) error {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			participants = append(participants, id)
+			return nil
+		})
+	return sortedInt64Set(mapInt64Set(participants)), err
+}
+
+// invalidateContextualParticipantMessagesTx rebuilds the newest block of each
+// Full Beeper room these participants belong to or wrote in. That block
+// names participants, and which of their names and addresses it may show
+// changes when another room changes tier. Older blocks name no one, so their
+// vectors stay current. A room's newest block starts at its newest live Full
+// Beeper message with a body, as ContextWorker selects it, or at its newest
+// such message when none has a body yet.
+func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, tx *loggedTx, participantIDs []int64) error {
+	participantIDs = sortedInt64Set(mapInt64Set(participantIDs))
+	block := strconv.Itoa(ChatContextBlockMessages)
+	return execInChunksContext(ctx, tx, participantIDs, nil, `
+		WITH changed_participants AS (SELECT id FROM participants WHERE id IN (%s)),
+		rooms AS (
+			SELECT conversation_id FROM conversation_participants
+			WHERE participant_id IN (SELECT id FROM changed_participants)
+			UNION
+			SELECT conversation_id FROM messages
+			WHERE sender_id IN (SELECT id FROM changed_participants)
+		),
+		candidates AS (
+			SELECT m.id, m.conversation_id,
+			       CASE WHEN EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id = m.id)
+			            THEN m.id END AS bodied_id
+			FROM messages m
+			WHERE m.conversation_id IN (SELECT conversation_id FROM rooms)
+			  AND m.message_type = 'beeper'
+			  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+			  AND `+FullMessageWhere("m")+`
+		),
+		newest_blocks AS (
+			SELECT conversation_id,
+			       ((COALESCE(MAX(bodied_id), MAX(id)) - 1) / `+block+`) * `+block+` + 1 AS block_start
+			FROM candidates
+			GROUP BY conversation_id
+		)
+		UPDATE messages SET embed_gen=NULL, embedding_revision=embedding_revision+1
+		WHERE message_type='beeper'
+		  AND `+FullMessageWhere("messages")+`
+		  AND EXISTS (
+			SELECT 1 FROM newest_blocks nb
+			WHERE nb.conversation_id = messages.conversation_id
+			  AND messages.id >= nb.block_start
+		  )`)
 }

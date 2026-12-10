@@ -1,0 +1,1 @@
+Adds draft lint warnings, --strict, and --validate-only previews to the CLI runner draft commands.

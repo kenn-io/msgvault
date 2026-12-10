@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/circleback"
+	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -45,6 +46,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -667,6 +669,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("schedule person enrichment: %w", err)
 	}
 
+	beeperJobRegistered := false
 	if cfg.Beeper.Enabled && cfg.Beeper.Schedule == "" {
 		logger.Warn("beeper is enabled but has no schedule — the daemon will not sync it; its freshness will eventually go stale",
 			"hint", `set a cron schedule (e.g. "*/30 * * * *") on the [beeper] entry`)
@@ -677,6 +680,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		})); err != nil {
 			logger.Error("failed to schedule beeper sync", "error", err)
 		} else {
+			beeperJobRegistered = true
 			logger.Info("scheduled beeper sync", "schedule", cfg.Beeper.Schedule)
 		}
 	}
@@ -1121,8 +1125,19 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Start the schedulers
 	sched.Start()
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
+	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)
 	mediaSched.Start()
+
+	// Email listeners own separate read-only sessions; provider hints only
+	// enter the existing scheduled ingestion gate.
+	emailPush, err := startEmailPush(ctx, cfg, s, sched, state, attachmentMaint, getOAuthMgr)
+	if err != nil {
+		<-serveSchedulers{sched, mediaSched}.Stop().Done()
+		return fmt.Errorf("configure email push: %w", err)
+	}
+	defer emailPush.Stop()
 
 	// Create adapters for the API interfaces
 	refreshCacheAfterWrite := func(_ context.Context, label string) error {
@@ -1294,6 +1309,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if cfg.Vector.AnyLaneEnabled() {
 		apiOpts.VectorStatus = api.VectorStatusInitializing
 	}
+	var eventsService *mcpevents.Service
+	if cfg.MCPEvents.Enabled {
+		var eventsErr error
+		eventsService, eventsErr = newServeMCPEventsService(cfg, s, idleTracker, logger)
+		if eventsErr != nil {
+			logger.Warn("MCP Events disabled because state could not be loaded", "error", eventsErr)
+		} else {
+			apiOpts.MCPEvents = eventsService
+		}
+	}
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
 		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, s.SchemaWriteReady, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
@@ -1401,6 +1426,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		// Wait for the initializer to publish its startup barrier before vector
 		// initialization can compete for shared archive resources.
 		_ = analyticsInit.WaitStarted(ctx)
+		if eventsService != nil && eventsService.Enabled() {
+			eventsService.SyncIdleHold(ctx)
+			defer eventsService.ReleaseIdleHold()
+		}
 		if idleTracker != nil {
 			idleTracker.Touch()
 			go idleTracker.Run(ctx)
@@ -1434,6 +1463,24 @@ func runServe(cmd *cobra.Command, args []string) error {
 			cancel()
 			<-syncAlertsDone
 		}()
+		if eventsService != nil && eventsService.Enabled() {
+			mcpEventsDone := make(chan struct{})
+			go func() {
+				defer close(mcpEventsDone)
+				// Wait for archive upgrades and initial policy setup before polling changed messages.
+				select {
+				case <-ctx.Done():
+					return
+				case <-policyReady:
+				}
+				eventsService.Run(ctx, mcpevents.DefaultPollInterval)
+			}()
+			// Stop MCP Events delivery before the store closes.
+			defer func() {
+				cancel()
+				<-mcpEventsDone
+			}()
+		}
 		telemetryHeartbeatDone := make(chan struct{})
 		go func() {
 			defer close(telemetryHeartbeatDone)
@@ -1486,6 +1533,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Stop background work first: vector init honors ctx, so cancelling
 	// lets the operation-gate drain inside shutdownServeRuntime complete.
 	cancel()
+	beeperEvents.Stop()
+	emailPush.Stop()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), serveOperationDrainTimeout)
 	defer shutdownCancel()
@@ -2278,6 +2327,19 @@ func newDaemonIdleTracker(c *config.Config, stop context.CancelFunc, logger *slo
 	})
 }
 
+func newServeMCPEventsService(cfg *config.Config, st mcpevents.Store, idleTracker *api.IdleTracker, logger *slog.Logger) (*mcpevents.Service, error) {
+	var idleHold mcpevents.IdleHold
+	if idleTracker != nil {
+		idleHold = idleTracker
+	}
+	return mcpevents.NewService(mcpevents.ServiceOptions{
+		StatePath: filepath.Join(cfg.TokensDir(), "mcp-events.json"),
+		Store:     st,
+		IdleHold:  idleHold,
+		Logger:    logger,
+	})
+}
+
 // storeAPIAdapter adapts store.Store to the API store interfaces.
 // Since api.APIMessage, api.StoreStats, etc. are type aliases for store types,
 // the adapter methods are simple pass-throughs with no conversion needed.
@@ -2380,6 +2442,12 @@ func (a *storeAPIAdapter) RecordIdentityMatchJudgmentContext(ctx context.Context
 
 func (a *storeAPIAdapter) ListIdentityMatchJudgmentsContext(ctx context.Context, candidateID int64, limit int, beforeID ...int64) ([]store.IdentityMatchJudgment, error) {
 	return a.store.ListIdentityMatchJudgmentsContext(ctx, candidateID, limit, beforeID...)
+}
+
+func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
+	ctx context.Context, participantIDs []int64, evaluatedAt time.Time,
+) (map[int64]store.DirectoryPersonSummary, error) {
+	return a.store.DirectoryPeopleForParticipantsAtContext(ctx, participantIDs, evaluatedAt)
 }
 
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
@@ -2714,6 +2782,10 @@ func (a *storeAPIAdapter) GetFileMetadata(ctx context.Context, id int64) (*store
 
 func (a *storeAPIAdapter) GetFileMetadataBatch(ctx context.Context, ids []int64) (map[int64]store.FileMetadata, error) {
 	return a.store.GetFileMetadataBatch(ctx, ids)
+}
+
+func (a *storeAPIAdapter) SenderClassCeilingsContext(ctx context.Context, participantIDs, personIDs, allowedSourceIDs []int64) (store.SenderClassCeilings, error) {
+	return a.store.SenderClassCeilingsContext(ctx, participantIDs, personIDs, allowedSourceIDs)
 }
 
 func (a *storeAPIAdapter) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte, error) {
@@ -3088,6 +3160,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if api.IsCLIRunEmbeddingsBuild(req.Args) {
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
+	req.Args = cligrammar.Legacy(req.Args)
 	if api.IsCLIRunEmbeddingsOptimize(req.Args) {
 		return a.runCLIEmbeddingsOptimize(ctx, req, emit)
 	}
@@ -5029,6 +5102,10 @@ func newDaemonGmailClient(
 // open a browser for OAuth — the error path tells the user how to
 // re-authorize from a terminal.
 func runScheduledGmailSync(ctx context.Context, email string, src *store.Source, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), state *invocation) (*gmail.SyncSummary, error) {
+	return runScheduledGmailSyncWithOptions(ctx, email, src, s, getOAuthMgr, state, false)
+}
+
+func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *store.Source, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), state *invocation, verifyProfile bool) (*gmail.SyncSummary, error) {
 	if state == nil {
 		state = invocationFromContext(ctx)
 	}
@@ -5038,15 +5115,45 @@ func runScheduledGmailSync(ctx context.Context, email string, src *store.Source,
 	cfg := state.cfg
 	logger := state.logger
 	accountEmail := scheduledGmailAccountIdentifier(email, src)
-	client, _, err := newDaemonGmailClient(ctx, accountEmail, src, getOAuthMgr, state, oauth.Scopes)
+	client, serviceAccount, err := newDaemonGmailClient(ctx, accountEmail, src, getOAuthMgr, state, oauth.Scopes)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 
-	source, err := s.GetOrCreateSource(sourceTypeGmail, accountEmail)
-	if err != nil {
-		return nil, fmt.Errorf("get source: %w", err)
+	if verifyProfile {
+		if src == nil {
+			return nil, errEmailPushBinding
+		}
+		profile, err := client.GetProfile(ctx)
+		if err != nil {
+			return nil, provideridentity.ClassifyGmailProfileError(err, serviceAccount)
+		}
+		if profile == nil {
+			return nil, errors.New("gmail profile response is empty")
+		}
+		if _, err := provideridentity.GmailProfileEvidence(src, profile.EmailAddress); err != nil {
+			return nil, err
+		}
+	}
+
+	var source *store.Source
+	if verifyProfile {
+		if src == nil {
+			return nil, errEmailPushBinding
+		}
+		source, err = s.GetSourceByID(src.ID)
+		if err != nil {
+			return nil, fmt.Errorf("get source: %w", err)
+		}
+		if source == nil {
+			return nil, errEmailPushBinding
+		}
+	} else {
+		source, err = s.GetOrCreateSource(sourceTypeGmail, accountEmail)
+		if err != nil {
+			return nil, fmt.Errorf("get source: %w", err)
+		}
 	}
 
 	opts := sync.DefaultOptions()

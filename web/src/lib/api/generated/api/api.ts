@@ -57,6 +57,7 @@ import type {
   CardDAVGoogleAuthorizeRequest,
   CardDAVGoogleAuthorizeResponse,
   CardDAVGoogleCallbackRequest,
+  CardDAVGoogleSignInRequest,
   CardDAVMicrosoftAuthorizationStatus,
   CardDAVMicrosoftAuthorizeRequest,
   CardDAVMicrosoftAuthorizeResponse,
@@ -189,6 +190,7 @@ import type {
   GetOrganizationHistoryPathParameters,
   GetOrganizationPathParameters,
   GetOrganizationProfileMediaContentPathParameters,
+  GetParticipantParams,
   GetParticipantPathParameters,
   GetPersonActivityDayParams,
   GetPersonActivityDayPathParameters,
@@ -299,6 +301,10 @@ import type {
   LoopDecisionResponse,
   LoopListResponse,
   MCPCapabilities,
+  MCPEventsSubscribeRequest,
+  MCPEventsSubscribeResult,
+  MCPEventsUnsubscribeRequest,
+  MCPEventsUnsubscribeResult,
   MailFilesResponse,
   MailSignInEvent,
   MailSignInRequest,
@@ -515,8 +521,8 @@ import type {
 } from "../models";
 
 import { orvalFetch } from "../../runtime";
-import { orvalText } from "../../runtime";
 import { orvalStream } from "../../runtime";
+import { orvalText } from "../../runtime";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
@@ -947,6 +953,23 @@ export const completeGoogleCardDAVAuthorization = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: cardDAVGoogleCallbackRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Sign in to Google Contacts through the daemon's loopback callback
+ */
+export const startGoogleCardDAVSignIn = (
+  cardDAVGoogleSignInRequest: CardDAVGoogleSignInRequest,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
+) => {
+  return orvalStream<MailSignInEvent>(
+    {
+      url: `/api/v1/carddav/google/sign-in`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cardDAVGoogleSignInRequest,
     },
     options,
   );
@@ -2510,6 +2533,40 @@ export const startMailSignIn = (
   );
 };
 /**
+ * @summary Subscribe to native MCP Events
+ */
+export const mcpEventsSubscribe = (
+  mCPEventsSubscribeRequest: MCPEventsSubscribeRequest,
+  options?: SecondParameter<typeof orvalFetch<MCPEventsSubscribeResult>>,
+) => {
+  return orvalFetch<MCPEventsSubscribeResult>(
+    {
+      url: `/api/v1/mcp-events/subscribe`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mCPEventsSubscribeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Unsubscribe from native MCP Events
+ */
+export const mcpEventsUnsubscribe = (
+  mCPEventsUnsubscribeRequest: MCPEventsUnsubscribeRequest,
+  options?: SecondParameter<typeof orvalFetch<MCPEventsUnsubscribeResult>>,
+) => {
+  return orvalFetch<MCPEventsUnsubscribeResult>(
+    {
+      url: `/api/v1/mcp-events/unsubscribe`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mCPEventsUnsubscribeRequest,
+    },
+    options,
+  );
+};
+/**
  * @summary Describe supported MCP daemon operations
  */
 export const getMCPCapabilities = (
@@ -3089,12 +3146,14 @@ export const completeParticipants = (
  */
 export const getParticipant = (
   { id }: GetParticipantPathParameters,
+  params?: GetParticipantParams,
   options?: SecondParameter<typeof orvalFetch<PersonSummary>>,
 ) => {
   return orvalFetch<PersonSummary>(
     {
       url: `/api/v1/participants/${encodeURIComponent(String(id))}`,
       method: "GET",
+      params,
     },
     options,
   );

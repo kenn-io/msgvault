@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
+	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/config"
@@ -1411,6 +1412,7 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_args", "args must not be empty")
 		return
 	}
+	req.Args = cligrammar.Legacy(req.Args)
 	if !cliRunCommandAllowed(req.Args) {
 		writeError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
 		return
@@ -1828,6 +1830,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-gvoice",
 		"import-imazing-csv",
 		"import-imessage",
+		"import-instagram",
 		"import-mbox",
 		"import-messages",
 		"import-messenger",
@@ -1840,6 +1843,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-discord-package",
 		"import-linkedin",
 		"import-line",
+		"import-google-chat",
 		"import-x",
 		"import-synctech-sms",
 		"import-whatsapp",

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import SettingsWorkspace from './SettingsWorkspace.svelte';
 import { createAPIClient } from '../../api/client';
@@ -150,6 +150,14 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
 }
 
 const controllers: OperationsController[] = [];
+beforeEach(() => {
+  // Settings tests exercise edits and saves, not the host's full IANA catalog.
+  // kit-ui measures every zone label when sizing the picker.
+  const supportedValuesOf = Intl.supportedValuesOf;
+  vi.spyOn(Intl, 'supportedValuesOf').mockImplementation(key =>
+    key === 'timeZone' ? ['America/New_York', 'Europe/Berlin'] : supportedValuesOf(key)
+  );
+});
 afterEach(() => {
   controllers.splice(0).forEach(controller => controller.destroy());
   vi.useRealTimers();
@@ -795,6 +803,8 @@ describe('SettingsWorkspace', () => {
 
 });
 
+// Role queries walk the hidden width sizers kit-ui's Typeahead adds to every
+// select on the Sources page, which takes jsdom about 9s, over the 5s default.
 it('keeps attachment off values and cron schedules editable under Sources', async () => {
   const doc = settingsDoc();
   doc.settings.push(setting('discord.max_media_mb', 'attachments', 'integer', 0, {
@@ -811,7 +821,7 @@ it('keeps attachment off values and cron schedules editable under Sources', asyn
     { key: 'discord.max_media_mb', value: { integer: 50 } },
     { key: 'slack.schedule', value: { string: '*/15 * * * *' } }
   ] }));
-});
+}, 30_000);
 
 it.each([
   ['bad/name', 'Names can use letters'],

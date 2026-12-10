@@ -462,6 +462,8 @@ github.com/spf13/pathologize v1.1.0/go.mod h1:CwE+2y5kdp5EBv1kxhXujQo2SrY0s+rYAM
 github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
 github.com/spf13/pflag v1.1.0 h1:6W6MbVUrnMb8PEhjkqwsVLY7ryuzRfFHF4mQd7L94ag=
 github.com/spf13/pflag v1.1.0/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
+github.com/sqlc-dev/meyer v0.1.2 h1:40Ng9Glnx7CTf3yOYV7jfvDIN7voIFjrStkIULS+uws=
+github.com/sqlc-dev/meyer v0.1.2/go.mod h1:pS4USCRf/SLjWtaMcnTo4YrEEFKBj8CyyqlxcVUJQH8=
 github.com/ssor/bom v0.0.0-20170718123548-6386211fdfcf h1:pvbZ0lM0XWPBqUKqFU8cmavspvIl9nulOYwdy6IFRRo=
 github.com/ssor/bom v0.0.0-20170718123548-6386211fdfcf/go.mod h1:RJID2RhlZKId02nZ62WenDCkgHFerpIOmW0iT7GKmXM=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
@@ -540,14 +542,8 @@ go.duckdb.org/libduckdb/linux-arm64 v0.20001.0 h1:ZhiKCwn6WVUc5yzKBLZImd1gLoUiNw
 go.duckdb.org/libduckdb/linux-arm64 v0.20001.0/go.mod h1:6M2OstXvJldvfXMYleJHkJjx7HM1R9cjElMB2cCffAw=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0 h1:Lh/jDl3JPP6xogVLSYHi2kc+abkEDfBvKZgVy4YIM/4=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0/go.mod h1:2SrAepeNwMN8CZux9TKF1sKdKs2sy2ESpcauEE0Mzx0=
-go.kenn.io/docbank v0.19.0 h1:sRhaAiwhDBT0sNh4OKcVOcgzssBxCrEqwzHxjnAaFbA=
-go.kenn.io/docbank v0.19.0/go.mod h1:qWkRXFu3f2km3/l03DDxvwptec5jFRqLAhlIoPGR970=
 go.kenn.io/docbank v0.20.0 h1:wFpgs0Ac7XobMLwQVRcDETmoKGTneCHrzoTJ4MCjavI=
 go.kenn.io/docbank v0.20.0/go.mod h1:C1RtQTY5EF2Y9UrOKlNmHM8vtCwqABOvO5IA66nN50c=
-go.kenn.io/kata v0.24.0 h1:tWLZeGWFRtOCg5dUlffT68kbSD60YBE25WO/WTPSRKU=
-go.kenn.io/kata v0.24.0/go.mod h1:nHuuNQ5S+JF0TJCvJaaT2YTt67khDfHFNrBaGXHUudA=
-go.kenn.io/kata v0.25.0 h1:fEkvsTNiK6dhzvGtESIc5LrUA7MuLgflvGSL4xekSSo=
-go.kenn.io/kata v0.25.0/go.mod h1:u6iXdIN2DIylNj7g/3kXwLzcK6CCVA2NlzdhY5C+Y8k=
 go.kenn.io/kata v0.26.0 h1:iiYRzYFtcBGC89CUjiFEfjqeeitw7BEVnzT4ZGT6GKU=
 go.kenn.io/kata v0.26.0/go.mod h1:Ec3Fd9jY/wopW5kR6FX5U2hKu48XtvuhsRq4//NxPLA=
 go.kenn.io/kit v0.66.0 h1:QPEtZWDQtZh3FXWP9JKoX1ddMZHWvFprbUZCNuvpfNA=

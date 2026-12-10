@@ -31,6 +31,9 @@ func reconcileConversationPolicyCleanup(ctx context.Context, st *store.Store, la
 	if err := st.ReconcileConversationPolicyMediaProgress(ctx); err != nil {
 		return fmt.Errorf("repair policy media progress: %w", err)
 	}
+	if err := st.RefreshConversationPolicyPeopleContext(ctx); err != nil {
+		return fmt.Errorf("rebuild people of rooms that changed tier: %w", err)
+	}
 	if lanes.nativeMissing {
 		if err := st.ReconcileConversationPolicyMissingVectors(ctx, lanes.sqlitePath); err != nil {
 			return err

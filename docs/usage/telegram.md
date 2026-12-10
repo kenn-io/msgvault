@@ -125,6 +125,9 @@ other accounts still sync.
 
 - Text, sender, time, replies, forwards, and the edited flag.
 - Link targets next to their text, as in exports.
+- The username of each person and of public groups and channels. When a
+  person changes the username, the old one stays as history. Exports do not
+  include usernames, so importing an export records none.
 
 Service messages (joins, calls, pins) are skipped. Media files are not
 downloaded yet, but sync records each message's raw Telegram payload and a

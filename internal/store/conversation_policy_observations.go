@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -264,6 +265,40 @@ func (s *Store) checkIdentityMatchEvidenceAdmissionTx(ctx context.Context, tx *l
 	}
 	if !eligible {
 		return ErrConversationPolicyStale
+	}
+	return nil
+}
+
+// Reconcile only a room whose eligibility just became Full. Ordinary duplicate
+// captures retain their no-op path, including all repeated roster replays.
+func (s *Store) reconcilePromotedConversationConflictsTx(ctx context.Context, tx *loggedTx, roomID int64) error {
+	rows, err := tx.QueryContext(ctx, participantObservationSelect+` WHERE o.active_until IS NULL AND o.superseded_at IS NULL
+  AND EXISTS (SELECT 1 FROM participant_contact_observation_conversations support WHERE support.observation_id=o.id AND support.conversation_id=?)
+  AND `+FullObservationWhere("o"), roomID)
+	if err != nil {
+		return fmt.Errorf("load promoted room observations: %w", err)
+	}
+	observations, err := scanParticipantContactObservations(rows)
+	if err != nil {
+		return err
+	}
+	serviceIDs := make(map[string]int64)
+	for i := range observations {
+		observation := &observations[i]
+		var serviceID any
+		if observation.ServiceSlug != nil {
+			id, ok := serviceIDs[*observation.ServiceSlug]
+			if !ok {
+				if err := tx.QueryRowContext(ctx, `SELECT id FROM communication_services WHERE slug=?`, *observation.ServiceSlug).Scan(&id); err != nil {
+					return err
+				}
+				serviceIDs[*observation.ServiceSlug] = id
+			}
+			serviceID = id
+		}
+		if _, err := s.recordObservationConflictsTx(ctx, tx, observation, serviceID); err != nil {
+			return err
+		}
 	}
 	return nil
 }

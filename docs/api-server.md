@@ -197,7 +197,22 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.74.0**.
+it is separate from the binary release version. The current schema is **5.88.0**.
+
+Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
+relationship rows and adds `cadence` and `due_within_days` filters to
+`POST /api/v1/relationships`.
+
+Schema 5.86.0 adds `POST /api/v1/carddav/google/sign-in`, which streams a Google Contacts sign-in that returns to the daemon's loopback callback, for a Web UI that cannot receive Google's redirect itself.
+
+Schema 5.85.0 adds draft lint warnings, `--strict`, and `--validate-only` previews to the draft commands that `POST /api/v1/cli/run` accepts.
+
+Schema 5.79.0 adds `sender_class_ceiling` and `sender_class_ceiling_basis` to
+person profile reads and `GET /api/v1/participants/{id}` (including its context
+summary); see [people and profiles](usage/people.md#read-sender-relationship-ceilings).
+Directory, people list, and people search responses omit these fields.
+
+Schema 5.78.0 adds claim kind, freshness status, and the optional latest support time to person fact history.
 
 Schema 5.74.0 adds `sender_class`, `sender_class_basis`, and
 `sender_relationship` to message details and `GET /api/v1/cli/message`; see
@@ -2709,7 +2724,7 @@ queries still return error responses.
 
 `message_type` uses the same values as local search: `email`,
 `calendar_event`, `meeting_transcript`, `beeper`, `chatwoot`, `teams`, `discord`, `sms`,
-`mms`, `whatsapp`, `imessage`, `fbmessenger`, `telegram`, `signal`, `line`, `synctech_sms_call`,
+`mms`, `whatsapp`, `imessage`, `fbmessenger`, `instagram`, `telegram`, `signal`, `line`, `synctech_sms_call`,
 `google_voice_text`, `google_voice_call`, and `google_voice_voicemail`. The
 query string can also carry `message_type:` / `message_type=` operators inside
 `q`.
@@ -3921,6 +3936,25 @@ already completed, failed, or cancelled.
   "status": "cancelled"
 }
 ```
+
+---
+
+### Native MCP Events {#mcp-events}
+
+When `[mcp_events] enabled = true` is set in `config.toml`, the daemon exposes
+two owner-only endpoints that back native MCP Events (`events/list`,
+`events/subscribe`, and `events/unsubscribe` on writable owner MCP transports):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/mcp-events/subscribe` | Create or refresh a signed webhook subscription for one `conversation_id` (`incoming_only` defaults to `true`). New subscriptions complete a signed verification challenge before activating. |
+| `POST` | `/api/v1/mcp-events/unsubscribe` | Idempotently remove a subscription by `(name, arguments, delivery.url)`. |
+
+Both routes require owner authentication and are denied to delegated agent
+tokens and remote clients. Outbound pings carry only `subscription_id` and
+`cursor: null` with Standard Webhooks signatures (`Webhook-Id`,
+`Webhook-Timestamp`, `Webhook-Signature`, `X-Mcp-Subscription-Id`) and no
+message content.
 
 ## Rate Limiting
 

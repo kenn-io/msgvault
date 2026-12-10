@@ -15,15 +15,18 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 
 | Local source | What to provide |
 |---|---|
-| [WhatsApp](#import-whatsapp) | Decrypted Android `msgstore.db` or Apple `ChatStorage.sqlite` |
+| [WhatsApp](#import-whatsapp) | Decrypted Android `msgstore.db`, Apple `ChatStorage.sqlite`, or unpacked per-chat TXT |
 | [Signal](#import-signal) | Signal Android backup decrypted by signalbackup-tools |
 | [iMessage](#import-imessage) | macOS `chat.db` |
 | [iMazing Messages](#import-imazing-csv) | CSV export root or `csv/` directory |
 | [Google Voice](#import-gvoice) | Google Takeout Voice directory |
+| [Google Chat Takeout](#import-google-chat) | Extracted Takeout parts; explicit owner email (unreleased on `main`) |
 | [Reddit](#import-reddit) | Extracted account-data CSV export (unreleased) |
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup (unreleased on `main`) |
 | [X DMs](#import-x) | Extracted X account archive |
+| [Instagram](#import-instagram) | Extracted account inbox JSON download (unreleased on `main`) |
+| [IRC](#import-weechat) | WeeChat logger directory (unreleased on `main`) |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
 | [Slackdump](/docs/usage/slack/#import-a-slackdump-export) | Export directory or ZIP |
@@ -46,7 +49,7 @@ You must pass `--phone` in E.164 format (for example, `+447700900000`).
 |---|---|---|
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--contacts` | No | Path to contacts `.vcf` file for name resolution |
-| `--media-dir` | No | Android Media folder for attachments; Apple import is text-only |
+| `--media-dir` | No | Android Media folder or unpacked TXT export media directory; Apple import is text-only |
 | `--limit` | No | Limit number of messages (for testing) |
 | `--display-name` | No | Display name for the phone owner |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
@@ -65,6 +68,39 @@ msgvault import-whatsapp msgstore.db --phone +14155551234 \
 msgvault import-whatsapp msgstore.db --phone +14155551234 \
   --contacts contacts.vcf --media-dir ./Media
 ```
+
+### Per-chat TXT exports
+
+Import one unpacked WhatsApp TXT export with explicit parsing assumptions:
+
+```bash
+msgvault import-whatsapp ./chat.txt --format text --phone +12025550123 \
+  --chat-id garden-club --chat-type group --chat-title "Garden club" \
+  --me "Mira" --date-order dmy --timezone America/Vancouver \
+  --media-dir ./chat-media
+```
+
+Use the same `--phone`, `--chat-id`, `--chat-type`, `--date-order`,
+`--timezone`, and `--me` values on later exports of the same chat. Changing
+saved assumptions fails; use a new `--chat-id` for an export with a different
+date order or timezone.
+
+- **Direction and senders.** Pass `--me <sender label>` to mark messages whose
+  sender matches that label as outgoing (`is_from_me`) under your `--phone`
+  participant. Other sender names are stored as chat-scoped labels, and
+  recognized English, Spanish, and German system notices stay senderless.
+- **Supported headers and bounds.** Supports numeric Android
+  `date, time - payload` and iOS `[date, time] payload` headers with multiline
+  bodies. Unrecognized lines that start with a date, numeric clock, and header
+  separator fail preflight before opening the archive; dated prose and clocks
+  stay in the preceding message body. Inputs are bounded to 128 MiB, 250,000
+  records, and 1 MiB per record.
+- **Media.** Whole-line `<attached: NAME>` and `NAME (file attached)` markers
+  resolve inside `--media-dir` (regular files up to 100 MiB, rejecting path
+  traversal and symlinks outside the directory). Missing files can be supplied
+  on a later import of the same TXT; once archived, the first stored file is
+  kept. `<Media omitted>` and marked English iPhone `… omitted` placeholders
+  count omitted media.
 
 ### Apple WhatsApp on macOS
 
@@ -469,6 +505,33 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 3. Export and download the archive.
 4. Extract the ZIP file, then pass the `Voice` folder inside `Takeout` to `msgvault import-gvoice`.
 
+## import-instagram
+
+Import retained Instagram chats and available media from an extracted account
+JSON download (unreleased on `main`). This personal export import is separate
+from [professional account comment sync](instagram-comments.md) and
+[Meta inbox sync](meta-messages.md).
+
+```bash
+msgvault import-instagram --account orbit.example --self-name "Nova Example" ./export
+```
+
+Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
+supported. HTML, ZIP files, and other layouts are not imported. The summary
+reports sent records, skipped records, unsupported files, failed message files
+(with their export-relative paths and reasons), and missing or rejected media.
+Deleted, unsent, encrypted, and unexported history cannot be recovered.
+
+`--account` and `--self-name` are required. Handles are lowercased with any
+leading `@` removed so refreshed downloads for the same account share one
+source (`instagram_export`). `--self-name` marks sent messages only on an exact
+decoded display-name match and does not confirm a contact identity.
+
+Each run rereads the export using content-derived message keys, adding new
+messages and retrying missing media without deleting archived messages or
+stored media. `--limit N` caps new messages per run (`0` imports all; negatives
+are rejected).
+
 ## import-messenger
 
 Use `import-messenger` to import Facebook Messenger conversations from a
@@ -743,6 +806,71 @@ A later backup adds the messages the archive lacks and leaves archived messages 
 
 Encrypted backups are not supported; decrypt or re-make the backup without a password first. LINE for Mac and LINE for Windows keep their own stores and are not read.
 
+## import-google-chat
+
+**Unreleased on main.** Tested evidence covers redacted public 2024 personal-account
+exports with English, UTC-suffixed dates: a two-person DM, Space records, thread
+IDs and exact attachment filenames. Export provenance is inferred from producer
+fingerprints; the publishers edited their samples. The Space folder name and
+combined root layout are inferred. Current exports, other locales/time zones,
+non-Human senders, larger group DMs, edit/deletion markers, Workspace and
+externally owned spaces remain unverified. Multipart handling has synthetic tests.
+
+Extract each supplied archive part locally, then pass all part directories and
+your exporting account's email:
+
+```bash
+msgvault import-google-chat --me owner@example.com /path/to/part-001 /path/to/part-002
+```
+
+The command accepts a directory containing `Takeout/Google Chat`, `Google Chat`,
+or `Groups`, and a `Groups` directory itself. It reads DM and Space folders with
+`messages.json`, optional `group_info.json`, and optional
+`Users/User …/user_info.json`. It rejects a supplied owner profile that disagrees
+with `--me`. With no profile, ownership evidence remains unavailable; `--me`
+selects the archive source. Compressed files must be extracted first. Run this
+command on the daemon host; a remote client cannot upload local exports.
+
+The importer keeps provider message IDs, folder conversation IDs, topic IDs,
+original date strings and full message records, including unknown fields. English
+UTC dates become timestamps; other dates remain unknown and are counted. Unknown-date
+messages remain archived and searchable, but timestamp-based analytical-cache lists
+and analytics exclude them. It does not infer reply links from topic IDs or identify people by display name. Roster
+members remain conversation members; they never become message recipients, even
+in two-person DMs. Sender and body search remain available. Owner profiles are
+validated while reading.
+
+All supplied parts are indexed before importing. Limits are 128 roots, 100,000
+indexed entries, 64 MiB per JSON file, and 250 MiB per attachment. Media matches
+exact conversation-relative `export_name` paths across parts. Traversal and
+escaped symlinks are rejected. Empty files are retained. Missing media, invalid
+media paths, and oversized attachments are counted. Oversized JSON files,
+ambiguous media, and storage errors stop the run. A truncated or stale export
+filename is reported missing, never guessed.
+After independently verifying which local file belongs to that reference, restore
+its referenced `export_name` within the conversation directory and replay to
+repair the missing media slot.
+
+Output reports supplied conversations and messages, additions, duplicates,
+unsupported records, unknown senders, unparsed dates, unsupported roster members,
+stored/missing media and memberships with no supplied messages. These counts describe only supplied
+files. Conflicting individual message IDs are counted as unsupported and skipped;
+the first committed snapshot stays unchanged and later records continue. Invalid
+containers, ambiguous files, resource limits, storage failures and unsupported
+stored raw formats stop the run. Earlier committed messages remain available.
+Re-run all parts after an interruption or missing-media extraction: replay
+adds missing messages and fills missing media slots. Previously stored text,
+metadata and bytes stay as first imported. Membership is additive. Absence from
+a later export never deletes archived history. `--no-default-identity` skips
+assigning the source as your default identity.
+
+Takeout covers retained exported history, with no lifetime-history guarantee.
+[Google's export help](https://support.google.com/chat/answer/10126829?hl=en)
+says personal Chat exports exclude group messages and spaces created by work or
+school accounts. Work/school users should contact their administrator;
+organization exports exclude groups and spaces created outside the domain.
+A membership without supplied messages does not prove that history is available.
+
 ## import-x
 
 Use `import-x` to import direct and group DMs from an extracted
@@ -800,3 +928,53 @@ conversation entries (which can repeat across numbered parts), added and
 duplicate messages, skipped events, invalid records, and media outcomes. To
 skip recording the source account as a default identity, pass
 `--no-default-identity`.
+
+## import weechat
+
+Available on `main`, unreleased. Use `import weechat` to import IRC channels and private messages from the logs
+that [WeeChat](https://weechat.org/)'s logger plugin writes:
+
+```bash
+msgvault import weechat ~/.local/share/weechat/logs --me alex
+msgvault import weechat ./logs --me alex --me alex_ --timezone Europe/Berlin
+```
+
+Point the command at the directory that holds the
+`irc.<network>.<buffer>.weechatlog` files. The importer reads WeeChat's default
+log format, where each line is a timestamp, a prefix, and the message,
+separated by tabs. Logs in subdirectories, rotated or compressed logs, and logs
+with a customized time format or customized join, quit, network, error, or
+action prefixes are not read. Logs of other plugins and IRC server buffers are
+ignored. A network whose name holds dots, such as `irc.example.org`, is told
+from its buffers by its server buffer's log, `irc.server.irc.example.org.weechatlog`,
+so keep that log in the directory.
+
+Each network becomes its own account, each channel or private-message buffer a
+conversation, and each chat line or `/me` action one message. An action keeps
+WeeChat's form, `* nick does something`. Joins, parts, quits, nick, mode and
+topic changes, notices, and errors are counted in the summary and not
+imported. A line without a timestamp continues the message before it. Nicks
+are identified per network without their case or channel-status prefix (`@`,
+`+`, and so on), so the same nick on two networks stays two participants.
+
+IRC logs do not say which nick is yours. Pass `--me` once for every nick you
+have used, one nick per `--me`; messages from those nicks are marked as sent by you on every
+imported network. If nick ownership differs across networks, import each
+network's logs from a separate directory. Naming another nick on a later run also marks its messages
+that are already archived. You are a member of every imported conversation;
+where none of your named nicks spoke, the first `--me` nick stands for you.
+Members are set again on every run, so they follow a change to `--me`. In a
+private chat, your lines are addressed to the other person and theirs to the
+nick you last used there.
+
+Log times carry no UTC offset. `--timezone` names the zone WeeChat ran in; on
+Unix, msgvault uses the local zone when you omit it. A time that occurs twice
+when clocks go back is read as its first occurrence.
+
+You can import a growing log directory again and again: each run adds only
+the lines the archive lacks, and identical lines logged in the same second all
+stay. A last line WeeChat is still writing waits for the next run. So does
+the last message of a log changed in the last three minutes, since WeeChat
+may still add lines to it; pass `--settled` when the logs are copies or
+WeeChat has stopped. Archived messages keep the text, sender, and time of their first import,
+including when you later pass a different `--timezone`.

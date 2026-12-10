@@ -3,6 +3,8 @@
  */
 import type { CardDAVBinding } from "./cardDAVBinding";
 import type { PersonEnsureInfo } from "./personEnsureInfo";
+import type { PersonSenderClassCeiling } from "./personSenderClassCeiling";
+import type { PersonSenderClassCeilingBasis } from "./personSenderClassCeilingBasis";
 
 export interface Person {
   carddav_bindings?: CardDAVBinding[];
@@ -12,6 +14,8 @@ export interface Person {
   id: number;
   participant_ids: number[];
   revision: number;
+  sender_class_ceiling?: PersonSenderClassCeiling;
+  sender_class_ceiling_basis?: PersonSenderClassCeilingBasis;
   updated_at: string;
   vcard_uid: string;
   [key: string]: unknown;

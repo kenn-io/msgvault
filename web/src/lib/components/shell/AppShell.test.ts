@@ -246,13 +246,13 @@ describe('AppShell', () => {
       const signInButton = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
       await waitFor(() => expect(signInButton.disabled).toBe(false));
       await fireEvent.click(signInButton);
-      await screen.findByText('Finish signing in to Google in your browser');
+      await screen.findByText('Open the sign-in page to finish signing in to Google');
       expect(signInSignal?.aborted).toBe(false);
       // The 1-second cache-build retry fails with HTTP 500; setup and sign-in stay mounted.
       await waitFor(() => expect(exploreCalls).toBe(2), { timeout: 3000 });
       await tick();
       expect(signInSignal?.aborted).toBe(false);
-      expect(screen.getByText('Finish signing in to Google in your browser')).toBeDefined();
+      expect(screen.getByText('Open the sign-in page to finish signing in to Google')).toBeDefined();
       // Leaving Messages and returning to a successful nonempty load clears the empty state and hides setup.
       state.commitWorkspace('sources');
       await tick();
@@ -469,14 +469,14 @@ describe('AppShell', () => {
       const signInButton = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
       await waitFor(() => expect(signInButton.disabled).toBe(false));
       await fireEvent.click(signInButton);
-      await screen.findByText('Finish signing in to Google in your browser');
+      await screen.findByText('Open the sign-in page to finish signing in to Google');
       expect(signInSignal?.aborted).toBe(false);
       sourcesFail = true;
       await fireEvent(window, new Event('focus'));
       await waitFor(() => expect((start.mock.contexts[0] as ShellData).jobs.error).toBeDefined());
       await tick();
       expect(signInSignal?.aborted).toBe(false);
-      expect(screen.getByText('Finish signing in to Google in your browser')).toBeDefined();
+      expect(screen.getByText('Open the sign-in page to finish signing in to Google')).toBeDefined();
     } finally {
       start.mockRestore();
       rendered.unmount();

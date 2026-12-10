@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/jsonexact"
+	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -843,7 +844,7 @@ func (c *Client) runCLIStream(
 			return true, nil
 		case "error":
 			if event.Error != "" {
-				return false, &CLIRunError{err: errors.New(event.Error)}
+				return false, &CLIRunError{code: recognizedStreamErrorCode(event.Error), err: errors.New(event.Error)}
 			}
 			return false, &CLIRunError{err: fmt.Errorf("%s failed", operation)}
 		default:
@@ -1470,7 +1471,7 @@ func (c *Client) OpenCLIAttachment(ctx context.Context, contentHash string) (io.
 
 	if resp.StatusCode == http.StatusNotFound {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("attachment not found: %s", contentHash)
+		return nil, opserr.NotFound(fmt.Errorf("attachment not found: %s", contentHash))
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()

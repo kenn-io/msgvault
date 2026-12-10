@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
 const cliRunGateInspectionMaxBytes = 1 << 20
@@ -413,8 +415,10 @@ func writeOperationGateBusyWithUpgradeFailed(w http.ResponseWriter, r *http.Requ
 var operationGateExemptPaths = map[string]bool{
 	"/api/v1/daemon/restart": true,
 	// MCP envelopes delegate gate acquisition to their nested API requests.
-	"/mcp":        true,
-	"/mcp/writes": true,
+	"/mcp":                   true,
+	"/mcp/writes":            true,
+	mcpEventsSubscribePath:   true,
+	mcpEventsUnsubscribePath: true,
 	// Calendar control acquires the gate after parsing, authorization, and preview.
 	"/api/v1/calendar/control": true,
 	// Scoring coordinates the gate around local mutations, never provider I/O.
@@ -423,6 +427,7 @@ var operationGateExemptPaths = map[string]bool{
 	"/api/v1/identity/scoring/revoke":  true,
 	"/api/v1/carddav/google/authorize": true,
 	"/api/v1/carddav/google/callback":  true,
+	"/api/v1/carddav/google/sign-in":   true,
 	queryEndpointPath:                  true,
 	archiveQueryEndpointPath:           true,
 	sessionPath:                        true,
@@ -724,6 +729,7 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 		Args []string `json:"args"`
 	}
 	if json.Unmarshal(body, &req) == nil && len(req.Args) > 0 {
+		req.Args = cligrammar.Legacy(req.Args)
 		// Delegated callers are admitted by the same command and permission
 		// predicate as the handler, so rejected work never takes a gate slot.
 		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(req.Args, auth.Grant) {

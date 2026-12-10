@@ -17,17 +17,17 @@ func (s *Server) registerMCPCapabilitiesRoute(root, apiV1 huma.API) {
 		"Describe supported MCP daemon operations", func(w http.ResponseWriter, _ *http.Request) {
 			response := MCPCapabilitiesResponse{
 				Version:      1,
-				Routes:       mcpRouteDescriptors(root.OpenAPI()),
+				Routes:       mcpRouteDescriptors(root.OpenAPI(), s.mcpEventsEnabled()),
 				CLIContracts: []string{apiprotocol.MCPCLIContractPeopleSweep},
 			}
 			writeJSON(w, http.StatusOK, response)
 		})
 }
 
-func mcpRouteDescriptors(doc *huma.OpenAPI) []apiprotocol.MCPRouteDescriptor {
+func mcpRouteDescriptors(doc *huma.OpenAPI, mcpEventsEnabled bool) []apiprotocol.MCPRouteDescriptor {
 	descriptors := make([]apiprotocol.MCPRouteDescriptor, 0)
 	for _, operation := range documentOperations(doc) {
-		if !mcpOperationDescribed(operation.OperationID) {
+		if !mcpOperationDescribed(operation.OperationID, mcpEventsEnabled) {
 			continue
 		}
 		descriptor := apiprotocol.MCPRouteDescriptor{
@@ -62,7 +62,10 @@ func mcpRouteDescriptors(doc *huma.OpenAPI) []apiprotocol.MCPRouteDescriptor {
 
 // Advertise only routes consumed by MCP tools, and only when their real routes
 // are registered.
-func mcpOperationDescribed(operationID string) bool {
+func mcpOperationDescribed(operationID string, mcpEventsEnabled bool) bool {
+	if mcpEventsEnabled && (operationID == "mcpEventsSubscribe" || operationID == "mcpEventsUnsubscribe") {
+		return true
+	}
 	switch operationID {
 	case "listChangedMessages", "listCLICollections", "getCLICollectionMembers", "listSourceStatus", "runCLI", "listSourceIdentities", "getSchedulerStatus", "triggerSync",
 		"getSettings", "patchSettings", "putSettingsPersonEnrichmentProvider", "getParticipant", "getCacheBuildStatus",
@@ -78,7 +81,10 @@ func mcpOperationDescribed(operationID string) bool {
 		"getPersonStructuredProfile", "patchPersonStructuredProfile", "getPersonProfileHistory", "getPersonProfileMediaContent",
 		"getOperationStatus", "listOperationRuns", "getOperationRun",
 		"getDocbankAttachmentStatus",
-		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment":
+		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment",
+		"listRelationshipTypes", "getRelationshipType", "getPersonRelationship", "createRelationshipType", "patchRelationshipType", "deleteRelationshipType",
+		"createPersonRelationship", "patchPersonRelationship", "deletePersonRelationship",
+		"listPersonRelationships", "listPersonRelationshipReviews", "getPersonNetwork":
 		return true
 	default:
 		return false

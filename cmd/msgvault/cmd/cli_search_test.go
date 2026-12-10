@@ -23,10 +23,10 @@ var cliSearchTasks = []struct {
 	query, command string
 }{
 	{"find email by sender", "msgvault search"},
-	{"read a message by id", "msgvault show-message"},
-	{"read a conversation thread", "msgvault show-thread"},
-	{"export a message as eml", "msgvault export-eml"},
-	{"list archived accounts", "msgvault list-accounts"},
+	{"read a message by id", "msgvault show"},
+	{"read a conversation thread", "msgvault thread show"},
+	{"export a message as eml", "msgvault export eml"},
+	{"list archived accounts", "msgvault account list"},
 	{"search extracted document attachments", "msgvault media search"},
 	{"find words in transcripts", "msgvault media search"},
 	{"search attachment pixels with a query image", "msgvault multimodal search"},
@@ -34,7 +34,7 @@ var cliSearchTasks = []struct {
 	{"log a note about a person", "msgvault person notes append"},
 	{"read daemon logs", "msgvault logs"},
 	{"show daemon status", "msgvault daemon status"},
-	{"import a maildir folder", "msgvault import-maildir"},
+	{"import a maildir folder", "msgvault import maildir"},
 	{"show optional feature readiness", "msgvault setup status"},
 }
 
@@ -43,6 +43,8 @@ var cliSearchExcluded = []string{
 	"msgvault", "msgvault cli", "msgvault cli search", "msgvault tui", "msgvault setup",
 	"msgvault add-account", "msgvault add-calendar", "msgvault add-o365", "msgvault add-circleback",
 	"msgvault add-inline", "msgvault add-teams", "msgvault add-plaud", "msgvault add-synctech-sms-drive",
+	"msgvault source gmail add", "msgvault source calendar add", "msgvault source o365 add", "msgvault source circleback add",
+	"msgvault source inline add", "msgvault source teams add", "msgvault source plaud add", "msgvault source synctech-sms add",
 	"msgvault carddav authorize-google", "msgvault carddav authorize-microsoft",
 	"msgvault person provider login", "msgvault person provider enroll-codex",
 }
@@ -142,7 +144,8 @@ func TestCLISearchContract(t *testing.T) {
 			args := append([]string{"--config", config, "--log-level", "invalid"}, tc.args...)
 			out, stderr, err := executeCLIDiscovery(t, args...)
 			requirements.Error(err)
-			assertions.Contains(out+stderr, "Usage:")
+			assertions.Equal(2, ExitCode(err))
+			assertions.Contains(out+stderr, "hint:")
 			assertions.NotContains(out+stderr, "load config")
 			files, err := os.ReadDir(home)
 			requirements.NoError(err)
@@ -170,7 +173,7 @@ func TestCLISearchContract(t *testing.T) {
 	assertions.Empty(stderr)
 	out, stderr, err = executeCLIDiscovery(t, "cli", "search", "export", "eml")
 	requirements.NoError(err)
-	assertions.Contains(out, "msgvault export-eml")
+	assertions.Contains(out, "msgvault export eml")
 	assertions.Contains(out, "--help")
 	assertions.Empty(stderr)
 }
@@ -213,7 +216,7 @@ func TestCLISearchKeepsMatrixEligibleWithCredentialFileOrStdin(t *testing.T) {
 	assertions.Empty(stderr)
 	matrixEligible := false
 	for _, result := range response.Results {
-		if result.Command == "msgvault add-matrix" {
+		if result.Command == "msgvault source matrix add" {
 			matrixEligible = true
 			break
 		}
@@ -232,6 +235,7 @@ func TestCLISearchExcludesInlineBrowserAuthorization(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &response))
 	for _, result := range response.Results {
 		assert.NotEqual(t, "msgvault add-inline", result.Command)
+		assert.NotEqual(t, "msgvault source inline add", result.Command)
 	}
 }
 
@@ -311,15 +315,19 @@ func TestCLISearchHelpLayoutStable(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
-	// Layout mutates the global registry once, so compare the frozen task corpus
-	// on either side rather than reusing an already-mutated tree in a property.
+	// Capture discovery results after grammar registration, then apply help
+	// layout for the first time and verify rankings and canonical paths stay identical.
+	ensureCommandGrammar(rootCmd)
 	before := make([][]clisearch.Result, len(cliSearchTasks))
 	for i, task := range cliSearchTasks {
 		before[i] = clisearch.Search(rootCmd, task.query, 20, cliSearchOptions())
+		require.NotEmpty(t, before[i], "%s", task.query)
+		assert.Equal(t, task.command, before[i][0].Command, "canonical command before help layout for %q", task.query)
 	}
 	ensureHelpLayout(rootCmd)
 	for i, task := range cliSearchTasks {
-		assert.Equal(t, before[i], clisearch.Search(rootCmd, task.query, 20, cliSearchOptions()), "%s", task.query)
+		after := clisearch.Search(rootCmd, task.query, 20, cliSearchOptions())
+		assert.Equal(t, before[i], after, "%s", task.query)
 	}
 }
 

@@ -190,14 +190,7 @@ func (r *observationRecorder) supersedeRenamed(
 	}
 	for i := range current {
 		previous := &current[i]
-		switch {
-		case previous.Envelope.ID == kept.Envelope.ID,
-			previous.AddressKind != store.ContactAddressUsername,
-			previous.NormalizedValue == kept.NormalizedValue,
-			!sameServiceScope(previous, kept),
-			!equalInt64Ptr(previous.SourceID, kept.SourceID),
-			previous.ProviderUserID == nil,
-			*previous.ProviderUserID != *kept.ProviderUserID:
+		if !store.ReplacedUsername(previous, kept) {
 			continue
 		}
 		if err := r.store.SupersedeParticipantObservationFromConversationContext(
@@ -208,26 +201,7 @@ func (r *observationRecorder) supersedeRenamed(
 	return nil
 }
 
-// sameServiceScope reports whether two observations address the same service
-// and scope, treating absent values as equal only to each other.
-func sameServiceScope(a, b *store.ParticipantContactObservation) bool {
-	return equalStringPtr(a.ServiceSlug, b.ServiceSlug) &&
-		equalStringPtr(a.ScopeKind, b.ScopeKind) &&
-		equalStringPtr(a.ScopeValue, b.ScopeValue)
-}
-
 func equalStringPtr(a, b *string) bool {
-	switch {
-	case a == nil && b == nil:
-		return true
-	case a == nil || b == nil:
-		return false
-	default:
-		return *a == *b
-	}
-}
-
-func equalInt64Ptr(a, b *int64) bool {
 	switch {
 	case a == nil && b == nil:
 		return true

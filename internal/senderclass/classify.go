@@ -43,6 +43,7 @@ const (
 	NoAuthEvidence      Basis = "no_auth_evidence"
 	CuratedPerson       Basis = "curated_person"
 	OwnerSentTo         Basis = "owner_sent_to"
+	NoRelationship      Basis = "no_relationship"
 	DMARCPass           Basis = "dmarc_pass"
 	Platform            Basis = "platform"
 	InvalidRelationship Basis = "invalid_relationship"

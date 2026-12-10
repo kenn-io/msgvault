@@ -77,6 +77,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 		Drafts:               struct{ DraftRunner }{},
 		DraftCommands:        slices.Sorted(maps.Keys(stableDraftDefinitions)),
 		ChatDiscoveryBackend: struct{ ChatDiscoveryBackend }{},
+		Events:               struct{ EventsBackend }{},
 	}
 }
 

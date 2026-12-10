@@ -40,6 +40,8 @@ type Client struct {
 	mediaPolicy       attachmentpolicy.Policy
 	attachmentQuery   string
 	participantCounts map[int64]int
+	// afterFingerprint lets tests change chat.db between the fingerprint and the full check.
+	afterFingerprint func()
 }
 
 // ClientOption configures a Client.
@@ -200,6 +202,9 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	}
 	if identity.hasDBFirst {
 		summary.FirstROWID, summary.FirstGUID = identity.dbFirst.ROWID, identity.dbFirst.GUID
+		summary.ArchiveMatched = identity.archiveMatched
+		summary.CheckedDigest = identity.checkedDigest
+		summary.ArchiveRevision, summary.ArchiveRevisionKnown = identity.revision, identity.revisionKnown
 	} else {
 		return summary, nil
 	}
@@ -253,6 +258,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	imported := 0
 	// Recompute counts even when cancellation stops the scan after messages were saved.
 	finalize := func(err error) error {
+		// A run that processed no message left every count as the last run computed it.
+		if err == nil && imported == 0 && summary.Skipped == 0 {
+			return err
+		}
 		if statsErr := s.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
 			return errors.Join(err, fmt.Errorf("recompute stats: %w", statsErr))
 		}

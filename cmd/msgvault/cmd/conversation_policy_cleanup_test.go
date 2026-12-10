@@ -38,6 +38,13 @@ func TestConversationPolicyCleanupRunsWithEmbeddingsDisabled(t *testing.T) {
 	require.NoError(t, native.Upsert(ctx, generation, []vector.Chunk{{MessageID: message, Vector: []float32{1, 0, 0}}}))
 	require.NoError(t, native.Close())
 	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
+	queuedPeopleRefresh := func() int {
+		t.Helper()
+		var queued int
+		require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM conversation_policy_people_refresh`).Scan(&queued))
+		return queued
+	}
+	require.Positive(t, queuedPeopleRefresh(), "the tier change queues its room's people")
 	lanes, closeLanes, err := openConversationPolicyCleanupLanes(ctx, f.Store)
 	require.NoError(t, err)
 	defer func() { _ = closeLanes() }()
@@ -45,6 +52,7 @@ func TestConversationPolicyCleanupRunsWithEmbeddingsDisabled(t *testing.T) {
 	_, pending, err := f.Store.ConversationPolicyCleanupPending(ctx)
 	require.NoError(t, err)
 	assert.False(t, pending)
+	assert.Zero(t, queuedPeopleRefresh(), "cleanup rebuilds the room's people")
 	// An acknowledged cleanup needs no lanes on the next check.
 	require.NoError(t, reconcileConversationPolicyCleanup(ctx, f.Store, conversationPolicyCleanupLanes{}))
 

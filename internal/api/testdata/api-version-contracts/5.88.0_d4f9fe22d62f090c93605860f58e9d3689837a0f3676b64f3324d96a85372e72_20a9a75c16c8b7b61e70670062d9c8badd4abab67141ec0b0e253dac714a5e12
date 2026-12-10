@@ -1,0 +1,1 @@
+Add person_id, cadence, and last_contact_channel to relationship rows and cadence filters to POST /api/v1/relationships

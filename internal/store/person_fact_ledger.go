@@ -578,7 +578,10 @@ func (s *Store) ListPersonFactClaimsContext(
 	claims := make([]personfacts.Claim, 0)
 	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		claims, err = s.listPersonFactClaimsTx(ctx, tx, personID, filter, "", nil, limit, offset)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.hydratePersonFactFreshnessTx(ctx, tx, claims, time.Now())
 	})
 	if err != nil {
 		return nil, err
@@ -1432,4 +1435,120 @@ func (value *personFactTimestamp) Scan(source any) error {
 	}
 	value.Time = scanned.Time.UTC()
 	return nil
+}
+
+// hydratePersonFactFreshnessTx groups supported evidence only for the bounded
+// claim page. Status precedence and conversation eligibility match
+// hydratePersonFactEvidenceStatusTx.
+func (s *Store) hydratePersonFactFreshnessTx(ctx context.Context, tx *loggedTx, claims []personfacts.Claim, now time.Time) error {
+	if len(claims) == 0 {
+		return nil
+	}
+	args := []any{now.UTC()}
+	for i := range claims {
+		args = append(args, claims[i].ID)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT ce.claim_id, e.source_class, e.source_ref, e.event_time
+ FROM person_fact_claim_evidence ce
+ JOIN person_fact_evidence e ON e.id = ce.evidence_id
+ WHERE e.event_time <= ? AND ce.claim_id IN (`+placeholders(len(claims))+`) AND COALESCE((
+  SELECT status.supported FROM person_fact_evidence_status_events status
+  JOIN person_fact_generations generation ON generation.id = status.generation_id
+  WHERE status.person_id = e.person_id AND status.evidence_key = e.evidence_key
+   AND status.source_version = e.source_version
+  ORDER BY generation.resolved_at DESC, status.id DESC LIMIT 1
+ ), TRUE) = TRUE`, args...)
+	if err != nil {
+		return fmt.Errorf("load claim freshness: %w", err)
+	}
+	type candidate struct {
+		claimID   int64
+		input     personfacts.EvidenceInput
+		eventTime time.Time
+	}
+	candidates := make([]candidate, 0, len(claims))
+	for rows.Next() {
+		var row candidate
+		var timestamp personFactTimestamp
+		if err := rows.Scan(&row.claimID, &row.input.SourceClass, &row.input.SourceRef, &timestamp); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan claim freshness: %w", err)
+		}
+		row.eventTime = timestamp.Time
+		candidates = append(candidates, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate claim freshness: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close claim freshness rows: %w", err)
+	}
+	type eligibilityKey struct {
+		sourceClass personfacts.EvidenceSourceClass
+		sourceRef   string
+	}
+	eligibility := make(map[eligibilityKey]bool, len(candidates))
+	latest := make(map[int64]time.Time, len(claims))
+	for _, row := range candidates {
+		if existing, ok := latest[row.claimID]; ok && !row.eventTime.After(existing) {
+			continue
+		}
+		key := eligibilityKey{sourceClass: row.input.SourceClass, sourceRef: row.input.SourceRef}
+		eligible, cached := eligibility[key]
+		if !cached {
+			eligible, err = s.personFactConversationEligibleTx(ctx, tx, row.input)
+			if err != nil {
+				return fmt.Errorf("check claim freshness evidence eligibility: %w", err)
+			}
+			eligibility[key] = eligible
+		}
+		if !eligible {
+			continue
+		}
+		latest[row.claimID] = row.eventTime
+	}
+	for i := range claims {
+		var timestamp *time.Time
+		if value, ok := latest[claims[i].ID]; ok {
+			timestamp = &value
+		}
+		claims[i].Freshness = describePersonFactFreshness(claims[i].Target, claims[i].ValidUntil, timestamp, now)
+	}
+	return nil
+}
+
+// describePersonFactFreshness uses the newest currently supported evidence, not the date
+// of extraction. Expiry takes precedence, including at the exact boundary.
+func describePersonFactFreshness(target personfacts.TargetRef, validUntil, latestSupported *time.Time, now time.Time) personfacts.Freshness {
+	kind := personfacts.KindFact
+	days := 365
+	switch {
+	case target.Kind == personfacts.TargetAttribute && seededPreference(target.Key):
+		kind, days = personfacts.KindPreference, 90
+	case validUntil != nil && target.Kind != personfacts.TargetEmployment:
+		kind, days = personfacts.KindEvent, 7
+	}
+	result := personfacts.Freshness{Kind: kind, Status: personfacts.StatusStale, LatestSupportedAt: latestSupported}
+	if validUntil != nil && !now.Before(*validUntil) {
+		result.Status = personfacts.StatusExpired
+	} else if latestSupported != nil && now.Before(latestSupported.Add(time.Duration(days)*24*time.Hour)) {
+		result.Status = personfacts.StatusFresh
+	}
+	return result
+}
+
+// These IDs belong to the shipped preference categories. Names, slugs and
+// revisions can change without reclassifying historical claims.
+func seededPreference(key string) bool {
+	switch key {
+	case AttributeUniversalIDPrimaryChannel, AttributeUniversalIDContactFrequency,
+		AttributeUniversalIDAskMeAbout,            // ask_me_about
+		AttributeUniversalIDInterestsFunNow,       // interests_fun_now
+		AttributeUniversalIDInterestsFunGrowingUp, // interests_fun_growing_up
+		AttributeUniversalIDFavoritesFood,         // favorites_food
+		AttributeUniversalIDFavoritesPlace:        // favorites_place
+		return true
+	}
+	return false
 }

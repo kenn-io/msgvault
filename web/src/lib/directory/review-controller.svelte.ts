@@ -321,7 +321,7 @@ export class DirectoryReviewController {
       return;
     }
     try {
-      const response = await generatedGetParticipant({ id }, { ...this.client, signal });
+      const response = await generatedGetParticipant({ id }, undefined, { ...this.client, signal });
       if (this.disposed || signal.aborted) return;
       const person = response.data;
       if (!person) {

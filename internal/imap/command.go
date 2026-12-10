@@ -107,7 +107,7 @@ func (c *Client) waitCommand(ctx context.Context) error {
 	if delay := reservation.DelayFrom(now); delay > 0 {
 		if deadline, ok := ctx.Deadline(); ok && now.Add(delay).After(deadline) {
 			reservation.CancelAt(now)
-			return errors.New("wait for IMAP command: rate limit delay exceeds context deadline")
+			return fmt.Errorf("wait for IMAP command: rate limit delay exceeds %w", context.DeadlineExceeded)
 		}
 		if err := sleep(ctx, delay); err != nil {
 			reservation.CancelAt(nowFn())

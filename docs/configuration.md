@@ -1597,6 +1597,98 @@ schedule = "*/30 * * * *"
 enabled = true
 ```
 
+### `[email_push]`
+
+Use IMAP INBOX hints or mailbox-wide Gmail notifications to prompt the existing
+incremental sync. Push is off by default and still requires an enabled polling
+schedule for every selected source. Register and sync each mailbox normally,
+then use its numeric source ID from `msgvault list-accounts`.
+
+For IMAP, enable a separate read-only IDLE connection:
+
+```toml
+[email_push]
+imap_source_ids = [17]
+
+[[accounts]]
+email = "imaps://owner@imap.example.com:993"
+schedule = "*/30 * * * *"
+enabled = true
+```
+
+Copy the source's exact ACCOUNT identifier into `accounts.email`. A display name
+or alias can still be used for ordinary scheduled sync, but push requires the
+canonical identifier to keep hints bound to the selected source. Duplicate or
+nonpositive IDs and more than eight IMAP watchers are rejected when loading
+config. Sources that are missing, retired, non-IMAP, or lack a single enabled
+account schedule log a warning at startup and keep polling fallback instead of
+stopping the daemon.
+
+The listener uses the source's existing password or Microsoft OAuth credentials
+and TLS/STARTTLS policy. It examines INBOX read-only and uses EXISTS, FETCH and
+EXPUNGE only as hints for the existing full sync. It never changes flags, marks
+mail Seen, applies a deletion, or moves a sync cursor from a hint. Other folders
+and missed changes remain covered by polling; keep the enabled cron schedule.
+
+Startup and reconnect request catchup. Hints coalesce without replacing a queued
+manual or polling sync. Temporary connection failures retry with
+backoff; unsupported IDLE or an authentication/configuration failure stops the
+listener and logs polling fallback. Sources removed, retired, or replaced after
+startup cannot receive a pending push sync. Embeddings keep their existing
+asynchronous post-sync behavior. Restart the daemon after changing push settings.
+
+#### Gmail notifications
+
+Assign one existing Pub/Sub Pull subscription exclusively to each selected Gmail
+source. Keep its exact archive identifier in the enabled account schedule:
+
+```toml
+[[email_push.gmail]]
+source_id = 23
+topic = "projects/example/topics/mail"
+subscription = "projects/example/subscriptions/mail"
+credentials_file = "/operator/path/subscriber.json"
+
+[[accounts]]
+email = "reader@example.com"
+schedule = "*/30 * * * *"
+enabled = true
+```
+
+The topic must belong to the Google developer project used by the source's OAuth
+application. Grant topic publishing permission to
+`gmail-api-push@system.gserviceaccount.com`, as described in
+[Google's Gmail push setup](https://developers.google.com/workspace/gmail/api/guides/push).
+msgvault uses the source's existing Gmail credentials and verifies the
+authenticated profile before watch setup and archive catchup. It does not start
+a new authorization flow or change the source's grant.
+
+Supply the subscriber's service-account or authorized-user JSON at the explicit
+`credentials_file` path. These credentials must be able to read the subscription,
+pull messages, and acknowledge them. They are separate from the Gmail account
+credentials; default credential discovery is not used. Resources and permissions
+are configured by the operator. msgvault does not create them or expose a public
+webhook.
+
+The subscription must use Pull delivery (no push endpoint) and reference the
+exact configured topic. Source IDs and full subscription names must be unique.
+No other consumer may use a configured subscription; different subscriptions
+may share a topic. Sources that are missing, retired, non-Gmail, or lack a
+single enabled account schedule log a warning at startup and keep polling
+fallback instead of stopping the daemon.
+
+Startup, successful watch renewal, and recovered Pull connections request
+catchup. Renewal runs independently daily or sooner when the provider reports a
+shorter watch lifetime. Deliveries are acknowledged on receipt and wake the
+source's existing scheduled incremental sync (`WakeAccount`); notification and
+watch history IDs never replace the committed archive cursor.
+
+Broker retention is finite and notifications can be missed. Keep the enabled
+polling schedule; startup catchup also covers time spent offline. Temporary
+failures retry with bounded backoff. Source retirement or replacement stops its
+listener. Embeddings remain asynchronous. Restart the daemon after changing push
+configuration.
+
 ### SyncTech SMS sources
 
 Configure scheduled SMS Backup & Restore sources with `[[synctech_sms.sources]]`
@@ -1735,6 +1827,7 @@ rather than a list. Authorize first with `msgvault add-beeper`.
 # url = "http://localhost:23373"  # Beeper Desktop API (default)
 enabled = true                    # gate for the daemon schedule
 schedule = "*/30 * * * *"         # 5-field cron; empty = manual sync only
+events = false                    # wake scheduled sync from live Beeper events
 accounts = []                     # accountID include filter (empty = all)
 exclude_accounts = []             # skip networks archived natively, e.g. ["whatsapp"]
 rate_limit_qps = 20               # request rate against the local API
@@ -1753,6 +1846,7 @@ max_media_mb = 250                # per-attachment download cap (MiB)
 | `url` | `http://localhost:23373` | Beeper Desktop API base URL |
 | `enabled` | `false` | Whether the daemon schedules Beeper sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
+| `events` | `false` | Wake the scheduled Beeper sync from live WebSocket events; cron polling remains the fallback |
 | `accounts` | all | Beeper accountIDs to sync (include filter) |
 | `exclude_accounts` | — | Beeper accountIDs to skip (wins over `accounts`) |
 | `rate_limit_qps` | `20` | Request rate limit against the local API |
@@ -2980,6 +3074,30 @@ batches or two minutes.
 | `timezone` | `UTC` | IANA zone name for day bucketing. `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
+
+### `[mcp_events]`
+
+Enable opt-in native MCP Events (SEP-3415) so MCP clients can subscribe to
+signed, content-free `msgvault.messages.changed` webhook pings when new or
+updated recent messages appear in a watched conversation. Clients then read
+`list_changes` with their own cursor. Restart `msgvault serve` after changing
+this setting.
+
+```toml
+[mcp_events]
+enabled = true
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Advertise `msgvault.messages.changed` on writable owner MCP transports and run the background webhook delivery loop. |
+
+Subscriptions are owner-only, require a public HTTPS callback URL (private,
+loopback, and reserved destinations are rejected at validation and dial time,
+and redirects are refused), and store their callback URLs and `whsec_` signing
+secrets in `<tokens_dir>/mcp-events.json` with `0600` permissions rather than
+in the archive database. Pre-existing messages, deleted rows, and historical
+imports older than 72 hours stay silent by default.
 
 ## Overriding the home directory
 

@@ -121,7 +121,8 @@ func TestGroupCommandRejectsUnknownSubcommand(t *testing.T) {
 				err := executeRootContext(t.Context(), rootCmd)
 				if unknown {
 					requirements.ErrorContains(err, `unknown command "bogus-subcmd"`)
-					assertions.Contains(output.String(), "Usage:")
+					assertions.NotContains(output.String(), "Usage:")
+					assertions.Contains(output.String(), "hint:")
 				} else {
 					requirements.NoError(err)
 					assertions.Contains(output.String(), "Usage:")
@@ -152,13 +153,14 @@ func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "agent-token")
 	requirements.NoError(os.WriteFile(tokenFile, []byte("synthetic-token\n"), 0o600))
 	for _, test := range []struct {
-		name    string
-		args    []string
-		wantErr string
+		name     string
+		args     []string
+		wantErr  string
+		wantExit int
 	}{
 		{name: "bare group", args: []string{"person"}},
-		{name: "unknown subcommand", args: []string{"person", "proomte"}, wantErr: `unknown command "proomte"`},
-		{name: "gated subcommand", args: []string{"person", "list"}, wantErr: "list is not available in agent-delegated mode"},
+		{name: "unknown subcommand", args: []string{"person", "proomte"}, wantErr: `unknown command "proomte"`, wantExit: 2},
+		{name: "gated subcommand", args: []string{"person", "list"}, wantErr: "person list is not available in agent-delegated mode", wantExit: 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -174,6 +176,7 @@ func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 				assertions.Contains(output.String(), "msgvault person [command]")
 			} else {
 				requirements.ErrorContains(err, test.wantErr)
+				assertions.Equal(test.wantExit, ExitCode(err))
 			}
 		})
 	}
@@ -230,9 +233,9 @@ func TestSubcommandHelpHasCompactGlobalFlags(t *testing.T) {
 	var output bytes.Buffer
 	rootCmd.SetOut(&output)
 	rootCmd.SetErr(&output)
-	rootCmd.SetArgs([]string{"list-accounts", "--help"})
+	rootCmd.SetArgs([]string{"account", "list", "--help"})
 	requirements.NoError(executeRootContext(t.Context(), rootCmd))
-	assertions.Contains(output.String(), "Examples:\n  msgvault list-accounts --json\n")
+	assertions.Contains(output.String(), "Examples:\n  msgvault account list --json\n")
 	assertions.Contains(output.String(), "Global Flags: --")
 	assertions.NotContains(output.String(), "--log-sql-slow-ms int")
 	assertions.Contains(output.String(), "see 'msgvault --help'")

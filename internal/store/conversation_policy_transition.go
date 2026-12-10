@@ -94,7 +94,7 @@ func (s *Store) ConfigureConversationPolicy(ctx context.Context, settings conver
 	}
 	if writableSnapshot(ctx, s.db.DB) != nil {
 		err = s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
-			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false)
+			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false, false)
 		})
 		return result, err
 	}
@@ -117,7 +117,7 @@ func (s *Store) reconfigureConversationPolicy(ctx context.Context, now time.Time
 			if err != nil {
 				return err
 			}
-			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false)
+			return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false, false)
 		})
 		return result, err
 	}
@@ -494,7 +494,7 @@ func (s *Store) readPolicyAttributionMetaWith(ctx context.Context, q contextStat
 // already holds the exclusive lock. It never reads room history there: rooms
 // whose activity needs a read get a full hint, and the next refresh computes
 // them in a read snapshot.
-func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time, result *ConversationPolicyRefresh, forceSelfCheck bool) error {
+func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time, result *ConversationPolicyRefresh, forceSelfCheck, nonPolicyLifecycle bool) error {
 	_, old, err := s.conversationPolicySettingsTx(ctx, tx)
 	if err != nil {
 		return err
@@ -527,8 +527,9 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	if !changed {
 		if len(dirty) > 0 {
 			*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
-				ids:        slices.Sorted(maps.Keys(dirty)),
-				dirtyHints: dirty,
+				ids:                slices.Sorted(maps.Keys(dirty)),
+				dirtyHints:         dirty,
+				nonPolicyLifecycle: nonPolicyLifecycle,
 			})
 			return err
 		}
@@ -544,9 +545,10 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 		}
 	}
 	*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
-		settingsChanged: true,
-		recomputeAll:    selfChanged,
-		dirtyHints:      dirty,
+		settingsChanged:    true,
+		recomputeAll:       selfChanged,
+		dirtyHints:         dirty,
+		nonPolicyLifecycle: nonPolicyLifecycle,
 	})
 	if err != nil {
 		return err
@@ -1302,10 +1304,11 @@ type conversationPolicyRefreshPlan struct {
 	settingsChanged bool
 	recomputeAll    bool
 	// tierOnly re-evaluates tiers from saved activity and never reads history.
-	tierOnly   bool
-	dirtyHints map[int64]activityDirtyState
-	future     map[int64]time.Time
-	fullIDs    map[int64]bool
+	tierOnly           bool
+	nonPolicyLifecycle bool
+	dirtyHints         map[int64]activityDirtyState
+	future             map[int64]time.Time
+	fullIDs            map[int64]bool
 }
 
 type conversationPolicyCandidate struct {
@@ -1614,6 +1617,7 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	skippedActivity map[int64]bool,
 ) (ConversationPolicyRefresh, error) {
 	result := ConversationPolicyRefresh{}
+	var effectiveChangedIDs []int64
 	present := make(map[int64]bool, len(candidates))
 	for _, c := range candidates {
 		id := c.row.ConversationID
@@ -1660,6 +1664,15 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err != nil {
 			return result, err
 		}
+		oldEffective := conversationpolicy.Tier(c.old)
+		if oldEffective == "" {
+			if conversationpolicy.Supported(c.row.SourceType) {
+				oldEffective = conversationpolicy.Cold
+			} else {
+				oldEffective = conversationpolicy.Full
+			}
+		}
+		effectiveChanged := oldEffective != tier
 		// Only invalidate stored message vectors when an existing policy tier
 		// changes or an implicitly-Full non-chat room is overridden. Initial
 		// classification of a chat room without a policy row (c.old == "")
@@ -1673,6 +1686,14 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 			return result, fmt.Errorf("queue activity for policy conversation %d: %w", id, err)
 		}
 		result.ChangedConversationIDs = append(result.ChangedConversationIDs, id)
+		if effectiveChanged {
+			effectiveChangedIDs = append(effectiveChangedIDs, id)
+		}
+		if effectiveChanged && tier == conversationpolicy.Full {
+			if err := s.reconcilePromotedConversationConflictsTx(ctx, tx, id); err != nil {
+				return result, err
+			}
+		}
 	}
 	if plan.ids == nil {
 		// Whole-archive candidates include every automatically classified room,
@@ -1686,11 +1707,23 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		}
 	}
 	if plan.settingsChanged || len(result.ChangedConversationIDs) > 0 {
+		if plan.settingsChanged || len(effectiveChangedIDs) > 0 {
+			// Eligibility may have changed: withdraw or restore generated matches.
+			if err := s.reconcileCurrentObservationIdentityMatchesTxContext(ctx, tx); err != nil {
+				return result, err
+			}
+		}
 		if err := s.bumpConversationPolicyRevision(ctx, tx); err != nil {
 			return result, err
 		}
-		if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
-			return result, err
+		if plan.nonPolicyLifecycle {
+			if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+				return result, err
+			}
+		} else {
+			if err := s.bumpPolicyDerivedDataRevisionContext(ctx, tx); err != nil {
+				return result, err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_contact_state SET dirty_at=COALESCE(dirty_at,%s) WHERE dirty_at IS NULL`, s.dialect.Now())); err != nil {
 			return result, err
@@ -1711,6 +1744,19 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	}
 	var err error
 	result.Revision, err = conversationPolicyRevisionWith(ctx, tx)
+	if err != nil {
+		return result, err
+	}
+	if len(effectiveChangedIDs) > 0 {
+		participants, participantsErr := s.conversationPolicyRoomParticipantsTx(ctx, tx, effectiveChangedIDs)
+		if participantsErr != nil {
+			return result, participantsErr
+		}
+		if err = s.queueConversationPolicyPeopleRefreshTx(ctx, tx, effectiveChangedIDs, participants, result.Revision); err != nil {
+			return result, err
+		}
+		err = s.invalidateContextualParticipantMessagesTx(ctx, tx, participants)
+	}
 	return result, err
 }
 

@@ -1,0 +1,4 @@
+### Improvements
+
+- Group related CLI commands under noun groups (`source <provider> add|sync`, `import <format>`, `export <target>`, `draft <action>`, `account <action>`, `deletion <action>`, `attachment <action>`, `cache <action>`, `database <action>`, `diagnose <target>`, `repair <target>`, `fts rebuild`, `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, and `message tags`). Previous flat command names keep working as hidden aliases with a one-line notice on stderr, and new daemons accept both spellings. See [command grammar and compatibility](cli-reference.md#command-grammar-and-compatibility).
+- Add recovery hints (`hint: <next step>`) and distinct exit codes (`2` usage, `3` invalid value, `4` not found, `5` not initialized, `6` conflict, `7` unavailable/auth) on CLI failures, with a structured JSON error line on stderr when `--json` is requested. See [error recovery and exit codes](cli-reference.md#error-recovery-and-exit-codes).

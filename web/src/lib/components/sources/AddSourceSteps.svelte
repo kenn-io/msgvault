@@ -53,10 +53,10 @@
 
   $effect(() => {
     // While adding, the button keeps its last label, disabled, so it changes once: to Done when the sync runs, or back on failure.
-    if (stage !== 'adding') primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (retryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
+    if (stage !== 'adding') primaryLabel = stage === 'waiting' ? (urls.length ? 'Open sign-in page' : '') : stage === 'form' ? (retryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
     adding = stage === 'adding';
-    onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
+    onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else if (stage === 'waiting') window.open(urls[urls.length - 1], '_blank', 'noreferrer'); else ondone(); };
   });
   $effect(() => {
     if (kind.id === 'imap') return;
@@ -86,6 +86,7 @@
         if (!savedClient && status) status = { ...status, [kind.id === 'gmail' ? 'google_client' : 'microsoft_client']: true };
       }
       if (kind.id !== 'imap') authorized = { email: email.trim(), readonly };
+      if (primaryLabel === 'Open sign-in page') primaryLabel = '';
       stage = 'adding';
       registering = true;
       onregistering();
@@ -196,15 +197,14 @@
       <label>Email address<TextInput block bind:value={email} placeholder="you@example.com" {autofocus} /></label>
     {/if}
   {:else if stage === 'waiting'}
-    <p class="waiting"><Spinner size={12} label="Waiting for sign-in" /><span role="status">{urls.length > 1 ? 'Microsoft needs one more approval. Open sign-in page again.' : `Finish signing in to ${provider} in your browser`}</span></p>
+    <p class="waiting"><Spinner size={12} label="Waiting for sign-in" /><span role="status">{urls.length > 1 ? 'Microsoft needs one more approval. Open sign-in page again.' : `Open the sign-in page to finish signing in to ${provider}`}</span></p>
     {#if kind.id === 'microsoft' && status && new URL(status.microsoft_redirect_uri).protocol === 'https:'}
       <p>Msgvault uses a self-signed certificate for its local return address. If your browser warns about that address, choose Advanced and continue.</p>
     {/if}
     <div class="forward">
       <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>
-      <CopyCommand command={`ssh -L "${signInForward}" user@server`} width="fill" />
+      <CopyCommand command={`ssh -L "${signInForward}" user@server`} />
     </div>
-    {#if urls.length}<a href={urls[urls.length - 1]} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
     <div><Button label="Start over" onclick={startOver} /></div>
   {:else if stage === 'adding'}<p role="status">Adding {account}…</p>
   {:else if stage === 'syncing'}
@@ -232,7 +232,7 @@
   /* The spinner is 4 from the line it marks, centered on it. */
   .waiting { display: flex; align-items: center; gap: var(--space-tight); }
   /* The command sits 4 under its lead-in, like a field under its label. */
-  .forward { display: grid; gap: var(--space-tight); min-width: 0; }
+  .forward { display: grid; gap: var(--space-tight); min-width: 0; font-size: var(--type-meta-size); }
   /* A long redirect URI wraps inside its copy control so all of it stays readable. */
   .wrap-value { min-width: 0; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }

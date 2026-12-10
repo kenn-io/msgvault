@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-06"
+last_edited: "2026-12-09"
 title: Changelog
 description: Release history for msgvault
 ---
@@ -9,6 +9,305 @@ All notable changes to msgvault, grouped by release.
 ## Unreleased
 
 - MCP `get_message` with `include_segments: true` labels Outlook history in HTML-only replies as quoted, and returns ranges for messages that have HTML but no stored text instead of `unsupported_format`. See [Available Tools](usage/chat.md#available-tools).
+
+## 0.27.0
+<small>2026-12-08</small>
+
+Sync Telegram from your own account without an export, draft new Gmail
+messages and forwards, and archive Gmail messages and Beeper chats from
+msgvault. Text and photo search can move to a Kit embedding server with one
+command, and PostgreSQL archive hosts can search messages by meaning.
+
+[GitHub release](https://github.com/kenn-io/msgvault/releases/tag/v0.27.0) ·
+[All changes since 0.26.0](https://github.com/kenn-io/msgvault/compare/v0.26.0...v0.27.0)
+
+### Upgrade notes
+
+- The CLI now works only with a daemon at its own version or newer. A local background daemon from an older release is replaced automatically, including one from another source build of the same release. A `[remote]` server or `--agent-url` daemon on an older release is refused before any archive request, so upgrade remote servers before or together with the CLIs that use them. Commands no longer fail one feature at a time with "requires daemon API schema" errors.
+- The MCP tool `msgvault.skills` is now `msgvault_skills`. Update scripts, prompts, or allowlists that use the old name.
+- CardDAV cards managed by msgvault that carry a retired inferred name, email, phone, or postal address now require review before publishing removes that detail. Existing values stay on the server until you approve the change.
+- **The archive upgrades on first start.** Starting an upgraded daemon finishes
+  pending archive upgrades in the background while serving health checks and
+  saved messages; CardDAV sync and publishing pause until the upgrade finishes.
+  On first start, the upgrade counts each account once, recovers missing
+  attachment content hashes from stored filenames, erases quoted text left in
+  person fact evidence by earlier deletions, and triggers one full analytics
+  cache rebuild. Upgrade the daemon and any embedded `pkg/archive` readers
+  together.
+
+### New features
+
+- Embedded PostgreSQL archives can index messages and search by meaning through the library API, honoring `WithSourceScope` for vector and hybrid search.
+- Library hosts can rebuild message search after changing the embedding model.
+- Visual attachment search can use Vertex or a Kit embedding service.
+- `add-slack` accepts your own Slack browser session: an `xoxc-…` token with its `d` cookie, through `--cookie-file` or `MSGVAULT_SLACK_COOKIE`. Use it when you cannot create a Slack app in the workspace. The session archives your channel memberships and DMs. See [Browser session](usage/slack.md#browser-session).
+- WhatsApp imports from Apple `ChatStorage.sqlite` now link text and URL replies to quoted messages in the archive. The next unfiltered import also fills in missing links for previously imported messages.
+- [Skip Spam and Trash](configuration.md#accounts) when archiving a selected
+  Gmail account. The setting applies to full sync, incremental sync, and
+  recovery after Gmail History expires. It also applies when the first full
+  sync registers the account from an existing token.
+  Recovery updates labels on previously archived messages in those folders
+  even if their original email data is missing.
+- Move search by meaning and visual search to an embedding server with `msgvault setup providers --embedding-server URL --embedding-model MODEL --embedding-dimensions N`. After one confirmation, setup saves the settings, restarts the daemon, and rebuilds the moved indexes; semantic search is unavailable until they finish. Visual search moves only with `gemini-embedding-2` at 1024 dimensions, and stays on Voyage when Voyage indexes still GIFs. If a step fails, run the same command again.
+- Owner MCP clients can inspect operation readiness and browse durable run history with `get_operation_status`, `list_operation_runs`, and `get_operation_run`.
+- `msgvault version --json` prints the build record: version, full commit,
+  build time, commit time, and who distributes the binary. Fields the build did
+  not stamp are left out.
+- [Refresh archived Gmail labels](cli-reference.md#refresh-archived-gmail-labels)
+  with `msgvault sync-full <account> --refresh-labels`. It replaces the labels
+  of messages already in the archive from Gmail's current state, without
+  downloading their originals again or archiving mail the archive never held.
+- Add Gmail, Microsoft, and IMAP mailboxes from Sources and watch their first sync.
+- Restart msgvault from Settings after saving a change that needs a restart. If an API key protects it, sign in again after the restart.
+- Set each mail account's schedule and import rules from its Sources panel, and choose whether to download remote email images in Settings.
+- Owner MCP clients can check whether attachments have synced to the configured Docbank mirror with `get_docbank_attachment_status`.
+- A source whose last three or more syncs failed now shows as failing. `/health` reports `degraded`, `msgvault daemon status` lists the source with its last error, and the Sources page shows how long it has been failing. Set `[sync] alert_command` to run a command when a source starts failing and when it stops. See [Sync failure alerts](configuration.md#sync-failure-alerts).
+- `GET /api/v1/search` now accepts `mode=auto`, which runs hybrid search when vector search is ready and falls back to full-text search in the same HTTP 200 response with `mode: "fts"` and `fallback_reason` otherwise. Embedded `pkg/archive.Server` hosts can transition vector status in place with `SetVectorInitializing`, `SetVectorDisabled`, and `Archive.AttachEmbeddings`.
+- Search by meaning follows an embedding server another app recorded for msgvault, when msgvault has no provider of its own. msgvault turns it on at its next start, rebuilds the index when that server or its model changes, and shows the server in Settings.
+- Owner MCP clients can list message collections with `list_message_collections` and pass `collection` to message searches, `list_messages`, `get_message`, and `aggregate` to read only that collection's sources when the daemon advertises collection discovery. Semantic search spans all sources in a collection; keyword body search requires at most one source.
+- [Import a mail file](web-ui.md#sources-and-sync-status) from the Sources
+  page: give the location of a Google Takeout `.mbox` or Outlook `.pst` file
+  and its email address, or pick one from **Look in Downloads**. A notice at
+  the top of Sources shows the import's progress and summary, with **Cancel**
+  while it runs. After a failure, reopen **Add source** to retry with the
+  file and address still filled in.
+- Track deletions in scanned IMAP folders when `sync.imap_skip_folders` excludes
+  only Trash or Junk mailboxes. Messages deleted from scanned folders or moved
+  into a skipped Trash or Junk folder now receive deletion marks and become
+  eligible for `gc`, while memberships and labels from skipped folders remain
+  untouched. On servers that advertise no `\Trash` role, every supported common
+  Trash folder name retains deletion marks during sync, and fallback Trash or
+  Junk names carrying `\All`, `\Archive`, `\Sent`, or `\Drafts` roles are not
+  treated as discard folders.
+- Import Reddit account-data CSV exports with `msgvault import-reddit` to search Reddit Chat, legacy private messages, and your own posts and comments. Repeated imports keep archived originals and add new records; links are kept without downloading media files.
+- Let an MCP assistant page through person brief history and enrollment, and approve enrollment changes with `--allow-brief-writes` (`serve --mcp-allow-brief-writes`).
+- Scope `msgvault person directory` and `msgvault person search` to current employees of one organization with `--organization-id`. `person directory` also adds `--organization`, `--category`, `--contact-state`, and `--limit`.
+- Organization search (`msgvault organization list --query` and the browser) now matches current saved organization names (aliases, former names, legal names, and abbreviations) in addition to canonical names.
+- Add the `list_organizations` and `search_semantic_people` MCP tools, and add `organization_id` to `list_directory_people`.
+- Archive or unarchive a Beeper chat with `archive --message <id> --whole-chat`
+  or MCP `archive_message` with `whole_chat: true`. Dry runs preview the chat
+  state; sender-restricted grants cannot change whole chats.
+- Move Gmail messages out of or back into the inbox with [`archive` and
+  `unarchive`](cli-reference.md#archive-and-unarchive), or preview the change
+  with `--dry-run`. The [HTTP API](api-server.md#message-archiving) supports
+  the same operations.
+- Limit delegated access to messages from selected From addresses
+  with [`agent-token issue --incoming-sender`](cli-reference.md#restrict-incoming-senders).
+  The restriction applies to message reads, Gmail archiving, and reply parents.
+- Assistants can list archived calendar events with the `list_calendar_events` MCP tool and delegated `GET /api/v1/calendar/events` requests when granted `calendar.event.read`. Results are limited to the grant's calendar sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
+- Let an MCP assistant read existing enrichment provider policy. With `--allow-enrichment-settings-writes`, it can request approved changes to enabled state and numeric limits. See [write controls](usage/chat.md#write-controls) for HTTP requirements and provider limitations.
+- [`draft-compose`](cli-reference.md#draft-compose) and
+  [`draft-forward`](cli-reference.md#draft-forward) now work on Gmail sources,
+  not only IMAP. Each draft starts a new Gmail thread and goes through the same
+  managed lifecycle as Gmail reply drafts, so `draft-get`, `draft-edit` and
+  `draft-delete` work on it. A forwarded draft keeps its attachments through
+  edits. Delegated tokens with `draft.create` can compose Gmail drafts.
+- Teams sync now keeps each connected call in a meeting chat as a meeting note, with its start time, length and participants. Meeting suggestions can then match the call to its calendar event, and the participants count as attendees. Run `msgvault sync-teams <account> --full` once to add calls from before this change.
+- Teams sync now keeps the join link of each meeting chat in the conversation metadata as `join_url`. Existing meeting chats get the link on their next sync.
+- [Sync text messages from your own Telegram account](usage/telegram.md)
+  without an export or a bridge. msgvault signs in with a QR code, only reads
+  from the account, and downloads only new messages on each run.
+- Add your first Gmail, Microsoft, or IMAP mailbox from Messages on a new archive, with links to every other importer and a setup prompt for coding agents. IMAP setup fills in the server for Fastmail, iCloud, and Yahoo.
+- Person briefs remember cited temporary events, show a follow-up question after the event date, and retire the question when later messages give an explicit outcome. Scheduled refreshes use the existing enrollment, consent, and budgets.
+- [Connect CardDAV contacts to archived identities](usage/people-carddav.md#connect-cards-to-archived-identities) that share an exact email address or country-qualified phone number. Run `msgvault carddav bind-participants --dry-run` to preview matches, run it without `--dry-run` to link them, or pass `--undo` to remove automatic links.
+- Compare live Gmail message IDs against archived IDs with [`msgvault diagnose-gmail-inventory --source-id N`](cli-reference.md#diagnose-gmail-inventory) to spot messages present only in Gmail or retained only in the archive, without running a sync or repair.
+- Check stored full-text search documents against archived messages with [`msgvault doctor fts`](cli-reference.md#doctor-fts). The read-only check works on SQLite and PostgreSQL, supports paging with `--limit`, `--timeout`, and `--cursor`, and reports affected message IDs without printing message content.
+- Read order, delivery, invoice, and reservation details embedded as schema.org markup in email with the MCP `get_message_records` tool. Parsing runs locally without sending the message anywhere.
+- Read person attributes and attribute definitions over MCP, and allow edits with `--allow-attribute-writes`. You approve each previewed change, and the write stops if the current value changes before saving. Upgrade the daemon and any embedded archive readers together; numeric values stored before this release may already have lost their original formatting.
+- Archive [Microsoft 365 and Outlook.com calendars](usage/calendar.md#microsoft-365-and-outlookcom-unreleased) through Microsoft Graph with `msgvault add-calendar <email> --microsoft` and `msgvault sync-calendar <email>`. Events appear alongside Google Calendar events in `calendar events` and link to meeting notes by series UID.
+- Sign in to [Microsoft contacts](usage/people-carddav.md#microsoft-contacts) from **Settings → Contacts** with a device-code link and copyable code, without opening a terminal.
+- Archive [Notion](usage/meetings.md#notion-ai-meeting-notes) data-source meetings with their summaries, notes, and transcripts. Incomplete sections keep their saved text and retry later while other meetings continue syncing.
+- Make [`msgvault person create`](usage/people.md#create-a-person), `POST /api/v1/people/create`, and MCP `create_person` retry-safe by passing `--if-exists return` (`if_exists: "return"`). When one saved person matches the supplied email or phone, msgvault returns that person unchanged with `ensure.status: matched_existing`.
+- Let an MCP assistant inspect people sweep status and history, including a configured provider filter. With `--allow-sweep-writes`, it can also run a sweep with approval for each call; the approval names the provider, its fingerprint, and the run's limit. `person sweep run --person` now reconciles only that person, and `--if-fingerprint` refuses a run whose provider changed.
+- `msgvault import-signal` archives direct and group chats from Signal Android backups decrypted by signalbackup-tools, including edits, replies, reactions, and attachments. See [Text Messages](usage/text-messages.md#import-signal).
+- Archive stopped [Hex meetings](usage/meetings.md#hex) from a local folder or a remote recorder, including transcripts, notes, available participant evidence and optional separate audio tracks. Partial replacements preserve previously readable evidence.
+- `msgvault import-messages <file.jsonl>` imports many messages in the message import API's format from one file.
+- Agents with a `search.read` grant can follow the [message change feed](api-server.md#get-apiv1messageschanges) for their granted sources, over HTTP or with the MCP `list_changes` tool.
+- Filter [Explore and saved views](web-ui.md#saved-views) by whether a Gmail,
+  IMAP, or Microsoft message is in the provider Inbox and unread there, so one
+  saved view can list unread Inbox mail across accounts. Microsoft messages
+  archived earlier show Unknown until sync sees their state again, and mail
+  merged in from another account shows Unknown.
+  Reading a message in msgvault does not change its provider state.
+- MCP owners can inspect CardDAV connections, books, sync runs and conflicts, and approve book-role changes, conflict resolution and unpublication. Sync and status can select a named connection when the daemon supports it. CardDAV writes require per-call approval, and a book-role change, conflict resolution or unpublication is refused if the roles, write target, conflict version or publication book it was approved against changed. Standalone `msgvault mcp` needs `--allow-carddav-writes`, plus `--http-allow-writes` for HTTP. Native `msgvault serve` needs `--mcp-allow-writes` and `--mcp-allow-carddav-writes` on `/mcp/writes`. Both HTTP paths require protocol `2026-07-28` or newer.
+- Import LINE chats from an unencrypted iPhone backup with
+  [`msgvault import-line <path>`](usage/text-messages.md#import-line). Text
+  messages, senders, replies, groups, and rooms are archived; photos, files,
+  stickers, calls, and system notices are counted and skipped because the
+  phone's store holds no media bytes. Re-imports add only new messages.
+- People profiles have a Pronouns field (up to 64 characters). If an archive already has a custom `pronouns` field, that field and its values stay intact and the system field appears as `Pronouns (system)`.
+- `msgvault query` can count and group the order, delivery, invoice and booking records that email senders embed as schema.org markup, through a new `message_records` view. The cache rebuilds once after upgrading to add it.
+- If you logged in to the Web UI with the API key, you can now end that browser session by selecting **Log out** in the sidebar.
+- Call, message, or email a person from their page on touch devices.
+- Exclude cold large chat rooms from default lexical search, analytics, SQL
+  views, and message, contextual, and visual embeddings. Automatic
+  classification stays opt-in through per-provider `max_participants`
+  (`[beeper]`, `[slack]`, `[discord]`, `[teams]`) or
+  `[[conversation_policy.overrides]]`, with
+  `[conversation_policy] activity_window_days` keeping active rooms full. Cold
+  rooms stay archived and readable, existing vectors for demoted rooms are
+  hidden immediately and cleaned up in the background, and lexical search
+  includes them with `msgvault search --include-cold` or `include:cold`.
+
+### Improvements
+
+- Inline syncs in all-chat mode read only the chats with new messages or a new title since the last run, so frequent scheduled syncs make far fewer requests to Inline.
+- Move the Settings title into the category sidebar and place the refresh button beside Overview.
+- Discord sync writes each fetched page of messages in one database transaction, so large imports run faster and put less load on PostgreSQL. If a page fails partway, none of its messages are kept and the next sync fetches the page again.
+- The weekly Slack thread re-check fetches only threads that gained a reply since the previous re-check, instead of every thread in the conversation. On a busy channel this replaces hours of re-reading with a short pass.
+- Account lists from `msgvault list-accounts`, MCP, and the API read each account's message counts from totals the archive keeps current on every write, instead of counting the archive's messages on each request. Lists stay fast on large PostgreSQL archives and right after a restart, and counts are never shown as pending or stale. The first upgrade counts each account once.
+- People sweeps can give each extraction request a larger output budget with `[people.sweep] extraction_max_output_tokens` (default 4096, at most 32768). Raise it when a reasoning model's answers are cut off and the attempt fails. Keep `max_output_tokens_per_person` at least as large. See [People sweep inference](configuration.md#people-sweep-inference).
+- In the Web UI reader, the "Task integration is disabled." notice below a message has a **Don't show again** action. Your browser remembers the choice; Tasks problems still appear, and **Settings → Connections** still sets up the integration.
+- Incremental Discord, Beeper, and Slack syncs run faster and put less load on PostgreSQL and SQLite by indexing Discord snowflake ranges, batching catalog and existence checks, and skipping unchanged message and conversation metadata rewrites.
+- Allow remote deletion from Settings → Advanced in the Web UI. The switch writes `[deletion] remote_enabled` to the daemon's `config.toml`, so `msgvault delete-staged` on that host can run without editing the file by hand.
+- Slack syncs write each fetched page in one database transaction, so initial imports write several times less to disk. If a message fails, the page rolls back and the next sync fetches it again.
+- In large archives, `has:attachment` first pages load about three times faster and text first pages show no clear change. Cached next pages take 30 to 40 ms longer for both search types.
+- Syncs that stop without changing cached messages no longer force a full analytics cache rebuild.
+- The first cache build after upgrading performs one full rebuild.
+- Retrying an unchanged API message no longer adds sync history when the previous import completed. The next import after an interrupted run repairs the source's conversation counts.
+- Reimport unchanged MBOX files with fewer sync history and label writes.
+- Reimport all files in a multi-file ZIP so earlier files can pick up new messages and repairs.
+- Group Web UI Settings into eight pages: **Overview**, **Appearance**, **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**, and **Advanced**. **People** now opens with People lookups, providers, and People sweep before the field catalog; **Advanced** holds server, logs, archive, and deletion settings.
+- Filter `msgvault gc` with repeatable `--label` flags to purge only
+  source-deleted messages carrying a matching label (case-insensitive exact
+  match) while keeping other source-deleted messages in the archive.
+- Start the daemon HTTP server and answer health and saved-message requests while archive upgrades finish in the background. CardDAV sync and publishing pause until the upgrade finishes, and the web app warns when saved results may be out of date.
+- Build a missing people list from the app and open settings when search by meaning needs attention.
+- Scheduled iMessage imports read only new messages after the first full read each day.
+- People sweeps and person-scoped visual search look up a person's roles on
+  only the messages in each batch. On large archives a batch could take tens
+  of seconds; it now depends on the batch size, not the archive size.
+- Slack, Slackdump, Beeper, Discord, and Teams syncs no longer stall other writers while they recheck rooms whose messages and members did not change. A sync rescans only the new messages in a room unless older messages, mentions, or the account owner's identities changed.
+- Rescanning a chat room's history after an edit, a deletion, or a change to the account owner's identities no longer blocks other archive writes while the scan runs. The once-a-minute room policy check also stops rescanning every room that received messages since its last run.
+- SQLite Telegram imports save messages in batches of up to 50. In a 14,000-message benchmark, import time dropped from 326 seconds to 119 seconds, about 2.7 times faster.
+- Browser tabs in Messages show the opened email, thread, or meeting title. Messages recognized as verification or sign-in codes show "Verification message" as the tab title, keeping codes out of browser tab bars and history.
+- On SQLite archives, `msgvault search 'from:<name>'` with part of a sender's
+  name, address, or phone number now looks the text up in the archive's
+  metadata search indexes instead of reading every sender row. Searches for
+  an uncommon name no longer slow down as the archive grows. Fragments shorter
+  than three characters still read every sender row.
+- Speed up attachment searches in the Web UI and API on large SQLite archives.
+- Sources says how many messages a mail sync or import left out, groups them by cause with examples, and keeps the source marked Partial until a later run brings them in.
+- Dark host themes keep open rows and the current sidebar page highlighted.
+
+### Bug fixes
+
+- Slack syncs download large text files, such as a saved web page of several megabytes, that used to fail on every sync with `unexpected EOF`.
+- Pin go-sqlite3 to v1.14.52 to address the reported daemon segfault during scheduled embedding ([msgvault#2329](https://github.com/kenn-io/msgvault/issues/2329)).
+- Beeper sync now moves past attachments that the source reports no longer exist.
+- A failed Beeper attachment download no longer holds back source freshness, as long as its pending marker was stored, nothing else in the run failed, and the run was not stopped early. The error is still reported and the file stays pending for `msgvault backfill-beeper-media`.
+- Inline syncs wait and retry when Inline rate-limits a read, instead of failing and starting the next sync over from the first chat.
+- Update DuckDB to v2.0.1 (`duckdb-go` v2.20001.0) so filtered `v_messages` queries on large archives no longer fail with an internal `dict-surviving join` error when an intermediate join spills ([msgvault#2337](https://github.com/kenn-io/msgvault/issues/2337)).
+- Collapse the app sidebar while Settings is open, and restore its saved state when you leave.
+- `msgvault person provider add` now works with OpenAI models. When OpenAI rejects the person-fact schema in strict structured-output mode, setup falls back to JSON object output, and msgvault checks the schema locally as before.
+- `calendar events` no longer repeats a cancelled series from an invitation or
+  imported `.ics` file as cancelled meetings with no end. A cancelled series now
+  shows only its archived edited occurrences, the same as a cancelled Google
+  Calendar series, and stops counting toward the recurring-series limit.
+- Backups now include Slack and Discord attachments that older releases saved without a content hash. These were duplicate files whose original copy had since been removed, so no backup captured them. Upgrading reads each file's hash from its stored file name.
+- An attachment marked as downloaded but saved without a content hash now shows as a failed download, so a later sync can fetch it again. Backups never captured these attachments.
+- `msgvault backup create` no longer fails with "wal_checkpoint stayed busy" while the daemon is building the analytics cache. The daemon stops its cache builds for the freeze and restarts them afterward. If a cache build in another process keeps the archive open, the backup fails within 30 seconds and the error names it.
+- IMAP sync no longer fails with `utf7: invalid UTF-7` on servers that support IMAP4rev2, such as Stalwart, when a folder name contains `&`.
+- After you add an account, the suggested `msgvault sync-full you@example.com` command no longer starts with `--` before the address, so you can append flags such as `--limit 100`. The `--` still appears when an identifier starts with `-`; put flags before it in that case. The PowerShell version of that command now quotes the identifier, so PowerShell no longer splits it.
+- A build from a GitHub release tarball, such as a Homebrew source build, now
+  reports its full commit and the time of that commit instead of
+  `commit: unknown`.
+- Interrupted Slack syncs advance past consumed history pages instead of replaying the same page and re-draining completed threads when cancelled during a thread drain.
+- Resume EML and Maildir imports after a mailbox is added or removed.
+- Gmail full sync continues past empty message pages and fails on repeated page tokens in its message listings, including the Spam and Trash and snapshot listings used during recovery.
+- Keep conversation counts accurate when an iMessage import is stopped.
+- Repeated SyncTech backups leave unchanged messages untouched and report only new messages as added.
+- Reimport a replaced Telegram export from the first chat, even when its size and modification time match the interrupted export.
+- Preview an embedding server move before choosing people search retention and training postures.
+- Background syncs continue from their newest completed run after the computer's clock is corrected.
+- Email syncs on a large archive no longer stall for hours or days before fetching new mail. The text rebuild that runs at the start of a sync now reads each archived message once, instead of rereading the rest of the archive for every message.
+- Running `msgvault add-beeper` again, for example to install a new token, no longer resets Beeper account names set with `update-account --display-name`. Only new accounts and accounts still using the default `Beeper <network>` name get the default.
+- `find-chat` now answers while an import or another daemon operation is running. It used to wait until that operation finished.
+- Slackdump imports report listed conversations whose folders are absent from the export.
+- `sync-slack` and Sources name each channel Slack refuses to let the connected account read, and say to invite that account.
+- Teams messages from one sender now stay under one participant when Microsoft's user lookup fails in one sync and works in a later one, so a sender filter finds them all. Senders already split this way are joined the next time a Teams sync finds their email.
+- Reimporting reordered or extended MBOX exports adds only new messages, and identical copies (same MIME bytes) import once.
+- Resumed MBOX imports reread the file or every ZIP member and skip mail already archived, so replaced exports retain readable messages.
+- If an earlier version's interrupted ZIP import is followed by a changed ZIP, rerun once with `--no-resume`.
+- When the database refuses to link a Beeper reply to its original message, the next sync that reads the chat tries again. Sources names the failed reply and its chat.
+- Archive feed items that have a link but no title or text. Run `msgvault source feeds sync --full` to recover skipped items still listed in their feeds.
+- Teams syncs now report only newly added messages in their counts.
+- After you change `rooms` or `exclude_rooms` for Matrix, the next sync archives the available history that newly included rooms are missing, including messages sent while a room was excluded. Restart a running daemon for scheduled syncs to use the changed lists. To recover gaps left by an older version, run `sync-matrix --full` once.
+- Stop idle syncs from accumulating copies of old sync state in the archive.
+- The people sweep now keeps its claim on a person for as long as it works on
+  them. On a large archive, gathering one person's evidence could outlast
+  `lease_duration`, and the same scheduled run then claimed that person again
+  and repeated the work up to `work_batch_size` times without making a
+  request. If a person's claim is lost anyway, the run stops and the next run
+  retries that person.
+- Removing an account, running `gc`, purging a channel, or deleting dedup-hidden
+  messages now also erases the text that people fact evidence quoted from those
+  messages. Upgrading erases text left behind by earlier removals. The Web UI
+  shows such evidence as "Excerpt unavailable".
+- Matrix sync continues with other rooms when a room refuses access. Sources shows the run as Partial, and `sync-matrix` reports each refused room and its server reason before exiting with a non-zero status. The next sync retries the room and retrieves missed messages when access returns, even if the room is quiet.
+- The Go client (`pkg/client`) no longer drops hybrid search results that include a chat message. A hit with an empty subject, snippet, or sender made the client read the response as an empty full-text result.
+- Google Calendar events now store timestamps in UTC, and `build-cache` normalizes offset-bearing SQLite event timestamps to UTC. Existing archives rebuild their analytics cache once on upgrade so cached event times and UTC day buckets match SQLite without a resync.
+- Person merges, splits, display-name updates, identity links, identity match reviews, and CardDAV participant-binding reconciliations no longer block other writes while the identity cache refreshes. If a refresh takes longer than two seconds, the request returns the committed result with `cache_state: "stale"` and finishes refreshing in the background.
+- Scoped exact SQLite vector searches now filter candidate embeddings directly during vector lookup, avoid rescanning the full index, and reuse daemon message summaries for MCP semantic search.
+- Semantic and similar-message searches over HTTP and MCP now return typed deadline and cancellation errors (`embedding_timeout`, `query_timeout`, `query_canceled`) with privacy-safe phase timings, retrieval mode, and cancellation origin. `GET /api/v1/search/similar` and `find_similar_messages` also report phase timings and retrieval mode on success.
+- Fixed iMessage date filters for databases containing dates in both seconds and nanoseconds.
+- Date filters now skip messages with no date.
+- Discord sync continues with other channels when a channel returns HTTP 400 or 5xx, reports the failed channel, and retries it on the next sync.
+- Plaud sync archives recordings again. Plaud began returning a recording's
+  notes as an object holding the list, and every recording failed with
+  "invalid notes inventory".
+- Keep Messenger reactions and attachments on their original messages when a later export adds or omits messages.
+- Importing the same conversation in different export formats, or a wider export into an archive from an older version, can create duplicate messages.
+- Teams sync now saves messages read before a page fails and fetches the missing messages on the next sync.
+- Beeper sources whose local message IDs were reassigned now pause instead of
+  accumulating failed syncs or advising account removal. Run
+  `msgvault sync-beeper reanchor --account <id>` to preview candidate anchors
+  using stable provider identifiers and apply recovery with `--yes` without
+  deleting archived history or changing source identity.
+- iMessage imports now report unreadable message text in run errors and identify affected messages by chat and date when available.
+- Teams sync names chats it could not read and explains how to recover.
+- On Windows, saving a provider credential, server API key, or default CardDAV
+  login now keeps an inheritable owner-only ACL on the token directory instead
+  of stripping inherited access from existing Google OAuth `.json.lock` files.
+  Re-saving a credential also restores access to lock files stripped by earlier
+  releases.
+- Mark missing Teams channel posts as deleted after an expired delta link triggers a complete reread.
+- `msgvault embeddings optimize` now finishes building the semantic search accelerator while ongoing syncs append new message embeddings, restarting only if an already-copied vector is replaced or deleted.
+- Renaming or clearing a person's display label keeps their matching saved profile name on CardDAV cards.
+- `msgvault multimodal search` on SQLite now returns hits without failing to scan message timestamps.
+- Keep saved iMessage imports searchable when an import is canceled.
+- If msgvault can't save a Teams deletion, the next sync tries again. Sources
+  shows which post failed and why. After an interrupted full sync, the next
+  sync rereads unfinished chats and channels from the start, which can take
+  longer on a large archive.
+- A CardDAV card whose email or phone belongs to a person created from archived
+  history is now attached to that person, instead of creating a second profile
+  that has the name but no history. If the archived person has no name, they
+  take the card's name and contact details. If the address belongs to several people,
+  the card waits for [identity match review](usage/people.md#review-identity-matches).
+  To find duplicates left by earlier syncs, run
+  `msgvault carddav bind-participants --dry-run`, then merge them with
+  `person merge`.
+- Keep a Teams channel's saved place after a failed read so the next sync can retry it.
+- An email whose plain-text part is blank now takes its body text from the HTML part, so newly archived messages are searchable and drafts and forwards quote their content.
+- `import-emlx` now opens Apple's `Accounts4.sqlite` read-only. A wrong
+  `--accounts-db` path is now an error; before, it created an empty database
+  file at that path.
+- `import-imessage` now verifies that `chat.db` matches the archived source and stops before writing if a rebuilt or different database reuses row IDs under different message GUIDs.
+- `import-telegram --no-resume` now saves its progress, so the next run can
+  resume an import that `--limit` or an interruption stopped.
+- The Web UI conversation reader now has **Load earlier messages** and **Load later messages** buttons, so a long chat is no longer limited to the 51 messages around the one you opened. Each click adds up to 25 more messages without moving what you are reading, and the button goes away at that end of the conversation or of the selected time range.
+- New Beeper syncs now archive each message of a merged chat once under its owning account's source, stopping duplicate copies from landing in the Beeper source and every member account's source. Messages from accounts skipped by `accounts` or `exclude_accounts` are no longer archived through other accounts in the same merged chat. Messages that omit `accountID` are still kept by each synced account that lists the container, and duplicate copies already written by earlier versions remain in the archive.
+- `msgvault import-pst` lists the messages, attachments, and folders it left out, with reasons, and Sources shows them until a later complete import of the same PST brings them in.
+- Show skipped Discord package rows in the source summary and import runs.
+- Plaud sync now reads transcript segment start and end offsets in milliseconds
+  instead of seconds, fixing inflated timestamps in archived transcripts.
+  Recordings archived earlier are corrected automatically when a subsequent
+  sync revisits them (pass `--full` if you also want to force-refresh unchanged
+  projections).
+- `msgvault multimodal build` and `resume` no longer stall when an attachment
+  is archived first without its content and receives its bytes later, such as
+  from a deferred media download.
 
 ## 0.26.0
 <small>2026-11-19</small>

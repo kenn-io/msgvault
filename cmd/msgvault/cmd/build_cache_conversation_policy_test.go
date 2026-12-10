@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -108,32 +109,548 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	assertions.EqualValues(1, result.Rows[0][0])
 }
 
-func TestBuildCachePolicyChangeDuringSnapshotRejectsPublication(t *testing.T) {
-	for _, phase := range []string{"snapshot", "before-moves"} {
-		t.Run(phase, func(t *testing.T) {
+func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
+	pinnedNow := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name           string
+		phase          string
+		targetRoom     string
+		targetTier     conversationpolicy.Tier
+		forceCSV       bool
+		wantFullMsgs   int64
+		wantFullSender string
+		wantColdSender string
+	}{
+		{
+			name:           "demote-during-snapshot",
+			phase:          "snapshot",
+			targetRoom:     "full-room",
+			targetTier:     conversationpolicy.Cold,
+			wantFullMsgs:   1, // 2023 email remains full; 2024 full-room demoted
+			wantFullSender: "",
+			wantColdSender: "",
+		},
+		{
+			name:           "demote-before-moves",
+			phase:          "before-moves",
+			targetRoom:     "full-room",
+			targetTier:     conversationpolicy.Cold,
+			wantFullMsgs:   1,
+			wantFullSender: "",
+			wantColdSender: "",
+		},
+		{
+			name:           "promote-cold-to-full",
+			phase:          "snapshot",
+			targetRoom:     "cold-room",
+			targetTier:     conversationpolicy.Full,
+			wantFullMsgs:   3, // 2023 email + both 2024 rooms
+			wantFullSender: "Full Sender",
+			wantColdSender: "Cold Sender",
+		},
+		{
+			name:           "csv-fallback-demote",
+			phase:          "snapshot",
+			targetRoom:     "full-room",
+			targetTier:     conversationpolicy.Cold,
+			forceCSV:       true,
+			wantFullMsgs:   1,
+			wantFullSender: "",
+			wantColdSender: "",
+		},
+		{
+			name:           "csv-fallback-promote",
+			phase:          "snapshot",
+			targetRoom:     "cold-room",
+			targetTier:     conversationpolicy.Full,
+			forceCSV:       true,
+			wantFullMsgs:   3,
+			wantFullSender: "Full Sender",
+			wantColdSender: "Cold Sender",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			origNow := cacheExportNow
+			cacheExportNow = func() time.Time { return pinnedNow }
+			t.Cleanup(func() { cacheExportNow = origNow })
+			if tc.forceCSV {
+				origGOOS := cacheSnapshotGOOS
+				cacheSnapshotGOOS = "windows"
+				t.Cleanup(func() { cacheSnapshotGOOS = origGOOS })
+			}
+
+			c, s := policyCacheFixture(t)
+			// Populate display_name/email_address on message_recipients so Full/Cold
+			// value-level eligibility toggles real participant display names and
+			// emails, and add an unaffected 2023 email partition with an identifier.
+			_, err := s.DB().ExecContext(t.Context(), `
+				UPDATE message_recipients SET display_name = 'Full Sender', email_address = 'full@example.com' WHERE message_id = 1;
+				UPDATE message_recipients SET display_name = 'Cold Sender', email_address = 'cold@example.com' WHERE message_id = 2;
+				INSERT INTO sources(id,source_type,identifier) VALUES(2,'gmail','mail@example.com');
+				INSERT INTO account_identities(source_id,address) VALUES(2,'mail@example.com');
+				INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(3,2,'email-thread','email_thread');
+				INSERT INTO participants(id,email_address,domain,display_name) VALUES(3,'email@example.com','example.com','Email Sender'),(4,'mail@example.com','example.com','Owner');
+				INSERT INTO participant_identifiers(participant_id,identifier_type,identifier_value,display_value,is_primary)
+				VALUES(1,'email','full@example.com','Full Sender',1),(2,'email','cold@example.com','Cold Sender',1),(3,'email','email@example.com','Email Sender',1);
+				INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at,sender_id,subject,snippet,has_attachments,attachment_count,size_estimate)
+				VALUES(3,2,'m3',3,'email','2023-06-01 00:00:00',3,'needle email','retained email',0,0,5);
+				INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name,email_address)
+				VALUES(3,3,'from','Email Sender','email@example.com'),(3,4,'to','Owner','mail@example.com');
+			`)
+			requirements.NoError(err)
+			_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+			requirements.NoError(err)
+
+			changed := false
+			change := func() {
+				if changed {
+					return
+				}
+				changed = true
+				require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, tc.targetRoom, tc.targetTier))
+			}
+			if tc.phase == "snapshot" {
+				buildCacheAfterSnapshotHook = change
+			} else {
+				buildCacheBeforePublicationMovesHook = func() error { change(); return nil }
+			}
+			t.Cleanup(func() { buildCacheAfterSnapshotHook = nil; buildCacheBeforePublicationMovesHook = nil })
+
+			_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+			requirements.NoError(err)
+			requirements.True(changed)
+
+			state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+			requirements.NoError(err)
+			liveRev, err := s.ConversationPolicyRevision(t.Context())
+			requirements.NoError(err)
+			assertions.Equal(liveRev, state.ConversationPolicyRevision)
+			assertions.Equal(tc.wantFullMsgs, state.Stats.TotalMessages)
+			assertions.False(cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild,
+				"reconciled full rebuild should converge without triggering another full rebuild")
+
+			e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+			requirements.NoError(err)
+			t.Cleanup(func() { require.NoError(t, e.Close()) })
+			res, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
+			requirements.NoError(err)
+			assertions.EqualValues(tc.wantFullMsgs, res.Rows[0][0])
+
+			// Verify Cold-only participant names and identifiers are not leaked.
+			pRes, err := e.QuerySQL(t.Context(), "SELECT id, display_name, email_address FROM participants WHERE id IN (1, 2) ORDER BY id")
+			requirements.NoError(err)
+			requirements.Len(pRes.Rows, 2)
+			assertions.Equal(tc.wantFullSender, pRes.Rows[0][1])
+			assertions.Equal(tc.wantColdSender, pRes.Rows[1][1])
+			if tc.targetRoom == "full-room" && tc.targetTier == conversationpolicy.Cold {
+				assertions.Empty(pRes.Rows[0][2])
+				idRes, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM participant_identifiers WHERE participant_id = 1")
+				requirements.NoError(err)
+				assertions.EqualValues(0, idRes.Rows[0][0])
+			}
+
+			// Verify rewritten year=2024 shard keeps exact physical schema (no hive year column).
+			year2024Glob := strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), "messages", "year=2024", "*.parquet")), "'", "''")
+			schemaRes, err := e.QuerySQL(t.Context(), "DESCRIBE SELECT * FROM read_parquet('"+year2024Glob+"', hive_partitioning=false)")
+			requirements.NoError(err)
+			for _, row := range schemaRes.Rows {
+				assertions.NotEqual("year", row[0], "physical message shard must not embed hive partition column year")
+			}
+
+			// Compare reconciled cache row-for-row against a fresh full rebuild.
+			freshDir := filepath.Join(t.TempDir(), "fresh-analytics")
+			buildCacheAfterSnapshotHook = nil
+			buildCacheBeforePublicationMovesHook = nil
+			_, err = buildCache(t.Context(), c.DatabaseDSN(), freshDir, true)
+			requirements.NoError(err)
+			assertCacheExportParity(t, t.TempDir(), c.AnalyticsDir(), freshDir, []string{
+				tableMessages,
+				"sources",
+				tableParticipants,
+				tableParticipantIdentifiers,
+				"message_recipients",
+				tableAttachments,
+				tableConversations,
+				"relationship_activity",
+				"relationship_people",
+				"relationship_domains",
+				"relationship_daily",
+				"relationship_logical_contributions",
+				"relationship_temperature_contributions",
+			})
+		})
+	}
+}
+
+func TestBuildCachePolicyChangeExhaustingReconcileRetriesRejectsPublication(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	c, s := policyCacheFixture(t)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	requirements.NoError(err)
+
+	var attempts int
+	buildCacheBeforePublicationMovesHook = func() error {
+		attempts++
+		tier := conversationpolicy.Cold
+		if attempts%2 == 0 {
+			tier = conversationpolicy.Full
+		}
+		return s.SetConversationPolicyOverride(t.Context(), 1, "full-room", tier)
+	}
+	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
+
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.ErrorIs(err, store.ErrConversationPolicyStale)
+	assertions.Equal(1+maxFullBuildPolicyReconcileAttempts, attempts)
+	liveRev, revErr := s.ConversationPolicyRevision(t.Context())
+	requirements.NoError(revErr)
+	mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](err)
+	requirements.True(ok, "expected typed policy revision mismatch error")
+	assertions.Equal(liveRev, mismatch.live)
+	assertions.Less(mismatch.staged, mismatch.live)
+
+	after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	requirements.NoError(err)
+	assertions.Equal(before, after)
+}
+
+func TestBuildCacheFullRebuildReconcilesAcrossMultiplePolicyBumps(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	c, s := policyCacheFixture(t)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	var attempts int
+	buildCacheBeforePublicationMovesHook = func() error {
+		attempts++
+		switch attempts {
+		case 1:
+			return s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold)
+		case 2:
+			return s.SetConversationPolicyOverride(t.Context(), 1, "cold-room", conversationpolicy.Full)
+		default:
+			return nil
+		}
+	}
+	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
+
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+	assertions.Equal(3, attempts, "initial publish + 2 reconciliations before settling on attempt 3")
+
+	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	requirements.NoError(err)
+	liveRev, err := s.ConversationPolicyRevision(t.Context())
+	requirements.NoError(err)
+	assertions.Equal(liveRev, state.ConversationPolicyRevision)
+	assertions.Equal(int64(1), state.Stats.TotalMessages)
+	assertions.False(cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+
+	e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+	requirements.NoError(err)
+	t.Cleanup(func() { require.NoError(t, e.Close()) })
+	res, err := e.QuerySQL(t.Context(), "SELECT id FROM messages")
+	requirements.NoError(err)
+	requirements.Len(res.Rows, 1)
+	assertions.EqualValues(2, res.Rows[0][0], "promoted cold-room message 2 should be the sole Full message")
+}
+
+func TestBuildCacheFullRebuildWithoutRelatedJournalRejectsPolicyRace(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	c, s := policyCacheFixture(t)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	requirements.NoError(err)
+
+	// Simulate an archive without cache_related_change_journal (triggers referencing it
+	// must be dropped first so SQLite allows the subsequent policy update).
+	_, err = s.DB().ExecContext(t.Context(), `
+		DROP TRIGGER IF EXISTS trg_cache_message_facts_update;
+		DROP TRIGGER IF EXISTS trg_cache_message_facts_insert;
+		DROP TABLE cache_related_change_journal;
+	`)
+	requirements.NoError(err)
+
+	buildCacheAfterSnapshotHook = func() {
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+	}
+	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.ErrorIs(err, store.ErrConversationPolicyStale)
+	after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	requirements.NoError(err)
+	assertions.Equal(before, after)
+}
+
+func TestBuildCacheIncrementalPolicyChangeRejectsPublicationWithRevisions(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	c, s := policyCacheFixture(t)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+	// Insert a new message so incremental build runs (replaceAll = false).
+	_, err = s.DB().ExecContext(t.Context(), `
+		INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at,sender_id,subject,snippet,has_attachments,attachment_count,size_estimate)
+		VALUES(3,1,'m3',1,'beeper','2024-01-03 00:00:00',1,'needle incremental','retained inc',0,0,10);
+		INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(3,1,'from');
+	`)
+	requirements.NoError(err)
+	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	requirements.NoError(err)
+	initialRev, err := s.ConversationPolicyRevision(t.Context())
+	requirements.NoError(err)
+
+	buildCacheBeforePublicationMovesHook = func() error {
+		return s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold)
+	}
+	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
+
+	_, buildErr := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
+	requirements.ErrorIs(buildErr, store.ErrConversationPolicyStale)
+	liveRev, err := s.ConversationPolicyRevision(t.Context())
+	requirements.NoError(err)
+	assertions.Greater(liveRev, initialRev)
+	mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](buildErr)
+	requirements.True(ok, "expected typed policy revision mismatch error")
+	assertions.Equal(initialRev, mismatch.staged)
+	assertions.Equal(liveRev, mismatch.live)
+
+	after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	requirements.NoError(err)
+	assertions.Equal(before, after)
+}
+
+func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	c, s := policyCacheFixture(t)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	buildCacheAfterSnapshotHook = func() {
+		tx, txErr := s.DB().BeginTx(t.Context(), nil)
+		require.NoError(t, txErr)
+		require.NoError(t, s.InvalidateConversationPolicyWorkTx(t.Context(), tx))
+		require.NoError(t, tx.Commit())
+	}
+	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	requirements.NoError(err)
+	liveRev, err := s.ConversationPolicyRevision(t.Context())
+	requirements.NoError(err)
+	assertions.Equal(liveRev, state.ConversationPolicyRevision)
+	assertions.False(cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+
+	e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+	requirements.NoError(err)
+	t.Cleanup(func() { require.NoError(t, e.Close()) })
+	res, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
+	requirements.NoError(err)
+	assertions.EqualValues(1, res.Rows[0][0])
+}
+
+func TestBuildCacheFullRebuildPolicyReconcileRefusesWhenMessageFactsChange(t *testing.T) {
+	for _, mutation := range []string{"reparent-message", "delete-message"} {
+		t.Run(mutation, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
 
 			c, s := policyCacheFixture(t)
 			_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			requirements.NoError(err)
 			before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
-			change := func() {
-				require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+
+			buildCacheAfterSnapshotHook = func() {
+				if mutation == "reparent-message" {
+					// Simulate source merge moving a message from Full room 1 to Cold room 2.
+					_, execErr := s.DB().ExecContext(t.Context(), `UPDATE messages SET conversation_id = 2 WHERE id = 1`)
+					require.NoError(t, execErr)
+				} else {
+					// Simulate channel purge deleting a cached message.
+					_, execErr := s.DB().ExecContext(t.Context(), `DELETE FROM messages WHERE id = 1`)
+					require.NoError(t, execErr)
+				}
+				tx, txErr := s.DB().BeginTx(t.Context(), nil)
+				require.NoError(t, txErr)
+				require.NoError(t, s.InvalidateConversationPolicyWorkTx(t.Context(), tx))
+				require.NoError(t, tx.Commit())
 			}
-			if phase == "snapshot" {
-				buildCacheAfterSnapshotHook = change
-			} else {
-				buildCacheBeforePublicationMovesHook = func() error { change(); return nil }
-			}
-			t.Cleanup(func() { buildCacheAfterSnapshotHook = nil; buildCacheBeforePublicationMovesHook = nil })
+			t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+
 			_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			requirements.ErrorIs(err, store.ErrConversationPolicyStale)
 			after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
-			assert.Equal(t, before, after)
+			assertions.Equal(before, after)
 		})
 	}
+}
+
+func TestBuildCacheFullRebuildPolicyReconcileAllowsNonRoutingMessageEdit(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	c, s := policyCacheFixture(t)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	buildCacheAfterSnapshotHook = func() {
+		// Subject/snippet edits trigger trg_cache_message_facts_update without
+		// moving conversation_id/source_id or changing exportability.
+		_, execErr := s.DB().ExecContext(t.Context(), `UPDATE messages SET subject = 'edited subject' WHERE id = 1`)
+		require.NoError(t, execErr)
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+	}
+	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	requirements.NoError(err)
+	liveRev, err := s.ConversationPolicyRevision(t.Context())
+	requirements.NoError(err)
+	assertions.Equal(liveRev, state.ConversationPolicyRevision)
+
+	e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+	requirements.NoError(err)
+	t.Cleanup(func() { require.NoError(t, e.Close()) })
+	res, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
+	requirements.NoError(err)
+	assertions.EqualValues(0, res.Rows[0][0])
+
+	// The concurrent subject edit remains visible as drift for follow-up refresh.
+	stale := cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
+	assertions.True(stale.NeedsBuild)
+	assertions.True(stale.HasUsablePublication)
+}
+
+func TestBuildCacheFullRebuildPolicyReconcilePreservesNonPolicyDerivedDrift(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	c, s := policyCacheFixture(t)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	buildCacheAfterSnapshotHook = func() {
+		require.NoError(t, s.AdvanceDerivedDataRevisionContext(t.Context()))
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+	}
+	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	requirements.NoError(err)
+	liveRev, err := s.ConversationPolicyRevision(t.Context())
+	requirements.NoError(err)
+	assertions.Equal(liveRev, state.ConversationPolicyRevision)
+
+	// DuckDB serves the updated policy immediately (0 full messages).
+	e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+	requirements.NoError(err)
+	t.Cleanup(func() { require.NoError(t, e.Close()) })
+	res, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
+	requirements.NoError(err)
+	assertions.EqualValues(0, res.Rows[0][0])
+
+	// Non-policy derived-data drift was NOT masked.
+	stale := cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
+	assertions.True(stale.NeedsBuild)
+	assertions.True(stale.HasDerivedDataDrift)
+	assertions.True(stale.HasUsablePublication)
+}
+
+func TestBuildCacheFullRebuildConvergesWhenPolicyMovesBeforeAndDuringSnapshot(t *testing.T) {
+	t.Run("policy-only-before-and-during-snapshot", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		c, s := policyCacheFixture(t)
+		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		buildCacheBeforeSnapshotHook = func() {
+			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+		}
+		buildCacheAfterSnapshotHook = func() {
+			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "cold-room", conversationpolicy.Full))
+		}
+		t.Cleanup(func() {
+			buildCacheBeforeSnapshotHook = nil
+			buildCacheAfterSnapshotHook = nil
+		})
+
+		_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+		requirements.NoError(err)
+		liveRev, err := s.ConversationPolicyRevision(t.Context())
+		requirements.NoError(err)
+		assertions.Equal(liveRev, state.ConversationPolicyRevision)
+		assertions.False(cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild,
+			"pure policy transitions before and during the export snapshot must converge without forcing another full rebuild")
+
+		e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+		requirements.NoError(err)
+		t.Cleanup(func() { require.NoError(t, e.Close()) })
+		res, err := e.QuerySQL(t.Context(), "SELECT id FROM messages")
+		requirements.NoError(err)
+		requirements.Len(res.Rows, 1)
+		assertions.EqualValues(2, res.Rows[0][0])
+	})
+
+	t.Run("non-policy-before-snapshot-is-still-detected", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		c, s := policyCacheFixture(t)
+		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		buildCacheBeforeSnapshotHook = func() {
+			require.NoError(t, s.AdvanceDerivedDataRevisionContext(t.Context()))
+		}
+		buildCacheAfterSnapshotHook = func() {
+			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
+		}
+		t.Cleanup(func() {
+			buildCacheBeforeSnapshotHook = nil
+			buildCacheAfterSnapshotHook = nil
+		})
+
+		_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		requirements.NoError(err)
+
+		stale := cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
+		assertions.True(stale.NeedsBuild)
+		assertions.True(stale.HasDerivedDataDrift)
+		assertions.True(stale.HasUsablePublication)
+	})
 }
 
 func TestIdentityRefreshPolicyChangeForcesRebuild(t *testing.T) {

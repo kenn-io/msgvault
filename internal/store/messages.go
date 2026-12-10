@@ -4763,6 +4763,29 @@ func (s *Store) IndexStoredMessageContext(ctx context.Context, messageID int64) 
 	})
 }
 
+// RefreshStoredMessageFTSContext refreshes a message's search entry from stored
+// rows using PersistMessageContext's savepoint-protected overflow policy:
+// recognized PostgreSQL tsvector overflows retain a terminal unsearchable
+// marker while other errors propagate.
+func (s *Store) RefreshStoredMessageFTSContext(ctx context.Context, messageID int64) error {
+	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		if !s.FTS5Available() {
+			return nil
+		}
+		row, err := s.loadDerivedEmailText(q, messageID)
+		if err != nil {
+			return fmt.Errorf("load stored message for search: %w", err)
+		}
+		row.fts.Body = row.body
+		_, err = s.upsertFTSOrUnsearchable(q, row.fts)
+		return err
+	})
+}
+
 // BackfillFTS fills missing search entries from existing message data on SQLite.
 // PostgreSQL also refreshes entries with an old indexing version.
 // Processes in batches to avoid blocking for minutes on large archives.
@@ -7124,6 +7147,54 @@ func (s *Store) ConversationParticipantsContext(ctx context.Context, conversatio
 		members = append(members, member)
 	}
 	return members, errors.Join(rows.Err(), rows.Close())
+}
+
+// LookupConversationIDContext returns the conversation ID for a source and
+// provider conversation ID without creating a row when absent.
+func (s *Store) LookupConversationIDContext(ctx context.Context, sourceID int64, sourceConversationID string) (int64, bool, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id FROM conversations WHERE source_id = ? AND source_conversation_id = ?`,
+		sourceID, sourceConversationID,
+	).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return id, true, nil
+}
+
+// ConversationMessageSender summarizes one archived sender in a conversation.
+type ConversationMessageSender struct {
+	ParticipantID int64
+	HasFromMe     bool
+}
+
+// ConversationMessageSendersContext lists each non-null sender_id across
+// archived messages in a conversation and whether any of their messages are
+// currently attributed to the owner.
+func (s *Store) ConversationMessageSendersContext(ctx context.Context, conversationID int64) ([]ConversationMessageSender, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sender_id, MAX(CASE WHEN COALESCE(is_from_me, FALSE) THEN 1 ELSE 0 END)
+		FROM messages
+		WHERE conversation_id = ? AND sender_id IS NOT NULL
+		GROUP BY sender_id
+		ORDER BY sender_id`, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	var senders []ConversationMessageSender
+	for rows.Next() {
+		var sender ConversationMessageSender
+		var fromMe int
+		if err := rows.Scan(&sender.ParticipantID, &fromMe); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		sender.HasFromMe = fromMe != 0
+		senders = append(senders, sender)
+	}
+	return senders, errors.Join(rows.Err(), rows.Close())
 }
 
 // ApplyBeeperRosterMemberContext commits current ownership and its receipt together.

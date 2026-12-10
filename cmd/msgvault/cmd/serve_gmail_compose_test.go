@@ -391,8 +391,9 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 			f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 				ID: "recovered-msg", ThreadID: draft.CurrentReceipt.ThreadID, Raw: replacement.Raw,
 			}}
+			// Retrying the accepted forward edit returns its receipt.
 			_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "recovered note")
-			require.EqualError(err, "revision_mismatch")
+			require.NoError(err)
 
 			adopted, err := f.store.GetGmailDraft(out.DraftID)
 			require.NoError(err)

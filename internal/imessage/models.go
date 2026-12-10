@@ -54,6 +54,13 @@ type ImportSummary struct {
 	BodiesUndecoded      int
 	Unreadable           []UnreadableMessage
 	unreadableAlsoFailed int
+	// ArchiveMatched counts overlapping chat.db rows whose archived payload carried the same GUID.
+	ArchiveMatched int
+	// CheckedDigest and ArchiveRevision describe the identity check
+	// that passed, for the caller to save as evidence.
+	CheckedDigest        string
+	ArchiveRevision      int64
+	ArchiveRevisionKnown bool
 }
 
 // Errors counts affected messages once, even when a message has multiple failures.

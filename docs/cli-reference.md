@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-05"
+last_edited: "2026-12-09"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -17,21 +17,21 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-reddit](#import-reddit), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-line](#import-line), [import-imazing-csv](#import-imazing-csv), [import-messages](#import-messages), [text imports](usage/text-messages.md) |
-| Search and browse | [search](#search), [find-chat](#find-chat), [tui](#tui), [show-message](#show-message), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
+| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import weechat](#import-weechat), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
+| Search and browse | [search](#search), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
 | Archive or restore a Gmail message or Beeper chat | [archive and unarchive](#archive-and-unarchive) |
-| Edit live email tags | [message-tags](#message-tags) |
+| Edit live email tags | [message tags](#message-tags) |
 | Find a partial address | [address](#address) |
 | Inspect room policy | [policy](#policy) |
-| Organize accounts | [identity](#identity), [collection](#collection), [update-account](#update-account), [merge-account](#merge-account) |
+| Organize accounts | [account list](#list-accounts), [identity](#identity), [collection](#collection), [account update](#update-account), [account merge](#merge-account) |
 | Read meeting evidence | [meetings](#meetings), [meeting workflow](usage/meetings.md) |
-| Export | [export-messages](#export-messages), [export-eml](#export-eml), [export-attachments](#export-attachments), [create-subset](#create-subset) |
-| Review and remove mail | [stage-delete](#stage-delete), [delete-staged](#delete-staged), [deduplicate](#deduplicate), [gc](#gc) |
-| Back up and manage attachment storage | [backup](#backup), [pack-attachments](#pack-attachments), [purge-excluded-media](#purge-excluded-media) |
-| Compare Gmail presence | [diagnose-gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
-| Repair older records | [repair-identity](#repair-identity), [repair-senders](#repair-senders), [repair-message](#repair-message), [repair-derived](#repair-derived), [repair-attachment-roles](#repair-attachment-roles), [repair-labels](#repair-labels), [repair-list-ids](#repair-list-ids), [repair-dates](#repair-dates) |
+| Export | [export messages](#export-messages), [export eml](#export-eml), [export attachments](#export-attachments), [export subset](#create-subset) |
+| Review and remove mail | [deletion stage](#stage-delete), [deletion execute](#delete-staged), [deduplicate](#deduplicate), [gc](#gc) |
+| Back up and manage attachment storage | [backup](#backup), [attachment pack](#pack-attachments), [attachment purge-excluded](#purge-excluded-media) |
+| Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
+| Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
 | Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
 
 ## loops
@@ -90,14 +90,87 @@ Search excludes hidden, deprecated, help-only, interactive setup, and browser or
 device login commands, while noninteractive children of excluded groups stay
 searchable. Exclusion depends on whether a command requires interaction, not
 whether its default path can prompt. Commands that accept supported credential
-files or piped input stay searchable. `add-matrix` stays eligible because its
+files or piped input stay searchable. `source matrix add` stays eligible because its
 login secret can come from `--password-file`, `--login-token-file`, or stdin,
 its recovery secret can come from `--recovery-file` or stdin, and
 `--skip-key-backup` skips key backup. A suggested command may still require a
 running daemon or a configured source. If nothing matches, the command succeeds
 with an empty `results` array in JSON or a root-help hint in text. A blank task
-or invalid limit exits with code 1 as a usage error. Running `msgvault cli` on
+or invalid limit exits with code 2 as a usage error. Running `msgvault cli` on
 its own prints group help.
+
+## Command grammar and compatibility
+
+Related commands are grouped under noun groups while primary archive verbs stay
+at the root:
+
+| Group or verb | Examples |
+|---|---|
+| `source <provider> <action>` | `source gmail add`, `source slack add`, `source slack sync`, `source imap folders`, `source telegram chats`, `source beeper sync reanchor` |
+| `import <format>` | `import mbox`, `import maildir`, `import eml`, `import whatsapp`, `import ics`, `import slackdump` |
+| `export <target>` | `export eml`, `export messages`, `export attachment`, `export attachments`, `export discord`, `export subset` |
+| `draft <action>` | `draft reply`, `draft compose`, `draft forward`, `draft get`, `draft edit`, `draft delete`, `draft recover`, `draft send-as` |
+| `account <action>` | `account list` (`ls`), `account update`, `account remove` (`rm`, `delete`), `account merge`, `account export-token` |
+| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge-deduped` |
+| `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment purge-excluded`, `attachment archive-remote-images` |
+| `cache <action>` | `cache build`, `cache stats` |
+| `database <action>` | `database init`, `database migrate`, `database version` |
+| `diagnose <target>` | `diagnose acquisition`, `diagnose gmail-inventory` |
+| `repair <target>` | `repair dates`, `repair derived`, `repair encoding`, `repair identity`, `repair labels`, `repair list-ids`, `repair message`, `repair senders`, `repair attachment-roles` |
+| `fts rebuild` | Rebuild the full-text search index |
+| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
+
+Gmail, IMAP, and Microsoft mail continue to sync with `msgvault sync` and
+`msgvault sync-full`. `msgvault sync full` still syncs an account named `full`.
+
+Previous flat command names (`add-slack`, `draft-reply`, `list-accounts`,
+`import-mbox`, `show-message`, and the rest) remain available as hidden
+compatibility commands for at least one release. They print a one-line notice on
+stderr naming the grouped command, keeping stdout and `--json` output clean.
+Flags, positional arguments, confirmation checks, output payloads, HTTP routes,
+token permissions, and MCP tool names stay unchanged.
+
+New CLI clients keep sending the existing flat wire names to daemons so they
+work with older daemons. New daemons accept both flat and grouped command paths
+before authorization and dispatch.
+
+The legacy `import <path> --type whatsapp` form still works. If the relative
+path matches a format subcommand name, write `./whatsapp` instead of `whatsapp`
+so Cobra does not select the `whatsapp` subcommand.
+
+## Error recovery and exit codes
+
+Successful command data goes to stdout. Diagnostics, progress, and errors go to
+stderr. Usage, validation, and mapped API errors end with a `hint: <next step>`
+line. On commands that declare `--json`, the terminal diagnostic is one JSON
+object on stderr:
+
+```json
+{"error":{"code":"usage","message":"unknown flag: --typo","hint":"run 'msgvault search --help' for flags and examples","exit_code":2}}
+```
+
+Warnings or progress lines may precede the final error line. Draft reconciliation
+failures keep their existing structured payload on stderr. Automate on
+`error.code` and the exit code rather than human message prose.
+
+Local invocation errors and direct API commands return the specific exit codes
+below. Commands whose work runs in a daemon-proxied subprocess still stream
+their error output to stderr, and exit `1` on runtime failure (while local
+flag/argument validation still exits `2` or `3`, paused syncs report `75` or a
+paused outcome, and signals exit `130`).
+
+| Exit | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Internal, unclassified, or daemon-proxied subprocess failure |
+| 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
+| 3 | Invalid value |
+| 4 | Missing resource |
+| 5 | Archive or provider not initialized |
+| 6 | Conflicting state |
+| 7 | Unavailable daemon/provider or authentication/permission failure |
+| 75 | Sync paused (daemon streams may report a paused outcome instead) |
+| 130 | Interrupted by a signal |
 
 ## meetings
 
@@ -210,10 +283,10 @@ while using the same HTTP API path as remote access:
    configured. It does not open SQLite inside the CLI process.
 4. When you pass both `--agent-url` and `--agent-token-file`, the CLI connects
    to a remote daemon as a restricted caller. You can run `search`,
-   `show-message`, `show-thread`, `stats`, `mcp`, `calendar`, `archive`,
-   `unarchive`, `draft-reply`, `draft-compose`,
-   `draft-get`, `draft-edit`, `draft-delete`, and `draft-recover` with their
-   required permissions, as described in
+   `show`, `thread show`, `stats`, `mcp`, `calendar`, `archive`,
+   `unarchive`, `draft reply`, `draft compose`,
+   `draft get`, `draft edit`, `draft delete`, and `draft recover` (and their
+   legacy flat names) with their required permissions, as described in
    [scoped archive reads](#scoped-archive-reads) and
    [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover). In
    this mode, the CLI rejects owner configuration (`--config`, `--home`,
@@ -524,6 +597,7 @@ or reply inside its original Gmail account. The daemon requires the matching
 operator grant. If you omit `--from`, the reply uses the confirmed identity the
 parent message was addressed to, or the source's only eligible identity. See
 [IMAP drafts](/docs/usage/imap/#drafts) for the full sender rules.
+See [draft lint and validation](#draft-lint-and-validation) for shared write options.
 
 ```bash
 msgvault draft-reply <message-id> --body <text>
@@ -592,11 +666,28 @@ confirmed response, the archive stores the Gmail draft with its `DRAFT` label.
 
 ---
 
+## Draft lint and validation
+
+All four draft write commands (`draft-reply`, `draft-compose`, `draft-forward`,
+and `draft-edit`) accept these options on unreleased `main`:
+
+| Option | Behavior |
+|---|---|
+| `--strict` | Refuse before writing when lint reports an error. |
+| `--validate-only` | Return the computed recipients and lint without provider or store writes. |
+
+Validation returns `status: "validated"` and a `valid` boolean; an invalid
+draft still exits successfully. `--strict` has no additional effect during
+validation.
+See [draft lint and validation](usage/chat.md#draft-lint-and-validation) for
+warning codes and permission rules.
+
 ## draft-compose
 
 Create a new plain-text IMAP or Gmail draft on one selected live source. Pass at least
 one `--to`, `--cc`, or `--bcc` value; these flags are repeatable and keep their
 envelope roles.
+See [draft lint and validation](#draft-lint-and-validation) for shared write options.
 
 ```bash
 msgvault draft-compose --account you@example.com \
@@ -685,6 +776,7 @@ attachment files. Select exactly one destination with `--account` or
 `--source-id`, and pass at least one explicit `--to`, `--cc`, or `--bcc`. The
 command never copies the parent message's Bcc recipients. This command requires
 owner access and cannot run with agent tokens.
+See [draft lint and validation](#draft-lint-and-validation) for shared write options.
 
 ```bash
 msgvault draft-forward <message-id> --account you@example.com \
@@ -751,6 +843,8 @@ msgvault draft-recover <draft-id> --revision <n> [--json]
 ```
 
 Creating a draft returns the opaque `draft_id` and its initial revision.
+`draft-edit` also accepts the shared [draft lint and validation](#draft-lint-and-validation)
+options.
 
 - `--revision` is required for edit, delete, and recover. Pass the current
   positive revision.
@@ -2970,7 +3064,8 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 ## import-whatsapp
 
 Import messages from a decrypted Android `msgstore.db` or Apple
-`ChatStorage.sqlite` WhatsApp database. Apple imports include text and URL
+`ChatStorage.sqlite` WhatsApp database, or one unpacked per-chat TXT file with
+`--format text`. Apple imports include text and URL
 messages, participants, and available names. They link text and URL replies to
 quoted messages archived from the same Apple source, including messages imported
 in the same run. Native Apple attachments are skipped.
@@ -2983,18 +3078,30 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 
 | Flag | Required | Description |
 |---|---|---|
+| `--format` | No | `database` (default) or `text` |
+| `--chat-id` | Text | Stable caller-chosen key for this chat |
+| `--chat-type` | Text | `direct` or `group` |
+| `--chat-title` | No | Text only: display title |
+| `--me` | No | Text only: your sender display label in the export (marks matching messages as outgoing) |
+| `--date-order` | Text | `dmy`, `mdy` or `ymd`; no guessing; fixed per `--chat-id` |
+| `--timezone` | Text | Concrete IANA zone or UTC; caller assumption |
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
-| `--contacts` | No | Path to contacts `.vcf` file for name resolution |
-| `--media-dir` | No | Path to decrypted Media folder for attachments |
-| `--limit` | No | Limit number of messages (for testing) |
+| `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
+| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
+| `--limit` | No | Database only: limit number of messages (for testing) |
 | `--after` | No | Apple only: import messages on or after this date (`YYYY-MM-DD`, local time) |
 | `--before` | No | Apple only: import messages before this date (`YYYY-MM-DD`, local time) |
-| `--display-name` | No | Display name for the phone owner |
+| `--display-name` | No | Database only: display name for the phone owner |
 | `--full` | No | Apple only: compare every message, including chats unchanged since the last import |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
 
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
+
+`--format text` requires all flags marked Text and rejects database-only flags
+`--contacts`, `--limit`, `--display-name`, `--full`, `--after`, and `--before`.
+Text-specific flags require `--format text`. See [per-chat TXT exports](/docs/usage/text-messages/#per-chat-txt-exports)
+for supported grammar, bounds, timestamp assumptions, media, and repeat-import limits.
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
@@ -3304,6 +3411,51 @@ Text messages, senders, and replies are archived; media, stickers, calls, and sy
 
 ---
 
+## import-google-chat
+
+Import explicitly supplied, extracted Google Chat Takeout parts. **Unreleased
+on main.** Tested variants use English, UTC-suffixed dates from redacted public
+2024 samples; see the coverage limits below.
+
+```bash
+msgvault import-google-chat --me owner@example.com <part-dir>...
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--me` | Required | Exporting account email; normalized as the source identifier |
+| `--no-default-identity` | `false` | Skip default identity assignment |
+
+Replay adds missing messages and repairs missing media without changing stored
+snapshots. Partial counts print even if the import stops. See
+[Google Chat Takeout imports](usage/text-messages.md#import-google-chat) for
+layouts, finite limits, exact media matching and export coverage restrictions.
+
+---
+
+## import-instagram
+
+Import retained personal Instagram inbox JSON and available media from an
+extracted Meta account download (unreleased on `main`).
+
+```bash
+msgvault import-instagram --account <handle> --self-name "<export display name>" <export-dir>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--account` | (required) | Account handle; lowercased with a leading `@` removed |
+| `--self-name` | (required) | Exact decoded export display name used to mark sent messages; does not confirm identity |
+| `--limit` | `0` | Maximum new messages per run; zero imports all; negatives rejected |
+
+Each run rereads the export with content-derived message keys, adding missing
+messages and media without deleting archived rows or stored blobs. Only
+numbered JSON inbox shards under `your_instagram_activity/messages/inbox` are
+supported; HTML, ZIP, and other layouts are ignored or rejected. See
+[Instagram imports](usage/text-messages.md#import-instagram) for coverage and
+identity limits. Run local file imports on the daemon host.
+
+---
 ## import-messenger
 
 Import Facebook Messenger conversations from a Download Your Information export.
@@ -4408,11 +4560,24 @@ grant provider consent or enroll a person in briefs.
 | `person facts catalog [--include-sensitive]` | List eligible fields, their keys, and revisions |
 | `person facts evidence <person-id>` | Inspect saved supporting evidence |
 | `person facts evidence-status <person-id>` | Inspect changes to evidence support |
-| `person facts claims <person-id>` | Inspect proposed values |
+| `person facts claims <person-id>` | Inspect proposed values, kind, and freshness |
 | `person facts decisions <person-id>` | Inspect resolver decisions |
 | `person facts pins <person-id>` | List fields protected from automatic replacement |
 | `person facts pin <person-id> <kind> <key>` | Protect a field's current or empty value |
 | `person facts unpin <person-id> <kind> <key>` | Allow automatic resolution for the field again |
+
+Claim reads include `kind` (`fact`, `event`, `preference`)
+and `status` (`fresh`, `stale`, or `expired`). Kind comes from the claim's saved
+identity. The shipped primary channel, contact frequency, “ask me about,” interest, and favorites
+categories are preferences even if renamed. Custom attributes without an end
+date are facts. Other time-bounded claims are events, and employment claims
+remain facts regardless of an end date. Preference identity takes precedence.
+
+Freshness uses the newest currently supported evidence that is not future-dated: facts stay fresh for
+365 days, events for 7 days, and preferences for 90 days. A claim
+without eligible evidence is stale. A claim expires exactly at `valid_until`,
+regardless of evidence freshness. `latest_supported_at` reports the evidence
+time when available. These read fields do not change inference packets.
 
 All of these commands accept `--json`. Pass catalog keys, not slugs, for fact
 pins. Evidence, claims, and decisions accept an exact `--target`, and
@@ -7287,6 +7452,25 @@ Re-imports skip already stored messages and retry missing media. The source
 files must sit on the daemon host; if you use a remote daemon, run the import on
 that host with `--local`. See [X DM imports](usage/text-messages.md#import-x)
 for supported layouts, evidence, limits, and replay behavior.
+
+## import weechat
+
+Available on `main`, unreleased. Import IRC channels and private messages from a WeeChat logger directory.
+
+```bash
+msgvault import weechat <log-dir> --me <nick>
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--me` | Required | Your IRC nick; repeat for each nick you have used |
+| `--timezone` | Local zone on Unix | IANA timezone the logs were written in; required on Windows |
+| `--settled` | `false` | WeeChat is not writing the logs: also import the last message of a log changed in the last three minutes |
+
+Re-imports add only the lines the archive lacks. The log directory must sit on
+the daemon host; if you use a remote daemon, run the import on that host with
+`--local`. See [WeeChat IRC logs](usage/text-messages.md#import-weechat) for
+the log format, what is skipped, and rerun behavior.
 
 ## address
 

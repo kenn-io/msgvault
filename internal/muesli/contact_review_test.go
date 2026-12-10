@@ -2,12 +2,15 @@ package muesli
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"go.kenn.io/msgvault/internal/store"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestAmbiguousContactsSupplyOnlyReviewPhones(t *testing.T) {
@@ -497,4 +500,271 @@ func TestContactReviewDoesNotCreateInvalidEmailIdentity(t *testing.T) {
 	var count int
 	require.NoError(f.st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM participants WHERE email_address='not-an-email'`).Scan(&count))
 	assert.Zero(count)
+}
+
+func TestContactReviewSurvivesUnrelatedConversationPolicyTransition(t *testing.T) {
+	for _, support := range []string{"independent", "candidate", "evidence", "both"} {
+		t.Run(support, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			st := testutil.NewTestStore(t)
+			st.DB().SetMaxOpenConns(1)
+			source, err := st.GetOrCreateSource(SourceType, "contact-review-account")
+			requirements.NoError(err)
+			_, err = st.EnsureParticipant("attendee@example.com", "Attendee", "example.com")
+			requirements.NoError(err)
+			_, err = st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
+			requirements.NoError(err)
+			m := remoteTestRequest().Meeting.toMeeting()
+			m.ContactsState = ContactsComplete
+			m.Participants = []Participant{{Email: "attendee@example.com", Identifier: "email:attendee@example.com", ContactReviewPhones: []string{"+16045550100"}}}
+			requirements.NoError(NewImporter(st).recordContactReviewCandidates(t.Context(), source.ID, m))
+			candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 100, 0)
+			requirements.NoError(err)
+			requirements.Len(candidates, 1)
+			candidate := candidates[0]
+			// Generic email evidence from the independent contact source must also
+			// retain its existing contract without participant-observation pairs.
+			independentEvidence, err := st.AddIdentityMatchEvidenceContext(t.Context(), candidate.ID, store.IdentityMatchEvidenceInput{EvidenceKind: "email", Detail: new("attendee@example.com"), Source: store.ProvenanceArchiveObservation, SourceID: &source.ID})
+			requirements.NoError(err)
+			before, err := st.GetIdentityMatchCandidateContext(t.Context(), candidate.ID)
+			requirements.NoError(err)
+			requirements.Len(before.Evidence, 2)
+			chat, err := st.GetOrCreateSource("beeper", "unrelated-chat")
+			requirements.NoError(err)
+			_, err = st.EnsureConversation(t.Context(), chat.ID, "unrelated-room", "Unrelated")
+			requirements.NoError(err)
+			if support == "candidate" || support == "both" {
+				requirements.NoError(st.AttachIdentityMatchCandidateSourceContext(t.Context(), candidate.ID, chat.ID))
+			}
+			if support == "evidence" || support == "both" {
+				requirements.NoError(st.AttachIdentityMatchEvidenceSourceContext(t.Context(), independentEvidence.ID, chat.ID))
+			}
+			for _, mode := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
+				requirements.NoError(st.SetConversationPolicyOverride(t.Context(), chat.ID, "unrelated-room", mode))
+				after, err := st.GetIdentityMatchCandidateContext(t.Context(), candidate.ID)
+				requirements.NoError(err)
+				assertions.Equal(store.IdentityMatchStateCandidate, after.State)
+				assertions.Equal(before.Evidence, after.Evidence)
+				var candidateSources, evidenceSources, independentCandidates, independentExplanations int
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN source_id=? THEN 1 ELSE 0 END),0) FROM identity_match_candidate_sources WHERE candidate_id=?`), source.ID, candidate.ID).Scan(&candidateSources, &independentCandidates))
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN source_id=? THEN 1 ELSE 0 END),0) FROM identity_match_evidence_sources WHERE evidence_id=?`), source.ID, independentEvidence.ID).Scan(&evidenceSources, &independentExplanations))
+				assertions.Equal(1, candidateSources)
+				assertions.Equal(1, evidenceSources)
+				assertions.Equal(1, independentCandidates)
+				assertions.Equal(1, independentExplanations)
+			}
+		})
+	}
+}
+
+func TestContactReviewPreservesLaterIndependentSupportAfterPairedObservationDemotion(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	st.DB().SetMaxOpenConns(1)
+	chat, err := st.GetOrCreateSource("beeper", "paired-chat")
+	requirements.NoError(err)
+	room, err := st.EnsureConversation(t.Context(), chat.ID, "paired-room", "Paired")
+	requirements.NoError(err)
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), chat.ID, "paired-room", conversationpolicy.Full))
+	mail, err := st.GetOrCreateSource("gmail", "peer@example.com")
+	requirements.NoError(err)
+	contacts, err := st.GetOrCreateSource(SourceType, "later-contacts")
+	requirements.NoError(err)
+	left, err := st.EnsureParticipant("attendee@example.com", "Attendee", "example.com")
+	requirements.NoError(err)
+	right, err := st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
+	requirements.NoError(err)
+	input := store.ParticipantContactObservationInput{SourceID: &chat.ID, ConversationID: &room, AddressKind: store.ContactAddressEmail, OriginalValue: "attendee@example.com", ProviderUserID: new("shared-provider"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation}}
+	_, err = st.RecordContactObservationContext(t.Context(), left, input)
+	requirements.NoError(err)
+	input.SourceID, input.ConversationID = &mail.ID, nil
+	_, err = st.RecordContactObservationContext(t.Context(), right, input)
+	requirements.NoError(err)
+	count, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 10)
+	requirements.NoError(err)
+	requirements.Equal(1, count)
+	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+	requirements.NoError(err)
+	requirements.Len(candidates, 1)
+	candidateID := candidates[0].ID
+	requirements.Len(candidates[0].Evidence, 1)
+	pairedEvidenceID := candidates[0].Evidence[0].ID
+	m := remoteTestRequest().Meeting.toMeeting()
+	m.ContactsState = ContactsComplete
+	m.Participants = []Participant{{Email: "attendee@example.com", Identifier: "email:attendee@example.com", ContactReviewPhones: []string{"+16045550100"}}}
+	requirements.NoError(NewImporter(st).recordContactReviewCandidates(t.Context(), contacts.ID, m))
+	independent, err := st.AddIdentityMatchEvidenceContext(t.Context(), candidateID, store.IdentityMatchEvidenceInput{EvidenceKind: "email", Detail: new("attendee@example.com"), Source: store.ProvenanceArchiveObservation, SourceID: &contacts.ID})
+	requirements.NoError(err)
+	requirements.NoError(st.AttachIdentityMatchEvidenceSourceContext(t.Context(), independent.ID, chat.ID))
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), chat.ID, "paired-room", conversationpolicy.Cold))
+	after, err := st.GetIdentityMatchCandidateContext(t.Context(), candidateID)
+	requirements.NoError(err)
+	requirements.Len(after.Evidence, 2)
+	independentKept := false
+	for _, evidence := range after.Evidence {
+		assertions.NotEqual(pairedEvidenceID, evidence.ID)
+		independentKept = independentKept || evidence.ID == independent.ID
+	}
+	assertions.True(independentKept)
+	assertions.Equal(store.IdentityMatchStateCandidate, after.State)
+	var candidateSources, evidenceSources int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM identity_match_candidate_sources WHERE candidate_id=? AND source_id<>?`), candidateID, contacts.ID).Scan(&candidateSources))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM identity_match_evidence_sources WHERE evidence_id=? AND source_id<>?`), independent.ID, contacts.ID).Scan(&evidenceSources))
+	assertions.Zero(candidateSources)
+	assertions.Zero(evidenceSources)
+}
+
+func TestContactReviewRestoresCandidateAfterGeneratedConflictDemotion(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                string
+		contactsFirst, retainFull, userDecision, assessment bool
+	}{
+		{name: "conflict-first"},
+		{name: "scored-generated-conflict", assessment: true},
+		{name: "contacts-first", contactsFirst: true},
+		{name: "remaining-full", retainFull: true, assessment: true},
+		{name: "user-confirmed-conflict", userDecision: true, assessment: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			st := testutil.NewTestStore(t)
+			st.DB().SetMaxOpenConns(1)
+			chat, err := st.GetOrCreateSource("beeper", "conflict-chat")
+			requirements.NoError(err)
+			room, err := st.EnsureConversation(t.Context(), chat.ID, "conflict-room", "Conflict")
+			requirements.NoError(err)
+			requirements.NoError(st.SetConversationPolicyOverride(t.Context(), chat.ID, "conflict-room", conversationpolicy.Full))
+			mail, err := st.GetOrCreateSource("gmail", "peer@example.com")
+			requirements.NoError(err)
+			contacts, err := st.GetOrCreateSource(SourceType, "independent-contacts")
+			requirements.NoError(err)
+			left, err := st.EnsureParticipant("attendee@example.com", "Attendee", "example.com")
+			requirements.NoError(err)
+			right, err := st.EnsureParticipantByPhone(t.Context(), "+16045550100", "Existing Chat", "imessage")
+			requirements.NoError(err)
+			m := remoteTestRequest().Meeting.toMeeting()
+			m.ContactsState = ContactsComplete
+			m.Participants = []Participant{{Email: "attendee@example.com", Identifier: "email:attendee@example.com", ContactReviewPhones: []string{"+16045550100"}}}
+			imp := NewImporter(st)
+			if tc.contactsFirst {
+				requirements.NoError(imp.recordContactReviewCandidates(t.Context(), contacts.ID, m))
+			}
+			input := store.ParticipantContactObservationInput{SourceID: &chat.ID, ConversationID: &room, AddressKind: store.ContactAddressEmail, OriginalValue: "attendee@example.com", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation}}
+			_, err = st.RecordContactObservationContext(t.Context(), left, input)
+			requirements.NoError(err)
+			if tc.retainFull {
+				alternate, err := st.EnsureConversation(t.Context(), chat.ID, "remaining-room", "Remaining")
+				requirements.NoError(err)
+				requirements.NoError(st.SetConversationPolicyOverride(t.Context(), chat.ID, "remaining-room", conversationpolicy.Full))
+				input.ConversationID = &alternate
+				_, err = st.RecordContactObservationContext(t.Context(), left, input)
+				requirements.NoError(err)
+			}
+			input.SourceID, input.ConversationID = &mail.ID, nil
+			_, err = st.RecordContactObservationContext(t.Context(), right, input)
+			requirements.NoError(err)
+			count, err := st.EnsurePersonMatchScoringCandidatesContext(t.Context(), 10)
+			requirements.NoError(err)
+			assertions.Zero(count, "the observation API already created or promoted the conflict")
+			candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+			requirements.NoError(err)
+			requirements.Len(candidates, 1)
+			candidateID := candidates[0].ID
+			requirements.Equal(store.IdentityMatchStateConflict, candidates[0].State)
+			var origin, previousState sql.NullString
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT observation_conflict_origin, pre_conflict_state FROM identity_match_candidates WHERE id=?`), candidateID).Scan(&origin, &previousState))
+			expectedOrigin := "generated"
+			if tc.contactsFirst {
+				expectedOrigin = "promoted"
+			}
+			requirements.Equal(sql.NullString{String: expectedOrigin, Valid: true}, origin)
+			var pairedEvidenceID int64
+			for _, evidence := range candidates[0].Evidence {
+				if evidence.EvidenceKind == "email" {
+					pairedEvidenceID = evidence.ID
+				}
+			}
+			requirements.NotZero(pairedEvidenceID)
+			// Preserve a persisted assessment as can arrive through candidate merging.
+			// The conflict itself and its later independent support use real producers.
+			confidence, reason := 0.83, "Generated collision assessment"
+			if tc.assessment {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE identity_match_candidates SET confidence=?, notes=? WHERE id=?`), confidence, reason, candidateID)
+				requirements.NoError(err)
+			}
+			requirements.NoError(imp.recordContactReviewCandidates(t.Context(), contacts.ID, m))
+			independent, err := st.AddIdentityMatchEvidenceContext(t.Context(), candidateID, store.IdentityMatchEvidenceInput{EvidenceKind: "email", Detail: new("attendee@example.com"), Source: store.ProvenanceArchiveObservation, SourceID: &contacts.ID})
+			requirements.NoError(err)
+			requirements.NoError(st.AttachIdentityMatchEvidenceSourceContext(t.Context(), independent.ID, chat.ID))
+			if tc.userDecision {
+				_, err = st.DecideIdentityMatchCandidateContext(t.Context(), candidateID, store.IdentityMatchStateConflict, "user", new("retain reviewed conflict"))
+				requirements.NoError(err)
+			}
+			requirements.NoError(st.SetConversationPolicyOverride(t.Context(), chat.ID, "conflict-room", conversationpolicy.Cold))
+			after, err := st.GetIdentityMatchCandidateContext(t.Context(), candidateID)
+			requirements.NoError(err)
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT observation_conflict_origin, pre_conflict_state FROM identity_match_candidates WHERE id=?`), candidateID).Scan(&origin, &previousState))
+			if tc.retainFull {
+				assertions.Equal(store.IdentityMatchStateConflict, after.State)
+				assertions.Equal(sql.NullString{String: "generated", Valid: true}, origin)
+				assertions.Len(after.Evidence, 3)
+				assertions.Equal(&confidence, after.Confidence)
+				assertions.Equal(&reason, after.Notes)
+				return
+			}
+			assertions.False(origin.Valid, "unsupported generated conflict origin must be withdrawn")
+			assertions.False(previousState.Valid, "no stale conflict state remains")
+			if tc.userDecision {
+				assertions.Equal(store.IdentityMatchStateConflict, after.State)
+				assertions.Equal(new("user"), after.DecidedBy)
+				assertions.Equal(new("retain reviewed conflict"), after.Notes)
+				assertions.Equal(&confidence, after.Confidence)
+			} else {
+				assertions.Equal(store.IdentityMatchStateCandidate, after.State)
+				assertions.Nil(after.DecidedBy)
+				// Compare with the same independent producer's ordinary candidate, rather
+				// than retaining a score or reason from the withdrawn generated conflict.
+				baselineEmail := "baseline@example.com"
+				_, err = st.EnsureParticipant(baselineEmail, "Baseline", "example.com")
+				requirements.NoError(err)
+				_, err = st.EnsureParticipantByPhone(t.Context(), "+16045550101", "Baseline Phone", "imessage")
+				requirements.NoError(err)
+				baselineMeeting := m
+				baselineMeeting.Participants = []Participant{{Email: baselineEmail, Identifier: "email:" + baselineEmail, ContactReviewPhones: []string{"+16045550101"}}}
+				requirements.NoError(imp.recordContactReviewCandidates(t.Context(), contacts.ID, baselineMeeting))
+				baselineCandidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+				requirements.NoError(err)
+				var baseline *store.IdentityMatchCandidate
+				for i := range baselineCandidates {
+					if baselineCandidates[i].NormalizedValue != nil && *baselineCandidates[i].NormalizedValue == baselineEmail {
+						baseline = &baselineCandidates[i]
+					}
+				}
+				requirements.NotNil(baseline)
+				assertions.Equal(baseline.State, after.State)
+				assertions.Equal(baseline.Confidence, after.Confidence)
+				assertions.Equal(baseline.Notes, after.Notes)
+			}
+			requirements.Len(after.Evidence, 2)
+			independentKept := false
+			for _, evidence := range after.Evidence {
+				assertions.NotEqual(pairedEvidenceID, evidence.ID)
+				independentKept = independentKept || evidence.ID == independent.ID
+			}
+			assertions.True(independentKept)
+			var candidateSources, evidenceSources, independentCandidates, independentExplanations int
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN source_id=? THEN 1 ELSE 0 END),0) FROM identity_match_candidate_sources WHERE candidate_id=?`), contacts.ID, candidateID).Scan(&candidateSources, &independentCandidates))
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN source_id=? THEN 1 ELSE 0 END),0) FROM identity_match_evidence_sources WHERE evidence_id=?`), contacts.ID, independent.ID).Scan(&evidenceSources, &independentExplanations))
+			assertions.Equal(1, candidateSources)
+			assertions.Equal(1, independentCandidates)
+			assertions.Equal(1, evidenceSources)
+			assertions.Equal(1, independentExplanations)
+		})
+	}
 }

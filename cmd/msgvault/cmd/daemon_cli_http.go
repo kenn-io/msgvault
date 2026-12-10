@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/daemonclient"
 )
@@ -75,6 +76,7 @@ func runDaemonCLICommandHTTPWithEnv(
 	}
 
 	var draftFailureReported, paused bool
+	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	runErr := st.RunCLICommand(cmd.Context(), daemonclient.CLIRunRequest{
 		Args: args, Env: env, Cwd: cwd, GrantDecided: grantDecided,
@@ -90,12 +92,12 @@ func runDaemonCLICommandHTTPWithEnv(
 			if _, err := fmt.Fprint(stderr, data); err != nil {
 				return fmt.Errorf("write CLI stderr: %w", err)
 			}
-			draftFailureReported = (api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args)) && data != ""
+			draftFailureReported = isDraft && data != ""
 		}
 		return nil
 	})
 	if runErr != nil && draftFailureReported {
-		// Draft stderr already contains the failure result or fixed code.
+		// Draft stderr already contains the structured failure result or fixed code.
 		cmd.SilenceErrors = true
 	}
 	if runErr != nil && strings.Contains(runErr.Error(), cliSubprocessExitSentinel) {
@@ -180,7 +182,11 @@ func cobraCommandArgs(cmd *cobra.Command, args []string, includeRoot bool) ([]st
 			}
 		})
 	}
-	runArgs = append(runArgs, daemonCLICommandPath(cmd)...)
+	cmdPath := daemonCLICommandPath(cmd)
+	if !includeRoot {
+		cmdPath = cligrammar.Legacy(cmdPath)
+	}
+	runArgs = append(runArgs, cmdPath...)
 
 	flags := make([]*pflag.Flag, 0)
 	cmd.Flags().Visit(func(flag *pflag.Flag) {

@@ -112,9 +112,11 @@ var topLevelCommandGroups = map[string]string{
 	"import-ics":               helpGroupImport,
 	"import-eml":               helpGroupImport,
 	"import-emlx":              helpGroupImport,
+	"import-google-chat":       helpGroupImport,
 	"import-gvoice":            helpGroupImport,
 	"import-imazing-csv":       helpGroupImport,
 	"import-imessage":          helpGroupImport,
+	"import-instagram":         helpGroupImport,
 	"import-line":              helpGroupImport,
 	"import-maildir":           helpGroupImport,
 	"import-mbox":              helpGroupImport,
@@ -213,6 +215,7 @@ var topLevelCommandGroups = map[string]string{
 }
 
 func ensureHelpLayout(root *cobra.Command) {
+	ensureCommandGrammar(root)
 	if _, loaded := helpLayoutRoots.LoadOrStore(root, struct{}{}); loaded {
 		return
 	}

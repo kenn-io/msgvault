@@ -108,11 +108,12 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		{"slack", "get_slack_sync_policy", false},
 		{"imap", "draft_reply", false},
 		{"teams", "draft_compose", false}, {"discord", "draft_compose", false},
-		{"whatsapp", "find_chat", false}, {"signal", "find_chat", true}, {"telegram", "find_chat", false}, {"reddit", "find_chat", false}, {"matrix", "find_chat", false},
+		{"whatsapp", "find_chat", false}, {"signal", "find_chat", true}, {"telegram", "find_chat", false}, {"google_chat", "find_chat", false}, {"reddit", "find_chat", false}, {"matrix", "find_chat", false},
 		{"apple_messages", "find_chat", false}, {"synctech_sms", "find_chat", false}, {"imazing_csv", "find_chat", false},
-		{"facebook_messenger", "find_chat", false}, {"discord_package", "find_chat", true},
+		{"facebook_messenger", "find_chat", false}, {"instagram_export", "find_chat", false}, {"discord_package", "find_chat", true},
 		{"tiktok_export", "find_chat", true},
 		{"linkedin_export", "find_chat", true},
+		{"weechat", "find_chat", true},
 		{"inline", "find_chat", false}, {"google_voice", "find_chat", false}, {"gmail", "find_chat", false},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
@@ -332,8 +333,8 @@ func TestMCPArchiveCatalogBudgets(t *testing.T) {
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 268_301},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 331_964},
+		{"mail only", []string{"mbox"}, 287_791},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 352_194},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

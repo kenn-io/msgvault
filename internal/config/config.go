@@ -635,6 +635,7 @@ type Config struct {
 	CardDAV            CardDAVConfig             `toml:"carddav"`
 	CardDAVConnections map[string]CardDAVConfig  `toml:"carddav_connections,omitempty"`
 	Accounts           []AccountSchedule         `toml:"accounts"`
+	EmailPush          EmailPushConfig           `toml:"email_push"`
 	WhatsAppApple      []WhatsAppAppleSource     `toml:"whatsapp_apple"`
 	SynctechSMS        SynctechSMSConfig         `toml:"synctech_sms"`
 	GCal               []GCalSource              `toml:"gcal"`
@@ -670,6 +671,7 @@ type Config struct {
 	Deletion           DeletionConfig            `toml:"deletion"`
 	IMAP               IMAPConfig                `toml:"imap"`
 	Gmail              GmailConfig               `toml:"gmail"`
+	MCPEvents          MCPEventsConfig           `toml:"mcp_events"`
 
 	// MultimodalConfigured records whether the config file defines the visual section.
 	MultimodalConfigured bool `toml:"-"`
@@ -1378,6 +1380,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	_, _, err = cfg.CardDAV.TrustedDestination()
 	cfg.deferDaemonError(err)
 	cfg.deferDaemonError(cfg.validateCardDAVConnections())
+	cfg.deferDaemonError(cfg.EmailPush.Validate())
 	cfg.Integrations.Tasks.ApplyDefaults()
 	cfg.deferDaemonError(cfg.Integrations.Tasks.Validate("tasks"))
 	cfg.Integrations.Kata.ApplyDefaults()
@@ -1868,6 +1871,8 @@ type BeeperConfig struct {
 	Enabled bool `toml:"enabled"`
 	// Schedule is a 5-field cron expression; empty = not daemon-scheduled.
 	Schedule string `toml:"schedule"`
+	// Events opts into live event hints for the successfully scheduled importer.
+	Events bool `toml:"events"`
 	// Accounts is an accountID include filter (empty = sync all accounts).
 	Accounts []string `toml:"accounts"`
 	// ExcludeAccounts skips specific accountIDs — e.g. ["whatsapp"] when the
@@ -2933,6 +2938,22 @@ func resolveRelative(path, base string) string {
 		return path
 	}
 	return filepath.Join(base, path)
+}
+
+// UnquoteWindowsPath strips one pair of surrounding double quotes from a path
+// on Windows, where Explorer's "Copy as path" passes them through literally.
+// Windows filenames can't contain a double quote, so the strip is exact.
+// Single quotes and Unix paths are returned unchanged because both are valid
+// in filenames.
+func UnquoteWindowsPath(path string) string {
+	return unquoteWindowsPath(path, runtime.GOOS)
+}
+
+func unquoteWindowsPath(path, goos string) string {
+	if goos == windowsOS && len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
+		return path[1 : len(path)-1]
+	}
+	return path
 }
 
 // expandPath expands ~ to the user's home directory.

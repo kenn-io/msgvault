@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/mail"
@@ -40,6 +41,51 @@ type cardDAVGoogleAuthorization struct {
 	expires    time.Time
 }
 
+// CardDAVGoogleSignInRequest starts a Google Contacts sign-in that returns to
+// the daemon's loopback callback instead of the Web UI.
+type CardDAVGoogleSignInRequest struct {
+	Connection string `json:"connection,omitempty"`
+	Email      string `json:"email"`
+	OAuthApp   string `json:"oauth_app,omitempty"`
+}
+
+// googleContactsManager checks the connection, account, and OAuth app of a
+// Contacts sign-in and returns the manager that authorizes it, or writes the
+// error response. Callers check that CardDAV settings are available.
+func (s *Server) googleContactsManager(w http.ResponseWriter, r *http.Request, req CardDAVGoogleSignInRequest) (CardDAVGoogleSignInRequest, *oauth.Manager, bool) {
+	if req.Connection == "" {
+		req.Connection = config.DefaultCardDAVConnection
+	}
+	if err := config.ValidateCardDAVConnectionName(req.Connection); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+		return req, nil, false
+	}
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if address, err := mail.ParseAddress(req.Email); err != nil || address.Address != req.Email {
+		writeError(w, http.StatusBadRequest, "bad_request", "Provide a Google account email")
+		return req, nil, false
+	}
+	cfg := s.cardDAV.cfg.ReloadMailClients()
+	secrets, err := cfg.OAuth.CredentialsFor(req.OAuthApp)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Configure the selected Google OAuth app's client_secrets before connecting")
+		return req, nil, false
+	}
+	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(r.Context(), secrets, cfg.TokensDir(), cfg.OAuth.Tokens, req.OAuthApp, req.Email, s.logger)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return req, nil, false
+		}
+		if errors.Is(err, oauth.ErrClientConfig) {
+			writeError(w, http.StatusBadRequest, "oauth_not_configured", "Unable to load the selected Google OAuth app")
+			return req, nil, false
+		}
+		writeGoogleSignInUnavailable(w, 0)
+		return req, nil, false
+	}
+	return req, mgr, true
+}
+
 func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil || s.cardDAV.cfg == nil {
 		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
@@ -49,39 +95,16 @@ func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Req
 	if !decodeCardDAV(w, r, &req) {
 		return
 	}
-	if req.Connection == "" {
-		req.Connection = config.DefaultCardDAVConnection
-	}
-	if err := config.ValidateCardDAVConnectionName(req.Connection); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+	redirect, err := url.Parse(req.RedirectURI)
+	if err != nil || redirect.Scheme+"://"+redirect.Host != r.Header.Get("Origin") || redirect.Path != "/" || redirect.RawQuery != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "Provide this Web UI's root URL as the OAuth callback")
 		return
 	}
-	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
-	address, err := mail.ParseAddress(req.Email)
-	redirect, redirectErr := url.Parse(req.RedirectURI)
-	if err != nil || address.Address != req.Email || redirectErr != nil ||
-		redirect.Scheme+"://"+redirect.Host != r.Header.Get("Origin") || redirect.Path != "/" || redirect.RawQuery != "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Provide an account email and this Web UI's root URL as the OAuth callback")
+	signIn, mgr, ok := s.googleContactsManager(w, r, CardDAVGoogleSignInRequest{Connection: req.Connection, Email: req.Email, OAuthApp: req.OAuthApp})
+	if !ok {
 		return
 	}
-	cfg := s.cardDAV.cfg.ReloadMailClients()
-	secrets, err := cfg.OAuth.CredentialsFor(req.OAuthApp)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Configure the selected Google OAuth app's client_secrets before connecting")
-		return
-	}
-	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(r.Context(), secrets, cfg.TokensDir(), cfg.OAuth.Tokens, req.OAuthApp, req.Email, s.logger)
-	if err != nil {
-		if r.Context().Err() != nil {
-			return
-		}
-		if errors.Is(err, oauth.ErrClientConfig) {
-			writeError(w, http.StatusBadRequest, "oauth_not_configured", "Unable to load the selected Google OAuth app")
-			return
-		}
-		writeGoogleSignInUnavailable(w, 0)
-		return
-	}
+	req.Connection, req.Email = signIn.Connection, signIn.Email
 	flow, err := mgr.BeginWebAuthorization(r.Context(), req.Email, req.RedirectURI)
 	if r.Context().Err() != nil {
 		return
@@ -114,6 +137,56 @@ func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Req
 	}
 	c.googleAuthorizations[flow.State] = cardDAVGoogleAuthorization{connection: req.Connection, email: req.Email, oauthApp: req.OAuthApp, flow: flow, expires: time.Now().Add(10 * time.Minute)}
 	writeJSON(w, http.StatusOK, CardDAVGoogleAuthorizeResponse{Connection: req.Connection, URL: flow.URL, State: flow.State})
+}
+
+// handleGoogleCardDAVSignIn streams the consent URL, then the result, so the
+// page can hand sign-in to the system browser when it cannot be a callback.
+func (s *Server) handleGoogleCardDAVSignIn(w http.ResponseWriter, r *http.Request) {
+	if s.cardDAV == nil || s.cardDAV.cfg == nil {
+		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		return
+	}
+	var req CardDAVGoogleSignInRequest
+	if !decodeCardDAV(w, r, &req) {
+		return
+	}
+	req, mgr, ok := s.googleContactsManager(w, r, req)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	writeEvent := newCLINDJSONEventWriter[mailSignInEvent](w)
+	presented := false
+	present := func(ctx context.Context, url string) error {
+		presented = true
+		return writeEvent(mailSignInEvent{Type: "url", URL: url})
+	}
+	var message string
+	switch err := mgr.WithAuthURLHandler(present).AuthorizePreservingGrantedScopes(ctx, req.Email); {
+	case errors.Is(err, context.DeadlineExceeded):
+		message = "Google sign-in expired. Connect again."
+	case errors.Is(err, oauth.ErrTokenChanged):
+		message = oauth.ErrTokenChanged.Error()
+	case errors.As(err, new(*oauth.AuthorizationUnavailableError)):
+		message = "Google authorization is temporarily unavailable. Start sign-in again to retry"
+	case err != nil && !presented:
+		s.logger.Warn("Google Contacts sign-in could not start", "error", err)
+		message = "Google sign-in could not start. Make sure http://localhost:8089/callback is free on the computer running msgvault and, for a Web application client, registered as a redirect URI."
+	case err != nil:
+		s.logger.Warn("Google Contacts sign-in failed", "error", err)
+		message = "Google authorization failed. Select the requested account and grant all requested permissions, then try again"
+	default:
+		if err := s.cardDAV.reconcileGoogleSchedules(r.Context(), cardDAVGoogleAuthorization{connection: req.Connection, email: req.Email, oauthApp: req.OAuthApp}); err != nil {
+			s.logger.Error("reconcile CardDAV schedule after Google authorization", "error", err)
+			message = "Google Contacts authorized, but scheduling failed. Save the CardDAV account to retry"
+		}
+	}
+	if message != "" {
+		_ = writeEvent(mailSignInEvent{Type: "error", Error: message})
+		return
+	}
+	_ = writeEvent(mailSignInEvent{Type: cliStreamEventTypeComplete})
 }
 
 func (c *CardDAVController) takeGoogleAuthorization(state string) (*oauth.WebAuthorization, error) {

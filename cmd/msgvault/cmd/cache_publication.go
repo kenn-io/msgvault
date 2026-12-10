@@ -23,6 +23,24 @@ import (
 var buildCacheBeforePublicationMovesHook func() error
 var cachePublicationAfterMoveHook func(string) error
 
+type cachePolicyRevisionMismatchError struct {
+	staged int64
+	live   int64
+}
+
+func (e *cachePolicyRevisionMismatchError) Error() string {
+	return fmt.Sprintf(
+		"%v: analytics cache publication expected conversation policy revision %d, live is %d",
+		store.ErrConversationPolicyStale,
+		e.staged,
+		e.live,
+	)
+}
+
+func (e *cachePolicyRevisionMismatchError) Unwrap() error {
+	return store.ErrConversationPolicyStale
+}
+
 type cacheStaging struct {
 	// Empty only in archive-free publication fixtures.
 	policyDBPath string
@@ -377,7 +395,10 @@ func publishCacheWithBeforeMarker(
 			return err
 		}
 		if live != state.ConversationPolicyRevision {
-			return store.ErrConversationPolicyStale
+			return &cachePolicyRevisionMismatchError{
+				staged: state.ConversationPolicyRevision,
+				live:   live,
+			}
 		}
 	}
 	for _, move := range moves {

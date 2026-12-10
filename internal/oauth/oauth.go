@@ -677,7 +677,12 @@ func (m *Manager) verifyAndSaveToken(ctx context.Context, email string, token *o
 	if err != nil {
 		return err
 	}
-	return m.saveTokenComparedContext(ctx, email, token, scopes, expected)
+	// As in WebAuthorization.Complete, a failed save after approval is retryable.
+	err = m.saveTokenComparedContext(ctx, email, token, scopes, expected)
+	if err != nil && !errors.Is(err, ErrTokenChanged) {
+		return &AuthorizationUnavailableError{Cause: err}
+	}
+	return err
 }
 
 // verifyToken checks the account and scopes and returns the scopes to record.

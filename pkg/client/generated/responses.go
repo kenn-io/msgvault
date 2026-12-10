@@ -293,6 +293,10 @@ type CompleteGoogleCardDAVAuthorizationErrorResponseJSON = ErrorResponse
 
 type CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
 
+type StartGoogleCardDAVSignInResponse = []byte
+
+type StartGoogleCardDAVSignInErrorResponse = ErrorResponse
+
 type BeginMicrosoftCardDAVAuthorizationResponse = CardDAVMicrosoftAuthorizeResponse
 
 type BeginMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
@@ -2022,6 +2026,14 @@ type GetMailSignInErrorResponseJSONDefault = ErrorResponse
 type StartMailSignInResponse = []byte
 
 type StartMailSignInErrorResponse = ErrorResponse
+
+type McpEventsSubscribeResponse = MCPEventsSubscribeResult
+
+type McpEventsSubscribeErrorResponse = ErrorResponse
+
+type McpEventsUnsubscribeResponse = MCPEventsUnsubscribeResult
+
+type McpEventsUnsubscribeErrorResponse = ErrorResponse
 
 type GetMCPCapabilitiesResponse = MCPCapabilities
 
@@ -4776,6 +4788,13 @@ type CompleteGoogleCardDAVAuthorizationResp struct {
 	JSONDefault  *CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault
 }
 
+type StartGoogleCardDAVSignInResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *StartGoogleCardDAVSignInErrorResponse
+}
+
 type BeginMicrosoftCardDAVAuthorizationResp503Headers struct {
 	RetryAfter string `header:"Retry-After"`
 }
@@ -6234,6 +6253,22 @@ type StartMailSignInResp struct {
 	Body         []byte
 	StatusCode   int
 	JSONDefault  *StartMailSignInErrorResponse
+}
+
+type McpEventsSubscribeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *McpEventsSubscribeResponse
+	JSONDefault  *McpEventsSubscribeErrorResponse
+}
+
+type McpEventsUnsubscribeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *McpEventsUnsubscribeResponse
+	JSONDefault  *McpEventsUnsubscribeErrorResponse
 }
 
 type GetMCPCapabilitiesResp struct {

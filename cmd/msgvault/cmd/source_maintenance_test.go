@@ -97,8 +97,9 @@ func TestSourceMaintenanceCLIRejectsInvalidUpdatesBeforeDaemon(t *testing.T) {
 			cmd.SetOut(&output)
 			cmd.SetErr(&output)
 			cmd.SetArgs(append([]string{source.Identifier}, tc.flags...))
-			require.ErrorContains(cmd.Execute(), tc.want)
-			assert.False(cmd.SilenceUsage, "invalid flags must return a local usage error")
+			err = cmd.Execute()
+			require.ErrorContains(err, tc.want)
+			assert.Equal(2, ExitCode(err), "invalid flags must return a local usage error")
 			assert.Zero(requests.Load(), "invalid flags must not contact the daemon")
 		})
 	}
