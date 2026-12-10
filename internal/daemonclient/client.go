@@ -229,6 +229,7 @@ func (c *Client) GeneratedClient() (*apiclient.Client, error) {
 		runtime.WithHTTPClient(httpDoer{
 			client:      c.httpClient,
 			rootContext: c.requestContext(),
+			credential:  c.credential,
 		}),
 		runtime.WithRequestEditorFn(requestEditor(c.apiKey, c.agentToken, c.credential, c.requestMode, c.localDaemonToken)),
 	)
@@ -296,7 +297,7 @@ func (c *Client) doGeneratedRequestWithHTTPClient(
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	resp, err := doRequestWithRootContext(c.requestContext(), httpClient, req, errorBodyLimit)
+	resp, err := doRequestWithRootContext(c.requestContext(), httpClient, req, errorBodyLimit, c.credential)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -315,6 +316,7 @@ func httpClientWithoutTimeout(client *http.Client) *http.Client {
 type httpDoer struct {
 	client      *http.Client
 	rootContext context.Context
+	credential  func(context.Context) (string, error)
 }
 
 func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
@@ -325,7 +327,7 @@ func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, er
 	if ctx != nil {
 		req = req.WithContext(ctx)
 	}
-	return doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes)
+	return doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes, d.credential)
 }
 
 const (
@@ -338,6 +340,7 @@ func doRequestWithRootContext(
 	client *http.Client,
 	req *http.Request,
 	errorBodyLimit int64,
+	credential func(context.Context) (string, error),
 ) (*http.Response, error) {
 	requestContext := req.Context()
 	var (
@@ -387,7 +390,7 @@ func doRequestWithRootContext(
 						cleanupMerged()
 						return nil, err
 					}
-					nextReq, err := cloneRetryRequest(mergedCtx, req)
+					nextReq, err := cloneRetryRequest(mergedCtx, req, credential)
 					if err != nil {
 						cleanupMerged()
 						return nil, err
@@ -423,8 +426,19 @@ func waitRetryAfter(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func cloneRetryRequest(ctx context.Context, req *http.Request) (*http.Request, error) {
+func cloneRetryRequest(
+	ctx context.Context,
+	req *http.Request,
+	credential func(context.Context) (string, error),
+) (*http.Request, error) {
 	clone := req.Clone(ctx)
+	if credential != nil {
+		bearer, err := credential(ctx)
+		if err != nil {
+			return nil, err
+		}
+		clone.Header.Set("Authorization", "Bearer "+bearer)
+	}
 	if req.Body != nil && req.Body != http.NoBody {
 		body, err := req.GetBody()
 		if err != nil {

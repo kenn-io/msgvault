@@ -1,9 +1,12 @@
 package daemonclient
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,11 +112,86 @@ func TestDaemonClientDoesNotRetry429WithoutRetryAfterOrNonReplayableBody(t *test
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/with-header", io.NopCloser(strings.NewReader("stream")))
 		require.NoError(err)
 		req.GetBody = nil
-		resp, err := doRequestWithRootContext(t.Context(), srv.Client(), req, maxErrorBodyBytes)
+		resp, err := doRequestWithRootContext(t.Context(), srv.Client(), req, maxErrorBodyBytes, nil)
 		require.NoError(err)
 		defer func() { _ = resp.Body.Close() }()
 		assert.Equal(http.StatusTooManyRequests, resp.StatusCode)
 		assert.Equal(int32(2), calls.Load())
 		assert.Zero(time.Since(start))
+	})
+}
+
+func TestDaemonClientRefreshesCredentialAfterRetryAfter(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		const tokenTTL = 35 * time.Second
+		const retryAfterSeconds = 45
+
+		var (
+			mu       sync.Mutex
+			issued   int
+			expiryBy = map[string]time.Time{}
+			bodies   []string
+			auths    []string
+		)
+		credential := func(context.Context) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			issued++
+			token := fmt.Sprintf("bearer-%d", issued)
+			expiryBy[token] = time.Now().Add(tokenTTL)
+			return token, nil
+		}
+
+		var attempts atomic.Int32
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			raw, err := io.ReadAll(r.Body)
+			assert.NoError(err)
+			authHeader := r.Header.Get("Authorization")
+			token := strings.TrimPrefix(authHeader, "Bearer ")
+
+			mu.Lock()
+			bodies = append(bodies, string(raw))
+			auths = append(auths, authHeader)
+			expiresAt, known := expiryBy[token]
+			mu.Unlock()
+
+			if !known || !time.Now().Before(expiresAt) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"unauthorized","message":"expired bearer"}`))
+				return
+			}
+			if attempts.Add(1) == 1 {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"rate_limit_exceeded","message":"Too many requests. Please slow down."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"columns":["n"],"rows":[[1]],"row_count":1,"truncated":false}`))
+		}))
+
+		client, err := New(Config{
+			URL:           srv.URL,
+			AllowInsecure: true,
+			Credential:    credential,
+			HTTPClient:    srv.Client(),
+		})
+		require.NoError(err)
+
+		start := time.Now()
+		res, err := client.RunSQLQuery(t.Context(), "SELECT 1")
+		require.NoError(err, "retry after 45s wait must refresh the 35s bearer instead of failing with 401")
+		require.NotNil(res)
+		assert.Equal(int32(2), attempts.Load())
+		assert.Equal(retryAfterSeconds*time.Second, time.Since(start))
+		require.Len(auths, 2)
+		assert.Equal("Bearer bearer-1", auths[0])
+		assert.Equal("Bearer bearer-2", auths[1])
+		require.Len(bodies, 2)
+		assert.Equal(bodies[0], bodies[1], "POST retry with refreshed bearer must preserve request body")
 	})
 }
