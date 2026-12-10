@@ -124,8 +124,6 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 func (s *Store) createPersonFromParticipantTx(
 	ctx context.Context, tx *loggedTx, participantID int64, displayName *string,
 ) (*Person, bool, error) {
-	var personID int64
-	var created bool
 	edges, err := s.loadLinkEdgesTxContext(ctx, tx)
 	if err != nil {
 		return nil, false, err
@@ -135,6 +133,17 @@ func (s *Store) createPersonFromParticipantTx(
 	if err != nil {
 		return nil, false, err
 	}
+	return s.createPersonFromComponentTx(ctx, tx, members, personIDs, displayName)
+}
+
+// createPersonFromComponentTx is createPersonFromParticipantTx for a caller
+// that already resolved the cluster's members and the people that own them.
+func (s *Store) createPersonFromComponentTx(
+	ctx context.Context, tx *loggedTx, members, personIDs []int64, displayName *string,
+) (*Person, bool, error) {
+	var personID int64
+	var created bool
+	var err error
 	if len(personIDs) > 1 {
 		return nil, false, newPersonBindingConflict(personIDs)
 	}

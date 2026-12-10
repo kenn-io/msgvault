@@ -25,6 +25,16 @@ func NewClient(token string) (*Client, error) {
 	return &Client{api: api}, nil
 }
 
+// NewClientWithBaseURL is NewClient against a GitHub API served at baseURL,
+// which must end in a slash. Tests use it with a fake server.
+func NewClientWithBaseURL(token, baseURL string) (*Client, error) {
+	api, err := github.NewClient(github.WithAuthToken(token), github.WithURLs(&baseURL, nil))
+	if err != nil {
+		return nil, fmt.Errorf("create GitHub client: %w", err)
+	}
+	return &Client{api: api}, nil
+}
+
 // getRaw retains the original response for archival and supports validators.
 func (c *Client) getRaw(ctx context.Context, path, etag string) (jsontext.Value, string, bool, error) {
 	req, err := c.api.NewRequest(ctx, http.MethodGet, path, nil)

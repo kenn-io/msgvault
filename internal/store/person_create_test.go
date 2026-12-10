@@ -930,10 +930,7 @@ func TestSeedPersonFromNewParticipant(t *testing.T) {
 
 	names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
 	require.NoError(err)
-	require.Len(names, 1)
-	assert.Equal(store.ProvenanceEnrichment, names[0].Envelope.Source)
-	require.NotNil(names[0].Envelope.SourceRef)
-	assert.Equal(seedRef, *names[0].Envelope.SourceRef)
+	assert.Empty(names, "a login fallback is not a name GitHub supplied")
 	points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
 	require.NoError(err)
 	require.Len(points, 2)
@@ -953,6 +950,7 @@ func TestSeedPersonFromNewParticipant(t *testing.T) {
 	assert.Equal(store.ProvenanceEnrichment, employments[0].Source)
 	require.NotNil(employments[0].SourceRef)
 	assert.Equal(seedRef, *employments[0].SourceRef)
+	assert.False(employments[0].IsPrimary, "profile evidence is not the primary employment")
 	assert.Equal(int64(1), inferenceRevision(t, f.Store, person.ID))
 }
 
@@ -1036,6 +1034,75 @@ func TestSeedPersonDropsEmailHeldByAnotherPerson(t *testing.T) {
 	assert.Zero(bindings)
 }
 
+func TestSeedPersonKeepsEmailHeldByItsOwnLinkedParticipant(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	own := f.EnsureParticipant("octo@example.test", "Octo", "example.test")
+	github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
+	require.NoError(err)
+	_, err = f.Store.LinkParticipants(own, github)
+	require.NoError(err)
+	person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
+	require.NoError(err)
+	assert.Empty(t, person.Ensure.UnappliedContacts)
+	points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
+	require.NoError(err)
+	kinds := []store.ContactAddressKind{}
+	for _, point := range points {
+		kinds = append(kinds, point.AddressKind)
+	}
+	assert.ElementsMatch(t, []store.ContactAddressKind{store.ContactAddressEmail, store.ContactAddressURL}, kinds)
+}
+
+func TestSeedPersonDropsEmailHeldByUnlinkedOrOtherPersonsParticipant(t *testing.T) {
+	for name, promote := range map[string]bool{"unowned participant": false, "another person's participant": true} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			f := storetest.New(t)
+			holder := f.EnsureParticipant("octo@example.test", "Octo", "example.test")
+			if promote {
+				_, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), holder)
+				require.NoError(err)
+			}
+			person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
+			require.NoError(err)
+			assert.Equal(t, []store.PersonUnappliedContact{{Kind: store.ContactAddressEmail, Value: "octo@example.test"}},
+				person.Ensure.UnappliedContacts)
+			points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
+			require.NoError(err)
+			require.Len(points, 1)
+			assert.Equal(t, store.ContactAddressURL, points[0].AddressKind)
+			assert.Equal(t, []int64{person.ParticipantIDs[0]}, person.ParticipantIDs)
+		})
+	}
+}
+
+func TestSeedPersonSkipsAmbiguousCompanyKeepsMatchedAndInferred(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	for range 2 {
+		_, err := f.Store.CreateOrganizationContext(t.Context(),
+			store.OrganizationInput{Name: "Twin Org", Kind: store.OrganizationKindCompany})
+		require.NoError(err)
+	}
+	_, err := f.Store.CreateOrganizationContext(t.Context(),
+		store.OrganizationInput{Name: "Solo Org", Kind: store.OrganizationKindCompany})
+	require.NoError(err)
+	for login, want := range map[string]int{"octo-twin": 0, "octo-solo": 1, "octo-new": 1} {
+		company := map[string]string{"octo-twin": "Twin Org", "octo-solo": "Solo Org", "octo-new": "Fresh Org"}[login]
+		person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", login, "Octo Cat",
+			store.PersonProfileSeed{Company: company, SourceRef: seedRef})
+		require.NoError(err, login)
+		employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: person.ID})
+		require.NoError(err)
+		require.Len(employments, want, login)
+		for _, employment := range employments {
+			assert.Equal(t, store.ProvenanceEnrichment, employment.Source)
+			assert.False(t, employment.IsPrimary, login)
+		}
+	}
+}
+
 func personUID(t *testing.T, st *store.Store, id int64) string {
 	t.Helper()
 	person, err := st.GetPersonContext(t.Context(), id)
@@ -1067,6 +1134,9 @@ func TestSeedPersonSkipsAmbiguousOrgAndDropsInvalidFields(t *testing.T) {
 		})
 	require.NoError(err)
 	assert.Equal("octo-dog", *dropped.DisplayName)
+	droppedNames, err := f.Store.ListPersonNamesContext(t.Context(), dropped.ID, true)
+	require.NoError(err)
+	assert.Empty(droppedNames)
 	points, err = f.Store.ListPersonContactPointsContext(t.Context(), dropped.ID, true)
 	require.NoError(err)
 	assert.Len(points, 1, "only the URL that parses is kept")

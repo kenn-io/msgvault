@@ -60,9 +60,15 @@ notification mail from that user land on it. The profile's name, company, blog,
 and public email are added as unapproved GitHub-sourced card values that cite
 `https://github.com/<login>`; review and publish them with `person publish`.
 The lookup uses the daemon's GitHub token, configured as above (`token_file`,
-`token_env`, or `MSGVAULT_GITHUB_TOKEN` in the daemon's environment). It does not
-enable scheduled sync, and `[github] enabled` is not required. GitHub returns
-the public email only to an authenticated request. Without the token the
-command fails and sends nothing. An email that another person's card already holds is
-reported and left out; it is never linked or merged. See the
+`token_env`, or `MSGVAULT_GITHUB_TOKEN` in the daemon's environment). It does
+not enable scheduled sync, and `[github] enabled` is not required. GitHub
+returns the public email only to an authenticated request. Without the token
+the command fails and sends nothing. Organization accounts are refused. An
+email that another person's card or an unlinked participant already holds is
+reported and left out; it is never linked or merged. A blog that is not an
+http(s) address is left out. The company appears on the proposed card for
+approval. If it matches several organizations it is left out; add it with
+`msgvault employment add --person <id> --organization <id>`. A profile with no
+name uses an observed name from the login's linked participants, else the
+login. See the
 [CLI reference](../cli-reference.md#person).

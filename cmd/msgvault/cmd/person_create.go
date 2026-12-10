@@ -38,7 +38,7 @@ func newPersonCreateCommand() *cobra.Command {
 	flags.StringVar(&input.Address, "address", "", "Postal address")
 	flags.StringVar(&input.Note, "note", "", "Private profile note")
 	flags.StringVar(&githubLogin, "github", "",
-		"Seed the person from a public GitHub profile (needs MSGVAULT_GITHUB_TOKEN in the daemon environment)")
+		"Seed the person from a public GitHub profile (uses the daemon's GitHub token; does not enable GitHub sync)")
 	flags.BoolVar(&jsonOutput, flagJSON, false, "Output the created person as JSON")
 	flags.BoolVar(&publish, "publish", false,
 		"Publish the new person to CardDAV")
@@ -143,6 +143,10 @@ var personCreateGitHubExclusive = []string{
 	"name", "email", "phone", "org", "title", "address", "note", "publish",
 }
 
+// newGitHubProfileClient builds the client that fetches the profile; tests
+// point it at a fake GitHub API.
+var newGitHubProfileClient = newConfiguredGitHubClient
+
 // runPersonCreateGitHub seeds a person from a public GitHub profile. The
 // daemon runs it so it holds the token and a caller cannot supply the profile.
 func runPersonCreateGitHub(
@@ -152,6 +156,9 @@ func runPersonCreateGitHub(
 		if cmd.Flags().Changed(name) {
 			return usageErr(cmd, fmt.Errorf("--github cannot be combined with --%s", name))
 		}
+	}
+	if ifExists != "" && ifExists != store.PersonIfExistsError && ifExists != store.PersonIfExistsReturn {
+		return usageErr(cmd, fmt.Errorf("%w: if_exists must be error or return", store.ErrPersonCreateInvalid))
 	}
 	if !githubsync.ValidLogin(login) {
 		return usageErr(cmd, fmt.Errorf("invalid GitHub login %q", login))
@@ -163,7 +170,7 @@ func runPersonCreateGitHub(
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	client, err := newConfiguredGitHubClient()
+	client, err := newGitHubProfileClient()
 	if err != nil {
 		return err
 	}
@@ -207,7 +214,7 @@ func runPersonCreateGitHub(
 	}
 	if !jsonOutput {
 		for _, left := range person.Ensure.UnappliedContacts {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Left out %s %s: another person's card holds it\n",
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Left out %s %s: another person or participant already holds it\n",
 				left.Kind, textutil.SanitizeTerminal(left.Value))
 		}
 	}

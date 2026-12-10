@@ -5105,12 +5105,19 @@ identity the [GitHub source](usage/github.md) and GitHub notification mail use,
 so later messages land on that person. GitHub's name, company, blog, and public
 email become unapproved GitHub-sourced card values that cite
 `https://github.com/<login>`; publish them later with `person publish`. The
-daemon asks GitHub only when `MSGVAULT_GITHUB_TOKEN` is set in its
-environment, and GitHub shows the public email only to an authenticated
-request. `--github` accepts only `--json` and `--if-exists`. A login that
+daemon asks GitHub with its configured token (`[github] token_file` or
+`token_env`, else `MSGVAULT_GITHUB_TOKEN` in its environment); this does not
+enable scheduled GitHub sync. GitHub shows the public email only to an
+authenticated request. `--github` accepts only `--json` and `--if-exists`. A login that
 already has a person is refused, or returned unchanged with
-`--if-exists return`. A value that does not validate, an organization that
-matches several, or an email another person's card holds is left out.
+`--if-exists return`. Organization accounts are refused. A value that does not
+validate is left out. An email another person's card or an unlinked participant
+holds is left out and reported; an email already linked to the new person's own
+participants is kept. A company that matches several organizations is left out;
+add it with `msgvault employment add --person <id> --organization <id>`. A
+blog that is not an http(s) address is left out. A profile with no name uses an
+observed name from the login's linked participants, else the login. The company
+appears on the proposed card for approval.
 
 `promote` seeds a new profile with the first nonblank observed name in its
 linked cluster, ordered by participant ID, and leaves the name empty if no

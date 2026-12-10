@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -15,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/githubsync"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -291,4 +295,105 @@ func TestPersonCreateGitHubRejectsInvalidLoginBeforeForwarding(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid GitHub login")
 	assert.Zero(t, requests.Load())
+}
+
+// githubPersonCreate runs `person create --github` the way the daemon does,
+// against a fake GitHub API and a temporary archive.
+func githubPersonCreate(t *testing.T, cfg *config.Config, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	command := newPersonCreateCommand()
+	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	var out bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&out)
+	command.SetArgs(args)
+	err := command.Execute()
+	return out.String(), err
+}
+
+func fakeGitHubProfiles(t *testing.T, users map[string]string) (requests *int) {
+	t.Helper()
+	requests = new(int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*requests++
+		body, ok := users[strings.TrimPrefix(r.URL.Path, "/users/")]
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("MSGVAULT_GITHUB_TOKEN", "synthetic")
+	prior := newGitHubProfileClient
+	newGitHubProfileClient = func() (*githubsync.Client, error) {
+		return githubsync.NewClientWithBaseURL("synthetic", server.URL+"/")
+	}
+	t.Cleanup(func() { newGitHubProfileClient = prior })
+	return requests
+}
+
+func githubPersonConfig(t *testing.T) *config.Config {
+	t.Helper()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Analytics.AutoBuildCache = false
+	return cfg
+}
+
+func TestPersonCreateGitHubRequiresToken(t *testing.T) {
+	t.Setenv("MSGVAULT_GITHUB_TOKEN", "")
+	cfg := githubPersonConfig(t)
+	_, err := githubPersonCreate(t, cfg, "--github", "octo-cat")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "MSGVAULT_GITHUB_TOKEN")
+}
+
+func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
+	requests := fakeGitHubProfiles(t, map[string]string{
+		"octo-cat": `{"login":"octo-cat","type":"User","name":"Octo Cat","company":"@Example Org","blog":"cat.example.test","email":"octo@example.test"}`,
+		"octo-org": `{"login":"octo-org","type":"Organization"}`,
+	})
+	cfg := githubPersonConfig(t)
+
+	out, err := githubPersonCreate(t, cfg, "--github", "octo-cat")
+	require.NoError(t, err)
+	assert.Equal(t, "Created person 1: Octo Cat\n", out)
+
+	out, err = githubPersonCreate(t, cfg, "--github", "octo-cat")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already belongs to person 1")
+	assert.Contains(t, err.Error(), "--if-exists return")
+
+	out, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "return")
+	require.NoError(t, err)
+	assert.Equal(t, "Matched person 1 (Octo Cat)\n", out)
+
+	out, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "return", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"matched_existing"`)
+
+	_, err = githubPersonCreate(t, cfg, "--github", "octo-org")
+	require.ErrorContains(t, err, "not a person")
+	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "bogus")
+	require.ErrorContains(t, err, "if_exists must be error or return")
+	_, err = githubPersonCreate(t, cfg, "--github", "octo/cat")
+	require.ErrorContains(t, err, "invalid GitHub login")
+	assert.Equal(t, 5, *requests, "invalid input is never requested")
+}
+
+func TestPersonCreateGitHubReportsLeftOutEmail(t *testing.T) {
+	fakeGitHubProfiles(t, map[string]string{
+		"octo-cat": `{"login":"octo-cat","type":"User","name":"Octo Cat","email":"shared@example.test"}`,
+		"octo-dog": `{"login":"octo-dog","type":"User","email":"shared@example.test"}`,
+	})
+	cfg := githubPersonConfig(t)
+	_, err := githubPersonCreate(t, cfg, "--github", "octo-cat")
+	require.NoError(t, err)
+	out, err := githubPersonCreate(t, cfg, "--github", "octo-dog")
+	require.NoError(t, err)
+	assert.Equal(t, "Created person 2: octo-dog\n"+
+		"Left out email shared@example.test: another person or participant already holds it\n", out)
 }

@@ -11,12 +11,19 @@ import (
 	"github.com/google/go-github/v88/github"
 )
 
-// loginPattern is GitHub's login syntax. go-github does not escape the login
-// in users/{login}, so only this alphabet may reach the request path.
-var loginPattern = regexp.MustCompile(`^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}$`)
+// maxLoginLength is GitHub's login limit in bytes.
+const maxLoginLength = 39
+
+// loginPattern is GitHub's login syntax: ASCII letters and digits with single
+// interior hyphens, plus the underscore that Enterprise Managed User logins
+// carry (octo_corp). go-github does not escape the login in users/{login}, so
+// only this alphabet may reach the request path.
+var loginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_]|-[A-Za-z0-9_])*$`)
 
 // ValidLogin reports whether login is a syntactically valid GitHub login.
-func ValidLogin(login string) bool { return loginPattern.MatchString(login) }
+func ValidLogin(login string) bool {
+	return len(login) <= maxLoginLength && loginPattern.MatchString(login)
+}
 
 // Profile is the public part of a GitHub user that seeds a person card.
 type Profile struct {
@@ -37,6 +44,9 @@ func (c *Client) Profile(ctx context.Context, login string) (Profile, error) {
 		}
 		return Profile{}, fmt.Errorf("fetch GitHub user %s: %w", login, err)
 	}
+	if accountType := user.GetType(); accountType != "" && accountType != "User" {
+		return Profile{}, fmt.Errorf("GitHub account %s has type %s, not a person", login, strings.ToLower(accountType))
+	}
 	profile := Profile{
 		Login:   user.GetLogin(),
 		Name:    strings.TrimSpace(user.GetName()),
@@ -44,7 +54,7 @@ func (c *Client) Profile(ctx context.Context, login string) (Profile, error) {
 		Blog:    strings.TrimSpace(user.GetBlog()),
 		Email:   strings.TrimSpace(user.GetEmail()),
 	}
-	if profile.Login == "" {
+	if !ValidLogin(profile.Login) {
 		profile.Login = login
 	}
 	if profile.Blog != "" && !strings.Contains(profile.Blog, "://") {

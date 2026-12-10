@@ -45,7 +45,7 @@ func TestProfileNotFound(t *testing.T) {
 func TestProfileInvalidLoginIsNeverRequested(t *testing.T) {
 	var requests atomic.Int32
 	client := testClient(t, func(http.ResponseWriter, *http.Request) { requests.Add(1) })
-	for _, login := range []string{"", "-octo", "octo-", "octo--cat", "octo/cat", "../octo", "octo cat", "a%2Fb", strings.Repeat("a", 40)} {
+	for _, login := range []string{"", "-octo", "octo-", "octo--cat", "octo/cat", "../octo", "octo cat", "a%2Fb", strings.Repeat("a", 40), strings.Repeat("a-", 20) + "a", "octo\u00e9"} {
 		_, err := client.Profile(t.Context(), login)
 		require.Error(t, err, login)
 		assert.Contains(t, err.Error(), "invalid GitHub login")
@@ -53,4 +53,25 @@ func TestProfileInvalidLoginIsNeverRequested(t *testing.T) {
 	assert.Zero(t, requests.Load())
 	assert.True(t, ValidLogin("a"))
 	assert.True(t, ValidLogin("Octo-Cat-1"))
+	assert.True(t, ValidLogin("octo_corp"), "Enterprise Managed User login")
+	assert.True(t, ValidLogin(strings.Repeat("a", 39)))
+	assert.False(t, ValidLogin(strings.Repeat("a", 40)))
+}
+
+func TestProfileRejectsOrganizationAccounts(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"login":"octo-org","type":"Organization","name":"Octo Org"}`))
+	})
+	_, err := client.Profile(t.Context(), "octo-org")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "octo-org has type organization, not a person")
+}
+
+func TestProfileAcceptsUserAccounts(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"login":"octo_corp","type":"User"}`))
+	})
+	profile, err := client.Profile(t.Context(), "octo_corp")
+	require.NoError(t, err)
+	assert.Equal(t, "octo_corp", profile.Login)
 }
