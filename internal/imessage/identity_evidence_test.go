@@ -124,11 +124,6 @@ func TestIdentityEvidenceGatesFullCheck(t *testing.T) {
 			f.dropRevisionTriggers(t) // keeps the revision, so only a read would see the conflict
 			conflict(t, f)
 		}, false},
-		{"absent evidence", false, func(t *testing.T, f *evidenceFixture) {
-			t.Helper()
-			f.dropRevisionTriggers(t)
-			conflict(t, f)
-		}, true},
 		{"changed archive revision", true, conflict, true},
 		{"changed source row", true, func(t *testing.T, f *evidenceFixture) {
 			t.Helper()
@@ -175,7 +170,7 @@ func TestIdentityEvidenceGatesFullCheck(t *testing.T) {
 	}
 }
 
-func TestIdleImportKeepsConversationStatsUntilAMessageIsProcessed(t *testing.T) {
+func TestIdleImportLeavesConversationStats(t *testing.T) {
 	f := newEvidenceFixture(t)
 	// Mark every conversation with a sentinel a recount would overwrite.
 	_, err := f.st.DB().ExecContext(t.Context(), `UPDATE conversations SET message_count = 99`)

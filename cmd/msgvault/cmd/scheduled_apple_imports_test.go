@@ -769,8 +769,8 @@ func TestScheduledIMessageEmptyChatDBPreservesCursorAndDailyFullRead(t *testing.
 	assert.Equal(v2Raw, afterV2Empty.SyncCursor.String)
 }
 
-// A run that writes nothing saves evidence of the check it passed.
-func TestScheduledIMessageNoWriteRunSavesEvidence(t *testing.T) {
+// An import that follows a first import saves evidence of the check it passed.
+func TestScheduledIMessageSecondRunSavesEvidence(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
 	cfg.Analytics.AutoBuildCache = false
