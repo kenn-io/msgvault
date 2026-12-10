@@ -50,10 +50,7 @@
   .inline-notice__lead button { min-height: var(--control-h); margin: calc(-1 * var(--notice-line-offset)) 0 0; padding: 0; background: transparent; border: 0; border-radius: var(--radius-sm); color: var(--text-primary); cursor: pointer; font: inherit; font-size: var(--type-meta-size); font-weight: var(--font-weight-semibold); line-height: var(--type-meta-line); }
   .inline-notice__lead button:hover:not(:disabled) { text-decoration: underline; }
   .inline-notice__lead button:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-  /* The sentence is the news, so it is the brightest text; Details is secondary. The chevron's ink starts 9/24 into its 14px
-   * icon, so Details shifts left by that much to line the chevron up with the sentence, and its log with Details. */
-  .inline-notice :global(.kit-disclosure) { margin-inline-start: calc(-14px * 9 / 24); }
-  .inline-notice :global(.kit-disclosure .kit-disclosure__summary.kit-disclosure__summary) { color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
-  p { margin: 0; color: var(--text-primary); }
+  .inline-notice :global(.kit-disclosure .kit-disclosure__summary.kit-disclosure__summary) { font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
+  p { margin: 0; }
   pre { max-height: 16rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--type-small-size); line-height: var(--type-small-line); }
 </style>
