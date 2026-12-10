@@ -108,6 +108,7 @@ func (f *evidenceFixture) evidence(t *testing.T) *ImportSummary {
 // evidence from a clean run, then resumes after the archived rows so the
 // preflight is the only identity check left.
 func TestIdentityEvidenceGatesFullCheck(t *testing.T) {
+	testutil.SkipIfPostgres(t, "identity evidence needs the SQLite raw-revision triggers; PostgreSQL reports no revision")
 	conflict := func(t *testing.T, f *evidenceFixture) {
 		t.Helper()
 		f.setRaw(t, `{"guid":"other-2"}`)
@@ -192,6 +193,7 @@ func TestIdleImportKeepsConversationStatsUntilAMessageIsProcessed(t *testing.T) 
 // An interior GUID that changes after the fingerprint but before the full check,
 // then changes back, must not leave evidence that accepts a conflicting archive.
 func TestIdentityEvidenceSurvivesChatDBChangingMidCheck(t *testing.T) {
+	testutil.SkipIfPostgres(t, "identity evidence needs the SQLite raw-revision triggers; PostgreSQL reports no revision")
 	f := newEvidenceFixture(t)
 	f.evidence(t)
 	f.dropRevisionTriggers(t)
