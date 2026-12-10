@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
+	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -450,6 +451,7 @@ type Server struct {
 	// an empty list.
 	messageRecordings  *MessageRecordingReader
 	docbankAttachments *DocbankAttachmentReader
+	mcpEvents          *mcpevents.Service
 	failingSources     func() []syncalert.Source
 	// remoteImages is the SSRF-hardened fetcher behind
 	// POST /api/v1/content/remote-image. Tests replace it to inject a fake
@@ -647,6 +649,8 @@ type ServerOptions struct {
 	// GmailProfileAddress reads one profile using the selected source credentials.
 	// Nil leaves Gmail provider discovery unavailable. Ordinary sync does not use it.
 	GmailProfileAddress func(context.Context, *store.Source) (string, error)
+	// MCPEvents owns opt-in native MCP Events subscriptions and delivery.
+	MCPEvents *mcpevents.Service
 }
 
 // NewServer creates a new API server.
@@ -747,6 +751,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		gmailProfileAddress:      opts.GmailProfileAddress,
 		started:                  make(chan struct{}),
 		readSnapshotSlots:        make(chan struct{}, readSnapshotConcurrency),
+		mcpEvents:                opts.MCPEvents,
 	}
 	s.analyticsState.Store(&analyticsEngineState{
 		engine: opts.Engine, mode: opts.AnalyticsMode,
@@ -778,6 +783,10 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 	}
 	s.router = s.setupRouter()
 	return s
+}
+
+func (s *Server) mcpEventsEnabled() bool {
+	return s.mcpEvents.Enabled()
 }
 
 // setupRouter configures the Huma API router and standard HTTP middleware.

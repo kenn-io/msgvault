@@ -3931,6 +3931,25 @@ already completed, failed, or cancelled.
 }
 ```
 
+---
+
+### Native MCP Events {#mcp-events}
+
+When `[mcp_events] enabled = true` is set in `config.toml`, the daemon exposes
+two owner-only endpoints that back native MCP Events (`events/list`,
+`events/subscribe`, and `events/unsubscribe` on writable owner MCP transports):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/mcp-events/subscribe` | Create or refresh a signed webhook subscription for one `conversation_id` (`incoming_only` defaults to `true`). New subscriptions complete a signed verification challenge before activating. |
+| `POST` | `/api/v1/mcp-events/unsubscribe` | Idempotently remove a subscription by `(name, arguments, delivery.url)`. |
+
+Both routes require owner authentication and are denied to delegated agent
+tokens and remote clients. Outbound pings carry only `subscription_id` and
+`cursor: null` with Standard Webhooks signatures (`Webhook-Id`,
+`Webhook-Timestamp`, `Webhook-Signature`, `X-Mcp-Subscription-Id`) and no
+message content.
+
 ## Rate Limiting
 
 The API enforces a rate limit of 10 requests per second per client IP, with a

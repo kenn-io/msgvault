@@ -3018,6 +3018,30 @@ batches or two minutes.
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 
+### `[mcp_events]`
+
+Enable opt-in native MCP Events (SEP-3415) so MCP clients can subscribe to
+signed, content-free `msgvault.messages.changed` webhook pings when new or
+updated recent messages appear in a watched conversation. Clients then read
+`list_changes` with their own cursor. Restart `msgvault serve` after changing
+this setting.
+
+```toml
+[mcp_events]
+enabled = true
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Advertise `msgvault.messages.changed` on writable owner MCP transports and run the background webhook delivery loop. |
+
+Subscriptions are owner-only, require a public HTTPS callback URL (private,
+loopback, and reserved destinations are rejected at validation and dial time,
+and redirects are refused), and store their callback URLs and `whsec_` signing
+secrets in `<tokens_dir>/mcp-events.json` with `0600` permissions rather than
+in the archive database. Pre-existing messages, deleted rows, and historical
+imports older than 72 hours stay silent by default.
+
 ## Overriding the home directory
 
 By default, msgvault stores everything under `~/.msgvault` on macOS and Linux

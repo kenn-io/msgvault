@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -231,6 +232,10 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 		backend := newDaemonMCPOperations(st, capabilities)
 		opts.Operations = backend
 		opts.OperationCapabilities = backend.capabilities()
+		if mcpHasRoute(capabilities, "mcpEventsSubscribe", http.MethodPost, "/api/v1/mcp-events/subscribe") &&
+			mcpHasRoute(capabilities, "mcpEventsUnsubscribe", http.MethodPost, "/api/v1/mcp-events/unsubscribe") {
+			opts.Events = st
+		}
 	}
 	health, healthErr := st.Health(ctx)
 	// Turn on can enable text search after this server starts.

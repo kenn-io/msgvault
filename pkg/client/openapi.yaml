@@ -7985,6 +7985,73 @@ components:
         - version
         - routes
       type: object
+    MCPEventsArguments:
+      additionalProperties: false
+      properties:
+        conversation_id:
+          format: int64
+          type: integer
+        incoming_only:
+          type: boolean
+      required:
+        - conversation_id
+      type: object
+    MCPEventsDelivery:
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+        secret:
+          type: string
+        url:
+          type: string
+      required:
+        - url
+      type: object
+    MCPEventsSubscribeRequest:
+      additionalProperties: false
+      properties:
+        arguments:
+          $ref: "#/components/schemas/MCPEventsArguments"
+        delivery:
+          $ref: "#/components/schemas/MCPEventsDelivery"
+        name:
+          type: string
+        ttlMs:
+          format: int64
+          type: integer
+      required:
+        - name
+        - arguments
+        - delivery
+      type: object
+    MCPEventsSubscribeResult:
+      properties:
+        id:
+          type: string
+        refreshBefore:
+          format: date-time
+          type: string
+      required:
+        - id
+        - refreshBefore
+      type: object
+    MCPEventsUnsubscribeRequest:
+      additionalProperties: false
+      properties:
+        arguments:
+          $ref: "#/components/schemas/MCPEventsArguments"
+        delivery:
+          $ref: "#/components/schemas/MCPEventsDelivery"
+        name:
+          type: string
+      required:
+        - name
+        - arguments
+        - delivery
+      type: object
+    MCPEventsUnsubscribeResult:
+      type: object
     MCPRouteDescriptor:
       properties:
         method:
@@ -18220,7 +18287,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.85.0
+  version: 5.86.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -26254,6 +26321,60 @@ paths:
       security:
         - apiKey: []
       summary: Sign in to mail
+      tags:
+        - API
+  /api/v1/mcp-events/subscribe:
+    post:
+      operationId: mcpEventsSubscribe
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MCPEventsSubscribeRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MCPEventsSubscribeResult"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Subscribe to native MCP Events
+      tags:
+        - API
+  /api/v1/mcp-events/unsubscribe:
+    post:
+      operationId: mcpEventsUnsubscribe
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MCPEventsUnsubscribeRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MCPEventsUnsubscribeResult"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Unsubscribe from native MCP Events
       tags:
         - API
   /api/v1/mcp/capabilities:

@@ -480,7 +480,8 @@ import (
 // 5.78.0 adds person fact kinds and evidence freshness.
 // 5.79.0 adds exact-mailbox relationship ceilings to single-person and observed-participant reads.
 // 5.85.0 adds draft lint warnings, --strict, and --validate-only previews to the draft commands of the CLI runner.
-const APISchemaVersion = "5.85.0"
+// 5.86.0 adds owner-only opt-in native MCP Events subscription routes.
+const APISchemaVersion = "5.86.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

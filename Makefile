@@ -160,6 +160,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/loops \
 	./internal/matrix \
 	./internal/mcp \
+	./internal/mcpevents \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
 	./internal/meetingimport \
