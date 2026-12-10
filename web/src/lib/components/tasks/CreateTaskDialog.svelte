@@ -5,7 +5,6 @@
   import { untrack } from 'svelte';
   import TaskMetadataDisclosure from './TaskMetadataDisclosure.svelte';
   import { formatShortDate } from '../../util/format';
-  import { messageLink } from '../../kata/message-link';
   import type { APIClient } from '../../api/client';
   let {
     client,
@@ -50,7 +49,7 @@
   let browserRequestID = createBrowserRequestID();
   let addedAt = $state(new Date().toISOString());
   let lastAttemptFingerprint = $state<string>();
-  const messageURL = $derived(messageLink(messageId));
+  const messageURL = $derived(`${location.origin}/messages/${messageId}`);
   const contextParts = $derived([subject.trim(), from.trim(), sentAt.trim() ? formatShortDate(sentAt) : ''].filter(Boolean));
   const fullContext = $derived(contextParts.join(' · ') || defaultTitle);
   const priorityOptions = [

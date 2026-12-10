@@ -48,29 +48,6 @@ describe('CreateTaskDialog', () => {
     expect(requests[0]!.headers.get('X-Request-Id')).toBeTruthy();
   });
 
-  it('links the task to the message through the prefix a host app supplies', async () => {
-    const host = window as Window & { __EMBEDDED_APP_LINK_BASE__?: string };
-    host.__EMBEDDED_APP_LINK_BASE__ = 'app://archive/';
-    const requests: Request[] = [];
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      requests.push(input as Request);
-      return Response.json({ task: { id: 'task-1', project: 'project', title: 'Synthetic subject', revision: 'r1' } }, { status: 201 });
-    });
-    const oncreated = vi.fn();
-    try {
-      render(CreateTaskDialog, {
-        client: createAPIClient(fetchFn), messageId: 42, project: 'project', defaultTitle: 'Synthetic subject',
-        archiveUID: 'archive-a', conversationId: 7, sourceType: 'gmail', sourceIdentifier: 'archive@example.com',
-        sourceMessageId: 'source-42', subject: 'Synthetic subject', from: 'sender@example.com', sentAt: '2026-07-18T12:00:37Z',
-        oncreated, onclose: vi.fn()
-      });
-      expect(screen.getByText('Message URL').nextElementSibling?.textContent).toBe('app://archive/messages/42');
-      await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
-      await waitFor(() => expect(oncreated).toHaveBeenCalledOnce());
-      await expect(requests[0]!.clone().json()).resolves.toMatchObject({ description: 'app://archive/messages/42' });
-    } finally { delete host.__EMBEDDED_APP_LINK_BASE__; }
-  });
-
   it('keeps the request ID and added_at stable across a failed browser retry', async () => {
     const requests: Request[] = [];
     let fail!: (response: Response) => void;
