@@ -32,11 +32,6 @@ export function importSummary(stdout: string): string | undefined {
   return result[2] === 'true' ? `${sentence} The importer reported errors. See Details.` : sentence;
 }
 
-/** The importer's output without the `Result:` line importSummary reads, which people only need as the sentence. */
-export function importLog(stdout: string): string {
-  return stdout.replace(new RegExp(`${resultLine.source}\\n?`, 'm'), '');
-}
-
 /** Aborting the signal stops the import; a rerun resumes it. */
 export async function importMailFile(client: APIClient, path: string, email: string, signal: AbortSignal): Promise<{ stdout: string; stderr: string }> {
   const command = /\.pst$/i.test(unquoteMailPath(path)) ? 'import-pst' : 'import-mbox';

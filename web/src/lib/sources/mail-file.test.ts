@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { importLog, importMailFile, importSummary } from './mail-file';
+import { importMailFile, importSummary } from './mail-file';
 import type { APIClient } from '../api/client';
 import { runCLI } from '../api/generated/api/api';
 
@@ -31,11 +31,6 @@ describe('importSummary', () => {
     ['Import complete.\nResult: added=3 with_errors=false file=a%FF.mbox\n', 'Added 3 new messages from “a%FF.mbox”.'],
   ])('says what the import added', (stdout, sentence) => {
     expect(importSummary(stdout)).toBe(sentence);
-  });
-
-  it('leaves the Result line out of the log people read, keeping later text from the file', () => {
-    expect(importLog(pst(2, true, 'a.pst'))).toBe('Import complete (with errors).\n    y\nResult: added=900 with_errors=false file=z\n');
-    expect(importLog('Import complete.\n')).toBe('Import complete.\n');
   });
 
   it('has no sentence when the importer printed no Result line', () => {

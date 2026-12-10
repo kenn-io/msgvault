@@ -145,7 +145,7 @@ describe('SourcesWorkspace', () => {
       await screen.findByText('Added 3 new messages from “a.mbox”.');
       expect(screen.queryByText('Import finished')).toBeNull();
       await fireEvent.click(screen.getByText('Details'));
-      screen.getByText('Import complete.\n  Added:          3 messages\n  Skipped:        2 messages\n\nSkipped message 7: larger than 128 MiB', { normalizer: text => text });
+      screen.getByText('Import complete.\nResult: added=3 with_errors=false file=a.mbox\n  Added:          3 messages\n  Skipped:        2 messages\n\nSkipped message 7: larger than 128 MiB', { normalizer: text => text });
       mailFileImport.path = '/mail/b.mbox';
       await tick();
       screen.getByText('Added 3 new messages from “a.mbox”.');
