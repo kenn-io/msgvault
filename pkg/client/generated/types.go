@@ -17933,6 +17933,101 @@ func (t TaskSummary) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(t))
 }
 
+type TelegramChat struct {
+	// Account Identifier of the Telegram account, such as user123
+	Account string `json:"account" validate:"required"`
+
+	// Key Chat key for telegram.chats and telegram.exclude_chats
+	Key   string           `json:"key" validate:"required"`
+	Title string           `json:"title" validate:"required"`
+	Type  TelegramChatType `json:"type" validate:"required"`
+
+	// Username Public Telegram username, without @
+	Username *string `json:"username,omitzero"`
+}
+
+func (t TelegramChat) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(t.Account, "required"); err != nil {
+		errors = errors.Append("Account", err)
+	}
+	if err := typesValidator.Var(t.Key, "required"); err != nil {
+		errors = errors.Append("Key", err)
+	}
+	if err := typesValidator.Var(t.Title, "required"); err != nil {
+		errors = errors.Append("Title", err)
+	}
+	if v, ok := any(t.Type).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Type", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type TelegramChatsAccountError struct {
+	Account string `json:"account" validate:"required"`
+
+	// Code busy: a sync or another command holds the session; partial: the refresh ran out of time, and chats has only the most recent chats of the account; timeout: the refresh ran out of time before any chat was listed; unavailable: Telegram or the session failed
+	Code    TelegramChatsAccountErrorCode `json:"code" validate:"required"`
+	Message string                        `json:"message" validate:"required"`
+}
+
+func (t TelegramChatsAccountError) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(t.Account, "required"); err != nil {
+		errors = errors.Append("Account", err)
+	}
+	if v, ok := any(t.Code).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Code", err)
+		}
+	}
+	if err := typesValidator.Var(t.Message, "required"); err != nil {
+		errors = errors.Append("Message", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type TelegramChatsResponse struct {
+	Chats  []TelegramChat              `json:"chats" validate:"required"`
+	Errors []TelegramChatsAccountError `json:"errors" validate:"required"`
+}
+
+func (t TelegramChatsResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(t.Chats, "required"); err != nil {
+		errors = errors.Append("Chats", err)
+	}
+	for i, item := range t.Chats {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Chats[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(t.Errors, "required"); err != nil {
+		errors = errors.Append("Errors", err)
+	}
+	for i, item := range t.Errors {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Errors[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type TelemetryEventRequest struct {
 	// Event Allowlisted interface event name
 	Event string `json:"event" validate:"required"`

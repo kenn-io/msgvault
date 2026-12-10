@@ -500,6 +500,7 @@ import type {
   TaskLinkMutationRequest,
   TaskLinkMutationResponse,
   TaskSearchResponse,
+  TelegramChatsResponse,
   TelemetryEventRequest,
   TelemetryEventResponse,
   TextConversationsResponse,
@@ -4893,6 +4894,28 @@ export const triggerSync = (
       method: "POST",
       params,
     },
+    options,
+  );
+};
+/**
+ * @summary List the Telegram chats known locally, without contacting Telegram
+ */
+export const listTelegramChats = (
+  options?: SecondParameter<typeof orvalFetch<TelegramChatsResponse>>,
+) => {
+  return orvalFetch<TelegramChatsResponse>(
+    { url: `/api/v1/telegram/chats`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary List the chats of Telegram accounts from Telegram
+ */
+export const refreshTelegramChats = (
+  options?: SecondParameter<typeof orvalFetch<TelegramChatsResponse>>,
+) => {
+  return orvalFetch<TelegramChatsResponse>(
+    { url: `/api/v1/telegram/chats/refresh`, method: "POST" },
     options,
   );
 };

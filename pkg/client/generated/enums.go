@@ -3522,6 +3522,46 @@ func (t TaskIntegrationStatusResponseState) Validate() error {
 	}
 }
 
+type TelegramChatType string
+
+const (
+	Bot                   TelegramChatType = "bot"
+	Channel               TelegramChatType = "channel"
+	Private               TelegramChatType = "private"
+	TelegramChatTypeGroup TelegramChatType = "group"
+	TelegramChatTypeSaved TelegramChatType = "saved"
+)
+
+// Validate checks if the TelegramChatType value is valid
+func (t TelegramChatType) Validate() error {
+	switch t {
+	case Bot, Channel, Private, TelegramChatTypeGroup, TelegramChatTypeSaved:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid TelegramChatType value, got: %v", t))
+	}
+}
+
+// TelegramChatsAccountErrorCode busy: a sync or another command holds the session; partial: the refresh ran out of time, and chats has only the most recent chats of the account; timeout: the refresh ran out of time before any chat was listed; unavailable: Telegram or the session failed
+type TelegramChatsAccountErrorCode string
+
+const (
+	Busy                                     TelegramChatsAccountErrorCode = "busy"
+	TelegramChatsAccountErrorCodePartial     TelegramChatsAccountErrorCode = "partial"
+	TelegramChatsAccountErrorCodeTimeout     TelegramChatsAccountErrorCode = "timeout"
+	TelegramChatsAccountErrorCodeUnavailable TelegramChatsAccountErrorCode = "unavailable"
+)
+
+// Validate checks if the TelegramChatsAccountErrorCode value is valid
+func (t TelegramChatsAccountErrorCode) Validate() error {
+	switch t {
+	case Busy, TelegramChatsAccountErrorCodePartial, TelegramChatsAccountErrorCodeTimeout, TelegramChatsAccountErrorCodeUnavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid TelegramChatsAccountErrorCode value, got: %v", t))
+	}
+}
+
 // TelemetryEventResponseStatus queued when accepted; disabled otherwise
 type TelemetryEventResponseStatus string
 
