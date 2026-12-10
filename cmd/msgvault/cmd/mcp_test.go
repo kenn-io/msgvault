@@ -112,6 +112,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	savedAllowBriefs := mcpAllowBriefWrites
 	savedAllowEnrichment := mcpAllowEnrichmentSettingsWrites
 	savedAllowSweep := mcpAllowSweepWrites
+	savedAllowPersonFactWrites := mcpAllowPersonFactWrites
 	savedConfirmSensitiveDrafts := mcpConfirmSensitiveDrafts
 	savedServeHTTP := serveMCPHTTPWithOptions
 	allowWritesFlag := mcpCmd.Flags().Lookup("http-allow-writes")
@@ -137,6 +138,9 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	enrichmentWritesFlag := mcpCmd.Flags().Lookup("allow-enrichment-settings-writes")
 	require.NotNil(enrichmentWritesFlag)
 	require.NoError(enrichmentWritesFlag.Value.Set("true"))
+	personFactWritesFlag := mcpCmd.Flags().Lookup("allow-person-fact-writes")
+	require.NotNil(personFactWritesFlag)
+	require.NoError(personFactWritesFlag.Value.Set("true"))
 	mcpAllowSourceWrites = false
 	mcpAllowProfileWrites = true
 	mcpAllowIdentityDecisions = true
@@ -159,6 +163,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 		mcpAllowBriefWrites = savedAllowBriefs
 		mcpAllowEnrichmentSettingsWrites = savedAllowEnrichment
 		mcpAllowSweepWrites = savedAllowSweep
+		mcpAllowPersonFactWrites = savedAllowPersonFactWrites
 		mcpConfirmSensitiveDrafts = savedConfirmSensitiveDrafts
 		serveMCPHTTPWithOptions = savedServeHTTP
 	})
@@ -185,6 +190,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 		mcpserver.OperationFamilyBriefs,
 		mcpserver.OperationFamilyEnrichmentSettings,
 		mcpserver.OperationFamilySweep,
+		mcpserver.OperationFamilyPersonFacts,
 	}, gotServeOpts.OperationWriteFamilies)
 	assert.True(gotServeOpts.AllowProfileWrites)
 	assert.True(gotServeOpts.AllowIdentityDecisions)

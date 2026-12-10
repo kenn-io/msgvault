@@ -18432,7 +18432,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.92.0
+  version: 5.93.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -31851,6 +31851,11 @@ paths:
           schema:
             format: int64
             type: integer
+        - description: Exclude evidence linked to sensitive or retired targets
+          in: query
+          name: visible_only
+          schema:
+            type: boolean
       responses:
         "200":
           content:
@@ -32029,6 +32034,11 @@ paths:
           required: true
           schema:
             type: string
+        - description: Reject sensitive and retired targets
+          in: query
+          name: visible_only
+          schema:
+            type: boolean
       requestBody:
         content:
           application/json:
