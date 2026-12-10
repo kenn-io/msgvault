@@ -25,6 +25,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup (unreleased on `main`) |
 | [X DMs](#import-x) | Extracted X account archive |
+| [Instagram](#import-instagram) | Extracted account inbox JSON download (unreleased on `main`) |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
 | [Slackdump](/docs/usage/slack/#import-a-slackdump-export) | Export directory or ZIP |
@@ -502,6 +503,33 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 2. Deselect all products, then select only **Google Voice**.
 3. Export and download the archive.
 4. Extract the ZIP file, then pass the `Voice` folder inside `Takeout` to `msgvault import-gvoice`.
+
+## import-instagram
+
+Import retained Instagram chats and available media from an extracted account
+JSON download (unreleased on `main`). This personal export import is separate
+from [professional account comment sync](instagram-comments.md) and
+[Meta inbox sync](meta-messages.md).
+
+```bash
+msgvault import-instagram --account orbit.example --self-name "Nova Example" ./export
+```
+
+Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
+supported. HTML, ZIP files, and other layouts are not imported. The summary
+reports sent records, skipped records, unsupported files, failed message files
+(with their export-relative paths and reasons), and missing or rejected media.
+Deleted, unsent, encrypted, and unexported history cannot be recovered.
+
+`--account` and `--self-name` are required. Handles are lowercased with any
+leading `@` removed so refreshed downloads for the same account share one
+source (`instagram_export`). `--self-name` marks sent messages only on an exact
+decoded display-name match and does not confirm a contact identity.
+
+Each run rereads the export using content-derived message keys, adding new
+messages and retrying missing media without deleting archived messages or
+stored media. `--limit N` caps new messages per run (`0` imports all; negatives
+are rejected).
 
 ## import-messenger
 

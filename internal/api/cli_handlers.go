@@ -1830,6 +1830,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-gvoice",
 		"import-imazing-csv",
 		"import-imessage",
+		"import-instagram",
 		"import-mbox",
 		"import-messages",
 		"import-messenger",

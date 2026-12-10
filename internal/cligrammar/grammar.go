@@ -74,6 +74,7 @@ var moves = []Move{
 	{"import-ics", "import ics"},
 	{"import-imazing-csv", "import imazing-csv"},
 	{"import-imessage", "import imessage"},
+	{"import-instagram", "import instagram"},
 	{"import-line", "import line"},
 	{"import-linkedin", "import linkedin"},
 	{"import-maildir", "import maildir"},

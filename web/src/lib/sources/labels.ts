@@ -21,7 +21,8 @@ const SOURCE_TYPES: Readonly<Record<string, string>> = {
   instagram_comments: 'Instagram comments',
   'google-groups': 'Google Groups', google_chat: 'Google Chat',
   tiktok_export: 'TikTok export',
-  linkedin_export: 'LinkedIn export'
+  linkedin_export: 'LinkedIn export',
+  instagram_export: 'Instagram export'
 };
 export function sourceTypeLabel(code: string): string {
   return Object.hasOwn(SOURCE_TYPES, code) ? SOURCE_TYPES[code]! : sentenceCase(code);
@@ -138,7 +139,7 @@ export function sourceDisplayName(type: string | undefined, identifier: string):
 
 export function sourceIcon(type: string) {
   if (['gmail', 'imap', 'msmail', 'pst', 'apple-mail', 'mbox', 'eml', 'maildir', 'google-groups'].includes(type)) return Mail;
-  if (['teams', 'discord', 'synctech_sms', 'imazing_csv', 'twilio', 'bland', 'beeper', 'slack', 'inline', 'matrix', 'whatsapp', 'signal', 'apple_messages', 'facebook_messenger', 'google_chat', 'chatwoot'].includes(type)) return MessageCircle;
+  if (['teams', 'discord', 'synctech_sms', 'imazing_csv', 'twilio', 'bland', 'beeper', 'slack', 'inline', 'matrix', 'whatsapp', 'signal', 'apple_messages', 'facebook_messenger', 'google_chat', 'instagram_export', 'chatwoot'].includes(type)) return MessageCircle;
   if (['meeting_import', 'circleback', 'plaud', 'pocket', 'hex', 'muesli', 'granola', 'notion_meetings'].includes(type)) return Mic;
   return type === 'gcal' ? Calendar : Archive;
 }

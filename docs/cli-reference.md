@@ -17,7 +17,7 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
+| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
 | Search and browse | [search](#search), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
@@ -3433,6 +3433,29 @@ layouts, finite limits, exact media matching and export coverage restrictions.
 
 ---
 
+## import-instagram
+
+Import retained personal Instagram inbox JSON and available media from an
+extracted Meta account download (unreleased on `main`).
+
+```bash
+msgvault import-instagram --account <handle> --self-name "<export display name>" <export-dir>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--account` | (required) | Account handle; lowercased with a leading `@` removed |
+| `--self-name` | (required) | Exact decoded export display name used to mark sent messages; does not confirm identity |
+| `--limit` | `0` | Maximum new messages per run; zero imports all; negatives rejected |
+
+Each run rereads the export with content-derived message keys, adding missing
+messages and media without deleting archived rows or stored blobs. Only
+numbered JSON inbox shards under `your_instagram_activity/messages/inbox` are
+supported; HTML, ZIP, and other layouts are ignored or rejected. See
+[Instagram imports](usage/text-messages.md#import-instagram) for coverage and
+identity limits. Run local file imports on the daemon host.
+
+---
 ## import-messenger
 
 Import Facebook Messenger conversations from a Download Your Information export.
