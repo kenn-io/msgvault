@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -53,6 +55,10 @@ func emailPushFailure(sourceID int64, reason string, cause error) error {
 		if previous, ok := errors.AsType[*emailPushReconciliationError](cause); ok {
 			if previous != nil {
 				reason = previous.reason
+			}
+		} else if credential, ok := errors.AsType[*provideridentity.GmailCredentialError](cause); ok {
+			if credential != nil && credential.Remediation() != "" {
+				reason += ": " + credential.Remediation()
 			}
 		} else if errors.Is(cause, context.Canceled) {
 			reason += ": canceled"
@@ -96,30 +102,44 @@ func emailPushBindings(ctx context.Context, cfg *config.Config, st *store.Store,
 	if logger == nil {
 		logger = slog.Default()
 	}
-	bindings := make(map[string]emailPushBinding, len(cfg.EmailPush.IMAPSourceIDs))
+	type selection struct {
+		id         int64
+		sourceType string
+		label      string
+	}
+	selected := make([]selection, 0, len(cfg.EmailPush.IMAPSourceIDs)+len(cfg.EmailPush.Gmail))
 	for _, id := range cfg.EmailPush.IMAPSourceIDs {
+		selected = append(selected, selection{id: id, sourceType: sourceTypeIMAP, label: "IMAP"})
+	}
+	for _, entry := range cfg.EmailPush.Gmail {
+		selected = append(selected, selection{id: entry.SourceID, sourceType: sourceTypeGmail, label: "Gmail"})
+	}
+	bindings := make(map[string]emailPushBinding, len(selected))
+	for _, item := range selected {
+		id := item.id
+		skipMsg := "email push " + item.label + " source skipped; polling fallback retained"
 		src, token, err := st.BindEmailPushSource(ctx, id)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrSourceNotFound) {
-				logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source not found")
+				logger.Warn(skipMsg, "source_id", id, "reason", "source not found")
 				continue
 			}
 			if errors.Is(err, store.ErrSourceRetired) {
-				logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source is retired")
+				logger.Warn(skipMsg, "source_id", id, "reason", "source is retired")
 				continue
 			}
 			if errors.Is(err, store.ErrSourceSettingsInvalid) {
-				logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source is not IMAP")
+				logger.Warn(skipMsg, "source_id", id, "reason", "source is not "+item.label)
 				continue
 			}
 			return nil, fmt.Errorf("email push source %d: %w", id, err)
 		}
-		if src.SourceType != sourceTypeIMAP {
-			logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source is not IMAP")
+		if src.SourceType != item.sourceType {
+			logger.Warn(skipMsg, "source_id", id, "reason", "source is not "+item.label)
 			continue
 		}
 		if src.HistoryOnly || src.MergedIntoSourceID != 0 {
-			logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source is retired")
+			logger.Warn(skipMsg, "source_id", id, "reason", "source is retired")
 			continue
 		}
 		matching := 0
@@ -134,15 +154,15 @@ func emailPushBindings(ctx context.Context, cfg *config.Config, st *store.Store,
 			}
 		}
 		if disabledOrUnscheduled {
-			logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source needs an enabled account schedule")
+			logger.Warn(skipMsg, "source_id", id, "reason", "source needs an enabled account schedule")
 			continue
 		}
 		if matching != 1 || !sched.IsScheduled(src.Identifier) {
-			logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source needs exactly one enabled schedule using its account identifier")
+			logger.Warn(skipMsg, "source_id", id, "reason", "source needs exactly one enabled schedule using its account identifier")
 			continue
 		}
 		if _, duplicate := bindings[src.Identifier]; duplicate {
-			logger.Warn("email push IMAP source skipped; polling fallback retained", "source_id", id, "reason", "source shares a canonical account key")
+			logger.Warn(skipMsg, "source_id", id, "reason", "source shares a canonical account key")
 			continue
 		}
 		bindings[src.Identifier] = emailPushBinding{sourceID: id, sourceType: src.SourceType, identifier: src.Identifier, token: token}
@@ -191,14 +211,22 @@ func emailPushWakeSync(bindings map[string]emailPushBinding, st *store.Store, ru
 	}
 }
 
-// runEmailPushSource reuses the existing IMAP ingestion machinery with an exact
-// source row, recording outcomes to source health like a scheduled sync.
-func runEmailPushSource(ctx context.Context, src *store.Source, st *store.Store, state *invocation) (*gmail.SyncSummary, error) {
+// runEmailPushSource reuses the existing IMAP/Gmail ingestion machinery with an
+// exact source row, recording outcomes to source health like a scheduled sync.
+func runEmailPushSource(ctx context.Context, src *store.Source, st *store.Store, state *invocation, getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) (*gmail.SyncSummary, error) {
 	ctx = withInvocation(ctx, state)
-	if src.SourceType != sourceTypeIMAP {
+	var (
+		summary *gmail.SyncSummary
+		err     error
+	)
+	switch src.SourceType {
+	case sourceTypeIMAP:
+		summary, err = runScheduledIMAPSync(ctx, src, st, state)
+	case sourceTypeGmail:
+		summary, err = runScheduledGmailSyncWithOptions(ctx, src.Identifier, src, st, getOAuthMgr, state, true)
+	default:
 		return nil, errEmailPushBinding
 	}
-	summary, err := runScheduledIMAPSync(ctx, src, st, state)
 	if scheduledSyncYielded(ctx) {
 		if err != nil {
 			err = emailPushFailure(src.ID, emailPushProviderSyncFailed, err)
@@ -246,7 +274,7 @@ func (r *emailPushRuntime) Stop() {
 	r.wg.Wait()
 }
 
-func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sched *scheduler.Scheduler, state *invocation, maintenance *attachmentMaintenance) (*emailPushRuntime, error) {
+func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sched *scheduler.Scheduler, state *invocation, maintenance *attachmentMaintenance, getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) (*emailPushRuntime, error) {
 	bindings, err := emailPushBindings(ctx, cfg, st, sched, state.logger)
 	if err != nil {
 		return nil, err
@@ -261,7 +289,7 @@ func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sc
 		var summary *gmail.SyncSummary
 		err := runScheduledSource(ctx, maintenance, true, func(ctx context.Context) error {
 			var err error
-			summary, err = runEmailPushSource(ctx, src, st, state)
+			summary, err = runEmailPushSource(ctx, src, st, state, getOAuthMgr)
 			return err
 		})
 		if !jobctx.StopRequested(ctx) {
@@ -271,9 +299,21 @@ func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sc
 	}
 	sched.WithAccountWakeSyncFunc(emailPushWakeSync(bindings, st, run))
 	for _, binding := range bindings {
-		runtime.wg.Go(func() {
-			runIMAPPushListener(listenerCtx, binding, st, sched, state, imapPushRetryDelay)
-		})
+		if binding.sourceType == sourceTypeIMAP {
+			runtime.wg.Go(func() {
+				runIMAPPushListener(listenerCtx, binding, st, sched, state, imapPushRetryDelay)
+			})
+		}
+	}
+	for _, entry := range cfg.EmailPush.Gmail {
+		for _, binding := range bindings {
+			if binding.sourceID == entry.SourceID && binding.sourceType == sourceTypeGmail {
+				runtime.wg.Go(func() {
+					runGmailPushListener(listenerCtx, entry, binding, st, sched, state, getOAuthMgr)
+				})
+				break
+			}
+		}
 	}
 	return runtime, nil
 }
