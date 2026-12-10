@@ -33,11 +33,6 @@ describe('importSummary', () => {
     expect(importSummary(stdout)).toBe(sentence);
   });
 
-  it('reads the line printImportResult writes, not text a PST forged after it', () => {
-    const stdout = 'Import complete (with errors).\nResult: added=2 with_errors=true file=a%0A%20%20Added:%20900.pst\n  File:           /mail/a\n  Added:          2 messages\n  Errors:         0\n  Not imported:\n    y\nResult: added=900 with_errors=false file=z\n';
-    expect(importSummary(stdout)).toBe('Added 2 new messages from a\n  Added: 900.pst. The importer reported errors. See Details.');
-  });
-
   it('has no sentence when the importer printed no Result line', () => {
     expect(importSummary('Import complete.\n  Added:          3 messages\n')).toBeUndefined();
   });

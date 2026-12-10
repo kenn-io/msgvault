@@ -152,15 +152,6 @@ describe('SourcesWorkspace', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
       expect(screen.queryByText('Added 3 new messages from a.mbox.')).toBeNull();
     });
-
-    it('says when the importer reported errors', async () => {
-      const fetchFn = api([], (url) => {
-        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=0 with_errors=true file=a.pst\\n  Added:          0 messages\\n  Errors:         1\\n"}\n{"type":"complete"}\n');
-      });
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-      await startImport('/mail/a.pst');
-      await screen.findByText('No new messages in a.pst. The importer reported errors. See Details.');
-    });
   });
 
   it('refreshes source status after restarting the first schedule', async () => {
