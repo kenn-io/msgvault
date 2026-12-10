@@ -136,21 +136,37 @@ describe('SourcesWorkspace', () => {
       expect(signal?.aborted).toBe(true);
     });
 
+    it('counts a resumed import as what it added since it stopped', async () => {
+      let resumed = false;
+      const fetchFn = api([], (url, request) => {
+        if (url.pathname !== '/api/v1/cli/run') return undefined;
+        if (!resumed) return pending(request);
+        return new Response('{"type":"stdout","data":"Import complete.\\n  Added:          500 messages\\n  Errors:         0\\n"}\n{"type":"complete"}\n');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
+      resumed = true;
+      await fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+      await screen.findByText('Finished importing “a.mbox”. 500 more messages added this time.');
+    });
+
     it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {
       const fetchFn = api([], (url) => {
         if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\n  Added:          3 messages\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
-      await screen.findByText('Added 3 new messages from a.mbox.');
+      await screen.findByText('Added 3 new messages from “a.mbox”. See Details.');
       expect(screen.queryByText('Import finished')).toBeNull();
       await fireEvent.click(screen.getByText('Details'));
       screen.getByText('Import complete.\n  Added:          3 messages\n  Skipped:        2 messages\n\nSkipped message 7: larger than 128 MiB', { normalizer: text => text });
       mailFileImport.path = '/mail/b.mbox';
       await tick();
-      screen.getByText('Added 3 new messages from a.mbox.');
+      screen.getByText('Added 3 new messages from “a.mbox”. See Details.');
       await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-      expect(screen.queryByText('Added 3 new messages from a.mbox.')).toBeNull();
+      expect(screen.queryByText('Added 3 new messages from “a.mbox”. See Details.')).toBeNull();
     });
 
     it('says when the importer reported errors', async () => {
@@ -159,7 +175,7 @@ describe('SourcesWorkspace', () => {
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport('/mail/a.pst');
-      await screen.findByText('No new messages in a.pst. The importer reported errors. See Details.');
+      await screen.findByText('No new messages in “a.pst”. The importer reported errors. See Details.');
     });
   });
 

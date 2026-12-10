@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var (
@@ -166,7 +167,8 @@ func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary
 	if summary.WasResumed {
 		_, _ = fmt.Fprintln(out, "  Resumed from checkpoint.")
 	}
-	_, _ = fmt.Fprintf(out, "  File:           %s\n", pstPath)
+	// One line per path, so a newline in a file name can't pass for a counter the Web UI reads.
+	_, _ = fmt.Fprintf(out, "  File:           %s\n", textutil.SanitizeTerminal(pstPath))
 	_, _ = fmt.Fprintf(out, "  Folders:        %d / %d\n", summary.FoldersImported, summary.FoldersTotal)
 	_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", summary.MessagesProcessed)
 	_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", summary.MessagesAdded)

@@ -18,6 +18,8 @@ class MailFileImport {
   /** Bumped when an attempt ends, whatever its outcome, so Sources reloads what it changed. */
   ended = $state(0);
   #controller?: AbortController;
+  /** The path of the last attempt stopped before it finished, whose next import resumes it. */
+  stoppedPath?: string;
 
   async start(client: APIClient): Promise<void> {
     if (this.state === 'running') return;
@@ -29,9 +31,10 @@ class MailFileImport {
     try {
       const { stdout, stderr } = await importMailFile(client, path, this.email.trim(), controller.signal);
       this.output = stdout;
-      this.summary = importSummary(stdout, path);
+      this.summary = importSummary(stdout, stderr, path, this.stoppedPath === path);
       this.details = stderr.trim();
       this.state = 'done';
+      this.stoppedPath = undefined;
     } catch (err) {
       if (err instanceof CLIRunError) {
         this.output = err.stdout;
@@ -39,6 +42,7 @@ class MailFileImport {
       }
       this.error = err instanceof Error ? err.message : String(err);
       this.state = controller.signal.aborted ? 'stopped' : 'failed';
+      if (this.state === 'stopped') this.stoppedPath = path;
     }
     this.ended++;
   }

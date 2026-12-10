@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -318,4 +319,11 @@ func TestPrintPstSummaryRetryAdvice(t *testing.T) {
 			assert.Equal(t, tc.image, bytes.Contains(out.Bytes(), []byte(images)), "image archiving")
 		})
 	}
+}
+
+func TestPrintPstSummaryKeepsPathOnOneLine(t *testing.T) {
+	var out bytes.Buffer
+	printPstSummary(context.Background(), &out, "/mail/a\n  Added:          900 messages\n.pst", &importer.PstImportSummary{MessagesAdded: 2}, false)
+	assert.Equal(t, 1, strings.Count(out.String(), "\n  Added:"))
+	assert.Contains(t, out.String(), "\n  Added:          2 messages\n")
 }

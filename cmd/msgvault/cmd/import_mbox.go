@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var (
@@ -244,11 +245,12 @@ Examples:
 		} else {
 			_, _ = fmt.Fprintln(out, "Import complete.")
 		}
+		// One line per path, so a newline in a file name can't pass for a counter the Web UI reads.
 		for _, p := range processedFiles {
 			if p.Partial {
-				_, _ = fmt.Fprintf(out, "  Imported (partial): %s\n", p.Path)
+				_, _ = fmt.Fprintf(out, "  Imported (partial): %s\n", textutil.SanitizeTerminal(p.Path))
 			} else {
-				_, _ = fmt.Fprintf(out, "  Imported:           %s\n", p.Path)
+				_, _ = fmt.Fprintf(out, "  Imported:           %s\n", textutil.SanitizeTerminal(p.Path))
 			}
 		}
 		_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", totalProcessed)

@@ -9,4 +9,5 @@ export async function resetMailFileImport() {
   mailFileImport.path = '';
   mailFileImport.email = '';
   mailFileImport.ended = 0;
+  mailFileImport.stoppedPath = undefined;
 }

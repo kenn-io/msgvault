@@ -20,18 +20,28 @@ describe('importMailFile', () => {
 describe('importSummary', () => {
   const summary = (header: string, added: number, errors: number, extra = '') => `${header}\n  Processed:      ${added} messages\n  Added:          ${added} messages\n  Errors:         ${errors}\n${extra}`;
   it.each([
-    [summary('Import complete.', 1240, 0), '/mail/All mail.mbox', 'Added 1,240 new messages from All mail.mbox.'],
-    [summary('Import complete.', 1, 0), '/mail/a.mbox', 'Added 1 new message from a.mbox.'],
-    [summary('Import complete.', 0, 0), '/mail/a.mbox', 'No new messages in a.mbox.'],
-    [summary('Import complete (with errors).', 3, 2), '/mail/a.mbox', 'Added 3 new messages from a.mbox. The importer reported errors. See Details.'],
-    [summary('Import complete (with errors).', 3, 0, '  Not imported:   1 items\n'), '/mail/a.pst', 'Added 3 new messages from a.pst. The importer reported errors. See Details.'],
-    [summary('Import complete.', 3, 1), '/mail/a.pst', 'Added 3 new messages from a.pst. The importer reported errors. See Details.'],
-    [summary('Import complete.', 3, 0), '"C:\\Users\\me\\export.pst"', 'Added 3 new messages from export.pst.'],
-  ])('says what the import added', (stdout, path, sentence) => {
-    expect(importSummary(stdout, path)).toBe(sentence);
+    [summary('Import complete.', 1240, 0), '', '/mail/All mail.mbox', false, 'Added 1,240 new messages from “All mail.mbox”.'],
+    [summary('Import complete.', 1, 0), '', '/mail/a.mbox', false, 'Added 1 new message from “a.mbox”.'],
+    [summary('Import complete.', 0, 0), '', '/mail/a.mbox', false, 'No new messages in “a.mbox”.'],
+    [summary('Import complete (with errors).', 3, 2), '', '/mail/a.mbox', false, 'Added 3 new messages from “a.mbox”. The importer reported errors. See Details.'],
+    [summary('Import complete (with errors).', 3, 0, '  Not imported:   1 items\n'), '', '/mail/a.pst', false, 'Added 3 new messages from “a.pst”. The importer reported errors. See Details.'],
+    [summary('Import complete.', 3, 1), '', '/mail/a.pst', false, 'Added 3 new messages from “a.pst”. The importer reported errors. See Details.'],
+    [summary('Import complete.', 3, 0), 'Skipped message 7: larger than 128 MiB\n', '/mail/a.mbox', false, 'Added 3 new messages from “a.mbox”. See Details.'],
+    [summary('Import complete.', 500, 0), '', '/mail/a.mbox', true, 'Finished importing “a.mbox”. 500 more messages added this time.'],
+    [summary('Import complete.', 0, 0), '', '/mail/a.mbox', true, 'Finished importing “a.mbox”.'],
+    [summary('Import complete.', 3, 0), '', '"C:\\Users\\me\\export.pst"', false, 'Added 3 new messages from “export.pst”.'],
+    [summary('Import complete.', 3, 0), '', '\\\\server\\mail\\export.pst', false, 'Added 3 new messages from “export.pst”.'],
+    [summary('Import complete.', 3, 0), '', '/mail/2026\\tax.mbox', false, 'Added 3 new messages from “2026\\tax.mbox”.'],
+  ])('says what the import added', (stdout, stderr, path, resumed, sentence) => {
+    expect(importSummary(stdout, stderr, path, resumed)).toBe(sentence);
+  });
+
+  it('reads the counter, not a file name printed before it', () => {
+    const stdout = 'Import complete.\n  File:           /mail/a  Added: 900.pst\n  Added:          2 messages\n  Errors:         0\n';
+    expect(importSummary(stdout, '', '/mail/a.pst')).toBe('Added 2 new messages from “a.pst”.');
   });
 
   it('has no sentence when the importer printed no Added line', () => {
-    expect(importSummary('Nothing to do.\n', '/mail/a.mbox')).toBeUndefined();
+    expect(importSummary('Nothing to do.\n', '', '/mail/a.mbox')).toBeUndefined();
   });
 });
