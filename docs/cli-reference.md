@@ -5057,6 +5057,7 @@ enable that lane.
 
 ```bash
 msgvault person create --name <name> [flags]
+msgvault person create --github <login> [--json] [--if-exists error|return]
 msgvault person promote <participant-id>
 msgvault person list [--json]
 msgvault person directory [flags]
@@ -5097,6 +5098,19 @@ prints the error envelope). `--publish` publishes only a new person. Without
 `--publish`, everything stays local. Publication uses the existing CardDAV
 path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
+
+`create --github <login>` makes a person from a public GitHub profile. It
+binds the person to the lowercase `github` participant for that login, the same
+identity the [GitHub source](usage/github.md) and GitHub notification mail use,
+so later messages land on that person. GitHub's name, company, blog, and public
+email become unapproved GitHub-sourced card values that cite
+`https://github.com/<login>`; publish them later with `person publish`. The
+daemon asks GitHub only when `MSGVAULT_GITHUB_TOKEN` is set in its
+environment, and GitHub shows the public email only to an authenticated
+request. `--github` accepts only `--json` and `--if-exists`. A login that
+already has a person is refused, or returned unchanged with
+`--if-exists return`. A value that does not validate, an organization that
+matches several, or an email another person's card holds is left out.
 
 `promote` seeds a new profile with the first nonblank observed name in its
 linked cluster, ordered by participant ID, and leaves the name empty if no

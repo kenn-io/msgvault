@@ -91,7 +91,6 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 		}
 	}
 
-	var personID int64
 	var person *Person
 	var created bool
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
@@ -108,68 +107,85 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 			return fmt.Errorf("participant %d: %w", participantID, ErrParticipantNotFound)
 		}
 
-		edges, err := s.loadLinkEdgesTxContext(ctx, tx)
-		if err != nil {
-			return err
-		}
-		members := sortedComponentMembers(participantID, edges)
-		personIDs, err := personIDsForParticipantsTx(ctx, tx, members)
-		if err != nil {
-			return err
-		}
-		if len(personIDs) > 1 {
-			return newPersonBindingConflict(personIDs)
-		}
-		created = len(personIDs) == 0
-		if created {
-			if displayName == nil {
-				displayName, err = observedPersonDisplayNameTx(ctx, tx, members)
-				if err != nil {
-					return err
-				}
-			}
-			displayName = normalizePersonDisplayName(displayName)
-			uid, err := newVCardUID()
-			if err != nil {
-				return err
-			}
-			if err := tx.QueryRowContext(ctx,
-				`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?) RETURNING id`, uid, displayName,
-			).Scan(&personID); err != nil {
-				return fmt.Errorf("create person: %w", err)
-			}
-		} else {
-			personID = personIDs[0]
-		}
-		if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
-			return err
-		}
-		bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
-		if err != nil {
-			return err
-		}
-		if !created && bindingsChanged {
-			if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
-				return err
-			}
-			if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
-				ctx, tx, personID); err != nil {
-				return err
-			}
-		}
-		if created || bindingsChanged {
-			if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if bindingsChanged {
-			if err := s.coalescePersonSweepPeopleTx(ctx, tx, []int64{personID}); err != nil {
-				return err
-			}
-		}
-		person, err = s.getPersonTx(ctx, tx, personID)
+		var err error
+		person, created, err = s.createPersonFromParticipantTx(ctx, tx, participantID, displayName)
 		return err
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	return person, created, nil
+}
+
+// createPersonFromParticipantTx promotes the participant's cluster inside the
+// caller's identity-locked transaction: a cluster with no person gets one
+// named displayName (nil seeds the first observed cluster name), then every
+// member is bound. A cluster split across people is a binding conflict.
+func (s *Store) createPersonFromParticipantTx(
+	ctx context.Context, tx *loggedTx, participantID int64, displayName *string,
+) (*Person, bool, error) {
+	var personID int64
+	var created bool
+	edges, err := s.loadLinkEdgesTxContext(ctx, tx)
+	if err != nil {
+		return nil, false, err
+	}
+	members := sortedComponentMembers(participantID, edges)
+	personIDs, err := personIDsForParticipantsTx(ctx, tx, members)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(personIDs) > 1 {
+		return nil, false, newPersonBindingConflict(personIDs)
+	}
+	created = len(personIDs) == 0
+	if created {
+		if displayName == nil {
+			displayName, err = observedPersonDisplayNameTx(ctx, tx, members)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		displayName = normalizePersonDisplayName(displayName)
+		uid, err := newVCardUID()
+		if err != nil {
+			return nil, false, err
+		}
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?) RETURNING id`, uid, displayName,
+		).Scan(&personID); err != nil {
+			return nil, false, fmt.Errorf("create person: %w", err)
+		}
+	} else {
+		personID = personIDs[0]
+	}
+	if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
+		return nil, false, err
+	}
+	bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
+	if err != nil {
+		return nil, false, err
+	}
+	if !created && bindingsChanged {
+		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
+			return nil, false, err
+		}
+		if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
+			ctx, tx, personID); err != nil {
+			return nil, false, err
+		}
+	}
+	if created || bindingsChanged {
+		if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+			return nil, false, err
+		}
+	}
+	if bindingsChanged {
+		if err := s.coalescePersonSweepPeopleTx(ctx, tx, []int64{personID}); err != nil {
+			return nil, false, err
+		}
+	}
+	person, err := s.getPersonTx(ctx, tx, personID)
 	if err != nil {
 		return nil, false, err
 	}

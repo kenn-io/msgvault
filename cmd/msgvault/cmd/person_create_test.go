@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -244,4 +245,50 @@ func TestPersonCreateCLIIfExistsRejectsInvalid(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--name", "Alex Example", "--if-exists", "bogus"})
 	require.ErrorContains(t, cmd.Execute(), "if_exists must be error or return")
+}
+
+func TestPersonCreateGitHubForwardsToDaemon(t *testing.T) {
+	server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
+		assert.Equal(t, []string{"person", "create", "--github=Octo-Cat", "--if-exists=return"}, req.Args)
+	}, `{"type":"complete"}`)
+	root := &cobra.Command{Use: "msgvault"}
+	parent := &cobra.Command{Use: "person"}
+	command := newPersonCreateCommand()
+	root.AddCommand(parent)
+	parent.AddCommand(command)
+	root.SetArgs([]string{"person", "create", "--github", "Octo-Cat", "--if-exists", "return"})
+	require.NoError(t, root.ExecuteContext(configureRemoteDaemonForTest(t, server.URL)))
+	assert.Equal(t, 1, int(requests.Load()))
+}
+
+func TestPersonCreateGitHubRejectsOtherContentFlags(t *testing.T) {
+	for _, flags := range [][]string{
+		{"--name", "Alex Example"}, {"--email", "alex@example.com"}, {"--phone", "+12025550123"},
+		{"--org", "Example Org"}, {"--title", "Engineer"}, {"--address", "1 Example Way"},
+		{"--note", "note"}, {"--publish"},
+	} {
+		t.Run(flags[0], func(t *testing.T) {
+			server, requests := newDaemonCLIRunnerTestServer(t, nil)
+			command := newPersonCreateCommand()
+			command.SetContext(configureRemoteDaemonForTest(t, server.URL))
+			command.SetErr(io.Discard)
+			command.SetArgs(append([]string{"--github", "octo-cat"}, flags...))
+			err := command.Execute()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "--github cannot be combined with --"+flags[0][2:])
+			assert.Zero(t, requests.Load())
+		})
+	}
+}
+
+func TestPersonCreateGitHubRejectsInvalidLoginBeforeForwarding(t *testing.T) {
+	server, requests := newDaemonCLIRunnerTestServer(t, nil)
+	command := newPersonCreateCommand()
+	command.SetContext(configureRemoteDaemonForTest(t, server.URL))
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{"--github", "../octo"})
+	err := command.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid GitHub login")
+	assert.Zero(t, requests.Load())
 }

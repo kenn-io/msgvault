@@ -50,3 +50,19 @@ Each sync checks followed issues and pull requests with conditional requests,
 and refetches a discussion only when its `updatedAt` changes. An issue or pull
 request closed for more than 30 days, or a thread GitHub reports deleted or
 inaccessible, is no longer polled; your next activity on it follows it again.
+
+## Create a person from a GitHub profile
+
+`msgvault person create --github <login>` creates a person from the user's
+public GitHub profile before any of their messages arrive. The person is bound
+to the lowercase `github` participant for that login, so later threads and
+notification mail from that user land on it. The profile's name, company, blog,
+and public email are added as unapproved GitHub-sourced card values that cite
+`https://github.com/<login>`; review and publish them with `person publish`.
+The lookup uses the daemon's GitHub token, configured as above (`token_file`,
+`token_env`, or `MSGVAULT_GITHUB_TOKEN` in the daemon's environment). It does not
+enable scheduled sync, and `[github] enabled` is not required. GitHub returns
+the public email only to an authenticated request. Without the token the
+command fails and sends nothing. An email that another person's card already holds is
+reported and left out; it is never linked or merged. See the
+[CLI reference](../cli-reference.md#person).
