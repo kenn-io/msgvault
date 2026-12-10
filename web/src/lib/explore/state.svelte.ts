@@ -635,7 +635,8 @@ export function parseExploreURLState(search: string): ExploreURLState {
   });
 }
 
-// A /messages/N link, loaded or pushed by a host app, opens message N.
+// A /messages/N link opens message N, whether the page loads at it or a host
+// app that embeds the page calls pushState to it and then dispatches popstate.
 export function rewriteMessagePath(browser: Pick<ExploreWindow, 'location' | 'history'>): void {
   const messageID = Number(/^\/messages\/([1-9]\d*)\/?$/.exec(browser.location.pathname)?.[1]);
   if (!messageID) return;
