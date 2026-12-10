@@ -420,7 +420,7 @@ function normalize(value: unknown): ExploreURLState {
       : defaultExploreURLState.presentation;
   const legacyFacet: RelationshipFacet | undefined =
     value.workspace === 'people' || value.workspace === 'directory' ? 'people' : value.workspace === 'domains' ? 'domains' : undefined;
-  const workspace = value.workspace === 'everything' || value.workspace === 'settings' ||
+  const workspace = value.workspace === 'everything' || value.workspace === 'timeline' || value.workspace === 'settings' ||
     value.workspace === 'files' || value.workspace === 'relationships' ||
     value.workspace === 'sources' ||
     value.workspace === 'deletions'

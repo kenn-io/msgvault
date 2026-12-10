@@ -72,6 +72,8 @@
   import FilesWorkspace from '../files/FilesWorkspace.svelte';
   import FileViewer from '../files/FileViewer.svelte';
   import PeopleWorkspace from '../people/PeopleWorkspace.svelte';
+  import TimelineWorkspace from '../timeline/TimelineWorkspace.svelte';
+  import { TimelineController } from '../../timeline/controller.svelte';
   import KeyboardHelp from './KeyboardHelp.svelte';
   import ArchivedMeetingReader from '../meetings/ArchivedMeetingReader.svelte';
   import { ArchiveMeetingNavigation, archiveMeetingSelection, parseArchiveMeetingSelection } from '../../meetings/archive-navigation.svelte';
@@ -413,6 +415,7 @@
     (patch, history) => (history === 'replace' ? replaceCommittedDraft(patch) : commitNavigation(patch)),
     () => { void relationshipsController.loadList(exploreState.predicate()); void identityChanged(); },
   );
+  const timelineController = new TimelineController(untrack(() => client));
   const directoryReviewController = new DirectoryReviewController(
     untrack(() => client),
     (patch) => commitNavigation(patch),
@@ -870,7 +873,7 @@
     archiveReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     commitNavigation({ selectedRow: recordingSelection(messageID), conversationAnchor: null });
   }
-  async function openArchivedMeeting(meeting: MeetingRef): Promise<void> {
+  async function openArchivedMeeting(meeting: Pick<MeetingRef, 'message_id'> & Partial<Pick<MeetingRef, 'conversation_id'>>): Promise<void> {
     const origin = navigationFingerprint(exploreState.current);
     const returnSelectedRow = archiveMeetingID !== undefined ? archiveReturnSelection : exploreState.current.selectedRow;
     if (archiveMeetingID === undefined) archiveReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
@@ -1315,6 +1318,7 @@
     appearance.destroy();
     relationshipsController.destroy();
     directoryController.destroy();
+    timelineController.destroy();
     directoryReviewController.destroy();
     operationsController.destroy();
     void flashViewError(shellData.expireDelete());
@@ -1410,6 +1414,21 @@
           () => directoryController.reloadFirstPage(),
           openDirectoryPerson
         )}{/if}
+      {:else if exploreState.current.workspace === 'timeline'}
+        <TimelineWorkspace
+          controller={timelineController}
+          onOpenMessage={(id) => openFileItem(`message:${id}`)}
+          onOpenConversation={(id, anchor) => commitRestorableNavigation({
+            workspace: 'everything',
+            presentation: 'table',
+            selectedRow: `conversation:${id}`,
+            conversationAnchor: anchor ? String(anchor) : null,
+            activeRow: null,
+            scrollAnchor: null,
+          })}
+          onOpenPerson={openDirectoryPerson}
+          onOpenMeeting={(id) => void openArchivedMeeting({ message_id: id })}
+        />
       {:else if exploreState.current.workspace === 'sources'}
         <SourcesWorkspace bind:this={sourcesPage} {client} onStatusChange={() => void shellData.jobs.refresh(true)} onOpenSettings={(settingsCategory, connection) => { cardDAVSettingsRequest = connection ? { connection, key: ++cardDAVSettingsRequestKey } : undefined; commitNavigation({ workspace: 'settings', settingsCategory, settingsAuthority: '' }); }} onOpenOperations={() => openOperations('source_sync')} />
       {:else if exploreState.current.workspace === 'deletions'}

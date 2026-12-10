@@ -8,16 +8,55 @@ import (
 	"go.kenn.io/msgvault/internal/loops"
 )
 
+// RenderedEntry maps one entry in MarkdownWithEntries output to its zero-based
+// line index so interactive callers can highlight and open individual rows.
+type RenderedEntry struct {
+	Line  int
+	Entry Entry
+}
+
+// EntryPeople returns the people associated with e across all entry kinds.
+func EntryPeople(e Entry) []Person {
+	switch {
+	case e.Meeting != nil:
+		return e.Meeting.Attendees
+	case e.Burst != nil:
+		return e.Burst.People
+	case e.Message != nil:
+		return e.Message.People
+	case e.Loop != nil && (e.Loop.Person.PersonID > 0 || e.Loop.Person.ParticipantID > 0 || e.Loop.Person.Name != "" || e.Loop.Person.Address != ""):
+		return []Person{e.Loop.Person}
+	default:
+		return nil
+	}
+}
+
 // Markdown renders a fitted Timeline into concise, scannable Markdown.
 func Markdown(tl *Timeline) string {
+	text, _ := MarkdownWithEntries(tl)
+	return text
+}
+
+// MarkdownWithEntries renders tl as Markdown alongside the zero-based line
+// index of each emitted entry.
+func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 	if tl == nil {
-		return ""
+		return "", nil
 	}
 	loc, err := time.LoadLocation(tl.Timezone)
 	if err != nil {
 		loc = time.UTC
 	}
 	var b strings.Builder
+	var entries []RenderedEntry
+	emit := func(e Entry, showDate bool) {
+		before := b.Len()
+		line := strings.Count(b.String(), "\n")
+		writeEntry(&b, e, loc, showDate)
+		if b.Len() > before {
+			entries = append(entries, RenderedEntry{Line: line, Entry: e})
+		}
+	}
 
 	zoneLabel := tl.Timezone
 	if tl.TimezoneIsDefault {
@@ -51,13 +90,13 @@ func Markdown(tl *Timeline) string {
 	if len(tl.OpenLoops) > 0 {
 		b.WriteString("\n## Open loops\n")
 		for _, e := range tl.OpenLoops {
-			writeEntry(&b, e, loc, true)
+			emit(e, true)
 		}
 	}
 	if len(tl.Upcoming) > 0 {
 		b.WriteString("\n## Upcoming\n")
 		for _, e := range tl.Upcoming {
-			writeEntry(&b, e, loc, true)
+			emit(e, true)
 		}
 	}
 	for _, day := range tl.Days {
@@ -71,19 +110,19 @@ func Markdown(tl *Timeline) string {
 			continue
 		}
 		for _, e := range day.Meetings {
-			writeEntry(&b, e, loc, false)
+			emit(e, false)
 		}
 		for _, e := range day.Bursts {
-			writeEntry(&b, e, loc, false)
+			emit(e, false)
 		}
 		for _, e := range day.Notes {
-			writeEntry(&b, e, loc, false)
+			emit(e, false)
 		}
 	}
 	if len(tl.History) > 0 {
 		b.WriteString("\n## Activity\n")
 		for _, e := range tl.History {
-			writeEntry(&b, e, loc, true)
+			emit(e, true)
 		}
 	}
 	if len(tl.CalendarWarnings) > 0 {
@@ -107,7 +146,7 @@ func Markdown(tl *Timeline) string {
 	if tl.Truncated {
 		b.WriteString("\nResults capped to per-section limits; narrow the date window to inspect more.\n")
 	}
-	return b.String()
+	return b.String(), entries
 }
 
 func writePersonHeader(b *strings.Builder, p *PersonHeader, loc *time.Location) {
