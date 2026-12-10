@@ -1127,7 +1127,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Email listeners own separate read-only sessions; provider hints only
 	// enter the existing scheduled ingestion gate.
-	emailPush, err := startEmailPush(ctx, cfg, s, sched, state, attachmentMaint)
+	emailPush, err := startEmailPush(ctx, cfg, s, sched, state, attachmentMaint, getOAuthMgr)
 	if err != nil {
 		<-serveSchedulers{sched, mediaSched}.Stop().Done()
 		return fmt.Errorf("configure email push: %w", err)
@@ -5045,6 +5045,10 @@ func newDaemonGmailClient(
 // open a browser for OAuth — the error path tells the user how to
 // re-authorize from a terminal.
 func runScheduledGmailSync(ctx context.Context, email string, src *store.Source, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), state *invocation) (*gmail.SyncSummary, error) {
+	return runScheduledGmailSyncWithOptions(ctx, email, src, s, getOAuthMgr, state, false)
+}
+
+func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *store.Source, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), state *invocation, verifyProfile bool) (*gmail.SyncSummary, error) {
 	if state == nil {
 		state = invocationFromContext(ctx)
 	}
@@ -5054,15 +5058,45 @@ func runScheduledGmailSync(ctx context.Context, email string, src *store.Source,
 	cfg := state.cfg
 	logger := state.logger
 	accountEmail := scheduledGmailAccountIdentifier(email, src)
-	client, _, err := newDaemonGmailClient(ctx, accountEmail, src, getOAuthMgr, state, oauth.Scopes)
+	client, serviceAccount, err := newDaemonGmailClient(ctx, accountEmail, src, getOAuthMgr, state, oauth.Scopes)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 
-	source, err := s.GetOrCreateSource(sourceTypeGmail, accountEmail)
-	if err != nil {
-		return nil, fmt.Errorf("get source: %w", err)
+	if verifyProfile {
+		if src == nil {
+			return nil, errEmailPushBinding
+		}
+		profile, err := client.GetProfile(ctx)
+		if err != nil {
+			return nil, provideridentity.ClassifyGmailProfileError(err, serviceAccount)
+		}
+		if profile == nil {
+			return nil, errors.New("gmail profile response is empty")
+		}
+		if _, err := provideridentity.GmailProfileEvidence(src, profile.EmailAddress); err != nil {
+			return nil, err
+		}
+	}
+
+	var source *store.Source
+	if verifyProfile {
+		if src == nil {
+			return nil, errEmailPushBinding
+		}
+		source, err = s.GetSourceByID(src.ID)
+		if err != nil {
+			return nil, fmt.Errorf("get source: %w", err)
+		}
+		if source == nil {
+			return nil, errEmailPushBinding
+		}
+	} else {
+		source, err = s.GetOrCreateSource(sourceTypeGmail, accountEmail)
+		if err != nil {
+			return nil, fmt.Errorf("get source: %w", err)
+		}
 	}
 
 	opts := sync.DefaultOptions()

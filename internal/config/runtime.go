@@ -262,6 +262,12 @@ func (c *Config) credentialPath(path string) string {
 	return path
 }
 
+// ResolveCredentialPath expands ~ and resolves relative paths against the
+// loaded config file's directory without mutating saved config values.
+func (c *Config) ResolveCredentialPath(path string) string {
+	return c.credentialPath(path)
+}
+
 func (c *Config) resolveCredentialPaths() {
 	for _, entry := range []struct {
 		path   *string

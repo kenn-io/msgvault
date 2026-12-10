@@ -338,7 +338,7 @@ func TestEmailPushHintArchivesThroughRealIMAPSync(t *testing.T) {
 	})
 	_, errs := s.AddAccountsFromConfig(cfg)
 	requirements.Empty(errs)
-	runtime, err := startEmailPush(t.Context(), cfg, st, s, state, nil)
+	runtime, err := startEmailPush(t.Context(), cfg, st, s, state, nil, nil)
 	requirements.NoError(err)
 	stopped := sync.OnceFunc(func() { runtime.Stop(); <-s.Stop().Done() })
 	t.Cleanup(stopped)
