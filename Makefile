@@ -143,6 +143,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/filemeta \
 	./internal/gcal \
 	./internal/gmail \
+	./internal/googlechat \
 	./internal/granola \
 	./internal/gvoice \
 	./internal/hex \

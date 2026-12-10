@@ -69,6 +69,7 @@ var moves = []Move{
 	{"import-discord-package", "import discord-package"},
 	{"import-eml", "import eml"},
 	{"import-emlx", "import emlx"},
+	{"import-google-chat", "import google-chat"},
 	{"import-gvoice", "import gvoice"},
 	{"import-ics", "import ics"},
 	{"import-imazing-csv", "import imazing-csv"},
