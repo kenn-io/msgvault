@@ -586,7 +586,10 @@ test('selected rows keep their fill and accent on stripes and in the reader', as
   const selected = grid.locator('.data-row--selected');
   await expect(selected).toHaveCount(2);
   for (const selectedRow of await selected.all()) {
-    await expect(selectedRow).toHaveCSS('border-bottom-color', 'rgba(0, 0, 0, 0)');
+    // No row divider breaks the block: rows draw theirs as a shadow, which a
+    // selected row drops, and cells draw no border of their own.
+    await expect(selectedRow).toHaveCSS('box-shadow', 'none');
+    for (const cell of await selectedRow.locator('td').all()) await expect(cell).toHaveCSS('border-bottom-width', '0px');
     await expect(selectedRow).toHaveCSS('background-image', /^linear-gradient\(to right, .+ 3px, .+ 3px\)$/);
   }
   const colors = () => selected.evaluateAll(rows => rows.map(row => getComputedStyle(row).backgroundImage));

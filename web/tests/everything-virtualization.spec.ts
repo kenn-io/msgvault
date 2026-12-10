@@ -1,5 +1,6 @@
 import { stubOperationStatus } from './kit-ui';
 import { expect, test } from '@playwright/test';
+import { messagesScroller } from './messages-grid';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/saved-views', route => route.fulfill({ json: { saved_views: [] } }));
@@ -109,12 +110,12 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
   for (const { token, ratio } of mutedContrast) expect(ratio, token).toBeGreaterThanOrEqual(4.5);
   const grid = page.getByRole('grid', { name: 'Messages results' });
   await expect(grid).toBeVisible();
-  await expect.poll(async () => grid.locator('[role="row"]').count()).toBeGreaterThan(1);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  await expect.poll(async () => grid.getByRole('row').count()).toBeGreaterThan(1);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
   expect(requests).toHaveLength(1);
   expect(requests[0]?.limit).toBeLessThanOrEqual(pageSize);
 
-  await grid.evaluate((element) => {
+  await messagesScroller(grid).evaluate((element) => {
     element.scrollTop = (500 - 10) * 36;
     element.dispatchEvent(new Event('scroll'));
   });

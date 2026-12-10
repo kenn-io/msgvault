@@ -3,6 +3,7 @@ import { setKitTheme, setTemporaryDensity } from './kit-ui';
 import { expect, test, type Page } from '@playwright/test';
 import { meetingAction, meetingActions, meetingMetrics } from '../src/lib/meetings/fixtures.test-support';
 import { exploreHistoryState } from './explore-state';
+import { messagesScroller } from './messages-grid';
 
 const when = '2026-07-19T10:00:00Z';
 
@@ -399,9 +400,9 @@ for (const facet of ['person', 'domain'] as const) {
       await expect(grid.locator('[data-row-key]').first()).toBeInViewport();
 
       const rowHeight = (await grid.locator('[data-row-key]').first().boundingBox())!.height;
-      await grid.evaluate((element, height) => element.scrollTo(0, 490 * height), rowHeight);
+      await messagesScroller(grid).evaluate((element, height) => element.scrollTo(0, 490 * height), rowHeight);
       await expect.poll(() => requests.length).toBe(2);
-      await grid.evaluate((element, height) => element.scrollTo(0, 500 * height), rowHeight);
+      await messagesScroller(grid).evaluate((element, height) => element.scrollTo(0, 500 * height), rowHeight);
       await expect(grid.getByText('Synthetic subject 501', { exact: true })).toBeInViewport();
       await grid.focus();
       await page.keyboard.press('End');

@@ -1,8 +1,14 @@
 <script lang="ts">
-  import { Button, EmptyState, MEDIA, overlayScrollbars, type SortDirection, Tooltip, virtualSlice } from '@kenn-io/kit-ui';
-  import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
-  import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import {
+    Button,
+    EmptyState,
+    MEDIA,
+    type SortDirection,
+    TableHeaderCell,
+    Tooltip,
+    VirtualTable
+  } from '@kenn-io/kit-ui';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
 
   import type {
@@ -88,13 +94,17 @@
   const rowHeight = $derived(geometry.height);
   const OVERSCAN = 6;
 
-  let tableHost = $state<HTMLElement>();
-  let gridElement = $state<HTMLDivElement>();
-  let headerElement = $state<HTMLDivElement>();
+  let table = $state<ReturnType<typeof VirtualTable<EntryRow>>>();
+  // The element that scrolls the rows: VirtualTable's own box.
+  let scrollBox = $state<HTMLElement>();
   let scrollTop = $state(0);
   let viewport = $state(360);
+  let renderedRange = $state<[number, number]>([0, 0]);
   let activeKey = $state<string | null>(untrack(() => focusedKey ?? rows[0]?.key ?? null));
   const visibleColumns = $derived(providedColumns);
+  const columnCount = $derived(visibleColumns.length + (selection ? 1 : 0));
+  // Rows show only once the row height is known and no state replaces them.
+  const tableRows = $derived(unavailable || error || rowHeight === undefined ? [] : rows);
   let restoredAnchor = '';
   let previousRowCount = untrack(() => rows.length);
   let suppressedScrollTop: number | undefined;
@@ -108,8 +118,8 @@
     const nextHeight = rowHeight;
     const previousHeight = previousRowHeight;
     previousRowHeight = nextHeight;
-    if (!gridElement || nextHeight === undefined || previousHeight === undefined || previousHeight === nextHeight) return;
-    const element = gridElement;
+    if (!scrollBox || nextHeight === undefined || previousHeight === undefined || previousHeight === nextHeight) return;
+    const element = scrollBox;
     densityRebasing = true;
     scrollIntent += 1;
     const preservedKey = activeKey;
@@ -128,23 +138,23 @@
       const isRestoring = untrack(() => restoring);
       activeKey = focusedKey;
       if (!isRestoring || !scrollAnchor) scrollActiveIntoView(index);
-      if (isRestoring && gridElement) suppressedScrollTop = gridElement.scrollTop;
+      if (isRestoring && scrollBox) suppressedScrollTop = scrollBox.scrollTop;
     }
   });
 
   $effect(() => {
     const height = rowHeight;
-    if (!gridElement || !scrollAnchor || height === undefined) return;
+    if (!scrollBox || !scrollAnchor || height === undefined) return;
     const signature = anchorSignature(scrollAnchor);
     if (signature === restoredAnchor) return;
     const index = rows.findIndex((row) => row.key === scrollAnchor.key);
     if (index < 0) return;
-    const element = gridElement;
+    const element = scrollBox;
     const target = index * height + Math.min(scrollAnchor.offset, height - 1);
     const intent = scrollIntent;
     restoredAnchor = signature;
     afterVirtualLayout(element, rows.length * height, () => {
-      if (gridElement !== element || restoredAnchor !== signature || scrollIntent !== intent) return;
+      if (scrollBox !== element || restoredAnchor !== signature || scrollIntent !== intent) return;
       element.scrollTop = target;
       scrollTop = element.scrollTop;
       suppressedScrollTop = element.scrollTop;
@@ -169,23 +179,28 @@
     }
   });
 
-  const slice = $derived.by(() => {
-    const height = rowHeight;
-    if (height === undefined) return undefined;
-    return virtualSlice({
-      scrollTop,
-      viewport,
-      count: rows.length,
-      overscan: OVERSCAN,
-      fixedHeight: height,
-      heightOf: () => height
-    });
+  // The scroll box is VirtualTable's own; the grid reads and restores its
+  // position the same way the rows' anchors and density rebasing need.
+  $effect(() => {
+    const element = scrollBox;
+    if (!element) return;
+    viewport = measuredViewport(element);
+    element.addEventListener('scroll', handleScroll, { passive: true });
+    const observer = typeof ResizeObserver === 'undefined'
+      ? undefined
+      : new ResizeObserver(() => { viewport = measuredViewport(element); });
+    observer?.observe(element);
+    return () => {
+      element.removeEventListener('scroll', handleScroll);
+      observer?.disconnect();
+    };
   });
-  const renderedRows = $derived(slice ? rows.slice(slice.start, slice.end) : []);
+
+  const renderedRows = $derived(tableRows.slice(renderedRange[0], renderedRange[1]));
   const accessibilityRowCount = $derived.by(() => {
-    if (loading || loadingMore || unavailable || error || pageError) return undefined;
-    if (rows.length === 0 || !slice || rowHeight === undefined) return 2;
-    return (totalCount ?? rows.length) + 1;
+    if (loading || loadingMore || unavailable || error || pageError) return -1;
+    if (tableRows.length === 0) return 1;
+    return totalCount ?? rows.length;
   });
 
   $effect(() => {
@@ -196,6 +211,9 @@
     onVisibleRows?.(keys);
   });
   const activeIndex = $derived(activeKey ? rows.findIndex((row) => row.key === activeKey) : -1);
+  // The table reads its active row once per rendered row, so the lookup over
+  // every loaded row is kept, not repeated on each read.
+  const tableActiveIndex = $derived(tableRows === rows ? activeIndex : -1);
   const activeRow = $derived(activeIndex >= 0 ? rows[activeIndex] : undefined);
   const orderedKeys = $derived(rows.map((row) => row.key));
   const allLoadedSelected = $derived(
@@ -205,34 +223,27 @@
     orderedKeys.some((key) => selection?.isSelected(key))
   );
   const selectionMode = $derived(selection?.mode === 'all_matching' || (selection?.count ?? 0) > 0);
-  const template = $derived(
-    [
-      ...(selection ? ['32px'] : []),
-      ...visibleColumns.map((column) => {
-        const configured = columnWidths[column];
-        if (configured !== undefined) return `${configured}px`;
-        if (column === 'kind') return 'minmax(86px, 0.7fr)';
-        if (column === 'people') return 'minmax(150px, 1.2fr)';
-        if (column === 'title') return 'minmax(180px, 1.5fr)';
-        if (column === 'excerpt') return 'minmax(220px, 2fr)';
-        if (column === 'time') return '112px';
-        if (column === 'attachments') return '42px';
-        return '76px';
-      })
-    ].join(' ')
-  );
 
-  onMount(() => {
-    if (!gridElement) return;
-    viewport = measuredViewport(gridElement);
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      if (gridElement) viewport = measuredViewport(gridElement);
-    });
-    observer.observe(gridElement);
-    if (headerElement) observer.observe(headerElement);
-    return () => observer.disconnect();
-  });
+  // How each column takes its width. The text columns share the spare width
+  // as CSS grid `minmax(min, Nfr)` tracks did; a phone shows rows as cards,
+  // so every column there simply fills the box.
+  function columnLayout(column: ExploreColumn): { width?: number; fill?: number; minWidth?: number } {
+    if (compact.current) return { fill: 1, minWidth: 0 };
+    const configured = columnWidths[column];
+    if (configured !== undefined) return { width: configured };
+    if (column === 'kind') return { fill: 0.7, minWidth: 86 };
+    if (column === 'people') return { fill: 1.2, minWidth: 150 };
+    if (column === 'title') return { fill: 1.5, minWidth: 180 };
+    if (column === 'excerpt') return { fill: 2, minWidth: 220 };
+    if (column === 'time') return { width: 112 };
+    if (column === 'attachments') return { width: 42 };
+    return { width: 76 };
+  }
+
+  function columnLabel(column: ExploreColumn): string | undefined {
+    return EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label;
+  }
+
   onDestroy(() => geometry.destroy());
 
   function rowId(row: EntryRow): string {
@@ -254,38 +265,47 @@
     return labels.length > 0 ? labels.join(', ') : row.source_identifier;
   }
 
+  // VirtualTable reports the active row it moved to by index; the grid keeps
+  // a stable key. A table emptied by a state keeps the key until rows return.
+  function setActiveIndex(index: number): void {
+    if (index < 0) return;
+    const key = tableRows[index]?.key;
+    if (!key || key === activeKey) return;
+    activeKey = key;
+    onActiveKey?.(key);
+  }
 
   function scrollActiveIntoView(index: number): void {
     const height = rowHeight;
-    if (!gridElement || height === undefined) return;
+    if (!scrollBox || height === undefined) return;
     const top = index * height;
     const bottom = top + height;
-    const visibleHeight = measuredViewport(gridElement);
-    let target = gridElement.scrollTop;
+    const visibleHeight = measuredViewport(scrollBox);
+    let target = scrollBox.scrollTop;
     if (top < target) target = top;
     else if (bottom > target + visibleHeight) target = bottom - visibleHeight;
     scrollTop = target;
-    gridElement.scrollTop = target;
-    scrollTop = gridElement.scrollTop;
+    scrollBox.scrollTop = target;
+    scrollTop = scrollBox.scrollTop;
   }
 
-  function measuredViewport(element: HTMLDivElement): number {
+  function measuredViewport(element: HTMLElement): number {
     return tableViewportHeight(
       element.clientHeight,
-      headerElement?.offsetHeight || 30,
+      element.querySelector('thead')?.offsetHeight || 30,
       window.innerHeight
     );
   }
 
   function applyDensityRebase(
-    element: HTMLDivElement,
+    element: HTMLElement,
     height: number,
     expectedScrollHeight: number,
     rebased: number,
     preservedKey: string | null,
   ): void {
     afterVirtualLayout(element, expectedScrollHeight, () => {
-      if (gridElement !== element || previousRowHeight !== height) return;
+      if (scrollBox !== element || previousRowHeight !== height) return;
       suppressedScrollTop = rebased;
       element.scrollTop = rebased;
       scrollTop = element.scrollTop;
@@ -302,7 +322,7 @@
   }
 
   function afterVirtualLayout(
-    element: HTMLDivElement,
+    element: HTMLElement,
     expectedScrollHeight: number,
     callback: () => void
   ): void {
@@ -318,10 +338,10 @@
     ));
   }
 
-  function waitForVirtualLayout(element: HTMLDivElement, expectedScrollHeight: number): Promise<void> {
-    return new Promise((resolve) => afterVirtualLayout(element, expectedScrollHeight, resolve));
-  }
-
+  // Move the active row, loading the next page first when the move passes the
+  // last loaded row, and scroll it into view as the grid's own keys do. The
+  // scroll anchor follows the move, so a page that loads later, or Back, finds
+  // the view where the move left it rather than where the last scroll did.
   async function moveTo(index: number): Promise<void> {
     const height = rowHeight;
     if (rows.length === 0 || height === undefined) return;
@@ -333,40 +353,45 @@
     activeKey = nextKey;
     if (activeKey) onActiveKey?.(activeKey);
     await tick();
-    if (!gridElement || gridElement.scrollHeight === 0) commandScrolling = false;
+    table?.moveTo(nextIndex);
+    if (scrollBox) {
+      scrollTop = scrollBox.scrollTop;
+      if (!restoring) persistAnchor(height);
+    }
+    if (!scrollBox || scrollBox.scrollHeight === 0) commandScrolling = false;
     else requestAnimationFrame(() => requestAnimationFrame(() => {
       commandScrolling = false;
     }));
-    if (gridElement) await waitForVirtualLayout(gridElement, rows.length * height);
-    scrollActiveIntoView(nextIndex);
-    activeKey = nextKey;
-    if (activeKey) onActiveKey?.(activeKey);
     await tick();
   }
 
-  function editableTarget(target: EventTarget | null): boolean {
-    const element = target as HTMLElement | null;
-    return Boolean(
-      element?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), iframe')
-    );
-  }
-
-  async function handleKeydown(event: KeyboardEvent): Promise<void> {
+  // The grid's own keys move the active row (Down, Up, Home), open it
+  // (Enter), and reach the header from the first row. These add j and k,
+  // pages that load as they pass the last row, End through every page, and
+  // selection.
+  async function handleKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLTableElement }): Promise<void> {
     const height = rowHeight;
-    if (event.target !== gridElement || editableTarget(event.target) || rows.length === 0 || height === undefined) return;
+    if (event.target !== event.currentTarget || rows.length === 0 || height === undefined) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === 'j' || event.key === 'ArrowDown') await moveTo(activeIndex + 1);
-    else if (event.key === 'k' || event.key === 'ArrowUp') await moveTo(activeIndex - 1);
-    else if (event.key === 'Home') await moveTo(0);
-    else if (event.key === 'End') {
+    const page = Math.max(1, Math.floor(viewport / height));
+    let target: number | undefined;
+    if (event.key === 'j' || (event.key === 'ArrowDown' && activeIndex >= rows.length - 1 && hasMore)) {
+      target = activeIndex + 1;
+    } else if (event.key === 'k') target = activeIndex - 1;
+    else if (event.key === 'PageDown') target = activeIndex + page;
+    else if (event.key === 'PageUp') target = activeIndex - page;
+    if (target !== undefined) {
+      event.preventDefault();
+      await moveTo(target);
+    } else if (event.key === 'End') {
+      event.preventDefault();
       if (hasMore) await onLoadThroughEnd?.();
       await moveTo(rows.length - 1);
-    }
-    else if (event.key === 'PageDown') await moveTo(activeIndex + Math.max(1, Math.floor(viewport / height)));
-    else if (event.key === 'PageUp') await moveTo(activeIndex - Math.max(1, Math.floor(viewport / height)));
-    else if (event.key === ' ' && activeRow && selection) {
+    } else if (event.key === ' ' && activeRow && selection) {
+      event.preventDefault();
       selection.toggle(activeRow.key, activeIndex, rows.map((row) => row.key), event.shiftKey);
     } else if (event.key.toLowerCase() === 'a' && selection) {
+      event.preventDefault();
       const firstVisible = Math.max(0, Math.ceil(scrollTop / height));
       const lastVisible = Math.min(
         rows.length - 1,
@@ -374,17 +399,15 @@
       );
       selection.selectVisible(rows.slice(firstVisible, lastVisible + 1).map((row) => row.key));
     } else if (event.key === 'x' && selection) {
+      event.preventDefault();
       selection.clear();
-    } else if (event.key === 'Enter' && activeRow) {
-      onOpen?.(activeRow);
-    } else return;
-    event.preventDefault();
+    }
   }
 
   function handleScroll(): void {
-    scrollTop = gridElement?.scrollTop ?? 0;
+    scrollTop = scrollBox?.scrollTop ?? 0;
     const height = rowHeight;
-    if (height === undefined || !slice) return;
+    if (height === undefined || tableRows.length === 0) return;
     if (densityRebasing || commandScrolling) return;
     if (suppressedScrollTop !== undefined) {
       const isProgrammaticRestoration = Math.abs(scrollTop - suppressedScrollTop) < 0.5;
@@ -393,18 +416,19 @@
     }
     const { index } = scrollPositionAnchor(scrollTop, height, rows.length);
     const row = rows[index];
+    const lastVisible = Math.min(
+      rows.length - 1,
+      Math.ceil((scrollTop + viewport) / height) - 1
+    );
     if (row && !restoring) {
-      const lastVisible = Math.min(
-        rows.length - 1,
-        Math.ceil((scrollTop + viewport) / height) - 1
-      );
       if (activeIndex < index || activeIndex > lastVisible) {
         activeKey = row.key;
         onActiveKey?.(row.key);
       }
       persistAnchor(height);
     }
-    if (!restoring && hasMore && !loadingMore && slice.end >= rows.length - OVERSCAN) void onLoadMore?.();
+    const renderedEnd = Math.min(rows.length, Math.ceil((scrollTop + viewport) / height) + OVERSCAN);
+    if (!restoring && hasMore && !loadingMore && renderedEnd >= rows.length - OVERSCAN) void onLoadMore?.();
   }
 
   function persistAnchor(height: number): void {
@@ -419,227 +443,201 @@
   }
 </script>
 
-<section class="everything-table" aria-label="Messages table" bind:this={tableHost}>
-  <div
-    class="table-grid"
-    bind:this={gridElement}
-    role="grid"
-    aria-label="Messages results"
-    aria-rowcount={accessibilityRowCount}
-    aria-colcount={visibleColumns.length + (selection ? 1 : 0)}
+<section class="everything-table" class:selection-mode={selectionMode} aria-label="Messages table">
+  <VirtualTable
+    bind:this={table}
+    bind:scroller={scrollBox}
+    bind:activeIndex={() => tableActiveIndex, setActiveIndex}
+    class="everything-table__frame"
+    items={tableRows}
+    rowKey={(row) => row.key}
+    grid
+    unsorted
+    zebra={false}
+    rowHeight={rowHeight}
+    estimateRowHeight={rowHeight ?? 36}
+    overscan={OVERSCAN}
+    rowCount={accessibilityRowCount}
+    ariaLabel="Messages results"
     aria-busy={loading || loadingMore}
-    aria-activedescendant={activeRow ? rowId(activeRow) : undefined}
-    class:selection-mode={selectionMode}
-    tabindex="0"
     onkeydown={handleKeydown}
-    onscroll={handleScroll}
-    {@attach overlayScrollbars({ host: tableHost, insetTop: () => headerElement })}
+    onactivate={(row) => onOpen?.(row)}
+    onrangechange={(start, end) => (renderedRange = [start, end])}
   >
-    <div class="table-header" bind:this={headerElement} role="row" style:--row-template={template}>
-      {#if selection}<span role="columnheader" class="selection-header">
-        <SelectionCheckbox
-          checked={allLoadedSelected}
-          mixed={!allLoadedSelected && someLoadedSelected}
-          label={allLoadedSelected ? 'Unselect all loaded items' : 'Select all loaded items'}
-          inGrid
-          onToggle={toggleLoadedSelection}
-        />
-      </span>{/if}
+    {#snippet header()}
+      {#if selection}
+        <TableHeaderCell width={32} resizable={false} class="selection-header">
+          <SelectionCheckbox
+            checked={allLoadedSelected}
+            mixed={!allLoadedSelected && someLoadedSelected}
+            label={allLoadedSelected ? 'Unselect all loaded items' : 'Select all loaded items'}
+            inGrid
+            onToggle={toggleLoadedSelection}
+          />
+        </TableHeaderCell>
+      {/if}
       {#each visibleColumns as column (column)}
-        {#if column === 'time' && onTimeSort && !compact.current}
-          <!-- kit-ui-check-ignore: the virtualized div grid owns focus and deep restoration; kit TableHeaderCell renders a <th> and needs kit Table. -->
-          <span role="columnheader" class={['header-cell', 'header-cell--time']} aria-sort={timeSort === 'asc' ? 'ascending' : 'descending'}>
-            <!-- The grid keeps one Tab stop; keyboard users sort with r or the Sort menu. -->
-            <button
-              type="button"
-              tabindex="-1"
-              class="header-sort"
-              aria-label={timeSort === 'asc' ? 'Time, oldest first. Show newest first' : 'Time, newest first. Show oldest first'}
-              onclick={onTimeSort}
-            >
-              {#if timeSort === 'asc'}<ArrowUpIcon size="11" strokeWidth="2.2" aria-hidden="true" />{:else}<ArrowDownIcon size="11" strokeWidth="2.2" aria-hidden="true" />{/if}
-              {EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label}
-            </button>
-          </span>
+        {@const layout = columnLayout(column)}
+        {@const hidden = compact.current ? ' kit-sr-only' : ''}
+        {#if column === 'attachments'}
+          <TableHeaderCell {...layout} resizable={false} class={`header-cell header-cell--attachments${hidden}`}>
+            <span aria-hidden="true">⌕</span><span class="kit-sr-only">Attachments</span>
+          </TableHeaderCell>
+        {:else if column === 'time' && onTimeSort && !compact.current}
+          <TableHeaderCell
+            {...layout}
+            label={columnLabel(column)}
+            numeric
+            resizable={false}
+            sortable
+            sortDirection={timeSort}
+            onsort={onTimeSort}
+            class="header-cell header-cell--time"
+          />
         {:else}
-          <span
-            role="columnheader"
-            class={['header-cell', `header-cell--${column}`, compact.current && 'kit-sr-only']}
-            aria-label={column === 'attachments' ? 'Attachments' : undefined}
-          >
-            {column === 'attachments' ? '⌕' : EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label}
-          </span>
+          <TableHeaderCell
+            {...layout}
+            label={columnLabel(column)}
+            numeric={column === 'time' || column === 'size'}
+            resizable={false}
+            class={`header-cell header-cell--${column}${hidden}`}
+          />
         {/if}
       {/each}
-    </div>
-    <div
-      class="table-body"
-      role="rowgroup"
-    >
+    {/snippet}
+    {#snippet row(row, index, active)}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions --
+           The grid owns focus and opens its active row with Enter. -->
+      <tr
+        class="data-row"
+        class:data-row--active={active}
+        class:data-row--selected={selection?.isSelected(row.key)}
+        class:data-row--inspected={inspectedKey === row.key}
+        id={rowId(row)}
+        data-row-key={row.key}
+        aria-selected={selection?.isSelected(row.key)}
+        aria-current={inspectedKey === row.key ? 'true' : undefined}
+        onclick={() => onOpen?.(row)}
+      >
+        {#if selection}<td class="selection-cell">
+          <SelectionCheckbox
+            checked={selection.isSelected(row.key)}
+            label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${row.title || 'item'}`}
+            inGrid
+            onToggle={(range) => {
+              activeKey = row.key;
+              onActiveKey?.(row.key);
+              selection?.toggle(row.key, index, orderedKeys, range);
+            }}
+          />
+        </td>{/if}
+        {#each visibleColumns as column (column)}
+          <td class={`cell cell--${column}`}>
+            {#if column === 'kind'}
+              <RowKind kind={row.kind} messageType={row.message_type} />
+            {:else if column === 'people'}
+              {@const label = people(row)}
+              {#if compact.current}
+                <span class="phone-sender">{row.kind === 'conversation' ? label : row.sender_label || label}</span>
+              {:else}
+                <span class="desktop-people"><Tooltip text={label}><span class="people-label" title={label}>{label}</span></Tooltip></span>
+              {/if}
+              {#if isEmailMessageType(row.message_type)}
+                <IdentityBadge
+                  senderIdentities={row.matched_sender_identities}
+                  recipientIdentities={row.matched_recipient_identities}
+                />
+              {/if}
+            {:else if column === 'title'}
+              <strong>{row.title || '(untitled)'}</strong>
+              {@const mailboxStatus = providerMailboxStatus(row, filters)}
+              {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
+            {:else if column === 'excerpt'}
+              {row.match.strongest_excerpt || row.preview}
+              {#if row.match.lexical_match_count !== undefined}
+                <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
+              {/if}
+            {:else if column === 'time'}
+              <time datetime={row.occurred_at} data-mono>{formatTime(row.occurred_at)}</time>
+            {:else if column === 'attachments'}
+              {#if row.has_attachments}
+                <span class="attachment" aria-label={`${row.attachment_count} attachments`}>⌕</span>
+              {:else}
+                <span class="no-attachments" aria-label="No attachments">—</span>
+              {/if}
+            {:else if column === 'size'}
+              <span data-mono>{formatBytes(row.attachment_size)}</span>
+            {/if}
+          </td>
+        {/each}
+      </tr>
+    {/snippet}
+    {#snippet empty()}
       {#if unavailable}
-        <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}><div class="cache-unavailable" role="alert">
-            <strong>{unavailable.readiness === 'building' ? 'Preparing analytical cache' : 'Analytical cache unavailable'}</strong>
-            <span>{unavailable.message}</span>
-            {#if unavailable.readiness === 'building'}
-              <span>This view will refresh automatically.</span>
-            {:else}
-              <span>Rebuild it with <code>{unavailable.recovery_action}</code>, then retry.</span>
-              <div><Button label="Retry cache check" tone="info" surface="outline" onclick={() => onRetry?.()} /></div>
-            {/if}
-          </div>
-        </div>
-        </div>
+        <tr class="state-row"><td colspan={columnCount}><div class="cache-unavailable" role="alert">
+          <strong>{unavailable.readiness === 'building' ? 'Preparing analytical cache' : 'Analytical cache unavailable'}</strong>
+          <span>{unavailable.message}</span>
+          {#if unavailable.readiness === 'building'}
+            <span>This view will refresh automatically.</span>
+          {:else}
+            <span>Rebuild it with <code>{unavailable.recovery_action}</code>, then retry.</span>
+            <div><Button label="Retry cache check" tone="info" surface="outline" onclick={() => onRetry?.()} /></div>
+          {/if}
+        </div></td></tr>
       {:else if error}
-        <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}><div class="request-error" role="alert">
-            <span>{error}</span>
-            {#if errorAction}
-              <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
-            {/if}
-            <Button
-              label={restoring ? 'Retry restoration' : 'Retry request'}
-              tone="info"
-              surface="outline"
-              onclick={() => onRetry?.()}
-            />
-          </div>
-        </div>
-        </div>
+        <tr class="state-row"><td colspan={columnCount}><div class="request-error" role="alert">
+          <span>{error}</span>
+          {#if errorAction}
+            <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
+          {/if}
+          <Button
+            label={restoring ? 'Retry restoration' : 'Retry request'}
+            tone="info"
+            surface="outline"
+            onclick={() => onRetry?.()}
+          />
+        </div></td></tr>
       {:else if loading && rows.length === 0}
-        <div class="skeletons">
-          {#each { length: 10 } as _, index (index)}
-            <div
-              class="skeleton-row"
-              data-testid="everything-skeleton"
-              role="row"
-              style:--row-template={template}
-            >
-              {#if selection}<span class="skeleton-cell selection-cell" role="gridcell"><i></i></span>{/if}
-              {#each visibleColumns as column (column)}
-                <span class="skeleton-cell" role="gridcell"><i></i></span>
-              {/each}
-            </div>
-          {/each}
-        </div>
-      {:else if rows.length === 0}
-        <div role="row"><div class="empty" role="gridcell" aria-colspan={visibleColumns.length + 1}>
-          <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
-        </div></div>
-      {:else if !slice || rowHeight === undefined}
-        <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}><p class="empty" role="status">Preparing table layout…</p></div></div>
-      {:else}
-        <div class="virtual-spacer" style:height={`${slice.totalHeight}px`}>
-          <div class="virtual-window" style:top={`${slice.topPad}px`}>
-            {#each renderedRows as row, offset (row.key)}
-              {@const index = slice.start + offset}
-              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus --
-                   The grid owns focus and opens its active row with Enter. -->
-              <div
-                class="data-row"
-                class:data-row--active={index === activeIndex}
-                class:data-row--selected={selection?.isSelected(row.key)}
-                class:data-row--inspected={inspectedKey === row.key}
-                id={rowId(row)}
-                data-row-key={row.key}
-                role="row"
-                aria-rowindex={index + 2}
-                aria-selected={selection?.isSelected(row.key)}
-                aria-current={inspectedKey === row.key ? 'true' : undefined}
-                style:--row-template={template}
-                onpointerdown={() => {
-                  activeKey = row.key;
-                  onActiveKey?.(row.key);
-                  // Scrolling the grid into view here would move the row out
-                  // from under the pointer before mouseup, and the click would be lost.
-                  gridElement?.focus({ preventScroll: true });
-                }}
-                onclick={() => onOpen?.(row)}
-              >
-                {#if selection}<span class="selection-cell" role="gridcell">
-                  <SelectionCheckbox
-                    checked={selection.isSelected(row.key)}
-                    label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${row.title || 'item'}`}
-                    inGrid
-                    onToggle={(range) => {
-                      activeKey = row.key;
-                      onActiveKey?.(row.key);
-                      selection?.toggle(row.key, index, orderedKeys, range);
-                    }}
-                  />
-                </span>{/if}
-                {#each visibleColumns as column (column)}
-                  <span class={`cell cell--${column}`} role="gridcell">
-                    {#if column === 'kind'}
-                      <RowKind kind={row.kind} messageType={row.message_type} />
-                    {:else if column === 'people'}
-                      {@const label = people(row)}
-                      {#if compact.current}
-                        <span class="phone-sender">{row.kind === 'conversation' ? label : row.sender_label || label}</span>
-                      {:else}
-                        <span class="desktop-people"><Tooltip text={label}><span class="people-label" title={label}>{label}</span></Tooltip></span>
-                      {/if}
-                      {#if isEmailMessageType(row.message_type)}
-                        <IdentityBadge
-                          senderIdentities={row.matched_sender_identities}
-                          recipientIdentities={row.matched_recipient_identities}
-                        />
-                      {/if}
-                    {:else if column === 'title'}
-                      <strong>{row.title || '(untitled)'}</strong>
-                      {@const mailboxStatus = providerMailboxStatus(row, filters)}
-                      {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
-                    {:else if column === 'excerpt'}
-                      {row.match.strongest_excerpt || row.preview}
-                      {#if row.match.lexical_match_count !== undefined}
-                        <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
-                      {/if}
-                    {:else if column === 'time'}
-                      <time datetime={row.occurred_at} data-mono>{formatTime(row.occurred_at)}</time>
-                    {:else if column === 'attachments'}
-                      {#if row.has_attachments}
-                        <span class="attachment" aria-label={`${row.attachment_count} attachments`}>⌕</span>
-                      {:else}
-                        <span class="no-attachments" aria-label="No attachments">—</span>
-                      {/if}
-                    {:else if column === 'size'}
-                      <span data-mono>{formatBytes(row.attachment_size)}</span>
-                    {/if}
-                  </span>
-                {/each}
-              </div>
+        {#each { length: 10 } as _, index (index)}
+          <tr class="skeleton-row" data-testid="everything-skeleton">
+            {#if selection}<td class="skeleton-cell selection-cell"><i></i></td>{/if}
+            {#each visibleColumns as column (column)}
+              <td class="skeleton-cell"><i></i></td>
             {/each}
-          </div>
-        </div>
+          </tr>
+        {/each}
+      {:else if rows.length === 0}
+        <tr class="state-row"><td class="empty" colspan={columnCount}>
+          <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
+        </td></tr>
+      {:else}
+        <tr class="state-row"><td colspan={columnCount}><p class="empty" role="status">Preparing table layout…</p></td></tr>
       {/if}
-      {#if pageError}
-        <!-- A failed cursor page keeps the rows already loaded. While the
-             cursor survived (a transient failure), offer a quiet retry that
-             re-attempts the same page; a terminal failure dropped the
-             cursor, so the only recovery is reloading the view. -->
-        <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}>
-          <div class="page-error" role="alert">
-            <span>{pageError}</span>
-            {#if errorAction}
-              <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
-            {/if}
-            {#if hasMore}
-              <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
-            {:else}
-              <Button size="sm" surface="outline" label="Reload view" onclick={() => onRetry?.()} />
-            {/if}
-          </div>
-        </div></div>
+    {/snippet}
+  </VirtualTable>
+  {#if pageError}
+    <!-- A failed cursor page keeps the rows already loaded. While the
+         cursor survived (a transient failure), offer a quiet retry that
+         re-attempts the same page; a terminal failure dropped the
+         cursor, so the only recovery is reloading the view. -->
+    <div class="page-error" role="alert">
+      <span>{pageError}</span>
+      {#if errorAction}
+        <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
       {/if}
-      {#if loadingMore}
-        <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}>
-          <div class="page-progress" role="status">Loading more… {rows.length.toLocaleString()} loaded</div>
-        </div></div>
+      {#if hasMore}
+        <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
+      {:else}
+        <Button size="sm" surface="outline" label="Reload view" onclick={() => onRetry?.()} />
       {/if}
     </div>
-  </div>
+  {/if}
+  {#if loadingMore}
+    <div class="page-progress" role="status">Loading more… {rows.length.toLocaleString()} loaded</div>
+  {/if}
 </section>
 
 <style>
-  .cell--people :global(.kit-tooltip) { white-space: normal; overflow-wrap: anywhere; }
   .everything-table {
     display: flex;
     min-height: 0;
@@ -652,84 +650,76 @@
     box-shadow: var(--shadow-sm);
   }
 
-  .table-header,
-  .data-row {
-    display: grid;
-    align-items: center;
-    grid-template-columns: var(--row-template);
-  }
-
-  .table-grid {
-    display: flex;
-    min-height: 0;
+  /* VirtualTable's own box scrolls both ways, so the header stays stuck while
+   * a narrow list scrolls sideways. Scroll positions are restored by the
+   * grid itself, so the browser's scroll anchoring stays out of it. */
+  .everything-table :global(.everything-table__frame) {
     flex: 1;
-    flex-direction: column;
-    overflow: auto;
-    overflow-anchor: none;
-    outline: none;
+    min-height: 0;
+    box-shadow: none;
   }
 
-  .table-grid:focus-visible {
+  .everything-table :global(.kit-table-viewport) {
+    overflow-anchor: none;
+  }
+
+  /* The active row shows where the grid's focus is. */
+  .everything-table :global(.kit-table:focus-visible) {
     outline: none;
   }
 
   /* Column headers use the small sentence-case label voice; the sheen under the
    * header hairline gives the sticky edge its machined depth. */
-  .table-header {
-    position: sticky;
-    z-index: 1;
-    top: 0;
-    flex: 0 0 auto;
-    min-height: 30px;
-    border-bottom: 1px solid var(--border-default);
+  .everything-table :global(thead th.kit-th) {
+    height: 30px;
+    padding: 0 var(--space-4);
     background: var(--bg-surface);
-    box-shadow: 0 1px 0 var(--hairline-sheen);
+    box-shadow: inset 0 -1px 0 var(--border-default), 0 1px 0 var(--hairline-sheen);
     color: var(--text-muted);
     font-size: var(--font-size-2xs);
     font-weight: 600;
-  }
-
-  .header-cell--time,
-  .header-cell--size {
-    text-align: right;
-  }
-
-  .header-sort {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    font: inherit;
-    text-transform: inherit;
-  }
-
-  .header-sort:hover {
-    color: var(--text-primary);
-  }
-
-  .header-sort :global(svg) {
-    flex: 0 0 auto;
-    color: var(--accent-blue);
-  }
-
-  .table-header span,
-  .cell {
-    min-width: 0;
-    padding: 0 var(--space-4);
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .selection-header,
+  .everything-table :global(thead th.selection-header) {
+    padding: 0;
+  }
+
+  .everything-table :global(thead th.selection-header .kit-th__label) {
+    display: flex;
+    justify-content: center;
+  }
+
+  .everything-table :global(thead th.header-cell--attachments) {
+    text-align: center;
+  }
+
+  .everything-table :global(.kit-th__sort-btn) {
+    gap: var(--space-2);
+    text-transform: inherit;
+  }
+
+  .everything-table :global(.kit-th__sort-btn:hover) {
+    color: var(--text-primary);
+  }
+
+  .everything-table :global(tbody td) {
+    padding: 0 var(--space-4);
+    overflow: hidden;
+    border-bottom: 0;
+    color: inherit;
+    font-size: inherit;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+
   .selection-cell {
-    display: grid;
-    min-width: 0;
-    place-items: center;
+    text-align: center;
+  }
+
+  .everything-table :global(tbody td.selection-cell) {
+    padding: 0;
   }
 
   .selection-cell :global(.selection-checkbox) {
@@ -740,34 +730,23 @@
 
   .data-row:hover .selection-cell :global(.selection-checkbox),
   .data-row:focus-within .selection-cell :global(.selection-checkbox),
-  .table-grid.selection-mode .selection-cell :global(.selection-checkbox) {
+  .everything-table.selection-mode .selection-cell :global(.selection-checkbox) {
     opacity: 1;
     transform: scale(1);
   }
 
-  .table-body {
-    position: relative;
-    min-height: 200px;
-    flex: 0 0 auto;
-  }
-
-  .virtual-spacer {
-    position: relative;
-    min-width: 900px;
-  }
-
-  .virtual-window {
-    position: absolute;
-    inset: 0 0 auto;
-  }
-
+  /* Rows are exactly the row height VirtualTable windows them at; dividers
+   * are drawn inside the row so they add no height. */
   .data-row,
   .skeleton-row {
     height: var(--table-row-height);
-    border-bottom: 1px solid var(--border-muted);
+    box-shadow: inset 0 -1px 0 var(--border-muted);
   }
 
+  /* The active row shows its accent bar; it takes a fill only while the
+   * grid has keyboard focus (below). */
   .data-row {
+    background: transparent;
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
     font-variant-numeric: tabular-nums;
@@ -786,10 +765,10 @@
   .data-row--active {
     border-start-start-radius: 0;
     border-end-start-radius: 0;
-    box-shadow: inset 2px 0 0 var(--accent-blue);
+    box-shadow: inset 2px 0 0 var(--accent-blue), inset 0 -1px 0 var(--border-muted);
   }
 
-  .table-grid:focus-visible .data-row--active:not(.data-row--selected):not(.data-row--inspected) {
+  :global(.kit-table:focus-visible) .data-row--active:not(.data-row--selected):not(.data-row--inspected) {
     background: color-mix(in srgb, var(--accent-blue) 8%, var(--bg-surface));
   }
 
@@ -798,11 +777,11 @@
   .data-row.data-row--selected {
     border-start-start-radius: 0;
     border-end-start-radius: 0;
-    border-bottom-color: transparent;
     background: linear-gradient(to right, var(--accent-blue) 3px, var(--selected-list-bg, var(--selected-bg)) 3px);
     box-shadow: none;
   }
 
+  .cell--people :global(.kit-tooltip) { white-space: normal; overflow-wrap: anywhere; }
   .cell--people :global(.kit-tooltip-trigger) { max-width: 100%; }
   .people-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -818,7 +797,7 @@
     border-start-start-radius: 0;
     border-end-start-radius: 0;
     background: var(--selected-list-bg);
-    box-shadow: inset 2px 0 0 var(--accent-blue);
+    box-shadow: inset 2px 0 0 var(--accent-blue), inset 0 -1px 0 var(--border-muted);
   }
 
   .mailbox-status { display: block; color: var(--text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
@@ -856,19 +835,15 @@
     text-align: center;
   }
 
-  .skeletons {
-    min-height: 200px;
+  .everything-table :global(tbody td.empty) {
+    padding: var(--space-8);
+    white-space: normal;
   }
 
-  .skeleton-row {
-    grid-template-columns: var(--row-template);
-    display: grid;
-    align-items: center;
-  }
-
-  .skeleton-cell {
-    min-width: 0;
-    padding: 0 var(--space-4);
+  .everything-table :global(tbody tr.state-row > td) {
+    padding: 0;
+    overflow: visible;
+    white-space: normal;
   }
 
   .skeleton-cell i {
@@ -909,22 +884,20 @@
   }
 
   .page-error {
-    position: sticky;
-    bottom: 0;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: var(--space-3);
     padding: var(--space-2) var(--space-4);
+    border-top: 1px solid var(--border-muted);
     background: var(--bg-surface);
     color: var(--text-danger);
     font-size: var(--font-size-xs);
   }
 
   .page-progress {
-    position: sticky;
-    bottom: 0;
     padding: var(--space-2) var(--space-4);
+    border-top: 1px solid var(--border-muted);
     background: var(--bg-surface);
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
@@ -946,9 +919,28 @@
       scroll-behavior: auto !important;
     }
   }
+
+  /* A phone shows each row as a card of three lines. The table lays out as
+   * plain blocks there, since a row laid out as a grid inside a table would
+   * shrink into its first column. */
   @media (max-width: 640px) {
-    .virtual-spacer { min-width: 0; }
+    .everything-table :global(.kit-table),
+    .everything-table :global(.kit-table > thead),
+    .everything-table :global(.kit-table > tbody) {
+      display: block;
+    }
+    /* Only the select-all checkbox shows in a phone's header. */
+    .everything-table :global(.kit-table > thead > tr) {
+      display: flex;
+      align-items: center;
+      padding: 0 var(--pane-pad-x);
+    }
+    .everything-table :global(thead th.kit-th) { box-shadow: none; }
+    .everything-table :global(thead th.selection-header) { display: flex; align-items: center; width: 16px !important; }
     .data-row {
+      display: grid;
+      width: 100%;
+      box-sizing: border-box;
       grid-template-columns: 16px minmax(0, 1fr) auto auto auto;
       grid-template-areas: 'kind people att size time' 'title title title title title' 'excerpt excerpt excerpt excerpt excerpt';
       align-content: center;
@@ -956,13 +948,13 @@
       row-gap: var(--space-1);
       padding: var(--pane-pad-y) var(--pane-pad-x);
     }
-    .cell, .selection-cell { padding: 0; }
+    .everything-table :global(tbody .data-row > td) { display: block; padding: 0; }
     .data-row:not(:has(.cell--size)) {
       grid-template-columns: 16px minmax(0, 1fr) auto auto;
       grid-template-areas: 'kind people att time' 'title title title title' 'excerpt excerpt excerpt excerpt';
     }
     .selection-cell { grid-area: kind; z-index: 1; }
-    .data-row:hover .selection-cell ~ .cell--kind, .data-row:focus-within .selection-cell ~ .cell--kind, .selection-mode .selection-cell ~ .cell--kind { visibility: hidden; }
+    .data-row:hover .selection-cell ~ .cell--kind, .data-row:focus-within .selection-cell ~ .cell--kind, .everything-table.selection-mode .selection-cell ~ .cell--kind { visibility: hidden; }
     .cell--kind { grid-area: kind; justify-self: center; color: var(--artifact-ink); }
     .cell--kind :global(.row-kind__label) { display: none; }
     .cell--people { grid-area: people; font-weight: 500; }
@@ -972,9 +964,8 @@
     .cell--size { grid-area: size; font-size: var(--font-size-xs); }
     .cell--title { grid-area: title; }
     .cell--excerpt { grid-area: excerpt; color: var(--text-muted); font-size: var(--font-size-xs); }
-    .table-header { grid-template-columns: 16px; padding: 0 var(--pane-pad-x); box-shadow: none; }
-    .table-header .selection-header { padding: 0; }
-    .skeleton-row { grid-template-columns: minmax(0, 1fr); }
+    .skeleton-row { display: grid; width: 100%; box-sizing: border-box; grid-template-columns: minmax(0, 1fr); align-items: center; padding: 0 var(--pane-pad-x); }
+    .everything-table :global(tbody .skeleton-row > td) { display: block; padding: 0; }
     .skeleton-cell:not(:first-child) { display: none; }
   }
 </style>
