@@ -94,8 +94,8 @@ func (s *Server) handleVisualStatus(w http.ResponseWriter, r *http.Request) {
 					"configure an API key for cross-origin access")
 			return
 		}
-		if allowed, retryAfter := s.visualCoverageRateLimiter.AllowWithRetryAfter(s.routeRateLimitKey(r)); !allowed {
-			writeRateLimitExceededWithScope(w, rateLimitScopeVisualCoverage, retryAfter)
+		if !s.visualCoverageRateLimiter.Allow(s.routeRateLimitKey(r)) {
+			writeRateLimitExceeded(w)
 			return
 		}
 		releaseSlot, ok := s.acquireRouteSlot(

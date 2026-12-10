@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 )
 
@@ -203,35 +203,15 @@ func (rl *RateLimiter) evictLoop() {
 
 // Allow checks if a request from the given key should be allowed.
 func (rl *RateLimiter) Allow(key string) bool {
-	allowed, _ := rl.AllowWithRetryAfter(key)
-	return allowed
-}
-
-// AllowWithRetryAfter checks whether a request from key is allowed and, when
-// rejected, returns the rounded-up wait duration until the next token is
-// available (at least 1 second).
-func (rl *RateLimiter) AllowWithRetryAfter(key string) (bool, time.Duration) {
 	rl.mu.Lock()
 	entry, exists := rl.limiters[key]
 	if !exists {
 		entry = &rateLimiterEntry{limiter: rate.NewLimiter(rl.rate, rl.burst)}
 		rl.limiters[key] = entry
 	}
-	now := time.Now()
-	entry.lastSeen = now
-	limiter := entry.limiter
+	entry.lastSeen = time.Now()
 	rl.mu.Unlock()
-
-	if limiter.AllowN(now, 1) {
-		return true, 0
-	}
-	limit := limiter.Limit()
-	if limit <= 0 {
-		return false, time.Second
-	}
-	deficit := max(1.0-limiter.TokensAt(now), 0.0)
-	seconds := max(int(math.Ceil(deficit/float64(limit))), 1)
-	return false, time.Duration(seconds) * time.Second
+	return entry.limiter.Allow()
 }
 
 // clientIP extracts the host IP from RemoteAddr, stripping the port.
@@ -471,8 +451,8 @@ func RateLimitMiddleware(
 			}
 
 			ip := clientIP(r)
-			if allowed, retryAfter := limiter.AllowWithRetryAfter(ip); !allowed {
-				writeRateLimitExceededWithScope(w, rateLimitScopeIP, retryAfter)
+			if !limiter.Allow(ip) {
+				writeRateLimitExceeded(w)
 				return
 			}
 
@@ -482,12 +462,10 @@ func RateLimitMiddleware(
 }
 
 const (
-	rateLimitScopeHeader         = "X-Msgvault-Rate-Limit-Scope"
-	rateLimitScopeIP             = "ip"
-	rateLimitScopeCredential     = "credential"
-	rateLimitScopeChangeFeed     = "change_feed"
-	rateLimitScopeMediaSearch    = "media_search"
-	rateLimitScopeVisualCoverage = "visual_coverage"
+	changeFeedConcurrency     = 2
+	mediaSearchConcurrency    = 2
+	visualCoverageConcurrency = 1
+	defaultRouteSlotWait      = 5 * time.Second
 )
 
 // generalRateLimitMiddleware classifies request authentication once, enforces
@@ -500,8 +478,8 @@ func (s *Server) generalRateLimitMiddleware(next http.Handler) http.Handler {
 		r = r.WithContext(withPreclassifiedAuth(r.Context(), auth))
 
 		if r.Method == http.MethodPost && r.URL.Path == sessionLoginPath {
-			if allowed, retryAfter := s.rateLimiter.AllowWithRetryAfter(clientIP(r)); !allowed {
-				writeRateLimitExceededWithScope(w, rateLimitScopeIP, retryAfter)
+			if !s.rateLimiter.Allow(clientIP(r)) {
+				writeRateLimitExceeded(w)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -514,31 +492,55 @@ func (s *Server) generalRateLimitMiddleware(next http.Handler) http.Handler {
 		}
 
 		if credKey, ok := credentialRateLimitKey(auth); ok {
-			if s.authRateLimiter != nil {
-				if allowed, retryAfter := s.authRateLimiter.AllowWithRetryAfter(credKey); !allowed {
-					writeRateLimitExceededWithScope(w, rateLimitScopeCredential, retryAfter)
-					return
-				}
+			if s.authRateLimiter != nil && !s.authRateLimiter.Allow(credKey) {
+				writeRateLimitExceeded(w)
+				return
 			}
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		if allowed, retryAfter := s.rateLimiter.AllowWithRetryAfter(clientIP(r)); !allowed {
-			writeRateLimitExceededWithScope(w, rateLimitScopeIP, retryAfter)
+		if !s.rateLimiter.Allow(clientIP(r)) {
+			writeRateLimitExceeded(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func writeRateLimitExceededWithScope(w http.ResponseWriter, scope string, retryAfter time.Duration) {
-	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
-	w.Header().Set("Content-Type", applicationJSONMediaType)
-	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	if scope != "" {
-		w.Header().Set(rateLimitScopeHeader, scope)
+func (s *Server) acquireRouteSlot(
+	w http.ResponseWriter, r *http.Request, sem *semaphore.Weighted, busyCode, busyMsg string,
+) (func(), bool) {
+	if sem == nil {
+		return func() {}, true
 	}
+	waitLimit := s.routeSlotWait
+	if waitLimit <= 0 {
+		waitLimit = defaultRouteSlotWait
+	}
+	waitCtx, cancel := context.WithTimeout(r.Context(), waitLimit)
+	defer cancel()
+	if err := sem.Acquire(waitCtx, 1); err != nil {
+		if r.Context().Err() != nil {
+			if !s.writeIfContextError(w, r.Context().Err()) {
+				writeError(w, http.StatusServiceUnavailable, "query_canceled", "the request was canceled before it completed")
+			}
+			return nil, false
+		}
+		if busyCode != "" {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, busyCode, busyMsg)
+		} else {
+			writeRateLimitExceeded(w)
+		}
+		return nil, false
+	}
+	return func() { sem.Release(1) }, true
+}
+
+func writeRateLimitExceeded(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", applicationJSONMediaType)
+	w.Header().Set("Retry-After", "1")
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = w.Write([]byte(`{"error":"rate_limit_exceeded","message":"Too many requests. Please slow down."}`))
 }

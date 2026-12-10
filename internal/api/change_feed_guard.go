@@ -28,8 +28,8 @@ func (s *Server) changeFeedGuard(next http.HandlerFunc) http.HandlerFunc {
 		// Key on the authenticated credential when present so distinct callers
 		// behind one IP or proxy do not starve each other, and cap server-wide
 		// concurrency so many callers cannot pile onto the SQLite writer lock.
-		if allowed, retryAfter := s.changesRateLimiter.AllowWithRetryAfter(s.routeRateLimitKey(r)); !allowed {
-			writeRateLimitExceededWithScope(w, rateLimitScopeChangeFeed, retryAfter)
+		if !s.changesRateLimiter.Allow(s.routeRateLimitKey(r)) {
+			writeRateLimitExceeded(w)
 			return
 		}
 		releaseSlot, ok := s.acquireRouteSlot(w, r, s.changesSlots, "", "")

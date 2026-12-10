@@ -46,6 +46,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	webapp "go.kenn.io/msgvault/internal/web"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -320,12 +321,12 @@ type Server struct {
 	rateLimiter               *RateLimiter
 	authRateLimiter           *RateLimiter
 	changesRateLimiter        *RateLimiter
-	changesSlots              *routeSlotSemaphore
+	changesSlots              *semaphore.Weighted
 	changesScanBudget         int
 	mediaSearchRateLimiter    *RateLimiter
-	mediaSearchSlots          *routeSlotSemaphore
+	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter
-	visualCoverageSlots       *routeSlotSemaphore
+	visualCoverageSlots       *semaphore.Weighted
 	routeSlotWait             time.Duration
 	idleTracker               *IdleTracker
 	operationGate             OperationGate
@@ -804,13 +805,13 @@ func (s *Server) setupRouter() http.Handler {
 	}
 	s.changesRateLimiter = NewRateLimiter(
 		changeFeedRequestsPerSecond, changeFeedRequestBurst)
-	s.changesSlots = newRouteSlotSemaphore(rateLimitScopeChangeFeed, changeFeedConcurrency)
+	s.changesSlots = semaphore.NewWeighted(changeFeedConcurrency)
 	s.mediaSearchRateLimiter = NewRateLimiter(
 		mediaSearchRequestsPerSecond, mediaSearchRequestBurst)
-	s.mediaSearchSlots = newRouteSlotSemaphore(rateLimitScopeMediaSearch, mediaSearchConcurrency)
+	s.mediaSearchSlots = semaphore.NewWeighted(mediaSearchConcurrency)
 	s.visualCoverageRateLimiter = NewRateLimiter(
 		visualCoverageScansPerSecond, visualCoverageScanBurst)
-	s.visualCoverageSlots = newRouteSlotSemaphore(rateLimitScopeVisualCoverage, visualCoverageConcurrency)
+	s.visualCoverageSlots = semaphore.NewWeighted(visualCoverageConcurrency)
 	if s.routeSlotWait <= 0 {
 		s.routeSlotWait = defaultRouteSlotWait
 	}

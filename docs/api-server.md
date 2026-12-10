@@ -1685,11 +1685,10 @@ change without the message reappearing. Refresh those on your own schedule.
 > rate, whereas eight clients running an equivalent plain `SELECT` left **49%**.
 > One consumer polling once a second is free. The endpoint limits each
 > authenticated credential (or client IP when unauthenticated) to two requests
-> per second with a burst of four, caps concurrent requests server-wide with a
-> short queue wait, and reports any wait in `Server-Timing`; honor a `429`
-> response's `Retry-After` header. Poll on an interval, and drain a backlog
-> with `has_more` or a larger `limit` instead of polling faster. PostgreSQL
-> establishes the same bound without taking a lock.
+> per second with a burst of four and caps concurrent requests server-wide with
+> a short queue wait; honor a `429` response's `Retry-After` header. Poll on an
+> interval, and drain a backlog with `has_more` or a larger `limit` instead of
+> polling faster. PostgreSQL establishes the same bound without taking a lock.
 
 **The cursor is opaque.** Store the `next_cursor` returned by a response and
 send it back unchanged; do not parse, construct, compare, or order cursors. What
@@ -3974,12 +3973,10 @@ The API uses two separate general rate limiters, configurable under
   Keying by credential isolates distinct agents and prevents a reverse proxy
   from collapsing all authenticated callers into one IP bucket.
 
-When a request exceeds a limit, the server responds with HTTP `429`, a
-`Retry-After` header giving the wait in seconds, and
-`X-Msgvault-Rate-Limit-Scope` naming the bucket that fired (`ip`, `credential`,
-`change_feed`, `media_search`, or `visual_coverage`). The `msgvault` daemon
-client honors `Retry-After` on `429` responses automatically for replayable
-requests.
+When a request exceeds a limit, the server responds with HTTP `429` and a
+`Retry-After` header telling you how long to wait before retrying. The
+`msgvault` daemon client honors `Retry-After` on `429` responses automatically
+for replayable requests.
 
 Trusted loopback requests skip the general limiter when no API key is
 configured, or when the request carries a valid owner API key, remote client
@@ -3990,8 +3987,7 @@ session login requests, stay under the strict per-IP limit.
 
 Three resource-intensive routes apply their own per-credential rate limits
 (falling back to IP when unauthenticated or keyless) plus server-wide
-concurrency caps with a brief queue wait (reported via `Server-Timing` when a
-request queues):
+concurrency caps with a brief queue wait:
 
 - `GET /api/v1/messages/changes`: 2 req/s (burst 4), up to 2 concurrent requests
 - `GET /api/v1/media/search`: 1 req/s (burst 2), up to 2 concurrent requests

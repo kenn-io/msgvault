@@ -289,68 +289,46 @@ type ServerConfig struct {
 }
 
 const (
-	// DefaultServerRateLimitRPS is the default per-IP rate limit for
-	// unauthenticated, failed-auth, and session-login requests.
-	DefaultServerRateLimitRPS = 10.0
-	// DefaultServerRateLimitBurst is the default per-IP burst size for
-	// unauthenticated, failed-auth, and session-login requests.
-	DefaultServerRateLimitBurst = 20
-	// DefaultServerAuthRateLimitRPS is the default per-credential rate limit
-	// for authenticated remote and delegated callers.
-	DefaultServerAuthRateLimitRPS = 100.0
-	// DefaultServerAuthRateLimitBurst is the default per-credential burst size
-	// for authenticated remote and delegated callers.
+	DefaultServerRateLimitRPS       = 10.0
+	DefaultServerRateLimitBurst     = 20
+	DefaultServerAuthRateLimitRPS   = 100.0
 	DefaultServerAuthRateLimitBurst = 200
 )
 
 func derivedRateLimitBurst(rps float64) int {
-	doubled := math.Ceil(rps * 2)
-	if doubled >= float64(math.MaxInt32) {
-		return math.MaxInt32
+	if doubled := math.Ceil(rps * 2); doubled < float64(math.MaxInt32) {
+		return max(int(doubled), 1)
 	}
-	return max(int(doubled), 1)
+	return math.MaxInt32
 }
 
 // EffectiveRateLimit returns the per-IP requests/second and burst applied to
 // unauthenticated, failed-auth, and session-login requests.
-func (s *ServerConfig) EffectiveRateLimit() (rps float64, burst int) {
-	rps = s.RateLimitRPS
+func (s *ServerConfig) EffectiveRateLimit() (float64, int) {
+	rps := s.RateLimitRPS
 	if rps == 0 {
 		rps = DefaultServerRateLimitRPS
 	}
-	burst = s.RateLimitBurst
-	if burst == 0 {
-		if s.RateLimitRPS == 0 {
-			burst = DefaultServerRateLimitBurst
-		} else {
-			burst = derivedRateLimitBurst(rps)
-		}
+	if s.RateLimitBurst > 0 {
+		return rps, s.RateLimitBurst
 	}
-	return rps, burst
+	return rps, derivedRateLimitBurst(rps)
 }
 
 // EffectiveAuthRateLimit returns the per-credential requests/second, burst,
-// and whether authenticated rate limiting is enabled. An explicit
-// auth_rate_limit_rps = 0 disables authenticated rate limiting.
-func (s *ServerConfig) EffectiveAuthRateLimit() (rps float64, burst int, enabled bool) {
+// and whether authenticated rate limiting is enabled (auth_rate_limit_rps = 0 disables it).
+func (s *ServerConfig) EffectiveAuthRateLimit() (float64, int, bool) {
 	if s.AuthRateLimitRPS != nil && *s.AuthRateLimitRPS == 0 {
 		return 0, 0, false
 	}
-	if s.AuthRateLimitRPS == nil {
-		rps = DefaultServerAuthRateLimitRPS
-	} else {
+	rps := DefaultServerAuthRateLimitRPS
+	if s.AuthRateLimitRPS != nil {
 		rps = *s.AuthRateLimitRPS
 	}
-	if s.AuthRateLimitBurst == nil {
-		if s.AuthRateLimitRPS == nil {
-			burst = DefaultServerAuthRateLimitBurst
-		} else {
-			burst = derivedRateLimitBurst(rps)
-		}
-	} else {
-		burst = *s.AuthRateLimitBurst
+	if s.AuthRateLimitBurst != nil {
+		return rps, *s.AuthRateLimitBurst, true
 	}
-	return rps, burst, true
+	return rps, derivedRateLimitBurst(rps), true
 }
 
 // RemoteClientConfig grants a remote CLI read-only API access with its own key.
