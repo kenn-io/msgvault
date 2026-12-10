@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { importMailFile, importSummary } from './mail-file';
+import { importLog, importMailFile, importSummary } from './mail-file';
 import type { APIClient } from '../api/client';
 import { runCLI } from '../api/generated/api/api';
 
@@ -22,15 +22,20 @@ describe('importSummary', () => {
   const mbox = (added: number, withErrors: boolean, file: string) => `Import complete.\n${result(added, withErrors, file)}`;
   const pst = (added: number, withErrors: boolean, file: string) => `Import complete (with errors).\n${result(added, withErrors, file)}    y\nResult: added=900 with_errors=false file=z\n`;
   it.each([
-    [mbox(1, false, 'a.mbox'), 'Added 1 new message from a.mbox.'],
-    [mbox(1240, false, 'All mail.mbox'), 'Added 1,240 new messages from All mail.mbox.'],
-    [mbox(0, false, 'All mail.mbox'), 'No new messages in All mail.mbox.'],
-    [mbox(3, true, 'a.mbox'), 'Added 3 new messages from a.mbox. The importer reported errors. See Details.'],
-    [pst(2, true, 'a.pst'), 'Added 2 new messages from a.pst. The importer reported errors. See Details.'],
-    [mbox(3, false, 'a b=c 100% d e\nf.mbox'), 'Added 3 new messages from a b=c 100% d e\nf.mbox.'],
-    ['Import complete.\nResult: added=3 with_errors=false file=a%FF.mbox\n', 'Added 3 new messages from a%FF.mbox.'],
+    [mbox(1, false, 'a.mbox'), 'Added 1 new message from “a.mbox”.'],
+    [mbox(1240, false, 'All mail.mbox'), 'Added 1,240 new messages from “All mail.mbox”.'],
+    [mbox(0, false, 'All mail.mbox'), 'No new messages in “All mail.mbox”.'],
+    [mbox(3, true, 'a.mbox'), 'Added 3 new messages from “a.mbox”. The importer reported errors. See Details.'],
+    [pst(2, true, 'a.pst'), 'Added 2 new messages from “a.pst”. The importer reported errors. See Details.'],
+    [mbox(3, false, 'a b=c 100% d e\nf.mbox'), 'Added 3 new messages from “a b=c 100% d e\nf.mbox”.'],
+    ['Import complete.\nResult: added=3 with_errors=false file=a%FF.mbox\n', 'Added 3 new messages from “a%FF.mbox”.'],
   ])('says what the import added', (stdout, sentence) => {
     expect(importSummary(stdout)).toBe(sentence);
+  });
+
+  it('leaves the Result line out of the log people read, keeping later text from the file', () => {
+    expect(importLog(pst(2, true, 'a.pst'))).toBe('Import complete (with errors).\n    y\nResult: added=900 with_errors=false file=z\n');
+    expect(importLog('Import complete.\n')).toBe('Import complete.\n');
   });
 
   it('has no sentence when the importer printed no Result line', () => {

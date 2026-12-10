@@ -15,19 +15,26 @@ export function unquoteMailPath(path: string): string {
   return path.length >= 2 && path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path;
 }
 
+const resultLine = /^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m;
+
 /**
  * One sentence from the `Result:` line `import-mbox` and `import-pst` print right after their header (printImportResult in
  * cmd/msgvault/cmd/import_mbox.go), or undefined when there is none. Only the first match counts, since text from the
  * imported file prints later. The importer percent-encodes the file's base name; one that isn't UTF-8 shows encoded.
  */
 export function importSummary(stdout: string): string | undefined {
-  const result = stdout.match(/^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m);
+  const result = stdout.match(resultLine);
   if (!result) return undefined;
   const added = Number(result[1]);
   let file = result[3];
   try { file = decodeURIComponent(file); } catch { /* not UTF-8: keep the encoded name */ }
-  const sentence = added ? `Added ${messageCount(added).replace(/ (messages?)$/, ' new $1')} from ${file}.` : `No new messages in ${file}.`;
+  const sentence = added ? `Added ${messageCount(added).replace(/ (messages?)$/, ' new $1')} from “${file}”.` : `No new messages in “${file}”.`;
   return result[2] === 'true' ? `${sentence} The importer reported errors. See Details.` : sentence;
+}
+
+/** The importer's output without the `Result:` line importSummary reads, which people only need as the sentence. */
+export function importLog(stdout: string): string {
+  return stdout.replace(new RegExp(`${resultLine.source}\\n?`, 'm'), '');
 }
 
 /** Aborting the signal stops the import; a rerun resumes it. */
