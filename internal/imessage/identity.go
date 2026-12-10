@@ -3,10 +3,13 @@ package imessage
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,6 +81,11 @@ type SyncCursor struct {
 	GUID        string `json:"guid,omitempty"`
 	FirstROWID  int64  `json:"first_rowid,omitempty"`
 	FirstGUID   string `json:"first_guid,omitempty"`
+	// CheckedDigest and ArchiveRevision record a passed identity check: chat.db
+	// had the fingerprint CheckedDigest while the archive's iMessage revision was
+	// ArchiveRevision. Evidence exists when CheckedDigest is set.
+	CheckedDigest   string `json:"checked_digest,omitempty"`
+	ArchiveRevision int64  `json:"archive_revision,omitempty"`
 }
 
 // ParseSyncCursor parses a stored apple_messages sync_cursor JSON blob.
@@ -112,6 +120,41 @@ type sourceIdentityCheck struct {
 	hasCursor  bool
 	dbFirst    messageAnchor
 	hasDBFirst bool
+
+	// Evidence for the cursor the caller may save after an import that wrote nothing.
+	archiveMatched int
+	checkedDigest  string
+	revision       int64
+	revisionKnown  bool
+}
+
+// chatDBFingerprint hashes every message's ROWID and GUID without reading message
+// bodies. A matching fingerprint means chat.db holds the same message identities
+// as when a check passed, so a replacement database with different GUIDs cannot
+// match.
+func (c *Client) chatDBFingerprint(ctx context.Context) (string, error) {
+	h := sha256.New()
+	rows, err := c.db.QueryContext(ctx, `SELECT ROWID, COALESCE(guid, '') FROM message ORDER BY ROWID`)
+	if err != nil {
+		return "", fmt.Errorf("fingerprint chat.db: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var rowID int64
+		var guid string
+		if err := rows.Scan(&rowID, &guid); err != nil {
+			return "", fmt.Errorf("fingerprint chat.db: %w", err)
+		}
+		writeFingerprintRow(h, rowID, guid)
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("fingerprint chat.db: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func writeFingerprintRow(h io.Writer, rowID int64, guid string) {
+	fmt.Fprintf(h, "%d:%d:%s;", rowID, len(guid), guid)
 }
 
 func archivedMessageGUID(raw []byte) (string, bool) {
@@ -127,19 +170,21 @@ func archivedMessageGUID(raw []byte) (string, bool) {
 	return payload.GUID, payload.GUID != ""
 }
 
-func checkArchivedMessageGUID(rowID int64, incomingGUID string, archivedRaw []byte) error {
+// checkArchivedMessageGUID reports whether the archived payload carried a GUID and
+// fails when that GUID differs from the incoming one.
+func checkArchivedMessageGUID(rowID int64, incomingGUID string, archivedRaw []byte) (bool, error) {
 	archivedGUID, ok := archivedMessageGUID(archivedRaw)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	if incomingGUID != archivedGUID {
-		return &MessageIdentityMismatchError{
+		return true, &MessageIdentityMismatchError{
 			ROWID:        rowID,
 			ArchivedGUID: archivedGUID,
 			IncomingGUID: incomingGUID,
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func checkPageGUIDs(rows []messageRow, stored map[string]store.StoredMessage) error {
@@ -148,7 +193,7 @@ func checkPageGUIDs(rows []messageRow, stored map[string]store.StoredMessage) er
 			continue
 		}
 		if existing, ok := stored[strconv.FormatInt(msg.ROWID, 10)]; ok {
-			if err := checkArchivedMessageGUID(msg.ROWID, msg.GUID, existing.Raw); err != nil {
+			if _, err := checkArchivedMessageGUID(msg.ROWID, msg.GUID, existing.Raw); err != nil {
 				return err
 			}
 		}
@@ -297,6 +342,34 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 	if batchSize <= 0 {
 		batchSize = defaultPageSize
 	}
+	// The revision is read before the check reads the archive: a write after it
+	// advances the counter past it, so evidence saved under it cannot describe
+	// archive bytes the check never saw.
+	revision, revisionKnown, err := s.ImessageRawRevisionContext(ctx)
+	if err != nil {
+		return check, err
+	}
+	check.revision, check.revisionKnown = revision, revisionKnown
+	// Without a revision no evidence can be saved or matched, so no digest is computed.
+	if check.hasCursor && check.cursor.CheckedDigest != "" && revisionKnown && revision == check.cursor.ArchiveRevision {
+		fingerprint, err := c.chatDBFingerprint(ctx)
+		if err != nil {
+			return check, err
+		}
+		if c.afterFingerprint != nil {
+			c.afterFingerprint()
+		}
+		if fingerprint == check.cursor.CheckedDigest {
+			// Neither the archive's iMessage payloads nor chat.db changed since a check
+			// passed. Saving the evidence required an archive overlap, so one is counted.
+			check.archiveMatched, check.checkedDigest = 1, fingerprint
+			return check, nil
+		}
+	}
+	// The saved digest is hashed from the rows this scan checks, so it always
+	// describes the snapshot that was verified.
+	scanHash := sha256.New()
+	archiveMatched := 0
 	var scanAfter int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -318,18 +391,25 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 			return check, fmt.Errorf("verify incoming iMessage identities: %w", err)
 		}
 		for _, msg := range page {
+			writeFingerprintRow(scanHash, msg.ROWID, msg.GUID)
 			existing, ok := stored[strconv.FormatInt(msg.ROWID, 10)]
 			if !ok {
 				continue
 			}
-			if err := checkArchivedMessageGUID(msg.ROWID, msg.GUID, existing.Raw); err != nil {
+			hasGUID, err := checkArchivedMessageGUID(msg.ROWID, msg.GUID, existing.Raw)
+			if err != nil {
 				return check, err
 			}
-			if _, hasGUID := archivedMessageGUID(existing.Raw); hasGUID {
+			if hasGUID {
 				matched++
+				archiveMatched++
 			}
 		}
 		scanAfter = page[len(page)-1].ROWID
+	}
+	check.archiveMatched = archiveMatched
+	if revisionKnown {
+		check.checkedDigest = hex.EncodeToString(scanHash.Sum(nil))
 	}
 	if matched > 0 {
 		return check, nil
