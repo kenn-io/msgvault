@@ -106,7 +106,11 @@ describe('EverythingTable', () => {
 
     void rerender({ rows: [], selection: new ExploreSelectionState(), error: 'Synthetic failure' });
     const alert = screen.getByRole('alert');
-    expect(alert.closest('[role="gridcell"]')?.closest('[role="row"]')).not.toBeNull();
+    const cell = alert.closest('td');
+    expect(cell).not.toBeNull();
+    const stateRow = cell!.closest('tr');
+    expect(stateRow).not.toBeNull();
+    expect(grid.contains(stateRow)).toBe(true);
   });
 
   it('waits for computed row geometry before virtualizing and becomes ready reactively', async () => {
@@ -248,6 +252,20 @@ describe('EverythingTable', () => {
     await fireEvent.keyDown(grid, { key: ' ' });
     expect(selection.isSelected('message:2')).toBe(false);
     expect(selection.isSelected('message:1')).toBe(false);
+
+    // A checkbox pressed while the keyboard is in the column headers brings
+    // the keys back to the rows, so Space toggles that row, not a sort.
+    grid.focus();
+    await fireEvent.keyDown(grid, { key: 'Home' });
+    await fireEvent.keyDown(grid, { key: 'ArrowUp' });
+    expect(grid.querySelector('th[data-kit-active]')).not.toBeNull();
+    const third = screen.getByRole('checkbox', { name: 'Select Synthetic subject 3' });
+    await fireEvent.pointerDown(third);
+    await fireEvent.click(third);
+    expect(selection.isSelected('message:3')).toBe(true);
+    expect(grid.querySelector('th[data-kit-active]')).toBeNull();
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(selection.isSelected('message:3')).toBe(false);
   });
 
   it('requests another cursor page when navigation or scrolling reaches the loaded boundary', async () => {

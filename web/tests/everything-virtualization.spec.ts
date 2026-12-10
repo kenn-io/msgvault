@@ -152,7 +152,7 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
   await expect(grid.getByText('Synthetic subject 50000')).toBeVisible();
   expect(requests).toHaveLength(100);
   expect(requests.every(({ limit }) => (limit ?? 0) <= pageSize)).toBe(true);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
   const activeId = await grid.getAttribute('aria-activedescendant');
   expect(await page.locator(`#${activeId}`).count()).toBe(1);
 });
@@ -273,7 +273,7 @@ test('deep durable focus and scroll restore through real back and reload with 50
   await expect(grid.getByText('Synthetic subject 5500')).toBeVisible();
   expect(requests).toHaveLength(11);
   expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.goBack();
@@ -284,5 +284,32 @@ test('deep durable focus and scroll restore through real back and reload with 50
   await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-5500/);
   await expect(grid.getByText('Synthetic subject 5500')).toBeVisible();
   expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
+});
+
+test('a keyboard move saves the scroll position that reload restores', async ({ page }) => {
+  await page.route('**/api/session', (route) =>
+    route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } })
+  );
+  await page.route('**/api/v1/explore', (route) => route.fulfill({ json: {
+    rows: Array.from({ length: 1000 }, (_, index) => syntheticRow(index + 1)),
+    total_count: 1000, cache_revision: 'keyboard-anchor', search_provenance: {}
+  } }));
+  await page.goto('/?workspace=everything');
+  const grid = page.getByRole('grid', { name: 'Messages results' });
+  const scroller = messagesScroller(grid);
+  await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeVisible();
+  // A scroll saves its position; a keyboard move afterwards saves the new one.
+  await scroller.evaluate((element) => {
+    element.scrollTop = 300 * 36;
+    element.dispatchEvent(new Event('scroll'));
+  });
+  await expect(grid.getByText('Synthetic subject 301', { exact: true })).toBeVisible();
+  await grid.focus();
+  await page.keyboard.press('Home');
+  await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeInViewport();
+
+  await page.reload();
+  await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeInViewport();
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
 });

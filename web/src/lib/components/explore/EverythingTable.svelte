@@ -703,6 +703,9 @@
     color: var(--text-primary);
   }
 
+  /* Cells take their color and size from the row and their column; kit's
+   * table cells set both, so the column rules below are scoped under the
+   * row to outrank them. */
   .everything-table :global(tbody td) {
     padding: 0 var(--space-4);
     overflow: hidden;
@@ -723,6 +726,7 @@
   }
 
   .selection-cell :global(.selection-checkbox) {
+    margin-inline: auto;
     opacity: 0;
     transform: scale(0.9);
     transition: opacity 80ms ease-out, transform 80ms ease-out;
@@ -773,8 +777,8 @@
   }
 
   /* Selected rows read as one block: the fill and the 3px accent run under each
-   * row's divider, so neither a stripe nor a rule breaks them. */
-  .data-row.data-row--selected {
+   * row's divider, so neither a stripe, a rule, nor kit's hover breaks them. */
+  .everything-table .data-row.data-row--selected {
     border-start-start-radius: 0;
     border-end-start-radius: 0;
     background: linear-gradient(to right, var(--accent-blue) 3px, var(--selected-list-bg, var(--selected-bg)) 3px);
@@ -807,9 +811,9 @@
     font-weight: 600;
   }
 
-  .cell--time,
-  .cell--attachments,
-  .cell--size {
+  .data-row .cell--time,
+  .data-row .cell--attachments,
+  .data-row .cell--size {
     color: var(--text-muted);
   }
 
@@ -955,15 +959,15 @@
     }
     .selection-cell { grid-area: kind; z-index: 1; }
     .data-row:hover .selection-cell ~ .cell--kind, .data-row:focus-within .selection-cell ~ .cell--kind, .everything-table.selection-mode .selection-cell ~ .cell--kind { visibility: hidden; }
-    .cell--kind { grid-area: kind; justify-self: center; color: var(--artifact-ink); }
+    .data-row .cell--kind { grid-area: kind; justify-self: center; color: var(--artifact-ink); }
     .cell--kind :global(.row-kind__label) { display: none; }
-    .cell--people { grid-area: people; font-weight: 500; }
-    .cell--time { grid-area: time; font-size: var(--font-size-xs); }
+    .data-row .cell--people { grid-area: people; font-weight: 500; }
+    .data-row .cell--time { grid-area: time; font-size: var(--font-size-xs); }
     .cell--attachments { grid-area: att; }
     .no-attachments { display: none; }
-    .cell--size { grid-area: size; font-size: var(--font-size-xs); }
+    .data-row .cell--size { grid-area: size; font-size: var(--font-size-xs); }
     .cell--title { grid-area: title; }
-    .cell--excerpt { grid-area: excerpt; color: var(--text-muted); font-size: var(--font-size-xs); }
+    .data-row .cell--excerpt { grid-area: excerpt; color: var(--text-muted); font-size: var(--font-size-xs); }
     .skeleton-row { display: grid; width: 100%; box-sizing: border-box; grid-template-columns: minmax(0, 1fr); align-items: center; padding: 0 var(--pane-pad-x); }
     .everything-table :global(tbody .skeleton-row > td) { display: block; padding: 0; }
     .skeleton-cell:not(:first-child) { display: none; }
