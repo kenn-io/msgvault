@@ -3,12 +3,12 @@ package sync
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -71,36 +71,26 @@ func (s *Syncer) queueChangedAttachmentRepairs(ctx context.Context, sourceID int
 		queued[id] = true
 	}
 
-	// Bound the amount of decoded RAW held in memory at once.
-	const batchSize = 100
-	for batch := range slices.Chunk(deferred, batchSize) {
-		var rawIDs []int64
-		for _, repair := range batch {
-			id := repair.SourceMessageID
-			s.deferredAttachmentRepairs[id] = attachmentInputFromDetail(repair.Detail)
-			if s.opts.AttachmentsDir != "" && s.pendingAttachmentRepairs[id]&materializeMIME == 0 {
-				rawIDs = append(rawIDs, repair.MessageID)
-			}
+	for _, repair := range deferred {
+		id := repair.SourceMessageID
+		input := attachmentInputFromDetail(repair.Detail)
+		s.deferredAttachmentRepairs[id] = input
+		if s.opts.AttachmentsDir == "" || s.pendingAttachmentRepairs[id]&materializeMIME != 0 {
+			continue
 		}
-		raws, err := s.store.GetMessageRawsContext(ctx, rawIDs)
-		if err != nil {
+		// Read and compare one RAW at a time so decoded messages never pile up.
+		raw, err := s.store.GetMessageRawContext(ctx, repair.MessageID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
 			return nil, err
 		}
-		for _, repair := range batch {
-			id := repair.SourceMessageID
-			if s.opts.AttachmentsDir == "" || s.pendingAttachmentRepairs[id]&materializeMIME != 0 {
-				continue
-			}
-			raw, ok := raws[repair.MessageID]
-			if ok && attachmentRepairInput(raw, attachmentDecoderVersion) == s.deferredAttachmentRepairs[id] {
-				continue
-			}
-			// Missing or invalid RAW follows normal replay, which records an
-			// actionable error or reacquires a missing original.
-			s.pendingAttachmentRepairs[id] |= materializeMIME
-			if !queued[id] {
-				ids = append(ids, id)
-			}
+		if err == nil && attachmentRepairInput(raw, attachmentDecoderVersion) == input {
+			continue
+		}
+		// Missing or invalid RAW follows normal replay, which records an
+		// actionable error or reacquires a missing original.
+		s.pendingAttachmentRepairs[id] |= materializeMIME
+		if !queued[id] {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil

@@ -1,8 +1,10 @@
 package sync
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +19,56 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
+
+func TestDeferredAttachmentRepairReadsOneRAWAtATime(t *testing.T) { //nolint:paralleltest // swaps process-wide SQL logging options and the default logger
+	e := attachmentPersistenceEnv(t)
+	ctx := t.Context()
+	const unchanged, missing, corrupt = "unchanged", "missing", "corrupt"
+	messageIDs := []string{unchanged, missing, corrupt}
+	raw := testMIMEWithAttachment()
+	for _, id := range messageIDs {
+		e.Mock.AddMessage(id, raw, []string{"INBOX"})
+	}
+	service := New(e.Mock, e.Store, &Options{AttachmentsDir: filepath.Join(e.TmpDir, "attachments")})
+	summary, err := service.Full(ctx, testEmail)
+	require.NoError(t, err)
+	require.Zero(t, summary.Errors)
+
+	source := e.CreateSource(t)
+	ids, err := e.Store.MessageExistsBatchContext(ctx, source.ID, messageIDs)
+	require.NoError(t, err)
+	require.Len(t, ids, len(messageIDs))
+	for _, id := range messageIDs {
+		require.NoError(t, e.Store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID:       summary.SyncRunID,
+			SourceMessageID: id,
+			Phase:           store.SyncRunItemPhaseAttachmentRepair,
+			Status:          store.SyncRunItemStatusSkipped,
+			ErrorKind:       syncItemKindAttachmentInconclusive,
+			ErrorMessage:    attachmentRepairInput(raw, attachmentDecoderVersion),
+		}))
+	}
+	_, err = e.Store.DB().ExecContext(ctx, e.Store.Rebind("DELETE FROM message_raw WHERE message_id = ?"), ids[missing])
+	require.NoError(t, err)
+	_, err = e.Store.DB().ExecContext(ctx, e.Store.Rebind("UPDATE message_raw SET raw_data = ?, compression = 'zlib' WHERE message_id = ?"), []byte("invalid zlib"), ids[corrupt])
+	require.NoError(t, err)
+
+	var trace bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&trace, nil)))
+	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+	t.Cleanup(func() {
+		store.ConfigureSQLLogging(store.SQLLogOptions{})
+		slog.SetDefault(previousLogger)
+	})
+	pending, err := service.pendingAcquisitionReplayIDs(ctx, source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{corrupt, missing}, pending)
+	assert.Equal(t, len(messageIDs), strings.Count(trace.String(), "FROM message_raw WHERE message_id ="),
+		"each deferred RAW must be read by primary key")
+	assert.NotContains(t, trace.String(), "FROM message_raw WHERE message_id IN",
+		"deferred comparisons must not issue a bulk RAW read")
+}
 
 func TestIncrementalAttachmentRepairDefersUndecodableRAW(t *testing.T) {
 	e := attachmentPersistenceEnv(t)
