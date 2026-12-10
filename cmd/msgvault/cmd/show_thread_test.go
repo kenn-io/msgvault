@@ -287,7 +287,8 @@ func TestShowThreadInvalidPaginationShowsUsage(t *testing.T) {
 			root.SetErr(&output)
 			err := executeRootContext(t.Context(), root)
 			require.ErrorContains(t, err, args[0]+" must be")
-			assert.Contains(t, output.String(), "Usage:")
+			assert.Equal(t, 2, ExitCode(err))
+			assert.Contains(t, output.String(), "hint:")
 		})
 	}
 }

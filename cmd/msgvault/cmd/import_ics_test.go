@@ -23,7 +23,8 @@ func TestImportICSCommandRequiresIdentifier(t *testing.T) {
 	root.SetArgs([]string{"--home", t.TempDir(), "--no-log-file", "import-ics", "example.ics"})
 	err := executeRootContext(t.Context(), root)
 	require.ErrorContains(t, err, "--identifier is required")
-	assert.Contains(t, output.String(), "Usage:")
+	assert.Equal(t, 2, ExitCode(err))
+	assert.Contains(t, output.String(), "hint:")
 }
 
 func TestImportICSCommandImportsFile(t *testing.T) {

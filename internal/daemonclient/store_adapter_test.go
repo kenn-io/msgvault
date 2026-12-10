@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -2194,4 +2195,50 @@ func TestGetCLIHybridSearchAttachmentMetadataAvailability(t *testing.T) {
 			assert.True(page.Results[0].Message.HasAttachments)
 		})
 	}
+}
+
+func TestRunCLICommandPreservesRecognizedStreamErrorCodes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		eventErr  string
+		wantCode  string
+		wantError string
+	}{
+		{name: "draft_not_found", eventErr: "draft_not_found", wantCode: "draft_not_found", wantError: "draft_not_found"},
+		{name: "revision_mismatch", eventErr: "revision_mismatch", wantCode: "revision_mismatch", wantError: "revision_mismatch"},
+		{name: "arbitrary prose stays unclassified", eventErr: "unexpected daemon failure", wantCode: "", wantError: "unexpected daemon failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			s := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal("/api/v1/cli/run", r.URL.Path)
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = fmt.Fprintf(w, `{"type":"error","error":%q}`+"\n", tc.eventErr)
+			})
+			err := s.RunCLICommand(t.Context(), CLIRunRequest{Args: []string{"draft-get", "d1"}}, nil)
+			require.Error(err)
+			cliErr, ok := errors.AsType[*CLIRunError](err)
+			require.True(ok)
+			assert.Equal(tc.wantCode, cliErr.APIErrorCode())
+			assert.Equal(tc.wantError, cliErr.Error())
+		})
+	}
+}
+
+func TestOpenCLIAttachmentNotFoundKind(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+	hash := strings.Repeat("a", 64)
+	s := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal("/api/v1/cli/attachment", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	body, err := s.OpenCLIAttachment(t.Context(), hash)
+	require.Nil(body)
+	require.Error(err)
+	assert.Equal(opserr.KindNotFound, opserr.KindOf(err))
+	assert.Contains(err.Error(), hash)
 }

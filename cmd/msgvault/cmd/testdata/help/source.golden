@@ -1,15 +1,50 @@
-Add and sync provider sources
+Add a provider source, then sync it to archive its messages or contacts.
+Start by choosing the provider below. Gmail, IMAP and Microsoft mail use
+'msgvault sync'; chat, calendar and meeting providers use their own sync action.
+
+Local exports use 'msgvault import <format>'. List registered sources and
+their IDs with 'msgvault account list --json'.
 
 Usage:
   msgvault source [command]
 
+Examples:
+  msgvault source gmail add you@gmail.com
+  msgvault sync-full you@gmail.com
+  msgvault account list --json
+
 Available Commands:
+  beeper             Add and sync beeper sources
+  bland              Add and sync bland sources
+  calendar           Add and sync calendar sources
+  carddav            Add and sync carddav sources
+  chatwoot           Add and sync chatwoot sources
+  circleback         Add and sync circleback sources
+  discord            Add and sync discord sources
   facebook-comments  Archive comments from a configured Facebook Page
   facebook-messages  Archive a Facebook Page's Messenger inbox
   feeds              Follow RSS, Atom and JSON feeds
+  gmail              Add Gmail accounts (sync with 'msgvault sync')
+  granola            Add and sync granola sources
+  hex                Add and sync hex sources
+  imap               Add IMAP accounts (sync with 'msgvault sync')
+  inline             Add and sync inline sources
   instagram-comments Archive comments from a linked Instagram account
   instagram-mentions Archive Instagram media that tags a linked account
   instagram-messages Archive a linked Instagram account's inbox
+  matrix             Add and sync matrix sources
+  muesli             Add and sync muesli sources
+  notion-meetings    Add and sync notion-meetings sources
+  o365               Add Microsoft 365 accounts (sync with 'msgvault sync')
+  omi                Add and sync omi sources
+  plaud              Add and sync plaud sources
+  pocket             Add and sync pocket sources
+  slack              Add and sync slack sources
+  synctech-sms       Add and sync synctech-sms sources
+  teams              Add and sync teams sources
+  telegram           Add and sync telegram sources
+  twenty             Add and sync twenty sources
+  twilio             Add and sync twilio sources
 
 Flags:
   -h, --help[=true|false]   help for source

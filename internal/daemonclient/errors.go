@@ -29,12 +29,16 @@ type apiErrorBody struct {
 // and sanitized message. Error retains the historical client-facing text.
 type APIError struct {
 	Details jsontext.Value
+	cli     bool
 	Status  int
 	Code    string
 	Message string
 }
 
 func (e *APIError) Error() string {
+	if e.cli {
+		return e.Message
+	}
 	return fmt.Sprintf("API error (%d): %s", e.Status, e.Message)
 }
 
@@ -91,12 +95,42 @@ func (e *APIError) Unwrap() error {
 
 // CLIRunError marks a decoded daemon CLI refusal or stream error event.
 type CLIRunError struct {
-	err error
+	code string
+	err  error
 }
 
 func (e *CLIRunError) Error() string { return e.err.Error() }
 
 func (e *CLIRunError) Unwrap() error { return e.err }
+
+// APIErrorCode returns the daemon error code carried by a wrapped APIError or
+// a recognized fixed error code streamed by an in-process daemon command.
+func (e *CLIRunError) APIErrorCode() string {
+	if e.code != "" {
+		return e.code
+	}
+	if apiErr, ok := errors.AsType[*APIError](e.err); ok {
+		return apiErr.Code
+	}
+	return ""
+}
+
+// recognizedStreamErrorCode extracts fixed machine codes emitted by in-process
+// daemon CLI handlers (such as draft operations) while leaving arbitrary error
+// prose unclassified.
+func recognizedStreamErrorCode(raw string) string {
+	switch raw {
+	case "invalid_args", "from_ambiguous",
+		"invalid_from", "invalid_source", "invalid_parent", "invalid_mailbox",
+		"message_not_found", "draft_not_found", "source_not_found",
+		"draft_disabled",
+		"revision_mismatch", "draft_exists", "draft_conflict",
+		"not_permitted", "permission_denied", "insufficient_scope":
+		return raw
+	default:
+		return ""
+	}
+}
 
 // operationInProgressCode is the daemon's error code for "the operation gate
 // is held by other work"; clients wait and retry instead of failing.
@@ -152,9 +186,11 @@ func handleCLIErrorBody(status int, body []byte) error {
 	if err := operationInProgressFromBody(body); err != nil {
 		return err
 	}
-	message, _, decoded := apiErrorMessage(body)
+	message, code, decoded := apiErrorMessage(body)
 	if decoded {
-		return errors.New(message)
+		var detail apiErrorBody
+		_ = json.Unmarshal(body, &detail)
+		return &APIError{Status: status, Code: code, Message: message, Details: detail.Details, cli: true}
 	}
 
 	return fmt.Errorf("API error (%d): %s", status, message)

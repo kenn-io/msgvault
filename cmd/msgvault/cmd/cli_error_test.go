@@ -1,0 +1,325 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/opserr"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+
+	search := &cobra.Command{Use: "search"}
+	root := &cobra.Command{Use: "msgvault"}
+	root.AddCommand(search)
+
+	cases := []struct {
+		name     string
+		cmd      *cobra.Command
+		err      error
+		wantExit int
+		wantCode string
+		wantHint string
+	}{
+		{
+			name:     "usage error",
+			cmd:      search,
+			err:      usageErr(search, errors.New("unknown flag: --typo")),
+			wantExit: 2,
+			wantCode: "usage",
+			wantHint: "run 'msgvault search --help' for flags and examples",
+		},
+		{
+			name:     "validation error",
+			cmd:      search,
+			err:      validationErr(search, errors.New("invalid limit")),
+			wantExit: 3,
+			wantCode: "validation",
+			wantHint: "run 'msgvault search --help' for flags and examples",
+		},
+		{
+			name:     "message not found sentinel",
+			cmd:      search,
+			err:      store.ErrMessageNotFound,
+			wantExit: 4,
+			wantCode: "message_not_found",
+			wantHint: "msgvault search <query> --json",
+		},
+		{
+			name:     "vector not enabled API error",
+			cmd:      search,
+			err:      &daemonclient.APIError{Status: http.StatusBadRequest, Code: "vector_not_enabled", Message: "vector disabled"},
+			wantExit: 5,
+			wantCode: "vector_not_enabled",
+			wantHint: "msgvault setup providers",
+		},
+		{
+			name:     "draft conflict API error",
+			cmd:      search,
+			err:      &daemonclient.APIError{Status: http.StatusConflict, Code: "draft_conflict", Message: "conflict"},
+			wantExit: 6,
+			wantCode: "draft_conflict",
+			wantHint: "inspect the existing provider draft",
+		},
+		{
+			name:     "insufficient scope API error",
+			cmd:      search,
+			err:      &daemonclient.APIError{Status: http.StatusForbidden, Code: "insufficient_scope", Message: "denied"},
+			wantExit: 7,
+			wantCode: "insufficient_scope",
+			wantHint: "check the provider account authorization",
+		},
+		{
+			name:     "daemon auto-start disabled",
+			cmd:      search,
+			err:      errLocalDaemonAutoStartDisabled,
+			wantExit: 7,
+			wantCode: "unavailable",
+			wantHint: "msgvault daemon status",
+		},
+		{
+			name:     "network error",
+			cmd:      search,
+			err:      &net.DNSError{Err: "no such host", Name: "archive.example"},
+			wantExit: 7,
+			wantCode: "unavailable",
+			wantHint: "msgvault daemon start",
+		},
+		{
+			name:     "sync paused",
+			cmd:      search,
+			err:      ErrSyncPaused,
+			wantExit: ExitCodeSyncPaused,
+			wantCode: "sync_paused",
+			wantHint: "msgvault account list",
+		},
+		{
+			name:     "source command error exit code and hint",
+			cmd:      search,
+			err:      &sourceCommandError{err: opserr.NotFound(store.ErrSourceNotFound), code: 4, hint: "register the profile"},
+			wantExit: 4,
+			wantCode: "not_found",
+			wantHint: "register the profile",
+		},
+		{
+			name:     "explicit withHint overrides default",
+			cmd:      search,
+			err:      withHint(opserr.Invalid(errors.New("bad input")), "pass --limit 10"),
+			wantExit: 3,
+			wantCode: "validation",
+			wantHint: "pass --limit 10",
+		},
+		{
+			name:     "unclassified runtime error gets no --help hint",
+			cmd:      search,
+			err:      errors.New("remote deletion is gated"),
+			wantExit: 1,
+			wantCode: "internal",
+			wantHint: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyCLIError(tc.cmd, tc.err)
+			assert.Equal(tc.wantExit, got.ExitCode)
+			assert.Equal(tc.wantCode, got.Code)
+			if tc.wantHint == "" {
+				assert.Empty(got.Hint)
+			} else {
+				assert.Contains(got.Hint, tc.wantHint)
+			}
+		})
+	}
+}
+
+func TestRenderCLIErrorTextAndJSON(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	err := &cliError{
+		Kind:     "usage",
+		Code:     "usage",
+		Message:  "unknown flag: --typo",
+		Hint:     "run 'msgvault search --help' for flags and examples",
+		ExitCode: 2,
+	}
+
+	var textOut bytes.Buffer
+	renderCLIError(&textOut, err, false)
+	assert.Equal("Error: unknown flag: --typo\nhint: run 'msgvault search --help' for flags and examples\n", textOut.String())
+
+	var jsonOut bytes.Buffer
+	renderCLIError(&jsonOut, err, true)
+	var envelope struct {
+		Error cliErrorRecord `json:"error"`
+	}
+	require.NoError(json.Unmarshal(jsonOut.Bytes(), &envelope))
+	assert.Equal("usage", envelope.Error.Code)
+	assert.Equal("unknown flag: --typo", envelope.Error.Message)
+	assert.Equal("run 'msgvault search --help' for flags and examples", envelope.Error.Hint)
+	assert.Equal(2, envelope.Error.ExitCode)
+}
+
+func TestCLIJSONRequested(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+
+	cmd := &cobra.Command{Use: "search"}
+	cmd.Flags().Bool("json", false, "output JSON")
+	cmd.Flags().StringP("account", "a", "", "account")
+
+	assert.True(cliJSONRequested(cmd, []string{"--json", "--bogus"}))
+	assert.True(cliJSONRequested(cmd, []string{"--bogus", "--json=true"}))
+	assert.False(cliJSONRequested(cmd, []string{"--json=false", "--bogus"}))
+	assert.False(cliJSONRequested(cmd, []string{"--", "--json"}))
+
+	noJSON := &cobra.Command{Use: "serve"}
+	assert.False(cliJSONRequested(noJSON, []string{"--json"}))
+}
+
+func TestExecuteRootContextRendersJSONErrorOnMisuse(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	assert := assert.New(t)
+	require := require.New(t)
+
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+
+	var stdout, stderr bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(&stderr)
+	args := []string{"search", "--bogus", "--json"}
+	rootCmd.SetArgs(args)
+	inv := newInvocation()
+	inv.rawArgs = args
+	err := executeRootContext(withInvocation(t.Context(), inv), rootCmd)
+	require.Error(err)
+	assert.Equal(2, ExitCode(err))
+	assert.Empty(stdout.String())
+
+	var envelope struct {
+		Error cliErrorRecord `json:"error"`
+	}
+	require.NoError(json.Unmarshal(stderr.Bytes(), &envelope), "stderr: %s", stderr.String())
+	assert.Equal("usage", envelope.Error.Code)
+	assert.Equal(2, envelope.Error.ExitCode)
+	assert.Contains(envelope.Error.Hint, "msgvault search --help")
+}
+
+func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	assert := assert.New(t)
+	require := require.New(t)
+
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"` + api.APISchemaVersion + `"}`))
+		case "/api/v1/cli/message", "/api/v1/cli/attachment":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
+		case "/api/v1/cli/run":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(`{"type":"error","error":"revision_mismatch"}` + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.toml")
+	require.NoError(os.WriteFile(cfgPath, []byte("[remote]\nurl = \""+server.URL+"\"\nallow_insecure = true\n"), 0o600))
+
+	run := func(args ...string) (string, error) {
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		full := append([]string{"--home", home, "--config", cfgPath, "--no-log-file"}, args...)
+		rootCmd.SetArgs(full)
+		inv := newInvocation()
+		inv.rawArgs = full
+		err := executeRootContext(withInvocation(t.Context(), inv), rootCmd)
+		return stderr.String(), err
+	}
+
+	t.Run("invalid message id exits 3 with JSON diagnostic", func(t *testing.T) {
+		stderr, err := run("show", "42.5", "--json")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		var env struct {
+			Error cliErrorRecord `json:"error"`
+		}
+		require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+		assert.Equal("validation", env.Error.Code)
+		assert.Equal(3, env.Error.ExitCode)
+		assert.Contains(env.Error.Hint, "msgvault show --help")
+	})
+
+	t.Run("invalid attachment hash exits 3", func(t *testing.T) {
+		stderr, err := run("export", "attachment", "not-a-hash")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		assert.Contains(stderr, "hint: run 'msgvault export attachment --help'")
+	})
+
+	t.Run("explicit invalid log level exits 3", func(t *testing.T) {
+		stderr, err := run("--log-level", "bogus", "stats")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		assert.Contains(stderr, "hint: choose one of: debug, info, warn, error")
+	})
+
+	t.Run("missing message exits 4 with JSON diagnostic", func(t *testing.T) {
+		stderr, err := run("show", "999999", "--json")
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
+		var env struct {
+			Error cliErrorRecord `json:"error"`
+		}
+		require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+		assert.Equal("message_not_found", env.Error.Code)
+		assert.Equal(4, env.Error.ExitCode)
+		assert.Contains(env.Error.Hint, "msgvault search")
+	})
+
+	t.Run("missing attachment exits 4 with hint", func(t *testing.T) {
+		hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		stderr, err := run("export", "attachment", hash)
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
+		assert.Contains(stderr, "attachments[].content_hash")
+	})
+
+	t.Run("streamed draft revision_mismatch exits 6 with reload hint", func(t *testing.T) {
+		stderr, err := run("draft", "edit", "draft-1", "--revision", "1", "--body", "updated")
+		require.Error(err)
+		assert.Equal(6, ExitCode(err))
+		assert.Contains(stderr, "msgvault draft get <draft-id> --json")
+	})
+}

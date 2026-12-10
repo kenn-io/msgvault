@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
 const cliRunGateInspectionMaxBytes = 1 << 20
@@ -724,6 +726,7 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 		Args []string `json:"args"`
 	}
 	if json.Unmarshal(body, &req) == nil && len(req.Args) > 0 {
+		req.Args = cligrammar.Legacy(req.Args)
 		// Delegated callers are admitted by the same command and permission
 		// predicate as the handler, so rejected work never takes a gate slot.
 		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(req.Args, auth.Grant) {

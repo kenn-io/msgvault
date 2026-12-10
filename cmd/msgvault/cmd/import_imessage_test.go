@@ -306,7 +306,8 @@ func TestImessageMaxMediaMBRejectedBeforeStoreOpens(t *testing.T) {
 			err := executeRootContext(t.Context(), rootCmd)
 			require.Error(err)
 			require.ErrorContains(err, "--max-media-mb")
-			assert.Contains(output.String(), "Usage:", "a bad flag prints usage")
+			assert.Equal(2, ExitCode(err), "a bad flag returns usage exit code")
+			assert.Contains(output.String(), "hint:", "a bad flag prints recovery guidance")
 			assert.NoFileExists(filepath.Join(home, "msgvault.db"))
 		})
 	}

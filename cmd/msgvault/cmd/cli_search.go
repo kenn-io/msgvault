@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
+	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
 func newCLISearchCommand(root *cobra.Command) *cobra.Command {
@@ -62,6 +63,7 @@ func skipCLICommand(command *cobra.Command) bool {
 		return true
 	}
 	path := strings.TrimPrefix(command.CommandPath(), command.Root().Name()+" ")
+	path = strings.Join(cligrammar.Legacy(strings.Fields(path)), " ")
 	switch path {
 	case "tui", "setup", "add-account", "add-calendar", "add-inline", "add-o365", "add-circleback",
 		"add-teams", "add-plaud", "add-synctech-sms-drive",
