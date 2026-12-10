@@ -132,25 +132,22 @@ type sourceIdentityCheck struct {
 // bodies. A matching fingerprint means chat.db holds the same message identities
 // as when a check passed, so a replacement database with different GUIDs cannot
 // match.
-func (c *Client) chatDBFingerprint(ctx context.Context) (string, error) {
+func (c *Client) chatDBFingerprint(ctx context.Context, batchSize int) (string, error) {
 	h := sha256.New()
-	rows, err := c.db.QueryContext(ctx, `SELECT ROWID, COALESCE(guid, '') FROM message ORDER BY ROWID`)
-	if err != nil {
-		return "", fmt.Errorf("fingerprint chat.db: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var rowID int64
-		var guid string
-		if err := rows.Scan(&rowID, &guid); err != nil {
-			return "", fmt.Errorf("fingerprint chat.db: %w", err)
+	var after int64
+	for {
+		page, err := c.fetchIdentityPage(ctx, after, batchSize)
+		if err != nil {
+			return "", err
 		}
-		writeFingerprintRow(h, rowID, guid)
+		if len(page) == 0 {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		for _, msg := range page {
+			writeFingerprintRow(h, msg.ROWID, msg.GUID)
+		}
+		after = page[len(page)-1].ROWID
 	}
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("fingerprint chat.db: %w", err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func writeFingerprintRow(h io.Writer, rowID int64, guid string) {
@@ -352,7 +349,7 @@ func (c *Client) verifySourceIdentity(ctx context.Context, s *store.Store, sourc
 	check.revision, check.revisionKnown = revision, revisionKnown
 	// Without a revision no evidence can be saved or matched, so no digest is computed.
 	if check.hasCursor && check.cursor.CheckedDigest != "" && revisionKnown && revision == check.cursor.ArchiveRevision {
-		fingerprint, err := c.chatDBFingerprint(ctx)
+		fingerprint, err := c.chatDBFingerprint(ctx, batchSize)
 		if err != nil {
 			return check, err
 		}
