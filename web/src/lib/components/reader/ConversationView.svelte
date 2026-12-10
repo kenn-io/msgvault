@@ -18,6 +18,8 @@
   import { isEmailMessageType } from '../../explore/models';
   import MessageCard from './MessageCard.svelte';
   import { gapLabel } from './mail-thread';
+  import ChatThread from './ChatThread.svelte';
+  import { isChatMessageType, mediaKind } from './chat-thread';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
@@ -168,6 +170,14 @@
   let loadedWindow: { conversation: number; start?: string; end?: string } | undefined;
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
+  // A chat (WhatsApp, iMessage, SMS…) reads as bubbles; mail and meetings keep the cards.
+  const isChat = $derived(messages.length > 0 && messages.every((message) => isChatMessageType(message.message_type)));
+  function selectChatMessage(id: number): void {
+    ensureBody(id);
+    if (id === activeAnchor) return;
+    activeAnchor = id;
+    onAnchorChange?.(id);
+  }
   $effect(() => { if (error) return reportError(() => apiClient, () => 'message'); });
 
   // Expansion is local: a new anchor that is already inside the loaded
@@ -407,6 +417,8 @@
       snippet: message.snippet,
       messageType: message.message_type,
       relatedMessageId: message.related_message_id,
+      fromMe: message.is_from_me,
+      bodyOmitted: message.body_omitted,
       body: message.body,
       bodyHtml: message.body_html,
       attachments: (message.attachments ?? []).map((attachment) => ({
@@ -415,6 +427,7 @@
         filename: attachment.filename,
         mimeType: attachment.mime_type,
         sizeBytes: attachment.size_bytes,
+        mediaType: mediaKind(attachment.mime_type),
       })),
     };
   }
@@ -448,6 +461,22 @@
       onretry={() => void loadConversation(conversationId, anchorId, start, end)} align="top" />
   {:else}
     {#if hasBefore}{@render pageControl('before')}{/if}
+    {#if isChat}
+      <ChatThread
+        client={apiClient}
+        messages={messages.map(archiveDetail)}
+        title={messages.find((message) => message.conversation_title)?.conversation_title ?? ''}
+        activeId={activeAnchor}
+        bodyPending={(id) => loadingBodies.has(id)}
+        onSelect={selectChatMessage}
+        onLoadBody={ensureBody}
+        onOpenPerson={onOpenPerson ? (participantID, messageID) => {
+          onAnchorChange?.(messageID);
+          onOpenPerson?.(participantID);
+        } : undefined}
+        {onOpenSettings}
+      />
+    {:else}
     <div class="message-thread">
       {#each messages as message, index (message.id)}
         {@const pause = index > 0 && isEmailMessageType(message.message_type ?? '') && isEmailMessageType(messages[index - 1]!.message_type ?? '')
@@ -478,6 +507,7 @@
         />
       {/each}
     </div>
+    {/if}
     {#if hasAfter}{@render pageControl('after')}{/if}
     {#if !anchorLoaded}
       <p role="alert">The selected message is not available in this conversation window.</p>

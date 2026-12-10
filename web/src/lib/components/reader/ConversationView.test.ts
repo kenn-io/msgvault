@@ -141,16 +141,16 @@ describe('ConversationView', () => {
     }));
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
 
-    const anchorCard = await screen.findByRole('article', { name: 'Message 2' });
-    expect(anchorCard.textContent).toContain('You');
-    expect(within(anchorCard).queryByRole('button', { name: 'You' })).toBeNull();
-    expect(anchorCard.textContent).not.toContain('Unknown sender');
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 3/ }));
-    const incomingCard = screen.getByRole('article', { name: 'Message 3' });
-    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Chat sender' }));
-    expect(onOpenPerson).toHaveBeenNthCalledWith(1, 22);
-    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Chat recipient' }));
-    expect(onOpenPerson).toHaveBeenNthCalledWith(2, 33);
+    // A chat reads as bubbles: the owner's side carries no name, and the
+    // header names the other person and opens their profile.
+    const anchorBubble = await screen.findByRole('article', { name: 'Message 2' });
+    expect(within(anchorBubble).queryByRole('button', { name: 'You' })).toBeNull();
+    expect(anchorBubble.textContent).not.toContain('Unknown sender');
+    expect(screen.getByRole('article', { name: 'Message 3' }).textContent).toContain('Body 3');
+    const header = screen.getByRole('banner');
+    expect(header.textContent).toContain('WhatsApp');
+    await fireEvent.click(within(header).getByRole('button', { name: 'Chat sender' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(22);
   });
 
   it('sends optional start/end bounds when scoping to a chat burst day', async () => {

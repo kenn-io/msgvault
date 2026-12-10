@@ -53,6 +53,8 @@ export interface ArchiveAttachment {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  /** Media kind such as image, video, voice_note or document; derived from the MIME type when the importer gives none. */
+  mediaType?: string;
 }
 
 export interface ArchiveMessageDetail extends ArchiveMessageSummary {
@@ -60,6 +62,10 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   recipientParticipants?: { display: string; participantID: number }[];
   messageType?: string;
   relatedMessageId?: number;
+  /** The archive owner sent this message. */
+  fromMe?: boolean;
+  /** The conversation window sent only a snippet; the body loads on demand. */
+  bodyOmitted?: boolean;
   body: string;
   bodyHtml?: string;
   attachments: ArchiveAttachment[];
