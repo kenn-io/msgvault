@@ -23,7 +23,7 @@ jobs:
         # The same split as ci.yml's test and test-sharded jobs.
         include:
           - name: unsharded
-            command: make test-unsharded TEST_TIMEOUT=100m TEST_RERUNS=0
+            command: make test-unsharded TEST_TIMEOUT=100m
           - name: cli
             command: scripts/test-package-shards.sh ./cmd/msgvault/cmd 4 "fts5 sqlite_vec" 100m race-cli
           - name: store
