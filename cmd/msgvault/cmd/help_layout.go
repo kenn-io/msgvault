@@ -112,6 +112,7 @@ var topLevelCommandGroups = map[string]string{
 	"import-ics":               helpGroupImport,
 	"import-eml":               helpGroupImport,
 	"import-emlx":              helpGroupImport,
+	"import-google-chat":       helpGroupImport,
 	"import-gvoice":            helpGroupImport,
 	"import-imazing-csv":       helpGroupImport,
 	"import-imessage":          helpGroupImport,
