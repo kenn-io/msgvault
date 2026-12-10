@@ -437,8 +437,19 @@ func imapIdentifierUser(identifier string) string {
 }
 
 func isExactMailbox(address string) bool {
-	parsed, err := mail.ParseAddress(address)
-	return err == nil && parsed.Address == address && strings.Contains(address, "@")
+	parsed, ok := parseMailboxAddress(address)
+	return ok && parsed == address
+}
+
+// parseMailboxAddress parses one mailbox via net/mail, restoring the exact case
+// of the IPv6 literal tag because saved contact values are lower-cased.
+func parseMailboxAddress(s string) (string, bool) {
+	s = strings.ReplaceAll(s, "[ipv6:", "[IPv6:")
+	parsed, err := mail.ParseAddress(s)
+	if err != nil || !strings.Contains(parsed.Address, "@") {
+		return "", false
+	}
+	return parsed.Address, true
 }
 
 // deliveryInput tells the owner where delivery evidence comes from. The zero

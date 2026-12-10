@@ -490,6 +490,16 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 			return fmt.Errorf("clear deleted person's display-name ownership: %w", err)
 		}
 
+		var uid string
+		if err := tx.QueryRowContext(ctx, `SELECT vcard_uid FROM persons WHERE id = ?`, id).Scan(&uid); err == nil {
+			// Record audit rows before the foreign-key cascade removes delivery policies.
+			if err := s.endDeliveryPoliciesTx(ctx, tx, &Person{ID: id, VCardUID: uid}, expectedRevision+1, input.Actor, "person_deleted", false); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read person %d UID before delete: %w", id, err)
+		}
+
 		var deletedUID string
 		err = tx.QueryRowContext(ctx,
 			`DELETE FROM persons WHERE id = ? AND revision = ? RETURNING vcard_uid`,

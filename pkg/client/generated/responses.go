@@ -2859,6 +2859,36 @@ type CreateStandalonePersonErrorResponseJSON503 = ErrorResponse
 
 type CreateStandalonePersonErrorResponseJSONDefault = ErrorResponse
 
+type GetDeliveryPolicyResponse = DeliveryPolicyState
+
+type GetDeliveryPolicyErrorResponse = ErrorResponse
+
+type GetDeliveryPolicyErrorResponseJSON = ErrorResponse
+
+type GetDeliveryPolicyErrorResponseJSON403 = ErrorResponse
+
+type GetDeliveryPolicyErrorResponseJSON404 = ErrorResponse
+
+type GetDeliveryPolicyErrorResponseJSON503 = ErrorResponse
+
+type GetDeliveryPolicyErrorResponseJSONDefault = ErrorResponse
+
+type WriteDeliveryPolicyResponse = DeliveryPolicyReceipt
+
+type WriteDeliveryPolicyErrorResponse = ErrorResponse
+
+type WriteDeliveryPolicyErrorResponseJSON = ErrorResponse
+
+type WriteDeliveryPolicyErrorResponseJSON403 = ErrorResponse
+
+type WriteDeliveryPolicyErrorResponseJSON404 = ErrorResponse
+
+type WriteDeliveryPolicyErrorResponseJSON409 = ErrorResponse
+
+type WriteDeliveryPolicyErrorResponseJSON503 = ErrorResponse
+
+type WriteDeliveryPolicyErrorResponseJSONDefault = ErrorResponse
+
 type ListDirectoryPeopleResponse = DirectoryPeopleResponse
 
 type ListDirectoryPeopleErrorResponse = ErrorResponse
@@ -6954,6 +6984,33 @@ type CreateStandalonePersonResp struct {
 	JSON409      *CreateStandalonePersonErrorResponseJSON
 	JSON503      *CreateStandalonePersonErrorResponseJSON503
 	JSONDefault  *CreateStandalonePersonErrorResponseJSONDefault
+}
+
+type GetDeliveryPolicyResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetDeliveryPolicyResponse
+	JSON400      *GetDeliveryPolicyErrorResponse
+	JSON401      *GetDeliveryPolicyErrorResponseJSON
+	JSON403      *GetDeliveryPolicyErrorResponseJSON403
+	JSON404      *GetDeliveryPolicyErrorResponseJSON404
+	JSON503      *GetDeliveryPolicyErrorResponseJSON503
+	JSONDefault  *GetDeliveryPolicyErrorResponseJSONDefault
+}
+
+type WriteDeliveryPolicyResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *WriteDeliveryPolicyResponse
+	JSON400      *WriteDeliveryPolicyErrorResponse
+	JSON401      *WriteDeliveryPolicyErrorResponseJSON
+	JSON403      *WriteDeliveryPolicyErrorResponseJSON403
+	JSON404      *WriteDeliveryPolicyErrorResponseJSON404
+	JSON409      *WriteDeliveryPolicyErrorResponseJSON409
+	JSON503      *WriteDeliveryPolicyErrorResponseJSON503
+	JSONDefault  *WriteDeliveryPolicyErrorResponseJSONDefault
 }
 
 type ListDirectoryPeopleResp struct {
