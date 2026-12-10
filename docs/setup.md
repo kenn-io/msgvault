@@ -148,7 +148,7 @@ conda install -c conda-forge msgvault
 
 ## Build from source
 
-On macOS and Linux, source builds require Go 1.27.4+, Bun 1.4.4+, Node.js
+On macOS and Linux, source builds require Go 1.27.5+, Bun 1.4.4+, Node.js
 22.23.4+ on 22.x, 24.22.1+ on 24.x, or 26.12.1+, and a C/C++ compiler such as
 GCC or Clang. Bun builds the browser application embedded in the binary, and
 Node runs the embed validator that `make install` invokes. CGO is required
