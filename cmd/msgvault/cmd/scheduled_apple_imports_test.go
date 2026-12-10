@@ -769,42 +769,28 @@ func TestScheduledIMessageEmptyChatDBPreservesCursorAndDailyFullRead(t *testing.
 	assert.Equal(v2Raw, afterV2Empty.SyncCursor.String)
 }
 
-// Evidence saves only after a run whose check read an archived GUID that chat.db
-// confirms. An anchor that matches chat.db is no substitute.
-func TestScheduledIMessageEvidenceGating(t *testing.T) {
-	newEnv := func(t *testing.T, chatSQL string) (*config.Config, *store.Store, context.Context, *store.Source) {
-		t.Helper()
-		cfg := config.NewDefaultConfig()
-		cfg.Data.DataDir = t.TempDir()
-		cfg.Analytics.AutoBuildCache = false
-		path, chat := testutil.NewIMessageChatDB(t)
-		cfg.IMessage.DBPath = path
-		_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-			CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);`+chatSQL)
-		require.NoError(t, err)
-		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-		src, err := resolveImessageSource(st)
-		require.NoError(t, err)
-		return cfg, st, ctx, src
-	}
-	savedCursor := func(t *testing.T, st *store.Store, src *store.Source) imessage.SyncCursor {
-		t.Helper()
-		after, err := st.GetSourceByID(src.ID)
-		require.NoError(t, err)
-		cursor, _, err := imessage.ParseSyncCursor(after.SyncCursor.String)
-		require.NoError(t, err)
-		return cursor
-	}
+// A run that writes nothing saves evidence of the check it passed.
+func TestScheduledIMessageNoWriteRunSavesEvidence(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+	path, chat := testutil.NewIMessageChatDB(t)
+	cfg.IMessage.DBPath = path
+	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT); CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER); INSERT INTO message (guid, date, text) VALUES ('first', 700000000, 'first')`)
+	require.NoError(t, err)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	src, err := resolveImessageSource(st)
+	require.NoError(t, err)
 
-	t.Run("archive overlap saves evidence", func(t *testing.T) {
-		cfg, st, ctx, src := newEnv(t, `INSERT INTO message (guid, date, text) VALUES ('first', 700000000, 'first')`)
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // imports
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // writes nothing
-		cursor := savedCursor(t, st, src)
-		assert.NotEmpty(t, cursor.CheckedDigest)
-		assert.Positive(t, cursor.ArchiveRevision)
-	})
+	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // imports
+	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // writes nothing
+	after, err := st.GetSourceByID(src.ID)
+	require.NoError(t, err)
+	cursor, _, err := imessage.ParseSyncCursor(after.SyncCursor.String)
+	require.NoError(t, err)
+	assert.NotEmpty(t, cursor.CheckedDigest)
+	assert.Positive(t, cursor.ArchiveRevision)
 }
 
 func TestScheduledIMessageAnchorOnlyMatchSavesNoEvidence(t *testing.T) {
