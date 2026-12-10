@@ -185,6 +185,7 @@ var KnownMessageTypes = []string{
 	"x_dm",
 	"tiktok_export",
 	"linkedin",
+	"irc",
 	"feed_item",
 	"signal",
 	"instagram",

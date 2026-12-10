@@ -7149,6 +7149,54 @@ func (s *Store) ConversationParticipantsContext(ctx context.Context, conversatio
 	return members, errors.Join(rows.Err(), rows.Close())
 }
 
+// LookupConversationIDContext returns the conversation ID for a source and
+// provider conversation ID without creating a row when absent.
+func (s *Store) LookupConversationIDContext(ctx context.Context, sourceID int64, sourceConversationID string) (int64, bool, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id FROM conversations WHERE source_id = ? AND source_conversation_id = ?`,
+		sourceID, sourceConversationID,
+	).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return id, true, nil
+}
+
+// ConversationMessageSender summarizes one archived sender in a conversation.
+type ConversationMessageSender struct {
+	ParticipantID int64
+	HasFromMe     bool
+}
+
+// ConversationMessageSendersContext lists each non-null sender_id across
+// archived messages in a conversation and whether any of their messages are
+// currently attributed to the owner.
+func (s *Store) ConversationMessageSendersContext(ctx context.Context, conversationID int64) ([]ConversationMessageSender, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sender_id, MAX(CASE WHEN COALESCE(is_from_me, FALSE) THEN 1 ELSE 0 END)
+		FROM messages
+		WHERE conversation_id = ? AND sender_id IS NOT NULL
+		GROUP BY sender_id
+		ORDER BY sender_id`, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	var senders []ConversationMessageSender
+	for rows.Next() {
+		var sender ConversationMessageSender
+		var fromMe int
+		if err := rows.Scan(&sender.ParticipantID, &fromMe); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		sender.HasFromMe = fromMe != 0
+		senders = append(senders, sender)
+	}
+	return senders, errors.Join(rows.Err(), rows.Close())
+}
+
 // ApplyBeeperRosterMemberContext commits current ownership and its receipt together.
 func (s *Store) ApplyBeeperRosterMemberContext(ctx context.Context, sourceID, conversationID int64, identifier, role, provider, checksum string) (int64, error) {
 	if err := s.requireSyncSource(sourceID); err != nil {
