@@ -179,6 +179,11 @@ func TestRouteGuardsKeyByCredentialAndQueueOnConcurrencyCap(t *testing.T) {
 		}()
 
 		synctest.Wait()
+		mu.Lock()
+		inFlightCalls := calls
+		mu.Unlock()
+		assert.Equal(1, inFlightCalls, "second scan must wait for the first scan to release the concurrency slot")
+		assert.Empty(secondDone, "second request must stay queued while the first scan holds the slot")
 		time.Sleep(500 * time.Millisecond)
 		close(release)
 
