@@ -34,15 +34,14 @@ LDFLAGS_RELEASE = $(LDFLAGS) -s -w
 # - sqlite_vec: enable the sqlite-vec extension for vector search
 BUILD_TAGS := fts5 sqlite_vec
 TEST_TIMEOUT := 60m
-TEST_RERUNS := 0
 # Run go test through gotestsum. It records the test2json events in
 # gotestsum/<suite>.json, which CI uploads as an artifact. Failed tests are not
-# rerun by default: a rerun alone would pass a test that fails only in some orders.
+# rerun: a rerun alone would pass a test that fails only in some orders.
 # Tests run in random order. The post-run command prints each package's seed,
 # which gotestsum otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-	--jsonfile gotestsum/$(1).json --rerun-fails=$(TEST_RERUNS) --rerun-fails-report gotestsum/$(1)-reruns.txt \
+	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
 	--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json" \
 	--packages "$(2)" -- -shuffle=on $(3)
 
