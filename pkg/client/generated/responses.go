@@ -2023,6 +2023,14 @@ type StartMailSignInResponse = []byte
 
 type StartMailSignInErrorResponse = ErrorResponse
 
+type McpEventsSubscribeResponse = MCPEventsSubscribeResult
+
+type McpEventsSubscribeErrorResponse = ErrorResponse
+
+type McpEventsUnsubscribeResponse = MCPEventsUnsubscribeResult
+
+type McpEventsUnsubscribeErrorResponse = ErrorResponse
+
 type GetMCPCapabilitiesResponse = MCPCapabilities
 
 type GetMCPCapabilitiesErrorResponse = ErrorResponse
@@ -6234,6 +6242,22 @@ type StartMailSignInResp struct {
 	Body         []byte
 	StatusCode   int
 	JSONDefault  *StartMailSignInErrorResponse
+}
+
+type McpEventsSubscribeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *McpEventsSubscribeResponse
+	JSONDefault  *McpEventsSubscribeErrorResponse
+}
+
+type McpEventsUnsubscribeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *McpEventsUnsubscribeResponse
+	JSONDefault  *McpEventsUnsubscribeErrorResponse
 }
 
 type GetMCPCapabilitiesResp struct {

@@ -46,6 +46,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -1308,6 +1309,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if cfg.Vector.AnyLaneEnabled() {
 		apiOpts.VectorStatus = api.VectorStatusInitializing
 	}
+	var eventsService *mcpevents.Service
+	if cfg.MCPEvents.Enabled {
+		var eventsErr error
+		eventsService, eventsErr = newServeMCPEventsService(cfg, s, idleTracker, logger)
+		if eventsErr != nil {
+			logger.Warn("MCP Events disabled because state could not be loaded", "error", eventsErr)
+		} else {
+			apiOpts.MCPEvents = eventsService
+		}
+	}
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
 		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, s.SchemaWriteReady, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
@@ -1415,6 +1426,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		// Wait for the initializer to publish its startup barrier before vector
 		// initialization can compete for shared archive resources.
 		_ = analyticsInit.WaitStarted(ctx)
+		if eventsService != nil && eventsService.Enabled() {
+			eventsService.SyncIdleHold(ctx)
+			defer eventsService.ReleaseIdleHold()
+		}
 		if idleTracker != nil {
 			idleTracker.Touch()
 			go idleTracker.Run(ctx)
@@ -1448,6 +1463,24 @@ func runServe(cmd *cobra.Command, args []string) error {
 			cancel()
 			<-syncAlertsDone
 		}()
+		if eventsService != nil && eventsService.Enabled() {
+			mcpEventsDone := make(chan struct{})
+			go func() {
+				defer close(mcpEventsDone)
+				// Wait for archive upgrades and initial policy setup before polling changed messages.
+				select {
+				case <-ctx.Done():
+					return
+				case <-policyReady:
+				}
+				eventsService.Run(ctx, mcpevents.DefaultPollInterval)
+			}()
+			// Stop MCP Events delivery before the store closes.
+			defer func() {
+				cancel()
+				<-mcpEventsDone
+			}()
+		}
 		telemetryHeartbeatDone := make(chan struct{})
 		go func() {
 			defer close(telemetryHeartbeatDone)
@@ -2291,6 +2324,19 @@ func newDaemonIdleTracker(c *config.Config, stop context.CancelFunc, logger *slo
 	return api.NewIdleTracker(timeout, func() {
 		repairLogger(logger).Info("background daemon idle timeout elapsed; shutting down", "timeout", timeout)
 		stop()
+	})
+}
+
+func newServeMCPEventsService(cfg *config.Config, st mcpevents.Store, idleTracker *api.IdleTracker, logger *slog.Logger) (*mcpevents.Service, error) {
+	var idleHold mcpevents.IdleHold
+	if idleTracker != nil {
+		idleHold = idleTracker
+	}
+	return mcpevents.NewService(mcpevents.ServiceOptions{
+		StatePath: filepath.Join(cfg.TokensDir(), "mcp-events.json"),
+		Store:     st,
+		IdleHold:  idleHold,
+		Logger:    logger,
 	})
 }
 

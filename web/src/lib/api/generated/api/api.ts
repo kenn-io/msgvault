@@ -300,6 +300,10 @@ import type {
   LoopDecisionResponse,
   LoopListResponse,
   MCPCapabilities,
+  MCPEventsSubscribeRequest,
+  MCPEventsSubscribeResult,
+  MCPEventsUnsubscribeRequest,
+  MCPEventsUnsubscribeResult,
   MailFilesResponse,
   MailSignInEvent,
   MailSignInRequest,
@@ -2506,6 +2510,40 @@ export const startMailSignIn = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: mailSignInRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Subscribe to native MCP Events
+ */
+export const mcpEventsSubscribe = (
+  mCPEventsSubscribeRequest: MCPEventsSubscribeRequest,
+  options?: SecondParameter<typeof orvalFetch<MCPEventsSubscribeResult>>,
+) => {
+  return orvalFetch<MCPEventsSubscribeResult>(
+    {
+      url: `/api/v1/mcp-events/subscribe`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mCPEventsSubscribeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Unsubscribe from native MCP Events
+ */
+export const mcpEventsUnsubscribe = (
+  mCPEventsUnsubscribeRequest: MCPEventsUnsubscribeRequest,
+  options?: SecondParameter<typeof orvalFetch<MCPEventsUnsubscribeResult>>,
+) => {
+  return orvalFetch<MCPEventsUnsubscribeResult>(
+    {
+      url: `/api/v1/mcp-events/unsubscribe`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mCPEventsUnsubscribeRequest,
     },
     options,
   );

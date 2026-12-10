@@ -671,6 +671,7 @@ type Config struct {
 	Deletion           DeletionConfig            `toml:"deletion"`
 	IMAP               IMAPConfig                `toml:"imap"`
 	Gmail              GmailConfig               `toml:"gmail"`
+	MCPEvents          MCPEventsConfig           `toml:"mcp_events"`
 
 	// MultimodalConfigured records whether the config file defines the visual section.
 	MultimodalConfigured bool `toml:"-"`

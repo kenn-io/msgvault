@@ -152,6 +152,10 @@ type SnoozeLoopBody = SnoozeLoopRequest
 
 type StartMailSignInBody = MailSignInRequest
 
+type McpEventsSubscribeBody = MCPEventsSubscribeRequest
+
+type McpEventsUnsubscribeBody = MCPEventsUnsubscribeRequest
+
 type ListMeetingActionItemsBody = MeetingActionsRequest
 
 type GetMeetingContextBody = MeetingContextRequest

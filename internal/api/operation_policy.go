@@ -29,6 +29,8 @@ var operationPolicies = map[string]OperationPolicy{
 	"getEmbeddingStatus":         {},
 	"getLocalEmbeddings":         {},
 	"getMCPCapabilities":         {},
+	"mcpEventsSubscribe":         {},
+	"mcpEventsUnsubscribe":       {},
 	"getMessageTags":             {},
 	"getPersonMessagingRoutes":   {},
 	"importMessage":              {},

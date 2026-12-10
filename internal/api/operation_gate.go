@@ -415,8 +415,10 @@ func writeOperationGateBusyWithUpgradeFailed(w http.ResponseWriter, r *http.Requ
 var operationGateExemptPaths = map[string]bool{
 	"/api/v1/daemon/restart": true,
 	// MCP envelopes delegate gate acquisition to their nested API requests.
-	"/mcp":        true,
-	"/mcp/writes": true,
+	"/mcp":                   true,
+	"/mcp/writes":            true,
+	mcpEventsSubscribePath:   true,
+	mcpEventsUnsubscribePath: true,
 	// Calendar control acquires the gate after parsing, authorization, and preview.
 	"/api/v1/calendar/control": true,
 	// Scoring coordinates the gate around local mutations, never provider I/O.
