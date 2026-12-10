@@ -1,3 +1,3 @@
 ### Improvements
 
-- Set the Telegram sync schedule, chats, and broadcast channels in **Settings > Sources > Telegram** in the Web UI. The settings write `[telegram]` in the daemon's `config.toml`.
+- Set the Telegram sync schedule and chats in **Settings > Sources > Telegram** in the Web UI. Choose chats from the chats msgvault already archived, or click **Refresh chat list** to load the other chats of your Telegram accounts. The settings write `[telegram]` in the daemon's `config.toml`.

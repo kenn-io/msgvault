@@ -5,8 +5,11 @@ import (
 	"os"
 	"runtime"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/gotd/td/tg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -130,4 +133,23 @@ func TestSessionLockStopsWaitingWhenCancelled(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.False(t, called)
+}
+
+func TestWithSessionWithinReportsBusySession(t *testing.T) {
+	dir := t.TempDir()
+	holder := flock.New(lockPath(dir, 42))
+	locked, err := holder.TryLock()
+	require.NoError(t, err)
+	require.True(t, locked)
+	t.Cleanup(func() { _ = holder.Unlock() })
+
+	synctest.Test(t, func(t *testing.T) {
+		called := false
+		err := WithSessionWithin(t.Context(), 100*time.Millisecond, dir, 42, "test", func(context.Context, *tg.Client) error {
+			called = true
+			return nil
+		})
+		require.ErrorIs(t, err, ErrSessionBusy)
+		assert.False(t, called)
+	})
 }

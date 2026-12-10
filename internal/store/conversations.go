@@ -988,3 +988,66 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	}
 	return nil
 }
+
+// ConversationSummary is the provider key, title, type, and public username of
+// a conversation.
+type ConversationSummary struct {
+	SourceConversationID string
+	Title                string
+	ConversationType     string
+	Username             string
+}
+
+// ListConversationSummariesContext lists the conversations of one source that
+// have a provider key, ordered by key. The username is the username key of the
+// conversation metadata or, when that is empty, the current username this
+// source observed for the participant whose identifier of identifierType is
+// the conversation key.
+func (s *Store) ListConversationSummariesContext(ctx context.Context, sourceID int64, identifierType string) ([]ConversationSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.source_conversation_id, COALESCE(c.title, ''), c.conversation_type, c.metadata,
+			COALESCE((
+				SELECT o.original_value
+				FROM participant_identifiers pi
+				JOIN participant_contact_observations o ON o.participant_id = pi.participant_id
+				WHERE pi.identifier_type = ? AND pi.identifier_value = c.source_conversation_id
+				  AND o.source_id = c.source_id AND o.address_kind = ?
+				  AND o.active_until IS NULL AND o.superseded_at IS NULL
+				ORDER BY o.id DESC LIMIT 1
+			), '')
+		FROM conversations c
+		WHERE c.source_id = ? AND c.source_conversation_id IS NOT NULL
+		ORDER BY c.source_conversation_id`, identifierType, string(ContactAddressUsername), sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation summaries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ConversationSummary
+	for rows.Next() {
+		var summary ConversationSummary
+		var metadata sql.NullString
+		var observed string
+		if err := rows.Scan(&summary.SourceConversationID, &summary.Title, &summary.ConversationType, &metadata, &observed); err != nil {
+			return nil, fmt.Errorf("scan conversation summary: %w", err)
+		}
+		summary.Username = conversationUsername(metadata.String)
+		if summary.Username == "" {
+			summary.Username = observed
+		}
+		out = append(out, summary)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation summaries: %w", err)
+	}
+	return out, nil
+}
+
+func conversationUsername(metadata string) string {
+	var decoded struct {
+		Username string `json:"username"`
+	}
+	if strings.TrimSpace(metadata) == "" || json.Unmarshal([]byte(metadata), &decoded) != nil {
+		return ""
+	}
+	return decoded.Username
+}

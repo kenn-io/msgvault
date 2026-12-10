@@ -109,12 +109,18 @@ export const LABELS: Readonly<Record<string, string>> = {
   'integrations.tasks.default_project': 'Project',
   'integrations.tasks.api_key': 'API key',
   'web.default_search_mode': 'Search opens in',
+  'telegram.chats': 'Telegram chats',
 };
 
 /** Value names shown for options that would otherwise read as raw codes. */
 export const OPTION_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'server.daemon_auto_restart': { newer: 'On a new version', never: 'Never', always: 'Always' },
   'web.default_search_mode': { full_text: 'Exact words', hybrid: 'Best match' },
+};
+
+/** Settings edited by another setting's control, mapped to that setting. */
+export const EDITED_WITH: Readonly<Record<string, string>> = {
+  'telegram.exclude_chats': 'telegram.chats',
 };
 
 export const HIDDEN_OPTIONS: Readonly<Record<string, readonly string[]>> = {

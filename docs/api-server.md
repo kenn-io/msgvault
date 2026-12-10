@@ -115,6 +115,24 @@ limits results to the grant's calendar sources (with optional delegated
 verification codes in subjects and attendees unless `verification.read` is also
 granted.
 
+### Telegram chats
+
+**Endpoints:** `GET /api/v1/telegram/chats`, `POST /api/v1/telegram/chats/refresh`
+
+`GET` lists the Telegram chats that msgvault already archived, from synced
+accounts and imported exports, and never contacts Telegram. `POST .../refresh`
+asks Telegram for the chats of every active account added with `add-telegram`,
+all at the same time, within one overall deadline. It skips an account that was merged into another.
+Each chat has `account`, `key`, `type`, `title`, and `username` when the
+chat or person has a public username (without `@`); `key` is the value for
+`[telegram] chats` and `exclude_chats`, and an untitled chat has its key as the
+title. A refresh lists an
+account that fails under `errors` with `code` `busy` (a sync holds the session),
+`partial` (the deadline came first, and `chats` has only the most recent chats
+of the account), `timeout`, or `unavailable`, and still lists the other
+accounts. Both are
+owner-only.
+
 ### Calendar control
 
 Call `POST /api/v1/calendar/control` with one strict JSON object containing

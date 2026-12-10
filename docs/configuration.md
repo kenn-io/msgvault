@@ -1818,7 +1818,7 @@ channels = false    # also sync broadcast channels
 | `channels` | `false` | Sync broadcast channels; groups and supergroups sync without it |
 
 `msgvault list-telegram-chats` shows the keys. **Settings > Sources >
-Telegram** in the Web UI edits the same keys.
+Telegram** in the Web UI edits the same keys and lists the chats to choose.
 
 ### `[beeper]`
 
