@@ -403,6 +403,15 @@ main run's `test-postgres-sharded (store)` job with:
 gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
+Make targets, shard scripts, and CI's whole-package test steps run Go tests in
+random order (`-shuffle=on`), so Go does not cache their results. To repeat a
+failing order, pass the seed from the `-test.shuffle <seed>` output to
+`go test -shuffle=<seed>`.
+
+The [Race detector](../.github/workflows/race.yml) workflow runs the SQLite
+suite with `-race` every night and on manual dispatch, without reruns. It does
+not block merges.
+
 In CI, Vitest and Playwright retry a failed test twice and write JSON reports
 under `web/test-results/vitest/` and `web/test-results/playwright/`. CI uploads
 each report as a `vitest-<suite>-attempt-<n>` or

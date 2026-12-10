@@ -764,7 +764,7 @@ jobs:
             Where-Object { $_ -notin $separatePackages }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=2 --rerun-fails-report gotestsum/windows-reruns.txt `
-            --packages "$packages" -- -timeout 20m -tags "fts5 sqlite_vec"
+            --packages "$packages" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Upload test events
         if: always()
@@ -880,7 +880,7 @@ jobs:
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=2 --rerun-fails-report gotestsum/windows-slow-reruns.txt
-          --packages "./internal/api ./internal/importer ./scripts" -- -timeout 9m -tags "fts5 sqlite_vec"
+          --packages "./internal/api ./internal/importer ./scripts" -- -shuffle=on -timeout 9m -tags "fts5 sqlite_vec"
 
       - name: Check for test reruns
         if: always()
@@ -979,7 +979,7 @@ jobs:
         env: *windows-test-env
         run: |
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=2 --rerun-fails-report gotestsum/windows-additional-reruns.txt `
-            --packages "${{ matrix.extra_packages }}" -- -timeout 20m -tags "fts5 sqlite_vec"
+            --packages "${{ matrix.extra_packages }}" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Upload test events
         if: failure() || github.run_attempt > 1 || matrix.extra_packages
@@ -1093,7 +1093,7 @@ jobs:
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=2 --rerun-fails-report gotestsum/pgvector-reruns.txt
           --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/..." --
-          -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
+          -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Check for test reruns
         if: always()

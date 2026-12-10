@@ -34,13 +34,15 @@ LDFLAGS_RELEASE = $(LDFLAGS) -s -w
 # - sqlite_vec: enable the sqlite-vec extension for vector search
 BUILD_TAGS := fts5 sqlite_vec
 TEST_TIMEOUT := 60m
+TEST_RERUNS := 2
 # Run go test through gotestsum. It records the test2json events in
 # gotestsum/<suite>.json, which CI uploads as an artifact, and reruns each
 # failed test up to twice, listing those tests in gotestsum/<suite>-reruns.txt.
+# Tests run in random order; a failed package line prints its -test.shuffle seed.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-	--jsonfile gotestsum/$(1).json --rerun-fails=2 --rerun-fails-report gotestsum/$(1)-reruns.txt \
-	--packages "$(2)" -- $(3)
+	--jsonfile gotestsum/$(1).json --rerun-fails=$(TEST_RERUNS) --rerun-fails-report gotestsum/$(1)-reruns.txt \
+	--packages "$(2)" -- -shuffle=on $(3)
 
 # Cap on test binaries the PostgreSQL lanes run at once. go test defaults -p
 # to the host CPU count, and every PostgreSQL-backed test binary opens its own
