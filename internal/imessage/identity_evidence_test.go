@@ -19,20 +19,23 @@ type evidenceFixture struct {
 	chat  *sql.DB
 }
 
-// newEvidenceFixture imports n messages (guid g-1..g-n) into a fresh archive.
-func newEvidenceFixture(t *testing.T, n int) *evidenceFixture {
+// evidenceRows is how many messages (guid g-1..g-3) the fixture archives.
+const evidenceRows = 3
+
+// newEvidenceFixture imports evidenceRows messages into a fresh archive.
+func newEvidenceFixture(t *testing.T) *evidenceFixture {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
 	require.NoError(t, err)
 	path, chat := testutil.NewIMessageChatDB(t)
 	f := &evidenceFixture{st: st, srcID: src.ID, path: path, chat: chat}
-	for i := 1; i <= n; i++ {
+	for i := 1; i <= evidenceRows; i++ {
 		f.addChatMessage(t, i)
 	}
 	summary, err := f.client(t).ImportWithProgress(t.Context(), st, src.ID, nil)
 	require.NoError(t, err)
-	require.Equal(t, n, summary.MessagesAdded)
+	require.Equal(t, evidenceRows, summary.MessagesAdded)
 	f.saveCursor(t, summary, false)
 	return f
 }
@@ -74,12 +77,13 @@ func (f *evidenceFixture) run(t *testing.T, c *Client) (*ImportSummary, error) {
 	return c.ImportWithProgress(t.Context(), f.st, f.srcID, nil)
 }
 
-func (f *evidenceFixture) setRaw(t *testing.T, rowID int, raw string) {
+// setRaw replaces the archived raw payload of message 2.
+func (f *evidenceFixture) setRaw(t *testing.T, raw string) {
 	t.Helper()
 	_, err := f.st.DB().ExecContext(t.Context(), f.st.Rebind(`
 		UPDATE message_raw SET raw_data = ?, compression = 'none'
 		WHERE message_id = (SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?)`),
-		[]byte(raw), f.srcID, fmt.Sprint(rowID))
+		[]byte(raw), f.srcID, "2")
 	require.NoError(t, err)
 }
 
@@ -105,7 +109,8 @@ func (f *evidenceFixture) evidence(t *testing.T) *ImportSummary {
 // preflight is the only identity check left.
 func TestIdentityEvidenceGatesFullCheck(t *testing.T) {
 	conflict := func(t *testing.T, f *evidenceFixture) {
-		f.setRaw(t, 2, `{"guid":"other-2"}`)
+		t.Helper()
+		f.setRaw(t, `{"guid":"other-2"}`)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -114,30 +119,35 @@ func TestIdentityEvidenceGatesFullCheck(t *testing.T) {
 		refuses  bool
 	}{
 		{"valid evidence skips archive reads", true, func(t *testing.T, f *evidenceFixture) {
+			t.Helper()
 			f.dropRevisionTriggers(t) // keeps the revision, so only a read would see the conflict
 			conflict(t, f)
 		}, false},
 		{"absent evidence", false, func(t *testing.T, f *evidenceFixture) {
+			t.Helper()
 			f.dropRevisionTriggers(t)
 			conflict(t, f)
 		}, true},
 		{"changed archive revision", true, conflict, true},
 		{"changed source row", true, func(t *testing.T, f *evidenceFixture) {
+			t.Helper()
 			_, err := f.chat.ExecContext(t.Context(), `UPDATE message SET guid = 'other-2' WHERE ROWID = 2`)
 			require.NoError(t, err)
 		}, true},
 		{"added row", true, func(t *testing.T, f *evidenceFixture) {
+			t.Helper()
 			f.dropRevisionTriggers(t)
 			f.addChatMessage(t, 4)
 			conflict(t, f)
 		}, true},
 		{"deleted row takes one check and saves new evidence", true, func(t *testing.T, f *evidenceFixture) {
+			t.Helper()
 			_, err := f.chat.ExecContext(t.Context(), `DELETE FROM message WHERE ROWID = 1`)
 			require.NoError(t, err)
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newEvidenceFixture(t, 3)
+			f := newEvidenceFixture(t)
 			var before *ImportSummary
 			if tc.evidence {
 				before = f.evidence(t)
@@ -165,7 +175,7 @@ func TestIdentityEvidenceGatesFullCheck(t *testing.T) {
 }
 
 func TestIdleImportKeepsConversationStatsUntilAMessageIsProcessed(t *testing.T) {
-	f := newEvidenceFixture(t, 3)
+	f := newEvidenceFixture(t)
 	// Mark every conversation with a sentinel a recount would overwrite.
 	_, err := f.st.DB().ExecContext(t.Context(), `UPDATE conversations SET message_count = 99`)
 	require.NoError(t, err)
@@ -182,7 +192,7 @@ func TestIdleImportKeepsConversationStatsUntilAMessageIsProcessed(t *testing.T) 
 // An interior GUID that changes after the fingerprint but before the full check,
 // then changes back, must not leave evidence that accepts a conflicting archive.
 func TestIdentityEvidenceSurvivesChatDBChangingMidCheck(t *testing.T) {
-	f := newEvidenceFixture(t, 3)
+	f := newEvidenceFixture(t)
 	f.evidence(t)
 	f.dropRevisionTriggers(t)
 	setGUID := func(guid string) {
@@ -191,7 +201,7 @@ func TestIdentityEvidenceSurvivesChatDBChangingMidCheck(t *testing.T) {
 		require.NoError(t, err)
 	}
 	setGUID("a-2")
-	f.setRaw(t, 2, `{"guid":"b-2"}`)
+	f.setRaw(t, `{"guid":"b-2"}`)
 
 	c := f.client(t)
 	c.afterFingerprint = func() { setGUID("b-2") }

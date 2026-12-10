@@ -151,7 +151,7 @@ func (c *Client) chatDBFingerprint(ctx context.Context, batchSize int) (string, 
 }
 
 func writeFingerprintRow(h io.Writer, rowID int64, guid string) {
-	fmt.Fprintf(h, "%d:%d:%s;", rowID, len(guid), guid)
+	_, _ = fmt.Fprintf(h, "%d:%d:%s;", rowID, len(guid), guid)
 }
 
 func archivedMessageGUID(raw []byte) (string, bool) {
