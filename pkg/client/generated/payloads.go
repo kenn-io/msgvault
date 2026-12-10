@@ -198,6 +198,10 @@ type CreatePersonBody = CreatePersonRequest
 
 type CreateStandalonePersonBody = PersonCreateInput
 
+type GetDeliveryPolicyBody = DeliveryPolicyQuery
+
+type WriteDeliveryPolicyBody = DeliveryPolicyWrite
+
 type SearchPeopleBody = PersonSearchRequest
 
 type PatchPersonBody = PatchPersonRequest

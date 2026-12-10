@@ -124,6 +124,10 @@ import type {
   DeleteSettingsPeopleInferenceProviderPathParameters,
   DeleteSettingsProviderCredentialPathParameters,
   DeletionManifestDetail,
+  DeliveryPolicyQuery,
+  DeliveryPolicyReceipt,
+  DeliveryPolicyState,
+  DeliveryPolicyWrite,
   DirectoryPeopleResponse,
   DiscoverEvent,
   DiscoverRequest,
@@ -3242,6 +3246,42 @@ export const createStandalonePerson = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: personCreateInput,
+    },
+    options,
+  );
+};
+/**
+ * Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default.
+ * @summary Inspect an exact contact delivery policy
+ */
+export const getDeliveryPolicy = (
+  deliveryPolicyQuery: DeliveryPolicyQuery,
+  options?: SecondParameter<typeof orvalFetch<DeliveryPolicyState>>,
+) => {
+  return orvalFetch<DeliveryPolicyState>(
+    {
+      url: `/api/v1/people/delivery-policy/read`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: deliveryPolicyQuery,
+    },
+    options,
+  );
+};
+/**
+ * Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes.
+ * @summary Set or clear a contact delivery policy
+ */
+export const writeDeliveryPolicy = (
+  deliveryPolicyWrite: DeliveryPolicyWrite,
+  options?: SecondParameter<typeof orvalFetch<DeliveryPolicyReceipt>>,
+) => {
+  return orvalFetch<DeliveryPolicyReceipt>(
+    {
+      url: `/api/v1/people/delivery-policy/write`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: deliveryPolicyWrite,
     },
     options,
   );

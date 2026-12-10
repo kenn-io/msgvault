@@ -4011,6 +4011,102 @@ components:
         - source_identifier
         - source_message_id
       type: object
+    DeliveryPolicyAudit:
+      additionalProperties: true
+      properties:
+        actor:
+          type: string
+        after_policy:
+          type: string
+        before_policy:
+          type: string
+        contact_point_id:
+          format: int64
+          type: integer
+        created_at:
+          format: date-time
+          type: string
+        reason:
+          type: string
+        scope:
+          type: string
+      required:
+        - actor
+        - reason
+        - created_at
+        - scope
+      type: object
+    DeliveryPolicyQuery:
+      additionalProperties: false
+      properties:
+        endpoint:
+          type: string
+        person_uid:
+          type: string
+      required:
+        - person_uid
+      type: object
+    DeliveryPolicyReceipt:
+      additionalProperties: true
+      properties:
+        after:
+          $ref: "#/components/schemas/DeliveryPolicyState"
+        audit:
+          $ref: "#/components/schemas/DeliveryPolicyAudit"
+        before:
+          $ref: "#/components/schemas/DeliveryPolicyState"
+      required:
+        - before
+        - after
+      type: object
+    DeliveryPolicyState:
+      additionalProperties: true
+      properties:
+        effective_policy:
+          type: string
+        endpoint:
+          type: string
+        inheritance_source:
+          type: string
+        person_uid:
+          type: string
+        reason:
+          type: string
+        revision:
+          format: int64
+          type: integer
+        stored_policy:
+          type: string
+      required:
+        - person_uid
+        - revision
+        - effective_policy
+        - inheritance_source
+        - reason
+      type: object
+    DeliveryPolicyWrite:
+      additionalProperties: false
+      properties:
+        clear:
+          type: boolean
+        endpoint:
+          type: string
+        expected_revision:
+          format: int64
+          type: integer
+        person_uid:
+          type: string
+        policy:
+          type: string
+        reason:
+          type: string
+        scope_acknowledgement:
+          type: string
+      required:
+        - person_uid
+        - expected_revision
+        - reason
+      type: object
     DirectoryCadence:
       additionalProperties: true
       properties:
@@ -18589,7 +18685,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.89.0
+  version: 5.90.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -30007,6 +30103,128 @@ paths:
       security:
         - apiKey: []
       summary: Create a person without message participants
+      tags:
+        - API
+  /api/v1/people/delivery-policy/read:
+    post:
+      description: Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default.
+      operationId: getDeliveryPolicy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeliveryPolicyQuery"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryPolicyState"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Inspect an exact contact delivery policy
+      tags:
+        - API
+  /api/v1/people/delivery-policy/write:
+    post:
+      description: Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes.
+      operationId: writeDeliveryPolicy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeliveryPolicyWrite"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryPolicyReceipt"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Set or clear a contact delivery policy
       tags:
         - API
   /api/v1/people/directory:

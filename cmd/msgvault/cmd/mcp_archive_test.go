@@ -113,6 +113,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		{"facebook_messenger", "find_chat", false}, {"instagram_export", "find_chat", false}, {"discord_package", "find_chat", true},
 		{"tiktok_export", "find_chat", true},
 		{"linkedin_export", "find_chat", true},
+		{"weechat", "find_chat", true},
 		{"inline", "find_chat", false}, {"google_voice", "find_chat", false}, {"gmail", "find_chat", false},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
@@ -332,8 +333,8 @@ func TestMCPArchiveCatalogBudgets(t *testing.T) {
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 287_779},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 352_182},
+		{"mail only", []string{"mbox"}, 288_739},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 353_142},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

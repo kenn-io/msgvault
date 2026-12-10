@@ -10,6 +10,7 @@ import (
 func allMCPToolOptions() ServeOptions {
 	opts := daemonProxyMemoryOptions()
 	opts.AllowProfileWrites = true
+	opts.AllowDeliveryPolicyWrites = true
 	opts.AllowIdentityDecisions = true
 	opts.AllowIdentityScoring = true
 	opts.AllowPersonMerges = true

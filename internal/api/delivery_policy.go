@@ -1,0 +1,95 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+const deliveryPolicyActor = "owner"
+
+type deliveryPolicyStore interface {
+	GetDeliveryPolicyContext(ctx context.Context, query store.DeliveryPolicyQuery) (*store.DeliveryPolicyState, error)
+	SetDeliveryPolicyContext(ctx context.Context, write store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error)
+	ClearDeliveryPolicyContext(ctx context.Context, write store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error)
+}
+
+func (s *Server) registerDeliveryPolicyRoutes(api huma.API) {
+	read := rawAPIV1Operation("getDeliveryPolicy", http.MethodPost, "/people/delivery-policy/read", "Inspect an exact contact delivery policy")
+	read.Description = "Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default."
+	read.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyQuery](api)
+	read.Responses = jsonResponsesFor[store.DeliveryPolicyState](api)
+	addErrorResponses(api, read.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
+	registerRawHumaRoute(api, read, s.handleDeliveryPolicyRead)
+
+	write := rawAPIV1Operation("writeDeliveryPolicy", http.MethodPost, "/people/delivery-policy/write", "Set or clear a contact delivery policy")
+	write.Description = "Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes."
+	write.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyWrite](api)
+	write.Responses = jsonResponsesFor[store.DeliveryPolicyReceipt](api)
+	addErrorResponses(api, write.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
+	registerRawHumaRoute(api, write, s.handleDeliveryPolicyWrite)
+}
+
+func (s *Server) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request) {
+	policies, ok := s.store.(deliveryPolicyStore)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
+		return
+	}
+	var query store.DeliveryPolicyQuery
+	if !decodeEntityRequest(w, r, &query, "delivery policy") {
+		return
+	}
+	state, err := policies.GetDeliveryPolicyContext(r.Context(), query)
+	if err != nil {
+		s.writeDeliveryPolicyError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) handleDeliveryPolicyWrite(w http.ResponseWriter, r *http.Request) {
+	policies, ok := s.store.(deliveryPolicyStore)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
+		return
+	}
+	var request store.DeliveryPolicyWrite
+	if !decodeEntityRequest(w, r, &request, "delivery policy") {
+		return
+	}
+	// Owner-authenticated route; caller cannot spoof the audit actor.
+	request.Actor = deliveryPolicyActor
+	var receipt *store.DeliveryPolicyReceipt
+	var err error
+	if request.Clear {
+		receipt, err = policies.ClearDeliveryPolicyContext(r.Context(), request)
+	} else {
+		receipt, err = policies.SetDeliveryPolicyContext(r.Context(), request)
+	}
+	if err != nil {
+		s.writeDeliveryPolicyError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
+}
+
+func (s *Server) writeDeliveryPolicyError(w http.ResponseWriter, err error) {
+	status := http.StatusServiceUnavailable
+	switch {
+	case errors.Is(err, store.ErrDeliveryPolicyInvalid):
+		status = http.StatusBadRequest
+	case errors.Is(err, store.ErrDeliveryPersonUnknown):
+		status = http.StatusNotFound
+	case errors.Is(err, store.ErrDeliveryPolicyRevisionConflict):
+		status = http.StatusConflict
+	}
+	message := "Delivery policy unavailable"
+	if status != http.StatusServiceUnavailable {
+		message = err.Error()
+	}
+	writeError(w, status, store.DeliveryErrorCode(err), message)
+}

@@ -208,7 +208,7 @@ Known values are `email`, `google_chat`, `calendar_event`, `meeting_transcript`,
 `facebook_messages`, `instagram_messages`, `synctech_sms_call`,
 `google_voice_text`, `google_voice_call`, `google_voice_voicemail`, `beeper`,
 `chatwoot`, `slack`, `inline`, `matrix`, `telegram`, `line`, `x_dm`, `tiktok_export`,
-`linkedin`, and `feed_item`.
+`linkedin`, `irc`, and `feed_item`.
 
 ### Label statistics
 
