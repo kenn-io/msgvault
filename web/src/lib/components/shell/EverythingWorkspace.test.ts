@@ -1203,13 +1203,21 @@ describe('EverythingWorkspace', () => {
     try {
       const grid = await screen.findByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
       await screen.findByText('Synthetic subject 1');
+      // Each scroll moves the rendered rows by one, 20 ms apart: every change
+      // lands inside the 60 ms debounce of the one before it.
+      emulateScrollLayout(grid);
       for (const scrollTop of [36, 72, 108, 144]) {
         Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: scrollTop, writable: true });
         await fireEvent.scroll(scrollBoxOf(grid));
+        await vi.advanceTimersByTimeAsync(20);
       }
+      expect(screen.getByText('Synthetic subject 20')).toBeDefined();
 
       await vi.advanceTimersByTimeAsync(100);
       await waitFor(() => expect(countRequests).toHaveLength(1));
+      // The one request counts the rows on screen after the last scroll.
+      const { row_keys: rowKeys } = await countRequests[0]!.clone().json() as { row_keys: string[] };
+      expect(rowKeys).toContain('message:20');
     } finally {
       rendered.unmount();
       state.destroy();
