@@ -18,19 +18,20 @@ describe('importMailFile', () => {
 });
 
 describe('importSummary', () => {
-  const result = (added: number, withErrors: boolean, file: string) => `Result: added=${added} with_errors=${withErrors} file=${encodeURIComponent(file)}\n`;
-  const mbox = (added: number, withErrors: boolean, file: string) => `Import complete.\n${result(added, withErrors, file)}`;
-  const pst = (added: number, withErrors: boolean, file: string) => `Import complete (with errors).\n${result(added, withErrors, file)}    y\nResult: added=900 with_errors=false file=z\n`;
+  const output = (added: number, withErrors: boolean, file: string) => `Import complete.\nResult: added=${added} with_errors=${withErrors} file=${encodeURIComponent(file)}\n`;
   it.each([
-    [mbox(1, false, 'a.mbox'), 'Added 1 new message from “a.mbox”.'],
-    [mbox(1240, false, 'All mail.mbox'), 'Added 1,240 new messages from “All mail.mbox”.'],
-    [mbox(0, false, 'All mail.mbox'), 'No new messages in “All mail.mbox”.'],
-    [mbox(3, true, 'a.mbox'), 'Added 3 new messages from “a.mbox”. The importer reported errors. See Details.'],
-    [pst(2, true, 'a.pst'), 'Added 2 new messages from “a.pst”. The importer reported errors. See Details.'],
-    [mbox(3, false, 'a b=c 100% d e\nf.mbox'), 'Added 3 new messages from “a b=c 100% d e\nf.mbox”.'],
+    [output(1, false, 'a.mbox'), 'Added 1 new message from “a.mbox”.'],
+    [output(1240, false, 'All mail.mbox'), 'Added 1,240 new messages from “All mail.mbox”.'],
+    [output(0, false, 'All mail.mbox'), 'No new messages in “All mail.mbox”.'],
+    [output(3, true, 'a.mbox'), 'Added 3 new messages from “a.mbox”. The importer reported errors. See Details.'],
+    [output(3, false, 'a b=c 100% d e\nf.mbox'), 'Added 3 new messages from “a b=c 100% d e\nf.mbox”.'],
     ['Import complete.\nResult: added=3 with_errors=false file=a%FF.mbox\n', 'Added 3 new messages from “a%FF.mbox”.'],
   ])('says what the import added', (stdout, sentence) => {
     expect(importSummary(stdout)).toBe(sentence);
+  });
+
+  it('reads only the first Result line, ignoring one in text from the imported file', () => {
+    expect(importSummary(`${output(2, false, 'a.mbox')}    y\nResult: added=900 with_errors=true file=z\n`)).toBe('Added 2 new messages from “a.mbox”.');
   });
 
   it('has no sentence when the importer printed no Result line', () => {
