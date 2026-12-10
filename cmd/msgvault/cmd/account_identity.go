@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -96,44 +96,5 @@ func setDefaultIdentityOptOut(ctx context.Context, cmd *cobra.Command, s *store.
 // account is the user-facing account name shown in the confirmation message.
 // Callers should gate this behind the per-command --no-default-identity flag.
 func confirmDefaultIdentity(ctx context.Context, out io.Writer, s *store.Store, sourceID int64, account, identifier, signal string, logger *slog.Logger) {
-	id := strings.TrimSpace(identifier)
-	if id == "" {
-		return
-	}
-	src, err := s.GetSourceByIDContext(ctx, sourceID)
-	var cfg struct {
-		NoDefaultIdentity bool `json:"no_default_identity"`
-	}
-	if err == nil && src.SyncConfig.Valid {
-		err = json.Unmarshal([]byte(src.SyncConfig.String), &cfg)
-	}
-	if err != nil {
-		logger.Warn("auto-default-identity preference check failed",
-			"source_id", sourceID, "account", account, "error", err.Error())
-		return
-	}
-	if cfg.NoDefaultIdentity {
-		return
-	}
-	existing, err := s.ListAccountIdentitiesContext(ctx, sourceID)
-	if err != nil {
-		logger.Warn("auto-default-identity precheck failed",
-			"source_id", sourceID,
-			"account", account,
-			"error", err.Error())
-		return
-	}
-	if len(existing) > 0 {
-		return
-	}
-	if err := s.AddAccountIdentityContext(ctx, sourceID, id, signal); err != nil {
-		logger.Warn("auto-default-identity write failed",
-			"source_id", sourceID,
-			"account", account,
-			"identifier", id,
-			"signal", signal,
-			"error", err.Error())
-		return
-	}
-	_, _ = fmt.Fprintf(out, "Confirmed identity %s on %s (signal: %s).\n", id, account, signal)
+	identityops.ConfirmDefaultIdentity(ctx, out, s, sourceID, account, identifier, signal, logger)
 }

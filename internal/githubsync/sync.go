@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/go-github/v88/github"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/store"
@@ -136,9 +138,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		}
 	}
 	slices.SortStableFunc(threads, func(a, b threadState) int { return a.CheckedAt.Compare(b.CheckedAt) })
-	if err := st.AddAccountIdentityContext(ctx, source.ID, login, "github"); err != nil {
-		return summary, err
-	}
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, login, login, "github", slog.Default())
 	writer := messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github"))
 	for _, thread := range threads {
 		if err := ctx.Err(); err != nil {

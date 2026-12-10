@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-github/v88/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -89,6 +90,50 @@ func TestSyncIssueThread(t *testing.T) {
 	var sender sql.NullInt64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), known["comment:12"]).Scan(&sender))
 	assert.Equal(t, sql.NullInt64{Int64: preexisting, Valid: true}, sender)
+}
+
+func TestSyncPreservesIdentityChoices(t *testing.T) {
+	for _, keepOther := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keepOther=%t", keepOther), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			syncer := NewSyncer(st, fakeGitHub(t, nil))
+			first, err := syncer.Sync(t.Context())
+			require.NoError(t, err)
+			if keepOther {
+				require.NoError(t, st.AddAccountIdentityContext(t.Context(), first.SourceID, "other", "manual"))
+			}
+			_, err = identityops.Remove(t.Context(), st, identityops.RemoveRequest{
+				SourceSelector: identityops.SourceSelector{SourceID: first.SourceID}, Identifier: "author",
+			})
+			require.NoError(t, err)
+			_, err = syncer.Sync(t.Context())
+			require.NoError(t, err)
+			identities, err := st.ListAccountIdentitiesContext(t.Context(), first.SourceID)
+			require.NoError(t, err)
+			if keepOther {
+				require.Len(t, identities, 1)
+				assert.Equal(t, "other", identities[0].Address)
+			} else {
+				assert.Empty(t, identities)
+			}
+		})
+	}
+}
+
+func TestSyncConfirmsOwnerBeforeWritingMessages(t *testing.T) {
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/users/author/events":       body(`[{"type":"IssuesEvent","repo":{"id":123},"payload":{"action":"opened","issue":{"number":7}}}]`),
+		"/repositories/123/issues/7": body(`{"id":11,"number":7,"title":"Example","body":"Opening","user":{"login":"author"},"created_at":"2026-01-01T00:00:00Z"}`),
+	})
+	st := testutil.NewTestStore(t)
+	summary, err := NewSyncer(st, client).Sync(t.Context())
+	require.NoError(t, err)
+	known, err := st.MessageExistsBatchContext(t.Context(), summary.SourceID, []string{"issue:11"})
+	require.NoError(t, err)
+	require.Contains(t, known, "issue:11")
+	var fromMe bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_from_me FROM messages WHERE id = ?`), known["issue:11"]).Scan(&fromMe))
+	assert.True(t, fromMe)
 }
 
 func TestSyncLateReplyAndValidators(t *testing.T) {
