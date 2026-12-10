@@ -44,39 +44,8 @@ func failedAttempt(alias string) string {
 // sync attempts since their last successful one, with the newest error.
 // Retired, merged, and history-only sources are left out because nothing
 // syncs them.
-//
-// The last success is the newest completed polling run by run ID, the order
-// idx_sync_runs_completed_order serves without a sort. The active CTE is
-// materialized so it is found once per source, not once per failed run, which
-// keeps the query linear in sync history.
 func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]SourceFailureRun, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		WITH active AS MATERIALIZED (
-			SELECT src.id, src.source_type, src.identifier,
-			       (SELECT ok.id FROM sync_runs ok
-			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND `+pollingRun("ok")+`
-			         ORDER BY ok.id DESC LIMIT 1) AS last_ok_id
-			FROM sources src
-			WHERE NOT EXISTS (
-				SELECT 1 FROM source_settings ss
-				WHERE ss.source_id = src.id
-				  AND (ss.retired_at IS NOT NULL OR ss.merged_into_source_id IS NOT NULL OR ss.history_only))
-		), failures AS (
-			SELECT a.id AS source_id, COUNT(*) AS failed_runs,
-			       MIN(r.started_at) AS failing_since, MAX(r.id) AS last_failed_id
-			FROM active a
-			JOIN sync_runs r ON r.source_id = a.id
-			WHERE `+failedAttempt("r")+` AND r.id > COALESCE(a.last_ok_id, 0)
-			GROUP BY a.id
-			HAVING COUNT(*) >= ?
-		)
-		SELECT a.source_type, a.identifier, f.failed_runs, f.failing_since, ok.completed_at, lf.error_message
-		FROM failures f
-		JOIN active a ON a.id = f.source_id
-		JOIN sync_runs lf ON lf.id = f.last_failed_id
-		LEFT JOIN sync_runs ok ON ok.id = a.last_ok_id
-		ORDER BY a.source_type, a.identifier
-	`, minFailures)
+	rows, err := s.db.QueryContext(ctx, sourceFailureRunsQuery(), minFailures)
 	if err != nil {
 		return nil, fmt.Errorf("list source failure runs: %w", err)
 	}
@@ -100,6 +69,41 @@ func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]S
 		return nil, fmt.Errorf("list source failure runs: %w", err)
 	}
 	return out, nil
+}
+
+// sourceFailureRunsQuery reads each active source's failed sync attempts
+// since its last success. The last success is the newest completed polling
+// run by run ID, the order idx_sync_runs_completed_order serves without a
+// sort. The active CTE is materialized so that lookup runs once per source,
+// not once per failed run, which keeps the query linear in sync history.
+func sourceFailureRunsQuery() string {
+	return `
+		WITH active AS MATERIALIZED (
+			SELECT src.id, src.source_type, src.identifier,
+			       (SELECT ok.id FROM sync_runs ok
+			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND ` + pollingRun("ok") + `
+			         ORDER BY ok.id DESC LIMIT 1) AS last_ok_id
+			FROM sources src
+			WHERE NOT EXISTS (
+				SELECT 1 FROM source_settings ss
+				WHERE ss.source_id = src.id
+				  AND (ss.retired_at IS NOT NULL OR ss.merged_into_source_id IS NOT NULL OR ss.history_only))
+		), failures AS (
+			SELECT a.id AS source_id, COUNT(*) AS failed_runs,
+			       MIN(r.started_at) AS failing_since, MAX(r.id) AS last_failed_id
+			FROM active a
+			JOIN sync_runs r ON r.source_id = a.id
+			WHERE ` + failedAttempt("r") + ` AND r.id > COALESCE(a.last_ok_id, 0)
+			GROUP BY a.id
+			HAVING COUNT(*) >= ?
+		)
+		SELECT a.source_type, a.identifier, f.failed_runs, f.failing_since, last_ok.completed_at, lf.error_message
+		FROM failures f
+		JOIN active a ON a.id = f.source_id
+		JOIN sync_runs lf ON lf.id = f.last_failed_id
+		LEFT JOIN sync_runs last_ok ON last_ok.id = a.last_ok_id
+		ORDER BY a.source_type, a.identifier
+	`
 }
 
 // LatestSyncRunID returns the newest sync run ID in the archive, or 0 when

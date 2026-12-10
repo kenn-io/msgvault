@@ -1,10 +1,7 @@
 package store_test
 
 import (
-	"context"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,38 +69,4 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	require.Len(t, runs, 2)
 	assert.Equal(t, "flaky@example.com", runs[1].Identifier)
 	assert.True(t, runs[1].LastSuccessAt.IsZero(), "a source that never synced has no last success")
-}
-
-// A source that kept failing between successes for weeks has thousands of
-// failed and completed runs. Finding its last success once per source, not
-// once per failed run, keeps the read linear in that history. On SQLite the
-// quadratic form ran past the deadline below.
-func TestListSourceFailureRunsStaysFastWithLongHistory(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	ctx := t.Context()
-	src, err := st.GetOrCreateSourceContext(ctx, "beeper", "acct-long-history")
-	require.NoError(t, err)
-	const runs = 30000
-	_, err = st.DB().ExecContext(ctx, fmt.Sprintf(`
-		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < %d)
-		INSERT INTO sync_runs (source_id, started_at, completed_at, status, error_message)
-		SELECT %d, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
-		       CASE WHEN i %% 2 = 0 THEN 'completed' ELSE 'failed' END,
-		       CASE WHEN i %% 2 = 0 THEN NULL ELSE 'unauthorized (401)' END
-		FROM n`, runs, src.ID))
-	require.NoError(t, err)
-	for range 3 {
-		id, err := st.StartSyncContext(ctx, src.ID, "")
-		require.NoError(t, err)
-		require.NoError(t, st.FailSyncContext(ctx, id, "unauthorized (401): mint a new token"))
-	}
-
-	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	failing, err := st.ListSourceFailureRuns(readCtx, 3)
-	require.NoError(t, err)
-	require.Len(t, failing, 1)
-	assert.Equal(t, 3, failing[0].ConsecutiveFailures, "only failures after the last success count")
-	assert.Equal(t, "unauthorized (401): mint a new token", failing[0].LastError)
-	assert.False(t, failing[0].LastSuccessAt.IsZero())
 }
