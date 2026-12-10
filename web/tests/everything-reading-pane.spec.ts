@@ -2,6 +2,7 @@ import { stubOperationStatus } from './kit-ui';
 import { recordingMessage, recordingTranscript, recordingSearchHit, recordingSearchReport } from '../src/lib/archive/recording-fixtures.test-support';
 import { sourceGroup } from '../src/lib/explore/fixtures.test-support';
 import { expect, test } from '@playwright/test';
+import { messagesScroller } from './messages-grid';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/saved-views', route => route.fulfill({ json: { saved_views: [] } }));
@@ -103,7 +104,7 @@ test('recordings stay capped in Table and leave Timeline rows reachable', async 
   await page.getByRole('option', { name: 'Timeline', exact: true }).click();
   await grid.getByText('Synthetic subject 1', { exact: true }).click();
   await expect.poll(async () => (await primary.boundingBox())!.height).toBe(350);
-  await grid.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await messagesScroller(grid).evaluate(element => { element.scrollTop = element.scrollHeight; });
   await expect(grid.getByText('Synthetic subject 20', { exact: true })).toBeInViewport();
 });
 
@@ -347,10 +348,10 @@ test('phone reader replaces results and Back restores the focused row', async ({
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
   const grid = page.getByRole('grid', { name: 'Messages results' });
   await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeVisible();
-  await grid.evaluate(element => { element.scrollTop = 1800; });
+  await messagesScroller(grid).evaluate(element => { element.scrollTop = 1800; });
   let key: string | null = null;
   await expect.poll(async () => {
-    key = await grid.evaluate(element => {
+    key = await messagesScroller(grid).evaluate(element => {
       const bounds = element.getBoundingClientRect();
       return Array.from(element.querySelectorAll<HTMLElement>('.data-row')).find(row => {
         const box = row.getBoundingClientRect();

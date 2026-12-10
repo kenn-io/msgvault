@@ -24,7 +24,7 @@ import type {
   OperationStatusAuthority,
   OperationState
 } from './models';
-import { validDueWithin, DEFAULT_EXPLORE_COLUMNS, identityDirection, sameFilterID, singleSourceValue } from './models';
+import { validDueWithin, DEFAULT_EXPLORE_COLUMNS, identityDirection, requestSort, sameFilterID, singleSourceValue } from './models';
 import { trimAttributeText } from '../directory/attribute-text';
 import { isCalendarDate } from '../directory/dates';
 import { isGroupingDimension, validateGroupingChain } from '../grouping/catalog';
@@ -274,12 +274,12 @@ function columns(value: unknown): ExploreColumn[] {
 }
 
 function sorts(value: unknown): ExploreSort[] {
-  return Array.isArray(value) &&
+  return Array.isArray(value) && value.length === 1 &&
     value.every(
       (item) =>
-        isRecord(item) && item.field === 'occurred_at' && item.direction === 'desc'
+        isRecord(item) && item.field === 'occurred_at' && (item.direction === 'desc' || item.direction === 'asc')
     )
-    ? (value.map((item) => ({ ...item })) as ExploreSort[])
+    ? (value.map((item) => ({ field: item.field, direction: item.direction })) as ExploreSort[])
     : defaultExploreURLState.sort.map((sort) => ({ ...sort }));
 }
 
@@ -937,7 +937,7 @@ export class ExploreState {
       filters: this.current.filters,
       grouping: this.current.groupingChain,
       presentation: this.current.presentation,
-      sort: this.current.sort,
+      sort: requestSort(this.current),
       limit: 500
     };
   }

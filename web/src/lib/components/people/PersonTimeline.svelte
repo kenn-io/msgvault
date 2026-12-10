@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { SortDirection } from '@kenn-io/kit-ui';
   import type { EntryRow, ExploreCacheUnavailable, ExploreFilter } from '../../explore/models';
   import { untrack } from 'svelte';
   import { ExploreSelectionState } from '../../explore/state.svelte';
@@ -29,13 +30,15 @@
     onActiveKey?: (key: string) => void;
     onScrollAnchor?: (key: string, offset: number) => void;
     onVisibleRows?: (keys: string[]) => void;
+    timeSort?: SortDirection;
+    onTimeSort?: () => void;
   }
 
   let { rows, filters = [], totalCount = undefined, loading = false, loadingMore = false, hasMore = false,
     generation = 0, error = '', errorAction = undefined, pageError = '', unavailable = undefined, onOpen = undefined, onRetry = undefined,
     onLoadMore = undefined, onLoadThroughEnd = undefined, selection: providedSelection = undefined,
     focusedKey = null, inspectedKey = null, scrollAnchor = null, restoring = false,
-    onActiveKey = undefined, onScrollAnchor = undefined, onVisibleRows = undefined }: Props = $props();
+    onActiveKey = undefined, onScrollAnchor = undefined, onVisibleRows = undefined, timeSort = 'desc', onTimeSort = undefined }: Props = $props();
   const selection = untrack(() => providedSelection ?? new ExploreSelectionState());
 </script>
 
@@ -46,7 +49,8 @@
   </header>
   <EverythingTable {rows} {filters} {selection} {loading} {loadingMore} {hasMore} {generation} {error} {errorAction}
     {pageError} {unavailable} {totalCount} {onOpen} {onRetry} {onLoadMore} {onLoadThroughEnd}
-    {focusedKey} {inspectedKey} {scrollAnchor} {restoring} {onActiveKey} {onScrollAnchor} {onVisibleRows} />
+    {focusedKey} {inspectedKey} {scrollAnchor} {restoring} {onActiveKey} {onScrollAnchor} {onVisibleRows}
+    {timeSort} {onTimeSort} />
 </section>
 
 <style>

@@ -5,6 +5,7 @@ import type { ExploreSortDirection } from "./exploreSortDirection";
 import type { ExploreSortField } from "./exploreSortField";
 
 export interface ExploreSort {
+  /** Semantic and hybrid search rank by relevance and accept only desc */
   direction: ExploreSortDirection;
   field: ExploreSortField;
 }

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ExploreSelectionState } from '../../explore/state.svelte';
 import type { EntryRow } from '../../explore/models';
 import EverythingTable from './EverythingTable.svelte';
+import { scrollBoxOf } from './everything-table.test-support';
 
 function row(index: number, overrides: Partial<EntryRow> = {}): EntryRow {
   return {
@@ -50,6 +51,26 @@ describe('EverythingTable', () => {
     }
   });
 
+  it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
+    const onTimeSort = vi.fn();
+    const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
+    const header = within(wide.container).getByRole('columnheader', { name: /Time/ });
+    expect(header.getAttribute('aria-sort')).toBe('ascending');
+    await fireEvent.click(within(header).getByRole('button'));
+    expect(onTimeSort).toHaveBeenCalledOnce();
+    wide.unmount();
+
+    const originalMatchMedia = window.matchMedia;
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...originalMatchMedia(query), matches: query === MEDIA.compact }));
+    try {
+      const phone = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
+      await waitFor(() => expect(phone.container.querySelector('.header-cell--time')?.classList.contains('kit-sr-only')).toBe(true));
+      expect(within(phone.container).queryByRole('button', { name: /Time/ })).toBeNull();
+    } finally {
+      media.mockRestore();
+    }
+  });
+
   it('shows provider status unless single-value filters already state it', async () => {
     const email = row(1, { kind: 'email', inbox_state: 'inbox', read_state: 'unread' });
     const selection = new ExploreSelectionState();
@@ -85,7 +106,11 @@ describe('EverythingTable', () => {
 
     void rerender({ rows: [], selection: new ExploreSelectionState(), error: 'Synthetic failure' });
     const alert = screen.getByRole('alert');
-    expect(alert.closest('[role="gridcell"]')?.closest('[role="row"]')).not.toBeNull();
+    const cell = alert.closest('td');
+    expect(cell).not.toBeNull();
+    const stateRow = cell!.closest('tr');
+    expect(stateRow).not.toBeNull();
+    expect(grid.contains(stateRow)).toBe(true);
   });
 
   it('waits for computed row geometry before virtualizing and becomes ready reactively', async () => {
@@ -97,16 +122,14 @@ describe('EverythingTable', () => {
     });
 
     expect(screen.getByText('Preparing table layout…')).toBeDefined();
-    expect(rendered.container.querySelector('.virtual-spacer')).toBeNull();
+    expect(screen.queryByRole('row', { name: /Synthetic subject 1/ })).toBeNull();
 
     document.documentElement.style.setProperty('--table-row-height', '41px');
     document.documentElement.dataset.density = 'comfortable';
 
-    await waitFor(() => {
-      const spacer = rendered.container.querySelector<HTMLElement>('.virtual-spacer');
-      expect(spacer?.style.height).toBe('41px');
-    });
-    expect(screen.getByRole('row', { name: /Synthetic subject 1/ })).toBeDefined();
+    await waitFor(() => expect(screen.getByRole('row', { name: /Synthetic subject 1/ })).toBeDefined());
+    expect(screen.queryByText('Preparing table layout…')).toBeNull();
+    expect(rendered.container.querySelector('[role="grid"]')?.getAttribute('aria-rowcount')).toBe('2');
   });
 
   it('marks the inspected row independently from bulk selection', () => {
@@ -139,7 +162,7 @@ describe('EverythingTable', () => {
     expect((rendered as HTMLElement).style.height).toBe('');
     expect(screen.getByRole('columnheader', { name: 'Kind' })).toBeDefined();
     expect(screen.getByRole('columnheader', { name: 'People / source' })).toBeDefined();
-    expect(screen.getByRole('columnheader', { name: 'Attachments' }).textContent).toBe('⌕');
+    expect(screen.getByRole('columnheader', { name: 'Attachments' }).querySelector('[aria-hidden="true"]')?.textContent).toBe('⌕');
     expect(screen.getByLabelText('Email item')).toBeDefined();
   });
 
@@ -229,6 +252,20 @@ describe('EverythingTable', () => {
     await fireEvent.keyDown(grid, { key: ' ' });
     expect(selection.isSelected('message:2')).toBe(false);
     expect(selection.isSelected('message:1')).toBe(false);
+
+    // A checkbox pressed while the keyboard is in the column headers brings
+    // the keys back to the rows, so Space toggles that row, not a sort.
+    grid.focus();
+    await fireEvent.keyDown(grid, { key: 'Home' });
+    await fireEvent.keyDown(grid, { key: 'ArrowUp' });
+    expect(grid.querySelector('th[data-kit-active]')).not.toBeNull();
+    const third = screen.getByRole('checkbox', { name: 'Select Synthetic subject 3' });
+    await fireEvent.pointerDown(third);
+    await fireEvent.click(third);
+    expect(selection.isSelected('message:3')).toBe(true);
+    expect(grid.querySelector('th[data-kit-active]')).toBeNull();
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(selection.isSelected('message:3')).toBe(false);
   });
 
   it('requests another cursor page when navigation or scrolling reaches the loaded boundary', async () => {
@@ -247,8 +284,8 @@ describe('EverythingTable', () => {
     expect(onLoadMore).toHaveBeenCalled();
 
     onLoadMore.mockClear();
-    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 36, writable: true });
-    await fireEvent.scroll(grid);
+    Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
+    await fireEvent.scroll(scrollBoxOf(grid));
     expect(onLoadMore).toHaveBeenCalled();
   });
 
@@ -282,14 +319,14 @@ describe('EverythingTable', () => {
     await rendered.rerender({ rows: [row(100), ...rows.slice(0, 99)], selection });
     expect(grid.getAttribute('aria-activedescendant')).toContain('message-3a-2');
 
-    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 50 * 36, writable: true });
-    await fireEvent.scroll(grid);
-    await waitFor(() => {
-      const active = grid.getAttribute('aria-activedescendant');
-      expect(active).toBeTruthy();
-      expect(document.getElementById(active!)).toBeDefined();
-      expect(document.getElementById(active!)).not.toBeNull();
-    });
+    // A manual scroll makes the first row in view active. Which rows VirtualTable
+    // renders there needs real layout, so the browser suite checks that the
+    // active row is rendered (everything-virtualization.spec.ts).
+    const onActiveKey = vi.fn();
+    await rendered.rerender({ rows: [row(100), ...rows.slice(0, 99)], selection, onActiveKey });
+    Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 50 * 36, writable: true });
+    await fireEvent.scroll(scrollBoxOf(grid));
+    expect(onActiveKey).toHaveBeenLastCalledWith('message:50');
     expect(document.activeElement).toBe(grid);
   });
 
@@ -347,7 +384,7 @@ describe('EverythingTable', () => {
     await Promise.resolve();
 
     expect(grid.getAttribute('aria-activedescendant')).toContain('message-3a-3');
-    expect(grid.scrollTop).toBe(43);
+    expect(scrollBoxOf(grid).scrollTop).toBe(43);
   });
 
   it('reapplies a retained anchor across same-count result generations', async () => {
@@ -362,9 +399,9 @@ describe('EverythingTable', () => {
       scrollAnchor: { key: 'message:140', offset: 5 }
     });
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
-    await waitFor(() => expect(grid.scrollTop).toBe(139 * 36 + 5));
+    await waitFor(() => expect(scrollBoxOf(grid).scrollTop).toBe(139 * 36 + 5));
 
-    grid.scrollTop = 0;
+    scrollBoxOf(grid).scrollTop = 0;
     await rendered.rerender({
       rows: rows.map((entry) => ({ ...entry, title: `Rebuilt ${entry.title}` })),
       selection,
@@ -374,7 +411,7 @@ describe('EverythingTable', () => {
       scrollAnchor: { key: 'message:140', offset: 5 }
     });
 
-    await waitFor(() => expect(grid.scrollTop).toBe(139 * 36 + 5));
+    await waitFor(() => expect(scrollBoxOf(grid).scrollTop).toBe(139 * 36 + 5));
   });
 
   it('does not discard the first real user scroll when a restored anchor was already at zero', async () => {
@@ -387,8 +424,8 @@ describe('EverythingTable', () => {
     });
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     await Promise.resolve();
-    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 36, writable: true });
-    await fireEvent.scroll(grid);
+    Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
+    await fireEvent.scroll(scrollBoxOf(grid));
 
     expect(onScrollAnchor).toHaveBeenCalledWith('message:2', 0);
   });
@@ -422,12 +459,10 @@ describe('EverythingTable', () => {
     expect(skeleton.style.height).toBe('');
     const grid = screen.getByRole('grid', { name: 'Messages results' });
     expect(grid.getAttribute('aria-busy')).toBe('true');
-    expect(grid.getAttribute('aria-rowcount')).toBeNull();
-    const skeletonTemplate = skeleton.style.getPropertyValue('--row-template').trim();
-    const headerTemplate = screen.getByRole('row', { name: /Kind/ }).style.getPropertyValue('--row-template').trim();
-    expect(skeletonTemplate).not.toBe('');
-    expect(headerTemplate).not.toBe('');
-    expect(skeletonTemplate).toBe(headerTemplate);
+    // While rows load, the grid claims no row count (-1 is ARIA's unknown).
+    expect(grid.getAttribute('aria-rowcount')).toBe('-1');
+    // A skeleton row has a cell under every column header, selection included.
+    expect(skeleton.children).toHaveLength(screen.getAllByRole('columnheader').length);
     expect(skeleton.children).toHaveLength(7);
 
     void rerender({ rows: [], selection, loading: false });
@@ -447,7 +482,7 @@ describe('EverythingTable', () => {
       onRetry
     });
     expect(screen.getByRole('alert').textContent).toContain('msgvault build-cache');
-    expect(grid.getAttribute('aria-rowcount')).toBeNull();
+    expect(grid.getAttribute('aria-rowcount')).toBe('-1');
     await fireEvent.click(screen.getByRole('button', { name: 'Retry cache check' }));
     expect(onRetry).toHaveBeenCalledOnce();
     expect(screen.queryByText('No items match this view')).toBeNull();
@@ -515,6 +550,6 @@ describe('EverythingTable', () => {
 
     expect(screen.getByRole('alert').textContent).toContain('The query could not be completed.');
     expect(screen.queryByText('No items match this view')).toBeNull();
-    expect(screen.getByRole('grid', { name: 'Messages results' }).getAttribute('aria-rowcount')).toBeNull();
+    expect(screen.getByRole('grid', { name: 'Messages results' }).getAttribute('aria-rowcount')).toBe('-1');
   });
 });

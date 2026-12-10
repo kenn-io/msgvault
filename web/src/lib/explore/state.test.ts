@@ -18,6 +18,32 @@ import { createAllMatchingSelection, predicateFingerprint } from './selection';
 import { SEARCH_MODE_PREFERENCE_KEY } from '../search/modes';
 
 describe('Explore URL state', () => {
+  it('keeps oldest first in the link and sends newest first only while relevance ranks', () => {
+    const oldest = {
+      ...defaultExploreURLState, workspace: 'everything', sort: [{ field: 'occurred_at', direction: 'asc' }]
+    } satisfies ExploreURLState;
+    const parsed = parseExploreURLState(serializeExploreURLState(oldest));
+    expect(parsed.sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
+
+    const state = new ExploreState(null);
+    try {
+      state.commitNavigation({ sort: parsed.sort });
+      expect(state.predicate().sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
+      state.commitNavigation({ query: 'invoice', searchMode: 'full_text' });
+      expect(state.predicate().sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
+      state.commitNavigation({ searchMode: 'semantic' });
+      expect(state.predicate().sort).toEqual([{ field: 'occurred_at', direction: 'desc' }]);
+      expect(state.current.sort).toEqual([{ field: 'occurred_at', direction: 'asc' }]);
+    } finally {
+      state.destroy();
+    }
+
+    for (const sort of [[{ field: 'occurred_at', direction: 'sideways' }], [{ field: 'size', direction: 'asc' }], []]) {
+      const search = `?explore=${encodeURIComponent(JSON.stringify({ schemaVersion: defaultExploreURLState.schemaVersion, sort }))}`;
+      expect(parseExploreURLState(search).sort).toEqual([{ field: 'occurred_at', direction: 'desc' }]);
+    }
+  });
+
   it.each([
     ['Back', 'stay'], ['Back', 'leave'], ['click', 'leave']
   ] as const)('holds Back to an unindexed entry from dirty Settings, then handles %s and %s', async (navigation, outcome) => {

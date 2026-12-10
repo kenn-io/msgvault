@@ -1,5 +1,6 @@
 import { stubOperationStatus } from './kit-ui';
 import { expect, test } from '@playwright/test';
+import { messagesScroller } from './messages-grid';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/saved-views', route => route.fulfill({ json: { saved_views: [] } }));
@@ -109,12 +110,12 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
   for (const { token, ratio } of mutedContrast) expect(ratio, token).toBeGreaterThanOrEqual(4.5);
   const grid = page.getByRole('grid', { name: 'Messages results' });
   await expect(grid).toBeVisible();
-  await expect.poll(async () => grid.locator('[role="row"]').count()).toBeGreaterThan(1);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  await expect.poll(async () => grid.getByRole('row').count()).toBeGreaterThan(1);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
   expect(requests).toHaveLength(1);
   expect(requests[0]?.limit).toBeLessThanOrEqual(pageSize);
 
-  await grid.evaluate((element) => {
+  await messagesScroller(grid).evaluate((element) => {
     element.scrollTop = (500 - 10) * 36;
     element.dispatchEvent(new Event('scroll'));
   });
@@ -151,7 +152,7 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
   await expect(grid.getByText('Synthetic subject 50000')).toBeVisible();
   expect(requests).toHaveLength(100);
   expect(requests.every(({ limit }) => (limit ?? 0) <= pageSize)).toBe(true);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
   const activeId = await grid.getAttribute('aria-activedescendant');
   expect(await page.locator(`#${activeId}`).count()).toBe(1);
 });
@@ -272,7 +273,7 @@ test('deep durable focus and scroll restore through real back and reload with 50
   await expect(grid.getByText('Synthetic subject 5500')).toBeVisible();
   expect(requests).toHaveLength(11);
   expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.goBack();
@@ -283,5 +284,36 @@ test('deep durable focus and scroll restore through real back and reload with 50
   await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-5500/);
   await expect(grid.getByText('Synthetic subject 5500')).toBeVisible();
   expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
-  expect(await grid.locator('[role="row"]').count()).toBeLessThan(80);
+  expect(await grid.getByRole('row').count()).toBeLessThan(80);
+});
+
+test('a keyboard move saves the scroll position that reload restores', async ({ page }) => {
+  await page.route('**/api/session', (route) =>
+    route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } })
+  );
+  await page.route('**/api/v1/explore', (route) => route.fulfill({ json: {
+    rows: Array.from({ length: 1000 }, (_, index) => syntheticRow(index + 1)),
+    total_count: 1000, cache_revision: 'keyboard-anchor', search_provenance: {}
+  } }));
+  await page.goto('/?workspace=everything');
+  const grid = page.getByRole('grid', { name: 'Messages results' });
+  const scroller = messagesScroller(grid);
+  await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeVisible();
+  // A scroll saves its position and makes the first row in view active.
+  await scroller.evaluate((element) => {
+    element.scrollTop = 300 * 36;
+    element.dispatchEvent(new Event('scroll'));
+  });
+  await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-301$/);
+  // Page Up is the grid's own key: it moves a page and scrolls, and the
+  // position it leaves must replace the scrolled one.
+  await grid.focus();
+  await page.keyboard.press('PageUp');
+  await expect(grid).not.toHaveAttribute('aria-activedescendant', /message-3a-301$/);
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeLessThan(300 * 36);
+  const moved = await scroller.evaluate((element) => element.scrollTop);
+  expect(moved).toBeGreaterThan(0);
+
+  await page.reload();
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(moved);
 });

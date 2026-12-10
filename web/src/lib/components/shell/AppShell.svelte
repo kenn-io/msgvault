@@ -36,6 +36,7 @@
     FileViewerTarget,
     FileSearchSort,
   } from '../../explore/models';
+  import { ranksByRelevance } from '../../explore/models';
   import { parseAttachmentSelection } from '../../explore/attachment-authority';
   import { filtersForGroup } from '../../explore/group-context';
   import { ExploreLoader, type MessagesTable } from '../../explore/loader.svelte';
@@ -688,6 +689,25 @@
       }
     });
   });
+  // Announce every change in the order Messages shows: the Sort menu, the Time header, r, Back or
+  // Forward, and entering or leaving a grouped or relevance-ranked view, which have no time order.
+  // Leaving time order clears only a notice written here, so other sort notices survive.
+  const TIME_ORDER_NOTICES = { asc: 'Showing oldest first.', desc: 'Showing newest first.' } as const;
+  function shownTimeOrder(current: ExploreURLState): 'asc' | 'desc' | null {
+    if (current.workspace !== 'everything' || current.groupingChain.length > 0 || ranksByRelevance(current)) return null;
+    return current.sort[0]?.direction ?? 'desc';
+  }
+  let previousTimeOrder = untrack(() => shownTimeOrder(exploreState.current));
+  $effect(() => {
+    const order = shownTimeOrder(exploreState.current);
+    untrack(() => {
+      if (order === previousTimeOrder) return;
+      const enteredTimeOrder = previousTimeOrder === null;
+      previousTimeOrder = order;
+      if (order !== null && !enteredTimeOrder) sortNotice = TIME_ORDER_NOTICES[order];
+      else if (Object.values(TIME_ORDER_NOTICES).includes(sortNotice as never)) sortNotice = '';
+    });
+  });
   const selectedAttachmentID = $derived(parseAttachmentSelection(exploreState.current.selectedRow));
   const readingTargetKey = $derived(archiveMeetingID !== undefined ? archiveReturnSelection : selectedAttachmentID === undefined ? exploreState.current.selectedRow : null);
   const apiSelection = $derived.by((): APIExploreSelection | undefined => {
@@ -1009,8 +1029,20 @@
       ? 'Sorting isn’t available while grouped.'
       : exploreState.current.workspace === 'files'
         ? 'Use the Sort menu to change the order.'
-        : 'Messages is always shown newest first.';
+        : ranksByRelevance(exploreState.current)
+          ? 'Search by meaning ranks results by relevance.'
+          : 'Messages is always shown newest first.';
     document.querySelector<HTMLButtonElement>('[data-sort-menu] button')?.focus();
+  }
+  function reverseSort(): void {
+    const current = exploreState.current;
+    if (current.workspace !== 'everything' || current.groupingChain.length > 0 || ranksByRelevance(current)) {
+      fixedSortNotice();
+      return;
+    }
+    const direction = current.sort[0]?.direction === 'asc' ? 'desc' : 'asc';
+    // The reader resolves its entry from the loaded page, which starts over at the other end.
+    commitNavigation({ sort: [{ field: 'occurred_at', direction }], activeRow: null, selectedRow: null, conversationAnchor: null, scrollAnchor: null });
   }
   function navigateReader(delta: number, { state, loader: { rows }, openRow: open }: MessagesTable = personMessages ?? { state: exploreState, loader, openRow, resultsWidth }): void {
     if (!state.current.selectedRow || rows.length === 0) return;
@@ -1062,7 +1094,7 @@
     'open-filters': () => openContextControl('filters'),
     'open-grouping': () => openContextControl('grouping'),
     'change-sort': () => openContextControl('sort'),
-    'reverse-sort': fixedSortNotice,
+    'reverse-sort': reverseSort,
     'open-keyboard-help': openKeyboardHelp,
     'open-command-palette': (event) => {
       if (!editableTarget(event?.target ?? null)) {

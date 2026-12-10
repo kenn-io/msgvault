@@ -56,11 +56,25 @@ const (
 var presentations = [...]string{PresentationTable, PresentationTimeline, PresentationFiles}
 
 // Entry sort accepted by the analytical server contract. Entries sort by
-// occurrence time, newest first, and nothing else.
+// occurrence time, newest first by default or oldest first.
 const (
-	EntrySortField     = "occurred_at"
-	EntrySortDirection = "desc"
+	EntrySortField         = "occurred_at"
+	EntrySortDirectionDesc = "desc"
+	EntrySortDirectionAsc  = "asc"
 )
+
+var entrySortDirections = [...]string{EntrySortDirectionDesc, EntrySortDirectionAsc}
+
+// EntrySortDirections returns every entry sort direction accepted by the
+// analytical server contract. The returned slice cannot mutate the catalog.
+func EntrySortDirections() []string {
+	return append([]string(nil), entrySortDirections[:]...)
+}
+
+// IsEntrySort reports whether field and direction name a supported entry sort.
+func IsEntrySort(field, direction string) bool {
+	return field == EntrySortField && slices.Contains(entrySortDirections[:], direction)
+}
 
 // FilterDimensions returns every filter dimension accepted by the analytical
 // server contract. The returned slice cannot mutate the catalog.

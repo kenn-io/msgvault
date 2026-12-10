@@ -14,6 +14,7 @@ import { LOAD_THROUGH_END_MAX_PAGES } from '../../explore/paging';
 import { sourceGroup } from '../../explore/fixtures.test-support';
 import { ExploreState, parseExploreURLState } from '../../explore/state.svelte';
 import AppShell from './AppShell.svelte';
+import { emulateScrollLayout, scrollBoxOf } from '../explore/everything-table.test-support';
 
 vi.mock('../../telemetry/screen-views', () => ({ startScreenViewReporting: () => () => {} }));
 
@@ -970,7 +971,7 @@ describe('EverythingWorkspace', () => {
       total_count: 2, cache_revision: 'cache-7', search_provenance: {},
     })));
     await end;
-    const secondRow = (await screen.findByText('Synthetic subject 91')).closest('[role="row"]')!;
+    const secondRow = (await screen.findByText('Synthetic subject 91')).closest('tr')!;
     await fireEvent.pointerDown(secondRow);
     await fireEvent.keyDown(grid, { key: ' ' });
     await waitFor(() => expect(selectionStatus().textContent).toBe('2 selected'));
@@ -1134,8 +1135,8 @@ describe('EverythingWorkspace', () => {
     await waitFor(() => expect(requests).toHaveLength(1));
     await screen.findByText('Synthetic subject');
 
-    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 12, writable: true });
-    await fireEvent.scroll(grid);
+    Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 12, writable: true });
+    await fireEvent.scroll(scrollBoxOf(grid));
     await waitFor(() => expect(state.current.scrollAnchor).toEqual({ key: 'message:1', offset: 12 }));
 
     expect(requests).toHaveLength(1);
@@ -1202,13 +1203,21 @@ describe('EverythingWorkspace', () => {
     try {
       const grid = await screen.findByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
       await screen.findByText('Synthetic subject 1');
+      // Each scroll moves the rendered rows by one, 20 ms apart: every change
+      // lands inside the 60 ms debounce of the one before it.
+      emulateScrollLayout(grid);
       for (const scrollTop of [36, 72, 108, 144]) {
-        Object.defineProperty(grid, 'scrollTop', { configurable: true, value: scrollTop, writable: true });
-        await fireEvent.scroll(grid);
+        Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: scrollTop, writable: true });
+        await fireEvent.scroll(scrollBoxOf(grid));
+        await vi.advanceTimersByTimeAsync(20);
       }
+      expect(screen.getByText('Synthetic subject 20')).toBeDefined();
 
       await vi.advanceTimersByTimeAsync(100);
       await waitFor(() => expect(countRequests).toHaveLength(1));
+      // The one request counts the rows on screen after the last scroll.
+      const { row_keys: rowKeys } = await countRequests[0]!.clone().json() as { row_keys: string[] };
+      expect(rowKeys).toContain('message:20');
     } finally {
       rendered.unmount();
       state.destroy();
@@ -1348,8 +1357,9 @@ describe('EverythingWorkspace', () => {
       await vi.advanceTimersByTimeAsync(60);
       await waitFor(() => expect(countSignals).toHaveLength(1));
 
-      Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 180, writable: true });
-      await fireEvent.scroll(grid);
+      emulateScrollLayout(grid);
+      Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 180, writable: true });
+      await fireEvent.scroll(scrollBoxOf(grid));
       expect(countSignals[0]!.aborted).toBe(true);
       await vi.advanceTimersByTimeAsync(60);
       await waitFor(() => expect(countSignals).toHaveLength(2));
@@ -1596,8 +1606,8 @@ describe('EverythingWorkspace', () => {
     const grid = await screen.findByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     await screen.findByText('Synthetic subject 2');
 
-    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 36, writable: true });
-    await fireEvent.scroll(grid);
+    Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
+    await fireEvent.scroll(scrollBoxOf(grid));
 
     await screen.findByText('Synthetic subject 3');
     expect(requests).toHaveLength(2);
@@ -1667,7 +1677,7 @@ describe('EverythingWorkspace', () => {
     expect(await screen.findByRole('complementary', { name: 'Reading pane: Synthetic subject 1200' })).toBeDefined();
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     await waitFor(() => expect(grid.getAttribute('aria-activedescendant')).toBe('everything-row-message-3a-1'));
-    await waitFor(() => expect(grid.scrollTop).toBe(7));
+    await waitFor(() => expect(scrollBoxOf(grid).scrollTop).toBe(7));
     expect(requests).toHaveLength(3);
     expect(state.current.activeRow).toBe('message:1');
     expect(state.current.scrollAnchor).toEqual({ key: 'message:1', offset: 7 });
@@ -1741,7 +1751,7 @@ describe('EverythingWorkspace', () => {
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     await waitFor(() => expect(requests).toHaveLength(6));
     await waitFor(() => expect(grid.getAttribute('aria-activedescendant')).toBe('everything-row-message-3a-1'));
-    await waitFor(() => expect(grid.scrollTop).toBe(4));
+    await waitFor(() => expect(scrollBoxOf(grid).scrollTop).toBe(4));
 
     window.history.forward();
     await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
@@ -2151,8 +2161,10 @@ describe('EverythingWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Retry restoration' }));
 
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    await waitFor(() => expect(scrollBoxOf(grid).scrollTop).toBe(1189 * 36 + 3));
+    // The restored scroll position windows row 1200 in, which the grid then names.
+    emulateScrollLayout(grid);
     await waitFor(() => expect(grid.getAttribute('aria-activedescendant')).toBe('everything-row-message-3a-1200'));
-    await waitFor(() => expect(grid.scrollTop).toBe(1189 * 36 + 3));
     expect(state.current.activeRow).toBe('message:1200');
     expect(state.current.scrollAnchor).toEqual({ key: 'message:1190', offset: 3 });
     expect(fetchFn).toHaveBeenCalledTimes(5);
@@ -2404,7 +2416,7 @@ describe('EverythingWorkspace', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
     const grid = await screen.findByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     await screen.findByText('Synthetic subject 1');
-    await fireEvent.scroll(grid);
+    await fireEvent.scroll(scrollBoxOf(grid));
     await waitFor(() => expect(requests).toHaveLength(2));
     await waitFor(() => expect(resolveSecond).toBeTypeOf('function'));
 
@@ -2434,7 +2446,7 @@ describe('EverythingWorkspace', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
     const grid = await screen.findByRole('grid', { name: 'Messages results' });
     await screen.findByText('Synthetic subject 1');
-    await fireEvent.scroll(grid);
+    await fireEvent.scroll(scrollBoxOf(grid));
 
     await screen.findByText('Synthetic subject 2');
     expect(screen.queryByRole('alert')).toBeNull();

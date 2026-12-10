@@ -1315,7 +1315,7 @@ func TestExploreRejectsUnsupportedPresentationAndSort(t *testing.T) {
 		request ExploreRequest
 	}{
 		{name: "timeline presentation", request: ExploreRequest{Presentation: PresentationTimeline}},
-		{name: "ascending date", request: ExploreRequest{Sort: []SortSpec{{Field: "sent_at", Direction: "asc"}}}},
+		{name: "unknown direction", request: ExploreRequest{Sort: []SortSpec{{Field: "sent_at", Direction: "sideways"}}}},
 		{name: "unsupported field", request: ExploreRequest{Sort: []SortSpec{{Field: "message_count", Direction: "desc"}}}},
 		{name: "multiple sorts", request: ExploreRequest{Sort: []SortSpec{{Field: "sent_at", Direction: "desc"}, {Field: "source_id", Direction: "asc"}}}},
 	}
