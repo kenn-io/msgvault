@@ -240,11 +240,11 @@ func (s *Store) configureConversationPolicyTwoPhase(
 				}
 				targetIDs = slices.Sorted(maps.Keys(curDirty))
 			}
-			if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", curAttr); err != nil {
-				return err
-			}
 			result, skipped, err = s.commitPolicySnapshotTx(ctx, tx, targetIDs, curSettings, now, curChanged, curSelfChanged, &snap, stale, false)
 			if err != nil {
+				return err
+			}
+			if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", curAttr); err != nil {
 				return err
 			}
 			if curSelfChanged {
@@ -1722,25 +1722,6 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 			}
 		} else {
 			if err := s.bumpPolicyDerivedDataRevisionContext(ctx, tx); err != nil {
-				return result, err
-			}
-		}
-		if len(effectiveChangedIDs) > 0 {
-			// Advance the identity revision so identity caches rebuild.
-			oldIdentity, err := s.currentIdentityRevisionTxContext(ctx, tx)
-			if err != nil {
-				return result, err
-			}
-			newIdentity, err := s.bumpIdentityRevisionContext(ctx, tx)
-			if err != nil {
-				return result, err
-			}
-			// Advance our own observation marker without hiding external identity drift.
-			var account string
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(value),'0') FROM archive_metadata WHERE key='account_identity_revision'`).Scan(&account); err != nil {
-				return result, err
-			}
-			if _, err := tx.ExecContext(ctx, s.Rebind(`UPDATE archive_metadata SET value=? WHERE key='conversation_policy_attribution_revision' AND value=?`), strconv.FormatInt(newIdentity, 10)+":"+account, strconv.FormatInt(oldIdentity, 10)+":"+account); err != nil {
 				return result, err
 			}
 		}
