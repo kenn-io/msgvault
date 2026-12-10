@@ -31,6 +31,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"getMCPCapabilities":         {},
 	"getMessageTags":             {},
 	"getPersonMessagingRoutes":   {},
+	"getTimeline":                {AgentReadPermission: agentgrant.PermissionMessageRead},
 	"importMessage":              {},
 	"importMuesliRecording":      {},
 	"listCalendarEvents":         {AgentReadPermission: agentgrant.PermissionCalendarEventRead},

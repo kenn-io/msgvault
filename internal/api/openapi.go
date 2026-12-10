@@ -480,7 +480,8 @@ import (
 // 5.78.0 adds person fact kinds and evidence freshness.
 // 5.79.0 adds exact-mailbox relationship ceilings to single-person and observed-participant reads.
 // 5.85.0 adds draft lint warnings, --strict, and --validate-only previews to the draft commands of the CLI runner.
-const APISchemaVersion = "5.85.0"
+// 5.86.0 adds GET /api/v1/timeline for bounded day, relationship, and anchor views.
+const APISchemaVersion = "5.86.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1358,6 +1359,16 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			}
 			rawFilter.Extensions["x-go-type"] = "jsontext.Value"
 			rawFilter.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+		}
+	}
+	if open := schemas["TimelineOpen"]; open != nil {
+		if args := open.Properties["args"]; args != nil {
+			if args.Extensions == nil {
+				args.Extensions = map[string]any{}
+			}
+			args.AdditionalProperties = true
+			args.Extensions["x-go-type"] = "map[string]jsontext.Value"
+			args.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
 		}
 	}
 	for schemaName, properties := range map[string][]string{

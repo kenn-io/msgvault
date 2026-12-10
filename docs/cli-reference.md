@@ -18,7 +18,7 @@ explains their defaults. Flags a parent command defines, such as
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
 | Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
-| Search and browse | [search](#search), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
+| Search and browse | [search](#search), [timeline](#timeline), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
 | Archive or restore a Gmail message or Beeper chat | [archive and unarchive](#archive-and-unarchive) |
@@ -33,6 +33,31 @@ explains their defaults. Flags a parent command defines, such as
 | Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
 | Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
 | Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
+
+## timeline
+
+Read a bounded timeline of archived messages, meetings, linked transcripts, open
+loops, person briefs, and daily notes through the selected daemon. Defaults to
+Markdown covering the last two days in `[activity].timezone`.
+
+```bash
+msgvault timeline
+msgvault timeline --date 2026-10-22
+msgvault timeline --from 2026-10-15 --to 2026-10-22 --json
+msgvault timeline --with person:7
+msgvault timeline --with alice@example.com
+msgvault timeline --around msg:42 --before 5 --after 5
+```
+
+| Flag | What it does |
+|---|---|
+| `--date YYYY-MM-DD` | One local date. |
+| `--from`, `--to YYYY-MM-DD` | Inclusive local date range (at most 31 days); pass both together. |
+| `--days N` | Days ending today (1–31; default 2 when no other date bound is set). |
+| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Prints disambiguation candidates to stderr on ambiguous names. |
+| `--around <ref>` | Anchor view around `msg:<id>`, `conv:<id>`, `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339 timestamp. |
+| `--before N`, `--after N` | Anchor neighbor bursts before and after the target (0–50; default 5). |
+| `--json` | Output compact JSON instead of Markdown. |
 
 ## loops
 

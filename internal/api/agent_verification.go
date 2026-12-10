@@ -110,9 +110,9 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	return checkers, nil
 }
 
-func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
-	if !s.withholdsVerification(r) || len(occurrences) == 0 {
-		return true
+func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []store.CalendarOccurrence) error {
+	if len(occurrences) == 0 {
+		return nil
 	}
 	ids := make([]int64, 0, len(occurrences)*2)
 	for _, row := range occurrences {
@@ -124,10 +124,9 @@ func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request,
 			ids = append(ids, row.SeriesMessageID)
 		}
 	}
-	checkers, err := s.analyzeVerificationFields(r.Context(), ids)
+	checkers, err := s.analyzeVerificationFields(ctx, ids)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
-		return false
+		return err
 	}
 	for i := range occurrences {
 		row := &occurrences[i]
@@ -147,6 +146,17 @@ func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request,
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
+	if !s.withholdsVerification(r) || len(occurrences) == 0 {
+		return true
+	}
+	if err := s.maskCalendarOccurrencesContext(r.Context(), occurrences); err != nil {
+		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		return false
 	}
 	return true
 }

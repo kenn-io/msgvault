@@ -379,6 +379,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `search_visual_attachments` | read | — | owner-only |
 | `semantic_search_messages` | read | — | owner-only |
 | `suggest_meeting_links` | read | — | message.read |
+| `timeline` | read | — | message.read |
 | `create_person_relationship` | relationship_write | `--allow-relationship-writes` | owner-only |
 | `create_relationship_type` | relationship_write | `--allow-relationship-writes` | owner-only |
 | `delete_person_relationship` | relationship_write | `--allow-relationship-writes` | owner-only |

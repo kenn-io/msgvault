@@ -70,6 +70,7 @@ type catalogCapabilities struct {
 	messageTags          bool
 	messageArchive       bool
 	calEvents            bool
+	timeline             bool
 	personCreate         bool
 	personCreateIfExists bool
 }
@@ -173,6 +174,7 @@ func capabilitiesFor(opts ServeOptions) catalogCapabilities {
 		messageTags:          opts.MessageTags != nil,
 		messageArchive:       opts.MessageArchive != nil,
 		calEvents:            opts.CalEvents != nil,
+		timeline:             opts.Timeline != nil,
 		personCreate:         opts.PersonCreator != nil,
 		personCreateIfExists: opts.PersonCreateIfExists,
 	}
@@ -261,6 +263,7 @@ func buildOperationCatalog(capabilities catalogCapabilities) []toolDefinition {
 func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 	definitions := []toolDefinition{
 		listCalendarEventsDefinition(),
+		timelineDefinition(),
 		aggregateDefinition(nil),
 		listMessageCollectionsDefinition(),
 		createSavedViewDefinition(nil),
