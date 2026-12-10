@@ -1827,6 +1827,7 @@ rather than a list. Authorize first with `msgvault add-beeper`.
 # url = "http://localhost:23373"  # Beeper Desktop API (default)
 enabled = true                    # gate for the daemon schedule
 schedule = "*/30 * * * *"         # 5-field cron; empty = manual sync only
+events = false                    # wake scheduled sync from live Beeper events
 accounts = []                     # accountID include filter (empty = all)
 exclude_accounts = []             # skip networks archived natively, e.g. ["whatsapp"]
 rate_limit_qps = 20               # request rate against the local API
@@ -1845,6 +1846,7 @@ max_media_mb = 250                # per-attachment download cap (MiB)
 | `url` | `http://localhost:23373` | Beeper Desktop API base URL |
 | `enabled` | `false` | Whether the daemon schedules Beeper sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
+| `events` | `false` | Wake the scheduled Beeper sync from live WebSocket events; cron polling remains the fallback |
 | `accounts` | all | Beeper accountIDs to sync (include filter) |
 | `exclude_accounts` | — | Beeper accountIDs to skip (wins over `accounts`) |
 | `rate_limit_qps` | `20` | Request rate limit against the local API |
