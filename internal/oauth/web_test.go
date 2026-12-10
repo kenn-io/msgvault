@@ -181,11 +181,12 @@ func TestAuthorizationProviderErrorDefaultsToUnavailable(t *testing.T) {
 func TestWebAuthorizationRetryableCallbackFailures(t *testing.T) {
 	const email = "person@example.com"
 	for _, tc := range []struct {
-		name, profile string
-		breakSave     bool
+		name, profile       string
+		breakSave, loopback bool
 	}{
 		{name: "profile without identity", profile: `{}`},
 		{name: "save failure", profile: fmt.Sprintf(`{"email":%q}`, email), breakSave: true},
+		{name: "loopback save failure", profile: fmt.Sprintf(`{"email":%q}`, email), breakSave: true, loopback: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			required := require.New(t)
@@ -201,13 +202,25 @@ func TestWebAuthorizationRetryableCallbackFailures(t *testing.T) {
 			t.Cleanup(server.Close)
 			mgr.config.Endpoint = oauth2.Endpoint{AuthURL: "https://accounts.example/authorize", TokenURL: server.URL + "/token", AuthStyle: oauth2.AuthStyleInParams}
 			mgr.profileURL = server.URL + "/profile"
-			flow, err := mgr.BeginWebAuthorization(t.Context(), email, "https://archive.example/")
-			required.NoError(err)
-			if tc.breakSave {
-				// A directory where the token file belongs makes the save fail.
-				required.NoError(os.MkdirAll(mgr.TokenPath(email), 0700))
+			// A directory where the token file belongs makes the save fail.
+			breakSave := func() {
+				if tc.breakSave {
+					required.NoError(os.MkdirAll(mgr.TokenPath(email), 0700))
+				}
 			}
-			err = flow.Complete(t.Context(), flow.State, "one-time-code")
+			var err error
+			if tc.loopback {
+				mgr.browserFlowFn = func(context.Context, string, bool) (*oauth2.Token, error) {
+					breakSave()
+					return &oauth2.Token{AccessToken: "synthetic-access", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
+				}
+				err = mgr.AuthorizePreservingGrantedScopes(t.Context(), email)
+			} else {
+				flow, beginErr := mgr.BeginWebAuthorization(t.Context(), email, "https://archive.example/")
+				required.NoError(beginErr)
+				breakSave()
+				err = flow.Complete(t.Context(), flow.State, "one-time-code")
+			}
 			_, unavailable := errors.AsType[*AuthorizationUnavailableError](err)
 			required.True(unavailable, "%v", err)
 		})

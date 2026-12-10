@@ -34,6 +34,8 @@ type BeginGoogleCardDAVAuthorizationBody = CardDAVGoogleAuthorizeRequest
 
 type CompleteGoogleCardDAVAuthorizationBody = CardDAVGoogleCallbackRequest
 
+type StartGoogleCardDAVSignInBody = CardDAVGoogleSignInRequest
+
 type BeginMicrosoftCardDAVAuthorizationBody = CardDAVMicrosoftAuthorizeRequest
 
 type ReconcileCardDAVParticipantBindingsBody = CardDAVParticipantBindingOptions

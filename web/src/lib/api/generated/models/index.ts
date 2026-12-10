@@ -105,6 +105,7 @@ export * from "./cardDAVContactSummaryResponseState";
 export * from "./cardDAVGoogleAuthorizeRequest";
 export * from "./cardDAVGoogleAuthorizeResponse";
 export * from "./cardDAVGoogleCallbackRequest";
+export * from "./cardDAVGoogleSignInRequest";
 export * from "./cardDAVMicrosoftAuthorizationStatus";
 export * from "./cardDAVMicrosoftAuthorizationStatusStatus";
 export * from "./cardDAVMicrosoftAuthorizeRequest";

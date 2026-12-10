@@ -57,6 +57,7 @@ import type {
   CardDAVGoogleAuthorizeRequest,
   CardDAVGoogleAuthorizeResponse,
   CardDAVGoogleCallbackRequest,
+  CardDAVGoogleSignInRequest,
   CardDAVMicrosoftAuthorizationStatus,
   CardDAVMicrosoftAuthorizeRequest,
   CardDAVMicrosoftAuthorizeResponse,
@@ -520,8 +521,8 @@ import type {
 } from "../models";
 
 import { orvalFetch } from "../../runtime";
-import { orvalText } from "../../runtime";
 import { orvalStream } from "../../runtime";
+import { orvalText } from "../../runtime";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
@@ -952,6 +953,23 @@ export const completeGoogleCardDAVAuthorization = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: cardDAVGoogleCallbackRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Sign in to Google Contacts through the daemon's loopback callback
+ */
+export const startGoogleCardDAVSignIn = (
+  cardDAVGoogleSignInRequest: CardDAVGoogleSignInRequest,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
+) => {
+  return orvalStream<MailSignInEvent>(
+    {
+      url: `/api/v1/carddav/google/sign-in`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cardDAVGoogleSignInRequest,
     },
     options,
   );

@@ -179,6 +179,10 @@ type ClientInterface interface {
 	CompleteGoogleCardDAVAuthorization(ctx context.Context, options *CompleteGoogleCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CompleteGoogleCardDAVAuthorizationResponse, error)
 	CompleteGoogleCardDAVAuthorizationWithResponse(ctx context.Context, options *CompleteGoogleCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CompleteGoogleCardDAVAuthorizationResp, error)
 
+	// StartGoogleCardDAVSignIn Sign in to Google Contacts through the daemon's loopback callback
+	StartGoogleCardDAVSignIn(ctx context.Context, options *StartGoogleCardDAVSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartGoogleCardDAVSignInResponse, error)
+	StartGoogleCardDAVSignInWithResponse(ctx context.Context, options *StartGoogleCardDAVSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartGoogleCardDAVSignInResp, error)
+
 	// BeginMicrosoftCardDAVAuthorization Start Microsoft Contacts authorization
 	BeginMicrosoftCardDAVAuthorization(ctx context.Context, options *BeginMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMicrosoftCardDAVAuthorizationResponse, error)
 	BeginMicrosoftCardDAVAuthorizationWithResponse(ctx context.Context, options *BeginMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMicrosoftCardDAVAuthorizationResp, error)
@@ -3598,6 +3602,56 @@ func (c *Client) CompleteGoogleCardDAVAuthorization(ctx context.Context, options
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/carddav/google/callback")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// StartGoogleCardDAVSignIn Sign in to Google Contacts through the daemon's loopback callback
+func (c *Client) StartGoogleCardDAVSignIn(ctx context.Context, options *StartGoogleCardDAVSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartGoogleCardDAVSignInResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/carddav/google/sign-in",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*StartGoogleCardDAVSignInResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(StartGoogleCardDAVSignInErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "StartGoogleCardDAVSignInErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		result := StartGoogleCardDAVSignInResponse(bodyBytes)
+		return &result, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/carddav/google/sign-in")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { chooseSelectOption } from '../../../test/kit-ui';
 import { createAPIClient } from '../../api/client';
@@ -33,6 +33,8 @@ function deferredResponse() {
 }
 
 describe('CardDAVAccountSettings', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
   it.each(['https://old.example.test/', 'https://draft.example.test/'])('preserves the CardDAV URL %s when switching providers without saving', async (baseURL) => {
     render(CardDAVAccountSettings, { client: createAPIClient(async () => Response.json({})), values });
     await fireEvent.input(screen.getByLabelText('Base URL'), { target: { value: baseURL } });
@@ -65,6 +67,19 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.getByText(posixCommand)).toBeDefined();
     expect(screen.getByText(cmdCommand)).toBeDefined();
     expect(screen.getByText(/Start Command Prompt with/).textContent).toBe('Start Command Prompt with cmd /d /v:off, then paste:');
+  });
+
+  it('keeps the pop-up Google sign-in in a browser tab', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const fetchFn = vi.fn(async () => Response.json({}));
+    render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'google', username: 'bob@example.com' } });
+    expect(screen.getByText(`${window.location.origin}/`)).toBeDefined();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }));
+
+    expect(await screen.findByText('Allow pop-up windows for msgvault, then connect Google again.')).toBeDefined();
+    expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank', 'popup,width=540,height=720');
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it('shows the Microsoft code and cancels sign-in', async () => {

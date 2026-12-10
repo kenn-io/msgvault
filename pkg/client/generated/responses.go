@@ -293,6 +293,10 @@ type CompleteGoogleCardDAVAuthorizationErrorResponseJSON = ErrorResponse
 
 type CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
 
+type StartGoogleCardDAVSignInResponse = []byte
+
+type StartGoogleCardDAVSignInErrorResponse = ErrorResponse
+
 type BeginMicrosoftCardDAVAuthorizationResponse = CardDAVMicrosoftAuthorizeResponse
 
 type BeginMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
@@ -4782,6 +4786,13 @@ type CompleteGoogleCardDAVAuthorizationResp struct {
 	JSON503      *CompleteGoogleCardDAVAuthorizationErrorResponseJSON
 	Headers503   *CompleteGoogleCardDAVAuthorizationResp503Headers
 	JSONDefault  *CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault
+}
+
+type StartGoogleCardDAVSignInResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *StartGoogleCardDAVSignInErrorResponse
 }
 
 type BeginMicrosoftCardDAVAuthorizationResp503Headers struct {

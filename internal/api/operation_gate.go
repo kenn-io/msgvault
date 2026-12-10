@@ -427,6 +427,7 @@ var operationGateExemptPaths = map[string]bool{
 	"/api/v1/identity/scoring/revoke":  true,
 	"/api/v1/carddav/google/authorize": true,
 	"/api/v1/carddav/google/callback":  true,
+	"/api/v1/carddav/google/sign-in":   true,
 	queryEndpointPath:                  true,
 	archiveQueryEndpointPath:           true,
 	sessionPath:                        true,

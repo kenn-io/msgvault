@@ -16,6 +16,11 @@ export async function signInStatus(client: APIClient, signal?: AbortSignal): Pro
 export async function signIn(client: APIClient, body: MailSignInRequest, onURL: (url: string) => void, signal: AbortSignal): Promise<boolean> {
   const { data, error } = await startMailSignIn(body, { ...client, signal });
   if (!data) throw new Error(error?.message || 'Could not start sign-in');
+  return (await readSignInEvents(data, onURL)).readonly === true;
+}
+
+/** Reads a daemon sign-in stream, passing each consent page to `onURL`, and returns its completion event. */
+export async function readSignInEvents(data: ReadableStream<Uint8Array<ArrayBuffer>>, onURL: (url: string) => void): Promise<MailSignInEvent> {
   const reader = data.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = '';
   for (;;) {
@@ -28,7 +33,7 @@ export async function signIn(client: APIClient, body: MailSignInRequest, onURL: 
       const event = JSON.parse(line) as MailSignInEvent;
       if (event.type === 'url' && event.url) onURL(event.url);
       if (event.type === 'error') throw new Error(event.error || 'Sign-in failed');
-      if (event.type === 'complete') return event.readonly === true;
+      if (event.type === 'complete') return event;
     }
     if (done) throw new Error('Sign-in ended before it finished');
   }

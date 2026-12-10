@@ -1356,6 +1356,7 @@ func (s *Server) requestTimeoutForPath(path string) (time.Duration, bool) {
 func isLongDaemonRequest(path string) bool {
 	switch path {
 	case "/api/v1/mail-sign-in",
+		"/api/v1/carddav/google/sign-in",
 		"/api/v1/cli/build-cache",
 		"/api/v1/cli/account/merge",
 		importJobsEndpointPath,
