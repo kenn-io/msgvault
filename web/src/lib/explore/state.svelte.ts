@@ -30,7 +30,7 @@ import { isCalendarDate } from '../directory/dates';
 import { isGroupingDimension, validateGroupingChain } from '../grouping/catalog';
 import { canonicalFingerprint, hasValidSearchAuthority, predicateFingerprint } from './selection';
 import { parseAttachmentSelection } from './attachment-authority';
-import { parseRecordingSelection } from '../archive/recording-selection';
+import { parseRecordingSelection, recordingSelection } from '../archive/recording-selection';
 import { ARCHIVE_MEETING_HISTORY_KEY, parseArchiveMeetingHistory, type ArchiveMeetingHistory } from '../meetings/archive-selection';
 import { relationshipHistoryState } from '../relationships/reader-history';
 import {
@@ -635,6 +635,18 @@ export function parseExploreURLState(search: string): ExploreURLState {
   });
 }
 
+// A /messages/N link, loaded or pushed by a host app, opens message N.
+export function rewriteMessagePath(browser: Pick<ExploreWindow, 'location' | 'history'>): void {
+  const messageID = Number(/^\/messages\/([1-9]\d*)\/?$/.exec(browser.location.pathname)?.[1]);
+  if (!messageID) return;
+  const search = new URLSearchParams(serializeExploreURLState({
+    ...defaultExploreURLState,
+    selectedRow: recordingSelection(messageID),
+  }));
+  search.delete('mode');
+  browser.history.replaceState(browser.history.state, '', `/?${search}${browser.location.hash}`);
+}
+
 export class ExploreState {
   current = $state<ExploreURLState>(freshDefaults());
   restorationEpoch = $state(1);
@@ -657,6 +669,7 @@ export class ExploreState {
       if (this.current.operationHistory) this.clearOperationHistory();
       return;
     }
+    rewriteMessagePath(this.browser);
     const next = this.readURLState();
     const nextIndex = this.browser.history.state?.exploreIndex ?? this.historyIndex;
     if ((this.current.operationHistory || next.operationHistory) && (Object.keys(next) as Array<keyof ExploreURLState>).every(key =>
