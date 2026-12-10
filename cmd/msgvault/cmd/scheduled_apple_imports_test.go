@@ -769,75 +769,70 @@ func TestScheduledIMessageEmptyChatDBPreservesCursorAndDailyFullRead(t *testing.
 	assert.Equal(v2Raw, afterV2Empty.SyncCursor.String)
 }
 
-// An import that follows a first import saves evidence of the check it passed.
-func TestScheduledIMessageSecondRunSavesEvidence(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-	path, chat := testutil.NewIMessageChatDB(t)
-	cfg.IMessage.DBPath = path
-	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT); CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER); INSERT INTO message (guid, date, text) VALUES ('first', 700000000, 'first')`)
-	require.NoError(t, err)
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
-	require.NoError(t, err)
-
-	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // imports
-	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // writes nothing
-	after, err := st.GetSourceByID(src.ID)
-	require.NoError(t, err)
-	cursor, _, err := imessage.ParseSyncCursor(after.SyncCursor.String)
-	require.NoError(t, err)
-	assert.NotEmpty(t, cursor.CheckedDigest)
-	assert.Positive(t, cursor.ArchiveRevision)
-}
-
-func TestScheduledIMessageAnchorOnlyMatchSavesNoEvidence(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-	path, chat := testutil.NewIMessageChatDB(t)
-	cfg.IMessage.DBPath = path
-	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		INSERT INTO message (ROWID, guid, date, text) VALUES
-			(1, 'g-1', 700000001, 'one'), (2, 'anchor-2', 700000002, 'two'), (100, 'g-100', 700000100, 'hundred')`)
-	require.NoError(t, err)
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
-	require.NoError(t, err)
-
-	// Legacy archived payloads lack a GUID; the one readable GUID sits at ROWID 500,
-	// which this chat.db lacks.
-	conversationID, err := st.EnsureConversationWithType(src.ID, "chat", "direct_chat", "")
-	require.NoError(t, err)
-	for rowID, payload := range map[string]string{"600": `{"text":"old"}`, "500": `{"guid":"archived-500"}`} {
-		_, err = st.PersistMessage(&store.MessagePersistData{
-			Message: &store.Message{
-				SourceID: src.ID, SourceMessageID: rowID, ConversationID: conversationID, MessageType: "imessage",
-			},
-			RawMIME:   []byte(payload),
-			RawFormat: "imessage_json",
-		})
+// Evidence of a passed identity check is saved only when the archive holds
+// messages that overlap chat.db.
+func TestScheduledIMessageEvidenceGate(t *testing.T) {
+	setup := func(t *testing.T, seed string) (*config.Config, *store.Store, *store.Source) {
+		t.Helper()
+		cfg := config.NewDefaultConfig()
+		cfg.Data.DataDir = t.TempDir()
+		cfg.Analytics.AutoBuildCache = false
+		path, chat := testutil.NewIMessageChatDB(t)
+		cfg.IMessage.DBPath = path
+		_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+			CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);`+seed)
 		require.NoError(t, err)
+		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+		src, err := resolveImessageSource(st)
+		require.NoError(t, err)
+		return cfg, st, src
 	}
-	require.NoError(t, st.UpdateSourceSyncCursor(src.ID, fmt.Sprintf(
-		`{"version":3,"full_read_day":%q,"rowid":100,"guid":"g-100","first_rowid":2,"first_guid":"anchor-2"}`,
-		time.Now().Format(time.DateOnly))))
-
-	// Anchors match chat.db, so both runs pass; no archived GUID overlaps, so neither
-	// saves evidence, and the archive stays as it was.
-	for range 2 {
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-		after, err := st.GetSourceByID(src.ID)
+	cursorOf := func(t *testing.T, st *store.Store, srcID int64) imessage.SyncCursor {
+		t.Helper()
+		after, err := st.GetSourceByID(srcID)
 		require.NoError(t, err)
 		cursor, _, err := imessage.ParseSyncCursor(after.SyncCursor.String)
 		require.NoError(t, err)
-		assert.Empty(t, cursor.CheckedDigest)
+		return cursor
 	}
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(t, 2, count)
+
+	t.Run("import then repeat saves evidence", func(t *testing.T) {
+		cfg, st, src := setup(t, `INSERT INTO message (guid, date, text) VALUES ('first', 700000000, 'first')`)
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // imports
+		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage)) // writes nothing
+		cursor := cursorOf(t, st, src.ID)
+		assert.NotEmpty(t, cursor.CheckedDigest)
+		assert.Positive(t, cursor.ArchiveRevision)
+	})
+
+	t.Run("anchor-only match saves no evidence and writes nothing", func(t *testing.T) {
+		cfg, st, src := setup(t, `INSERT INTO message (ROWID, guid, date, text) VALUES
+			(1, 'g-1', 700000001, 'one'), (2, 'anchor-2', 700000002, 'two'), (100, 'g-100', 700000100, 'hundred')`)
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+
+		// Legacy archived payloads lack a GUID; the one readable GUID sits at ROWID 500,
+		// which this chat.db lacks, so no archived GUID overlaps chat.db.
+		conversationID, err := st.EnsureConversationWithType(src.ID, "chat", "direct_chat", "")
+		require.NoError(t, err)
+		for rowID, payload := range map[string]string{"600": `{"text":"old"}`, "500": `{"guid":"archived-500"}`} {
+			_, err = st.PersistMessage(&store.MessagePersistData{
+				Message: &store.Message{
+					SourceID: src.ID, SourceMessageID: rowID, ConversationID: conversationID, MessageType: "imessage",
+				},
+				RawMIME:   []byte(payload),
+				RawFormat: "imessage_json",
+			})
+			require.NoError(t, err)
+		}
+		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, fmt.Sprintf(
+			`{"version":3,"full_read_day":%q,"rowid":100,"guid":"g-100","first_rowid":2,"first_guid":"anchor-2"}`,
+			time.Now().Format(time.DateOnly))))
+
+		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
+		assert.Empty(t, cursorOf(t, st, src.ID).CheckedDigest)
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+		assert.Equal(t, 2, count)
+	})
 }
