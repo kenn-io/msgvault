@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // Provider identity for participant_contact_observations.provider_user_id.
@@ -96,9 +97,7 @@ func providerUserIDScoped(
 // with a raw colon is not collision-safe because service, scope, and provider
 // values can contain that character.
 func providerIdentityKey(serviceSlug, scopeKind, scopeValue, native string) string {
-	return "provider:" + beeperidentity.EncodePart(serviceSlug) + ":" +
-		beeperidentity.EncodePart(scopeKind) + ":" + beeperidentity.EncodePart(scopeValue) + ":" +
-		beeperidentity.EncodePart(native)
+	return store.ProviderIdentityKey(serviceSlug, scopeKind, scopeValue, native)
 }
 
 // providerNativeUserID reads the documented providerID field from a raw user

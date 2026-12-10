@@ -5,7 +5,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,6 +129,11 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	if err != nil {
 		return summary, err
 	}
+	owner := peerUsernames{}
+	owner.addUser(self)
+	if err := owner.record(ctx, scoped, sourceID); err != nil {
+		return summary, err
+	}
 
 	for i, dialog := range selected {
 		if err := ctx.Err(); err != nil {
@@ -138,7 +145,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			}
 		}
 		before := summary.MessagesAdded
-		err := syncChat(ctx, api, writer, dialog, ownerKey, personName(self), &state, opts, summary, func() error {
+		err := syncChat(ctx, api, scoped, sourceID, writer, dialog, ownerKey, personName(self), &state, opts, summary, func() error {
 			cp, err := checkpoint()
 			if err != nil {
 				return err
@@ -146,6 +153,9 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			// A stored page must keep its cursor even if the run stops now.
 			return scoped.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp)
 		})
+		if err == nil && dialog.usernameKnown {
+			err = telegram.RecordUsername(ctx, scoped, sourceID, dialog.Key, dialog.Username)
+		}
 		switch {
 		case paused(summary, err):
 			return summary, nil
@@ -169,6 +179,25 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		return summary, err
 	}
 	return summary, nil
+}
+
+// peerUsernames maps peer keys to the usernames one response carried. A peer whose
+// username is unknown is absent, so it never reads as a removed username.
+type peerUsernames map[string]string
+
+func (p peerUsernames) addUser(u *tg.User) {
+	if username, known := userUsername(u); known {
+		p["user"+strconv.FormatInt(u.ID, 10)] = username
+	}
+}
+
+func (p peerUsernames) record(ctx context.Context, st *store.Store, sourceID int64) error {
+	for _, key := range slices.Sorted(maps.Keys(p)) {
+		if err := telegram.RecordUsername(ctx, st, sourceID, key, p[key]); err != nil {
+			return fmt.Errorf("record Telegram username of %s: %w", key, err)
+		}
+	}
+	return nil
 }
 
 func stateCheckpoint(state syncState, summary *SyncSummary) (*store.Checkpoint, error) {
@@ -281,7 +310,7 @@ func selfUser(ctx context.Context, api *tg.Client) (*tg.User, error) {
 	return nil, errors.New("telegram did not return the signed-in user")
 }
 
-func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dialog Dialog, ownerKey, ownerName string, state *syncState, opts SyncOptions, summary *SyncSummary, saveCursor func() error) error {
+func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, writer *telegram.Writer, dialog Dialog, ownerKey, ownerName string, state *syncState, opts SyncOptions, summary *SyncSummary, saveCursor func() error) error {
 	if high := state.Peers[dialog.Key]; high > 0 && dialog.top > 0 && dialog.top <= high {
 		return nil
 	}
@@ -347,6 +376,15 @@ func syncChat(ctx context.Context, api *tg.Client, writer *telegram.Writer, dial
 		writeRes, err := writer.WriteChat(ctx, chat, remaining)
 		summary.MessagesAdded += writeRes.Added
 		if err != nil {
+			return err
+		}
+		// The page's usernames are stored before its cursor moves, because a
+		// resumed run skips the page.
+		pageUsers := peerUsernames{}
+		for _, u := range n.users {
+			pageUsers.addUser(u)
+		}
+		if err := pageUsers.record(ctx, st, sourceID); err != nil {
 			return err
 		}
 		if writeRes.LimitReached {
