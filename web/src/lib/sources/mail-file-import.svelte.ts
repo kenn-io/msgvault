@@ -1,6 +1,6 @@
 import type { APIClient } from '../api/client';
 import { CLIRunError } from '../api/cli-run';
-import { importMailFile } from './mail-file';
+import { importMailFile, importSummary } from './mail-file';
 
 type State = 'idle' | 'running' | 'done' | 'failed' | 'stopped';
 
@@ -13,6 +13,8 @@ class MailFileImport {
   output = $state('');
   error = $state('');
   details = $state('');
+  /** The finished import's sentence, fixed from the path as submitted. */
+  summary = $state<string | undefined>();
   /** Bumped when an attempt ends, whatever its outcome, so Sources reloads what it changed. */
   ended = $state(0);
   #controller?: AbortController;
@@ -22,10 +24,12 @@ class MailFileImport {
     const controller = new AbortController();
     this.#controller = controller;
     this.state = 'running';
-    this.output = ''; this.error = ''; this.details = '';
+    this.output = ''; this.error = ''; this.details = ''; this.summary = undefined;
+    const path = this.path.trim();
     try {
-      const { stdout, stderr } = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
+      const { stdout, stderr } = await importMailFile(client, path, this.email.trim(), controller.signal);
       this.output = stdout;
+      this.summary = importSummary(stdout, path);
       this.details = stderr.trim();
       this.state = 'done';
     } catch (err) {
@@ -45,7 +49,7 @@ class MailFileImport {
   }
 
   dismiss(): void {
-    this.state = 'idle'; this.output = ''; this.error = ''; this.details = '';
+    this.state = 'idle'; this.output = ''; this.error = ''; this.details = ''; this.summary = undefined;
   }
 }
 
