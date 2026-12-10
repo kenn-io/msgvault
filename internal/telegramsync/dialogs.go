@@ -2,6 +2,7 @@ package telegramsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -33,12 +34,34 @@ type Dialog struct {
 	usernameKnown bool
 }
 
+// ErrSessionBusy reports that another operation, such as a sync, holds the
+// session of the account.
+var ErrSessionBusy = errors.New("another operation is using the Telegram session")
+
 func WithSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
 	return WithSessionLock(ctx, tokensDir, userID, func() error {
 		return withCooldown(tokensDir, userID, time.Now, func() error {
 			return runSession(ctx, tokensDir, userID, appVersion, fn)
 		})
 	})
+}
+
+// WithSessionWithin is WithSession that waits at most wait for the session
+// lock and then returns ErrSessionBusy.
+func WithSessionWithin(ctx context.Context, wait time.Duration, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
+	lockCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	entered := false
+	err := WithSessionLock(lockCtx, tokensDir, userID, func() error {
+		entered = true
+		return withCooldown(tokensDir, userID, time.Now, func() error {
+			return runSession(ctx, tokensDir, userID, appVersion, fn)
+		})
+	})
+	if !entered && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return ErrSessionBusy
+	}
+	return err
 }
 
 func runSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
@@ -59,6 +82,8 @@ func runSession(ctx context.Context, tokensDir string, userID int64, appVersion 
 	return asFloodWait(err)
 }
 
+// ListDialogs lists the dialogs of the account, most recent first. On an
+// error it also returns the dialogs listed before the error.
 func ListDialogs(ctx context.Context, api *tg.Client) ([]Dialog, error) {
 	var out []Dialog
 	err := dialogs.NewQueryBuilder(api).GetDialogs().BatchSize(100).ForEach(ctx, func(_ context.Context, elem dialogs.Elem) error {
@@ -68,7 +93,7 @@ func ListDialogs(ctx context.Context, api *tg.Client) ([]Dialog, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list Telegram dialogs: %w", asFloodWait(err))
+		return out, fmt.Errorf("list Telegram dialogs: %w", asFloodWait(err))
 	}
 	return out, nil
 }

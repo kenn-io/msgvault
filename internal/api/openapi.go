@@ -495,7 +495,8 @@ import (
 // 5.100.0 accepts an IMAP server URL with a dotless host when adding an account.
 // 5.101.0 separates unschedulable sources from degraded health.
 // 5.102.0 adds owner-only local message purge planning and execution endpoints for CLI use.
-const APISchemaVersion = "5.102.0"
+// 5.103.0 adds Telegram sync settings and Telegram chat lists, with usernames.
+const APISchemaVersion = "5.103.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

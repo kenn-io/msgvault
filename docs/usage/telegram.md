@@ -69,6 +69,13 @@ Copy the values of the `KEY` column to `config.toml`:
 chats = ["user123456", "chat789012"]
 ```
 
+You can also choose chats in the Web UI, in **Settings > Sources > Telegram**.
+Select **All chats except selected** to skip some chats, or **Only selected
+chats** to sync only the chats that you select. The list shows the chats that msgvault already archived. To add the other
+chats of your accounts, click **Refresh chat list**: only then does msgvault
+ask Telegram. While a sync uses an account, the refresh cannot list its
+chats; try again when the sync ends.
+
 An empty `chats` means every chat. `exclude_chats` skips chats and wins over
 `chats`. A supergroup has a `channel` key but `TYPE` `group`; only `TYPE`
 `channel` (a broadcast channel) needs `channels = true`. See

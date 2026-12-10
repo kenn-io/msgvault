@@ -48,6 +48,8 @@ var operationPolicies = map[string]OperationPolicy{
 	"snoozeLoop":                 {},
 	"suggestFiles":               {},
 	"suggestPersonFiles":         {},
+	"listTelegramChats":          {},
+	"refreshTelegramChats":       {},
 	"updateMessageTags":          {},
 	"archiveMessage":             {Delegated: true},
 
