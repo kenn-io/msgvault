@@ -143,6 +143,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/feeds \
 	./internal/filemeta \
 	./internal/gcal \
+	./internal/githubsync \
 	./internal/gmail \
 	./internal/googlechat \
 	./internal/granola \

@@ -69,3 +69,17 @@ func TestDiscussionOverflowReplies(t *testing.T) {
 	assert.Equal(t, "discussion_comment:C2", messages[2].key)
 	assert.Equal(t, "overflow", messages[2].body)
 }
+
+func TestDiscussionOpeningEvidenceExcludesComments(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","body":"Opening","comments":{"nodes":[{"id":"C1","body":"Comment","replies":{"nodes":[{"id":"C2","body":"Reply"}]}}]}}}}`)
+	})
+	_, messages, err := client.discussion(t.Context(), &threadState{NodeID: "D1", Discussion: true})
+	require.NoError(t, err)
+	require.Len(t, messages, 3)
+	evidence, err := json.Marshal(messages[0].raw)
+	require.NoError(t, err)
+	assert.NotContains(t, string(evidence), "comments")
+	assert.NotContains(t, string(evidence), "Comment")
+	assert.Contains(t, string(evidence), "Opening")
+}

@@ -40,6 +40,7 @@ func TestUnchangedIssueUsesOneConditionalRequest(t *testing.T) {
 }
 
 func TestPullRequestChangedValidatorRefreshesComments(t *testing.T) {
+	pullRequests := 0
 	client := fakeGitHub(t, map[string]http.HandlerFunc{
 		"/repositories/123/issues/8": func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("If-None-Match") != "" {
@@ -49,6 +50,7 @@ func TestPullRequestChangedValidatorRefreshesComments(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"id":20,"number":8,"title":"Change","pull_request":{"url":"https://example.test/pulls/8"}}`)
 		},
 		"/repositories/123/pulls/8": func(w http.ResponseWriter, r *http.Request) {
+			pullRequests++
 			if r.Header.Get("If-None-Match") != "" {
 				assert.Equal(t, `"old"`, r.Header.Get("If-None-Match"))
 			}
@@ -63,6 +65,7 @@ func TestPullRequestChangedValidatorRefreshesComments(t *testing.T) {
 	require.Len(t, messages, 2)
 	assert.Equal(t, "review_comment:23", messages[1].key)
 	assert.Equal(t, `"new"`, state.PullETag)
+	assert.Equal(t, 1, pullRequests)
 }
 
 func TestPullRequestStableValidatorAvoidsTimeline(t *testing.T) {

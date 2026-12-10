@@ -19,13 +19,14 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, []thre
 	if err != nil {
 		return "", nil, err
 	}
+	var pullETag string
 	if unchanged {
 		if !state.PullRequest {
 			return "", nil, nil
 		}
 		// Inline review comments may not change the issue validator; check the PR separately.
-		_, _, pullUnchanged, err := c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, state.Number), state.PullETag)
-		if err != nil || pullUnchanged {
+		_, tag, pullUnchanged, err := c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, state.Number), state.PullETag)
+		if pullETag = tag; err != nil || pullUnchanged {
 			return "", nil, err
 		}
 		if raw, etag, _, err = c.getRaw(ctx, issuePath, ""); err != nil {
@@ -36,8 +37,7 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, []thre
 	if err := json.Unmarshal(raw, &issue); err != nil {
 		return "", nil, err
 	}
-	var pullETag string
-	if issue.IsPullRequest() {
+	if issue.IsPullRequest() && !unchanged {
 		if _, pullETag, _, err = c.getRaw(ctx, fmt.Sprintf("%s/pulls/%d", base, state.Number), ""); err != nil {
 			return "", nil, err
 		}

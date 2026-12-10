@@ -150,7 +150,6 @@ func (c *Client) discussion(ctx context.Context, state *threadState) (string, []
 		if after == nil {
 			title = fmt.Sprintf("%s#%d %s", discussion.Repository.NameWithOwner, discussion.Number, discussion.Title)
 			first := discussion.message("discussion")
-			first.raw = discussion
 			first.kind = "github_thread"
 			messages = append(messages, first)
 			if discussion.Closed && discussion.ClosedAt != nil {
