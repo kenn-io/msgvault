@@ -6,7 +6,7 @@ import { createSessionController } from './lib/api/session.svelte';
 
 afterEach(() => history.replaceState(null, '', '/'));
 
-function archiveSession(messageType: string, requested: string[]) {
+function archiveSession(messageType: string, requested: string[] = []) {
   const message = {
     id: 42001, source_id: 3, source_message_id: 'source-message', conversation_id: 71,
     subject: 'Linked message', message_type: messageType, from: 'sender@example.com',
@@ -47,7 +47,7 @@ it.each(['email', 'whatsapp'])('opens a direct %s message in the shell', async (
 });
 
 it('opens a message link a host app pushes into the open shell', async () => {
-  render(App, { session: archiveSession('email', []) });
+  render(App, { session: archiveSession('email') });
   await screen.findByRole('searchbox', { name: 'Search messages' });
   history.pushState(null, '', '/messages/42001');
   dispatchEvent(new PopStateEvent('popstate'));

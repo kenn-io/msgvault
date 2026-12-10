@@ -44,7 +44,7 @@ describe('Add to task', () => {
       expect(screen.getByRole('radiogroup', { name: 'Issue' })).toBeTruthy();
       expect(screen.queryByText('Issue')).toEqual(email ? expect.anything() : null);
       expect(await screen.findByRole('textbox', { name: 'Issue title' })).toHaveProperty('value', 'Follow up');
-      expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', `${base ?? `${location.origin}/`}messages/42`);
+      expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', base ? 'app://archive/messages/42' : `${location.origin}/messages/42`);
     } finally { view?.unmount(); readiness.dispose(); delete host.__KIT_UI_HOST_APP_LINK_BASE__; }
   });
 
