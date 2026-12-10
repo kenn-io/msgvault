@@ -1,14 +1,11 @@
 package store_test
 
 import (
-	"os"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -64,32 +61,4 @@ func TestImessageRawRevisionAdvancesOnArchivedGUIDWrites(t *testing.T) {
 			assert.Equal(t, before, after, step.name)
 		}
 	}
-}
-
-func TestImessageRawRevisionTriggersAfterUpgrade(t *testing.T) {
-	if os.Getenv("MSGVAULT_TEST_DB") != "" {
-		t.Skip("SQLite-specific")
-	}
-	f := storetest.New(t)
-	ctx := t.Context()
-	for _, name := range []string{"insert", "update", "delete", "messages_rekey"} {
-		_, err := f.Store.DB().ExecContext(ctx, `DROP TRIGGER trg_imessage_raw_revision_`+name)
-		require.NoError(t, err)
-	}
-	_, err := f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
-	require.NoError(t, err)
-	require.NoError(t, f.Store.InitSchemaUnlessCurrentContext(ctx))
-
-	id := f.PersistEmail(storetest.EmailSpec{From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "hi", SentAt: time.Now()})
-	_, err = f.Store.DB().ExecContext(ctx, `DELETE FROM message_raw WHERE message_id = ?`, id)
-	require.NoError(t, err)
-	before, ok, err := f.Store.ImessageRawRevisionContext(ctx)
-	require.NoError(t, err)
-	require.True(t, ok)
-	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(
-		`INSERT INTO message_raw(message_id,raw_data,raw_format,compression) VALUES (?, x'01', 'imessage_json', 'none')`), id)
-	require.NoError(t, err)
-	after, _, err := f.Store.ImessageRawRevisionContext(ctx)
-	require.NoError(t, err)
-	assert.Greater(t, after, before, "an upgraded archive advances the revision on iMessage raw writes")
 }

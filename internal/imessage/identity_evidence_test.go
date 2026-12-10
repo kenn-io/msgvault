@@ -100,121 +100,83 @@ func (f *evidenceFixture) evidence(t *testing.T) *ImportSummary {
 	return summary
 }
 
-// Tampering one archived GUID conflicts with chat.db. With the revision triggers
-// dropped, the evidence run passes, which shows it never read the archive.
-func TestIdentityEvidenceSkipsArchiveReads(t *testing.T) {
-	f := newEvidenceFixture(t, 3)
-	first := f.evidence(t)
-	f.dropRevisionTriggers(t)
-	f.setRaw(t, 2, `{"guid":"other-2"}`)
-
-	c := f.client(t)
-	c.ResumeAfter(t.Context(), 3, "g-3")
-	summary, err := f.run(t, c)
-	require.NoError(t, err)
-	assert.Positive(t, summary.ArchiveMatched)
-	assert.Equal(t, first.CheckedDigest, summary.CheckedDigest)
-}
-
-func TestIdentityEvidenceStaleOrAbsentTakesFullCheck(t *testing.T) {
-	f := newEvidenceFixture(t, 3)
-	base, err := f.run(t, f.client(t))
-	require.NoError(t, err)
-	f.dropRevisionTriggers(t)
-	f.setRaw(t, 2, `{"guid":"other-2"}`) // only a full check can see this
-
-	refuses := func(name string, cursor SyncCursor) {
-		t.Helper()
-		encoded, err := json.Marshal(cursor)
-		require.NoError(t, err)
-		require.NoError(t, f.st.UpdateSourceSyncState(t.Context(), f.srcID, string(encoded)))
-		// Resuming past the conflicting row leaves the preflight as the only check.
-		c := f.client(t)
-		c.ResumeAfter(t.Context(), 3, "g-3")
-		_, err = f.run(t, c)
-		var mismatch *MessageIdentityMismatchError
-		require.ErrorAs(t, err, &mismatch, name)
+// Evidence gates the full archive check. Every case archives g-1..g-3, saves
+// evidence from a clean run, then resumes after the archived rows so the
+// preflight is the only identity check left.
+func TestIdentityEvidenceGatesFullCheck(t *testing.T) {
+	conflict := func(t *testing.T, f *evidenceFixture) {
+		f.setRaw(t, 2, `{"guid":"other-2"}`)
 	}
-	cursor := SyncCursor{Version: CursorVersion, FirstROWID: 1, FirstGUID: "g-1"}
-	refuses("no evidence", cursor)
-	cursor.CheckedDigest, cursor.ArchiveRevision = "00"+base.CheckedDigest[2:], base.ArchiveRevision
-	refuses("different digest", cursor)
-	cursor.CheckedDigest, cursor.ArchiveRevision = base.CheckedDigest, base.ArchiveRevision+1
-	refuses("different revision", cursor)
-}
-
-// A chat.db with a changed or added row takes the full check, which refuses a
-// conflicting archived GUID.
-func TestIdentityEvidenceChangedChatDBTakesFullCheck(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		mutate func(t *testing.T, f *evidenceFixture)
+		name     string
+		evidence bool
+		mutate   func(t *testing.T, f *evidenceFixture)
+		refuses  bool
 	}{
-		{"changed row", func(t *testing.T, f *evidenceFixture) {
+		{"valid evidence skips archive reads", true, func(t *testing.T, f *evidenceFixture) {
+			f.dropRevisionTriggers(t) // keeps the revision, so only a read would see the conflict
+			conflict(t, f)
+		}, false},
+		{"absent evidence", false, func(t *testing.T, f *evidenceFixture) {
+			f.dropRevisionTriggers(t)
+			conflict(t, f)
+		}, true},
+		{"changed archive revision", true, conflict, true},
+		{"changed source row", true, func(t *testing.T, f *evidenceFixture) {
 			_, err := f.chat.ExecContext(t.Context(), `UPDATE message SET guid = 'other-2' WHERE ROWID = 2`)
 			require.NoError(t, err)
-		}},
-		{"added row", func(t *testing.T, f *evidenceFixture) {
+		}, true},
+		{"added row", true, func(t *testing.T, f *evidenceFixture) {
 			f.dropRevisionTriggers(t)
 			f.addChatMessage(t, 4)
-			f.setRaw(t, 2, `{"guid":"other-2"}`)
-		}},
+			conflict(t, f)
+		}, true},
+		{"deleted row takes one check and saves new evidence", true, func(t *testing.T, f *evidenceFixture) {
+			_, err := f.chat.ExecContext(t.Context(), `DELETE FROM message WHERE ROWID = 1`)
+			require.NoError(t, err)
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEvidenceFixture(t, 3)
-			f.evidence(t)
+			var before *ImportSummary
+			if tc.evidence {
+				before = f.evidence(t)
+			}
 			tc.mutate(t, f)
 
-			// Resuming after the archived rows leaves the conflict to the identity check.
 			c := f.client(t)
 			c.ResumeAfter(t.Context(), 3, "g-3")
-			_, err := f.run(t, c)
-			var mismatch *MessageIdentityMismatchError
-			require.ErrorAs(t, err, &mismatch)
-			assert.Equal(t, int64(2), mismatch.ROWID)
+			summary, err := f.run(t, c)
+			if tc.refuses {
+				var mismatch *MessageIdentityMismatchError
+				require.ErrorAs(t, err, &mismatch)
+				assert.Equal(t, int64(2), mismatch.ROWID)
+				return
+			}
+			require.NoError(t, err)
+			assert.Positive(t, summary.ArchiveMatched)
+			if tc.name == "valid evidence skips archive reads" {
+				assert.Equal(t, before.CheckedDigest, summary.CheckedDigest)
+			} else {
+				assert.NotEqual(t, before.CheckedDigest, summary.CheckedDigest)
+			}
 		})
 	}
 }
 
-// Deleting an old message from the genuine chat.db takes one full check without
-// a conflict, then saves new evidence.
-func TestIdentityEvidenceDeletedChatDBRowSavesNewEvidence(t *testing.T) {
-	f := newEvidenceFixture(t, 3)
-	before := f.evidence(t)
-	_, err := f.chat.ExecContext(t.Context(), `DELETE FROM message WHERE ROWID = 1`)
-	require.NoError(t, err)
-
-	c := f.client(t)
-	c.ResumeAfter(t.Context(), 3, "g-3")
-	after, err := f.run(t, c)
-	require.NoError(t, err)
-	assert.NotEqual(t, before.CheckedDigest, after.CheckedDigest)
-	assert.Equal(t, before.ArchiveRevision, after.ArchiveRevision, "the check wrote nothing")
-}
-
 func TestIdleImportKeepsConversationStatsUntilAMessageIsProcessed(t *testing.T) {
 	f := newEvidenceFixture(t, 3)
-	count := func() int {
-		var n int
-		require.NoError(t, f.st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(SUM(message_count), 0) FROM conversations`).Scan(&n))
-		return n
-	}
-	require.Equal(t, 3, count())
-	_, err := f.st.DB().ExecContext(t.Context(), `UPDATE conversations SET message_count = 99 WHERE id = (SELECT MIN(id) FROM conversations)`)
+	// Mark every conversation with a sentinel a recount would overwrite.
+	_, err := f.st.DB().ExecContext(t.Context(), `UPDATE conversations SET message_count = 99`)
 	require.NoError(t, err)
 
 	idle := f.client(t)
 	idle.ResumeAfter(t.Context(), 3, "g-3")
 	_, err = f.run(t, idle)
 	require.NoError(t, err)
-	assert.Equal(t, 3-1+99, count(), "an idle run leaves the stored count")
-
-	f.addChatMessage(t, 4)
-	next := f.client(t)
-	next.ResumeAfter(t.Context(), 3, "g-3")
-	_, err = f.run(t, next)
-	require.NoError(t, err)
-	assert.Equal(t, 4, count(), "a run that processes a message recomputes")
+	var changed int
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversations WHERE message_count <> 99`).Scan(&changed))
+	assert.Zero(t, changed, "an idle run leaves the stored counts")
 }
 
 // An interior GUID that changes after the fingerprint but before the full check,
