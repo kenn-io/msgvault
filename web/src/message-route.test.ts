@@ -6,7 +6,7 @@ import { createSessionController } from './lib/api/session.svelte';
 
 afterEach(() => history.replaceState(null, '', '/'));
 
-function archiveSession(messageType: string, requested: string[] = []) {
+function archiveSession(messageType: string, requested: string[] = [], started: Promise<void> = Promise.resolve()) {
   const message = {
     id: 42001, source_id: 3, source_message_id: 'source-message', conversation_id: 71,
     subject: 'Linked message', message_type: messageType, from: 'sender@example.com',
@@ -17,7 +17,7 @@ function archiveSession(messageType: string, requested: string[] = []) {
     const request = input instanceof Request ? input : new Request(input);
     const url = new URL(request.url);
     requested.push(url.pathname + url.search);
-    if (url.pathname === '/api/session') return Response.json({ auth_mode: 'loopback', https: false, plain_http_warning: false });
+    if (url.pathname === '/api/session') return started.then(() => Response.json({ auth_mode: 'loopback', https: false, plain_http_warning: false }));
     if (url.pathname === '/api/v1/settings') return Response.json({ settings: [], pending_restart: false });
     if (url.pathname === '/api/v1/explore') {
       return Response.json({ rows: [], total_count: 0, cache_revision: 'links', search_provenance: {} });
@@ -55,4 +55,15 @@ it('opens a message link a host app pushes into the open shell', async () => {
   expect((await within(reader).findByRole('article', { name: 'Message 42001' })).textContent).toContain('The requested old message');
   expect(location.pathname).toBe('/');
   expect(parseExploreURLState(location.search).selectedRow).toBe('recording:42001');
+});
+
+it('opens a message link a host app pushes while the page is starting', async () => {
+  let start!: () => void;
+  render(App, { session: archiveSession('email', [], new Promise<void>(resolve => { start = resolve; })) });
+  history.pushState(null, '', '/messages/42001');
+  dispatchEvent(new PopStateEvent('popstate'));
+  start();
+  const reader = await screen.findByRole('complementary', { name: 'Reading pane: Linked message' });
+  expect((await within(reader).findByRole('article', { name: 'Message 42001' })).textContent).toContain('The requested old message');
+  expect(location.pathname).toBe('/');
 });

@@ -670,7 +670,6 @@ export class ExploreState {
       if (this.current.operationHistory) this.clearOperationHistory();
       return;
     }
-    rewriteMessagePath(this.browser);
     const next = this.readURLState();
     const nextIndex = this.browser.history.state?.exploreIndex ?? this.historyIndex;
     if ((this.current.operationHistory || next.operationHistory) && (Object.keys(next) as Array<keyof ExploreURLState>).every(key =>
@@ -961,6 +960,7 @@ export class ExploreState {
   }
 
   private readURLState(): ExploreURLState {
+    rewriteMessagePath(this.browser);
     const history = this.browser.history.state;
     const parsed = isRecord(history) && history.exploreSearch === this.browser.location.search &&
       isRecord(history.exploreState)
