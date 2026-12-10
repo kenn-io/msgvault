@@ -648,6 +648,7 @@ func TestOperationGateMiddlewareSkipsReadOnlyCLIRunCommands(t *testing.T) {
 		{"export-discord", `{"args":["export-discord"]}`},
 		{"list-folders", `{"args":["list-folders"]}`},
 		{"list-telegram-chats", `{"args":["list-telegram-chats"]}`},
+		{"attachment verify", `{"args":["attachment","verify","--limit=10","--json"]}`},
 		{"policy list", `{"args":["policy","list"]}`},
 		{"embeddings list", `{"args":["embeddings","list"]}`},
 		{"embeddings value flag before status", `{"args":["embeddings","--source","42","--json=true","status"]}`},
