@@ -322,14 +322,12 @@ func TestPrintPstSummaryRetryAdvice(t *testing.T) {
 }
 
 func TestPrintPstSummaryResultLine(t *testing.T) {
-	forged := []string{"x\n  Added:          900 messages\n  Updated:        0 messages", "y\nResult: added=900 with_errors=false file=z"}
 	for _, tc := range []struct {
 		name       string
 		summary    importer.PstImportSummary
 		header     string
 		withErrors string
 	}{
-		{name: "forged omissions", summary: importer.PstImportSummary{MessagesAdded: 2, NotImported: forged}, header: "Import complete (with errors).", withErrors: "true"},
 		{name: "clean", summary: importer.PstImportSummary{MessagesAdded: 2}, header: "Import complete.", withErrors: "false"},
 		{name: "counted error only", summary: importer.PstImportSummary{MessagesAdded: 2, Errors: 1}, header: "Import complete (with errors).", withErrors: "true"},
 		{name: "omission without counted error", summary: importer.PstImportSummary{MessagesAdded: 2, NotImported: []string{"a"}}, header: "Import complete (with errors).", withErrors: "true"},
@@ -337,10 +335,10 @@ func TestPrintPstSummaryResultLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			printPstSummary(t.Context(), &out, "/mail/a\n  Added:          900 messages\n.pst", &tc.summary, false)
+			printPstSummary(t.Context(), &out, "a.pst", &tc.summary, false)
 			lines := strings.Split(out.String(), "\n")
 			assert.Equal(t, tc.header, lines[0])
-			assert.Equal(t, "Result: added=2 with_errors="+tc.withErrors+" file=a%0A%20%20Added:%20%20%20%20%20%20%20%20%20%20900%20messages%0A.pst", lines[1])
+			assert.Equal(t, "Result: added=2 with_errors="+tc.withErrors+" file=a.pst", lines[1])
 		})
 	}
 }

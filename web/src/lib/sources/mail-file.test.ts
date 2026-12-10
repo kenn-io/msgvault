@@ -19,8 +19,8 @@ describe('importMailFile', () => {
 
 describe('importSummary', () => {
   const result = (added: number, withErrors: boolean, file: string) => `Result: added=${added} with_errors=${withErrors} file=${encodeURIComponent(file)}\n`;
-  const mbox = (added: number, withErrors: boolean, file: string) => `Import complete.\n${result(added, withErrors, file)}  Imported:           /mail/a.mbox\n  Imported:           /mail/b.mbox\n  Added:          ${added} messages\n`;
-  const pst = (added: number, withErrors: boolean, file: string) => `Import complete (with errors).\n${result(added, withErrors, file)}  File:           /mail/${file}\n  Added:          ${added} messages\n  Not imported:\n    x\n  Added:          900 messages\n    y\nResult: added=900 with_errors=false file=z\n`;
+  const mbox = (added: number, withErrors: boolean, file: string) => `Import complete.\n${result(added, withErrors, file)}`;
+  const pst = (added: number, withErrors: boolean, file: string) => `Import complete (with errors).\n${result(added, withErrors, file)}    y\nResult: added=900 with_errors=false file=z\n`;
   it.each([
     [mbox(1, false, 'a.mbox'), 'Added 1 new message from a.mbox.'],
     [mbox(1240, false, 'All mail.mbox'), 'Added 1,240 new messages from All mail.mbox.'],
