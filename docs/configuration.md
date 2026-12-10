@@ -1817,7 +1817,8 @@ channels = false    # also sync broadcast channels
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
 | `channels` | `false` | Sync broadcast channels; groups and supergroups sync without it |
 
-`msgvault list-telegram-chats` shows the keys.
+`msgvault list-telegram-chats` shows the keys. **Settings > Sources >
+Telegram** in the Web UI edits the same keys.
 
 ### `[beeper]`
 
