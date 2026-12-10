@@ -103,7 +103,7 @@ func TestSyncPreservesIdentityChoices(t *testing.T) {
 				require.NoError(t, st.AddAccountIdentityContext(t.Context(), first.SourceID, "other", "manual"))
 			}
 			_, err = identityops.Remove(t.Context(), st, identityops.RemoveRequest{
-				SourceSelector: identityops.SourceSelector{SourceID: first.SourceID}, Identifier: "author",
+				SourceID: first.SourceID, Identifier: "author",
 			})
 			require.NoError(t, err)
 			_, err = syncer.Sync(t.Context())
