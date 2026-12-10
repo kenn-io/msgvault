@@ -128,7 +128,10 @@ func TestIdentityEvidenceStaleOrAbsentTakesFullCheck(t *testing.T) {
 		encoded, err := json.Marshal(cursor)
 		require.NoError(t, err)
 		require.NoError(t, f.st.UpdateSourceSyncState(t.Context(), f.srcID, string(encoded)))
-		_, err = f.run(t, f.client(t))
+		// Resuming past the conflicting row leaves the preflight as the only check.
+		c := f.client(t)
+		c.ResumeAfter(t.Context(), 3, "g-3")
+		_, err = f.run(t, c)
 		var mismatch *MessageIdentityMismatchError
 		require.ErrorAs(t, err, &mismatch, name)
 	}
