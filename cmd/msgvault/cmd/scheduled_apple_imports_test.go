@@ -805,31 +805,6 @@ func TestScheduledIMessageEvidenceGating(t *testing.T) {
 		assert.NotEmpty(t, cursor.CheckedDigest)
 		assert.Positive(t, cursor.ArchiveRevision)
 	})
-
-	t.Run("anchor-only match saves none", func(t *testing.T) {
-		cfg, st, ctx, src := newEnv(t, `INSERT INTO message (ROWID, guid, date, text) VALUES
-			(1, 'g-1', 700000001, 'one'), (2, 'anchor-2', 700000002, 'two'), (100, 'g-100', 700000100, 'hundred')`)
-		// Legacy archived payloads lack a GUID; the one readable GUID sits at ROWID 500,
-		// which this chat.db lacks.
-		conversationID, err := st.EnsureConversationWithType(src.ID, "chat", "direct_chat", "")
-		require.NoError(t, err)
-		for rowID, payload := range map[string]string{"600": `{"text":"old"}`, "500": `{"guid":"archived-500"}`} {
-			_, err = st.PersistMessage(&store.MessagePersistData{
-				Message: &store.Message{
-					SourceID: src.ID, SourceMessageID: rowID, ConversationID: conversationID, MessageType: "imessage",
-				},
-				RawMIME:   []byte(payload),
-				RawFormat: "imessage_json",
-			})
-			require.NoError(t, err)
-		}
-		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, fmt.Sprintf(
-			`{"version":3,"full_read_day":%q,"rowid":100,"guid":"g-100","first_rowid":2,"first_guid":"anchor-2"}`,
-			time.Now().Format(time.DateOnly))))
-
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-		assert.Empty(t, savedCursor(t, st, src).CheckedDigest)
-	})
 }
 
 func TestScheduledIMessageAnchorOnlyMatchSavesNoEvidence(t *testing.T) {
