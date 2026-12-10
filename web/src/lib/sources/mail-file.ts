@@ -9,9 +9,14 @@ export async function listMailFiles(client: APIClient): Promise<MailFile[]> {
   return result.data.files ?? [];
 }
 
+/** Removes one pair of double quotes, as pasted by Explorer's "Copy as path". Display and importer choice only; the daemon gets the path as typed. */
+export function unquoteMailPath(path: string): string {
+  return path.length >= 2 && path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path;
+}
+
 /** Aborting the signal stops the import; a rerun resumes it. */
 export async function importMailFile(client: APIClient, path: string, email: string, signal: AbortSignal): Promise<{ stdout: string; stderr: string }> {
-  const command = /\.pst$/i.test(path) ? 'import-pst' : 'import-mbox';
+  const command = /\.pst$/i.test(unquoteMailPath(path)) ? 'import-pst' : 'import-mbox';
   const result = await runCLI({ args: [command, '--', email, path] }, { ...client, signal });
   if (!result.response.ok) throw new Error(result.error?.message || 'Could not import the file');
   return readCompletedCLIRun(result.data ?? '');

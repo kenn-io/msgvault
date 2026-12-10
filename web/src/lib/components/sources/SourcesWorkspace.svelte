@@ -19,6 +19,7 @@
   import AddSourceDialog from './AddSourceDialog.svelte';
   import type { CommandSourceKind } from '../../sources/add-source';
   import { mailFileImport } from '../../sources/mail-file-import.svelte';
+  import { unquoteMailPath } from '../../sources/mail-file';
   import ContactPanel from './ContactPanel.svelte';
   import SourcePanel from './SourcePanel.svelte';
 
@@ -118,7 +119,7 @@
     importsSeen = mailFileImport.ended;
     untrack(() => { refresh(); onStatusChange(); });
   });
-  const importFile = $derived(mailFileImport.path.trim().split(/[\\/]/).pop());
+  const importFile = $derived(unquoteMailPath(mailFileImport.path.trim()).split(/[\\/]/).pop());
   onDestroy(() => {
     disposed = true;
     stopPolling();
