@@ -139,7 +139,13 @@ func TestSyncConfirmsOwnerBeforeWritingMessages(t *testing.T) {
 func TestSyncLateReplyAndValidators(t *testing.T) {
 	var revision int
 	client := fakeGitHub(t, map[string]http.HandlerFunc{
-		"/users/author/events": body(`[{"type":"IssuesEvent","repo":{"id":123},"payload":{"action":"opened","issue":{"number":7}}}]`),
+		"/users/author/events": func(w http.ResponseWriter, _ *http.Request) {
+			if revision > 0 {
+				_, _ = fmt.Fprint(w, `[]`)
+				return
+			}
+			_, _ = fmt.Fprint(w, `[{"type":"IssuesEvent","repo":{"id":123},"payload":{"action":"opened","issue":{"number":7}}}]`)
+		},
 		"/repositories/123/issues/7": func(w http.ResponseWriter, r *http.Request) {
 			tag := fmt.Sprintf(`"issue%d"`, revision)
 			if r.Header.Get("If-None-Match") == tag {
