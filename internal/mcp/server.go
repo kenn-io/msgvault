@@ -71,6 +71,7 @@ const (
 	ToolSearchSemanticPeople      = "search_semantic_people"
 	ToolListOrganizations         = "list_organizations"
 	ToolFindChat                  = "find_chat"
+	ToolListRelationships         = "list_relationships"
 	ToolGetPersonNotes            = "get_person_notes"
 	ToolGetPersonProfile          = "get_person_profile"
 	ToolGetPersonRelationship     = "get_person_relationship"

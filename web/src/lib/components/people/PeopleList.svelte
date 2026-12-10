@@ -5,6 +5,8 @@
     label: string;
     /** "42 messages", or the organization for a saved person. */
     detail: string;
+    cadence?: string;
+    cadenceOverdue?: boolean;
     lastAt?: string;
     saved: boolean;
     domain: boolean;
@@ -12,6 +14,7 @@
 </script>
 
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import {
     Button,
     Chip,
@@ -43,6 +46,8 @@
   }
 
   interface Props {
+    cadenceControls?: Snippet;
+    blocked?: boolean;
     rows: PeopleRow[];
     loading: boolean;
     loadingMore?: boolean;
@@ -79,6 +84,8 @@
 
   let {
     rows,
+    cadenceControls,
+    blocked = false,
     loading,
     loadingMore = false,
     pageRecovery = null,
@@ -202,10 +209,13 @@
         {/each}
       </div>
     {/if}
+    {@render cadenceControls?.()}
     {#if countLabel && rows.length > 0 && !degraded}<span class="count" aria-live="polite">{countLabel}</span>{/if}
   </div>
 
-  {#if degraded && (buildingCache || degraded.readiness === 'building')}
+  {#if blocked}
+    <!-- The controls explain the incompatible context; no unrelated rows or empty claim. -->
+  {:else if degraded && (buildingCache || degraded.readiness === 'building')}
     <EmptyState title="Preparing the people list…" />
   {:else if error && (degraded || rows.length === 0)}
     <EmptyState title={error}>{#if onRetry}<Button label="Retry" onclick={onRetry} />{/if}</EmptyState>
@@ -237,7 +247,7 @@
         <p class="list-status" role="status">Loading…</p>
       {:else if rows.length === 0}
         <EmptyState
-          title={query.trim() ? 'No matches' : facet === 'domains' ? 'No domains yet' : 'No people yet'}
+          title={query.trim() || filterCount > 0 ? 'No matches' : facet === 'domains' ? 'No domains yet' : 'No people yet'}
         />
       {:else}
         {#each rows as row, index (row.key)}
@@ -283,6 +293,7 @@
                   {#if row.lastAt}<span class="when" data-mono>{relativeDate(row.lastAt)}</span>{/if}
                 </div>
                 {#if row.detail}<span class="detail" data-mono>{row.detail}</span>{/if}
+                {#if row.cadence}<span class="cadence" class:overdue={row.cadenceOverdue}>{row.cadence}</span>{/if}
               </div>
             </div>
           </div>
@@ -483,6 +494,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  .cadence { color: var(--text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+  .cadence.overdue { color: var(--status-warning-ink); }
 
   .list-status {
     margin: 0;

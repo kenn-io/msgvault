@@ -197,7 +197,11 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.86.0**.
+it is separate from the binary release version. The current schema is **5.88.0**.
+
+Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
+relationship rows and adds `cadence` and `due_within_days` filters to
+`POST /api/v1/relationships`.
 
 Schema 5.86.0 adds `POST /api/v1/carddav/google/sign-in`, which streams a Google Contacts sign-in that returns to the daemon's loopback callback, for a Web UI that cannot receive Google's redirect itself.
 
