@@ -411,7 +411,7 @@ failing order, pass the seed from the `-test.shuffle <seed>` output to
 replay it with
 `go test -tags "fts5 sqlite_vec" -run '<pattern>' -shuffle=<seed> <package>`.
 
-The [Race detector](../.github/workflows/race.yml) workflow runs the SQLite
+The Race detector workflow (`.github/workflows/race.yml`) runs the SQLite
 suite with `-race` every night and on manual dispatch. It does not block merges.
 
 In CI, Vitest and Playwright retry a failed test twice and write JSON reports
