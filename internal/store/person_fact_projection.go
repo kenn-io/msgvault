@@ -89,7 +89,7 @@ func (s *Store) ApplyPersonFactGenerationContext(
 			var result *personfacts.GenerationResult
 			// Archive evidence checks its cited message; see
 			// applyPersonSweepWithAligner for why the maintenance gate comes first.
-			err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			err := s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
 				var applyErr error
 				result, applyErr = s.applyPreparedPersonFactGenerationTx(ctx, tx, prepared)
 				return applyErr
@@ -543,48 +543,64 @@ func (s *Store) personFactTouchedTargetsTx(
 		if sourceVersion != status.SourceVersion {
 			return nil, fmt.Errorf("person fact status source version does not match evidence %q", status.EvidenceKey)
 		}
-		rows, queryErr := tx.QueryContext(ctx, `
-			SELECT c.id, c.target_kind, c.target_key, c.target_revision
-			FROM person_fact_claim_evidence ce
-			JOIN person_fact_claims c ON c.id = ce.claim_id
-			WHERE ce.evidence_id = ? AND c.person_id = ?
-			ORDER BY c.target_kind, c.target_key, c.id`, evidenceID, personID)
-		if queryErr != nil {
-			return nil, fmt.Errorf("discover person fact status targets: %w", queryErr)
-		}
-		for rows.Next() {
-			var claimID int64
-			var kind personfacts.TargetKind
-			var key, revision string
-			if scanErr := rows.Scan(&claimID, &kind, &key, &revision); scanErr != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan person fact status target: %w", scanErr)
-			}
-			mapKey := personFactTargetMapKey(kind, key)
-			if existing, ok := targets[mapKey]; ok && existing.Fallback != nil &&
-				(existing.FallbackClaimID == 0 || existing.FallbackClaimID >= claimID) {
-				continue
-			}
-			fallback := personfacts.TargetDescriptor{
-				Kind: kind, Key: key, UniversalID: key, Revision: revision,
-				ValueType: personfacts.ValueText, Cardinality: personfacts.CardinalitySingle,
-			}
-			if kind == personfacts.TargetEmployment {
-				fallback.ValueType = personfacts.ValueEmployment
-				fallback.Cardinality = personfacts.CardinalityMulti
-			}
-			targets[mapKey] = personFactTouchedTarget{
-				Kind: kind, Key: key, Fallback: &fallback, FallbackClaimID: claimID,
-			}
-		}
-		if rowsErr := rows.Err(); rowsErr != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("iterate person fact status targets: %w", rowsErr)
-		}
-		if closeErr := rows.Close(); closeErr != nil {
-			return nil, fmt.Errorf("close person fact status targets: %w", closeErr)
+		if err := s.addPersonFactEvidenceTargetsTx(ctx, tx, personID, evidenceID, targets); err != nil {
+			return nil, err
 		}
 	}
+	return sortedPersonFactTouchedTargets(targets), nil
+}
+
+// addPersonFactEvidenceTargetsTx adds the targets of every claim that cites
+// one evidence row, with the earliest claim's descriptor as the fallback.
+func (s *Store) addPersonFactEvidenceTargetsTx(
+	ctx context.Context, tx *loggedTx, personID, evidenceID int64,
+	targets map[string]personFactTouchedTarget,
+) error {
+	rows, queryErr := tx.QueryContext(ctx, `
+		SELECT c.id, c.target_kind, c.target_key, c.target_revision
+		FROM person_fact_claim_evidence ce
+		JOIN person_fact_claims c ON c.id = ce.claim_id
+		WHERE ce.evidence_id = ? AND c.person_id = ?
+		ORDER BY c.target_kind, c.target_key, c.id`, evidenceID, personID)
+	if queryErr != nil {
+		return fmt.Errorf("discover person fact status targets: %w", queryErr)
+	}
+	for rows.Next() {
+		var claimID int64
+		var kind personfacts.TargetKind
+		var key, revision string
+		if scanErr := rows.Scan(&claimID, &kind, &key, &revision); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan person fact status target: %w", scanErr)
+		}
+		mapKey := personFactTargetMapKey(kind, key)
+		if existing, ok := targets[mapKey]; ok && existing.Fallback != nil &&
+			(existing.FallbackClaimID == 0 || existing.FallbackClaimID >= claimID) {
+			continue
+		}
+		fallback := personfacts.TargetDescriptor{
+			Kind: kind, Key: key, UniversalID: key, Revision: revision,
+			ValueType: personfacts.ValueText, Cardinality: personfacts.CardinalitySingle,
+		}
+		if kind == personfacts.TargetEmployment {
+			fallback.ValueType = personfacts.ValueEmployment
+			fallback.Cardinality = personfacts.CardinalityMulti
+		}
+		targets[mapKey] = personFactTouchedTarget{
+			Kind: kind, Key: key, Fallback: &fallback, FallbackClaimID: claimID,
+		}
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate person fact status targets: %w", rowsErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return fmt.Errorf("close person fact status targets: %w", closeErr)
+	}
+	return nil
+}
+
+func sortedPersonFactTouchedTargets(targets map[string]personFactTouchedTarget) []personFactTouchedTarget {
 	result := make([]personFactTouchedTarget, 0, len(targets))
 	for _, target := range targets {
 		result = append(result, target)
@@ -595,7 +611,7 @@ func (s *Store) personFactTouchedTargetsTx(
 		}
 		return result[i].Key < result[j].Key
 	})
-	return result, nil
+	return result
 }
 
 func (s *Store) resolvePersonFactTargetTx(

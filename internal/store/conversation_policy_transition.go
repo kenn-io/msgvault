@@ -1617,6 +1617,7 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	skippedActivity map[int64]bool,
 ) (ConversationPolicyRefresh, error) {
 	result := ConversationPolicyRefresh{}
+	var effectiveChangedIDs []int64
 	present := make(map[int64]bool, len(candidates))
 	for _, c := range candidates {
 		id := c.row.ConversationID
@@ -1663,6 +1664,15 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err != nil {
 			return result, err
 		}
+		oldEffective := conversationpolicy.Tier(c.old)
+		if oldEffective == "" {
+			if conversationpolicy.Supported(c.row.SourceType) {
+				oldEffective = conversationpolicy.Cold
+			} else {
+				oldEffective = conversationpolicy.Full
+			}
+		}
+		effectiveChanged := oldEffective != tier
 		// Only invalidate stored message vectors when an existing policy tier
 		// changes or an implicitly-Full non-chat room is overridden. Initial
 		// classification of a chat room without a policy row (c.old == "")
@@ -1676,6 +1686,14 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 			return result, fmt.Errorf("queue activity for policy conversation %d: %w", id, err)
 		}
 		result.ChangedConversationIDs = append(result.ChangedConversationIDs, id)
+		if effectiveChanged {
+			effectiveChangedIDs = append(effectiveChangedIDs, id)
+		}
+		if effectiveChanged && tier == conversationpolicy.Full {
+			if err := s.reconcilePromotedConversationConflictsTx(ctx, tx, id); err != nil {
+				return result, err
+			}
+		}
 	}
 	if plan.ids == nil {
 		// Whole-archive candidates include every automatically classified room,
@@ -1689,6 +1707,12 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		}
 	}
 	if plan.settingsChanged || len(result.ChangedConversationIDs) > 0 {
+		if plan.settingsChanged || len(effectiveChangedIDs) > 0 {
+			// Eligibility may have changed: withdraw or restore generated matches.
+			if err := s.reconcileCurrentObservationIdentityMatchesTxContext(ctx, tx); err != nil {
+				return result, err
+			}
+		}
 		if err := s.bumpConversationPolicyRevision(ctx, tx); err != nil {
 			return result, err
 		}
@@ -1720,6 +1744,19 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	}
 	var err error
 	result.Revision, err = conversationPolicyRevisionWith(ctx, tx)
+	if err != nil {
+		return result, err
+	}
+	if len(effectiveChangedIDs) > 0 {
+		participants, participantsErr := s.conversationPolicyRoomParticipantsTx(ctx, tx, effectiveChangedIDs)
+		if participantsErr != nil {
+			return result, participantsErr
+		}
+		if err = s.queueConversationPolicyPeopleRefreshTx(ctx, tx, effectiveChangedIDs, participants, result.Revision); err != nil {
+			return result, err
+		}
+		err = s.invalidateContextualParticipantMessagesTx(ctx, tx, participants)
+	}
 	return result, err
 }
 

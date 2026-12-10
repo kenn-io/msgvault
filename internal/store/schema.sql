@@ -4535,3 +4535,10 @@ CREATE TABLE IF NOT EXISTS participant_contact_observation_conversations (
 );
 CREATE INDEX IF NOT EXISTS idx_participant_observation_conversations_conversation
  ON participant_contact_observation_conversations(conversation_id, observation_id);
+
+-- Rooms whose tier changed and whose people still need their facts, briefs
+-- and enrichment revision rebuilt. The post-commit policy cleanup drains it.
+CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh (
+ conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+ policy_revision INTEGER NOT NULL
+);
