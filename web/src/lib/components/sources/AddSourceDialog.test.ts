@@ -6,14 +6,17 @@ import AddSourceDialog from './AddSourceDialog.svelte';
 import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
 
 afterEach(resetMailFileImport);
+afterEach(() => vi.restoreAllMocks());
 
 const kind = (id: string) => ADD_SOURCE_KINDS.find(item => item.id === id) as CommandSourceKind;
 const encoder = new TextEncoder();
 type Call = { method: string; path: string; body?: Record<string, unknown>; signal: AbortSignal };
 
 /** A fake daemon: the sign-in stream stays open until the test sends its events. */
-function daemon({ googleClient = false, microsoftClient = false, redirectURI = 'http://localhost:8089/callback/microsoft', jobs = [{ status: 'done', processed: 3, added: 3 }] as Record<string, unknown>[] } = {}) {
+function daemon({ googleClient = false, microsoftClient = false, redirectURI = 'http://localhost:8089/callback/microsoft', jobs = [{ status: 'done', processed: 3, added: 3 }] as Record<string, unknown>[], holdRegistration = false } = {}) {
   const calls: Call[] = [];
+  let releaseRegistration = () => {};
+  const registration = holdRegistration ? new Promise<void>(resolve => (releaseRegistration = resolve)) : Promise.resolve();
   let send: (event: Record<string, unknown>) => void = () => { throw new Error('No sign-in stream is open'); };
   let imports = 0;
   const client = createAPIClient(async input => {
@@ -31,6 +34,7 @@ function daemon({ googleClient = false, microsoftClient = false, redirectURI = '
       }));
     }
     if (path === '/api/v1/cli/run') {
+      await registration;
       const args = body?.args as string[];
       const identifier = args[0] === 'add-imap' ? 'imaps://reader%40example.com@imap.example.com:993' :
         args[0] === 'add-o365' ? 'imaps://reader%40example.com@outlook.office365.com:993' : 'reader@example.com';
@@ -40,7 +44,7 @@ function daemon({ googleClient = false, microsoftClient = false, redirectURI = '
     return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, ...job });
   });
   const posts = (path: string) => calls.filter(call => call.method === 'POST' && call.path === `/api/v1${path}`);
-  return { client, calls, posts, send: (event: Record<string, unknown>) => send(event) };
+  return { client, calls, posts, send: (event: Record<string, unknown>) => send(event), releaseRegistration: () => releaseRegistration() };
 }
 
 function open(id: string, fake: ReturnType<typeof daemon>, props: Record<string, unknown> = {}) {
@@ -55,7 +59,8 @@ async function fillIMAP() {
 
 it.each(['client file', 'Workspace'])("adds Gmail on a fresh install from the client file through the first sync (%s)", async scenario => {
   if (scenario === 'client file') {
-    const fake = daemon({ jobs: [{ status: 'running', processed: 2, added: 1 }, { status: 'done', processed: 3, added: 3, summary: { added: 3, errors: 1, processed: 3, skipped: 0, updated: 0 } }] });
+    const fake = daemon({ holdRegistration: true, jobs: [{ status: 'running', processed: 2, added: 1 }, { status: 'done', processed: 3, added: 3, summary: { added: 3, errors: 1, processed: 3, skipped: 0, updated: 0 } }] });
+    const openPage = vi.spyOn(window, 'open').mockReturnValue(null);
     const view = open('gmail', fake);
     await screen.findByText('Google client file');
     await fireEvent.click(screen.getByText('How do I get a client file?'));
@@ -67,11 +72,19 @@ it.each(['client file', 'Workspace'])("adds Gmail on a fresh install from the cl
     await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
     await waitFor(() => expect(button.disabled).toBe(false));
     await fireEvent.click(button);
-    await screen.findByText('Finish signing in to Google in your browser');
+    await screen.findByText('Open the sign-in page to finish signing in to Google');
+    expect(screen.queryByRole('button', { name: 'Open sign-in page' })).toBeNull();
     fake.send({ type: 'url', url: 'https://example.com/authorize' });
-    expect((await screen.findByRole('link', { name: 'Open sign-in page' })).getAttribute('href')).toBe('https://example.com/authorize');
+    const openButton = await screen.findByRole('button', { name: 'Open sign-in page' });
+    expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
+    expect(openPage).not.toHaveBeenCalled();
+    await fireEvent.click(openButton);
+    expect(openPage).toHaveBeenCalledWith('https://example.com/authorize', '_blank', 'noreferrer');
     expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com', client_json: '{"installed":{}}' });
     fake.send({ type: 'complete' });
+    await screen.findByText('Adding reader@example.com…');
+    expect(screen.queryByRole('button', { name: 'Open sign-in page' })).toBeNull();
+    fake.releaseRegistration();
     await screen.findByText('First sync running · 2 processed · 1 added');
     expect(screen.getByRole('button', { name: 'Done' })).toBeDefined();
     await screen.findByText('First sync finished · 3 added · 1 errors', undefined, { timeout: 4000 });
@@ -99,12 +112,13 @@ it.each(['client file', 'Workspace'])("adds Gmail on a fresh install from the cl
     await fireEvent.click(button);
     await screen.findByText('First sync finished · 3 added');
     expect(fake.posts('/mail-sign-in')).toHaveLength(0);
-    expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open sign-in page' })).toBeNull();
   }
 }, 15_000);
 
-it('shows a new link for Microsoft\'s second consent', async () => {
+it('opens the new sign-in page for Microsoft\'s second consent', async () => {
   const fake = daemon();
+  const openPage = vi.spyOn(window, 'open').mockReturnValue(null);
   open('microsoft', fake);
   await fireEvent.click(await screen.findByText('How do I get a client ID?'));
   expect(screen.getByText(/IMAP.AccessAsUser.All/)).toBeDefined();
@@ -114,13 +128,15 @@ it('shows a new link for Microsoft\'s second consent', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
   await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
   fake.send({ type: 'url', url: 'https://example.com/first' });
-  expect((await screen.findByRole('link', { name: 'Open sign-in page' })).getAttribute('href')).toBe('https://example.com/first');
+  await fireEvent.click(await screen.findByRole('button', { name: 'Open sign-in page' }));
+  expect(openPage).toHaveBeenLastCalledWith('https://example.com/first', '_blank', 'noreferrer');
   expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
-  const status = screen.getByText('Finish signing in to Microsoft in your browser');
+  const status = screen.getByText('Open the sign-in page to finish signing in to Microsoft');
   expect(status.getAttribute('role')).toBe('status');
   fake.send({ type: 'url', url: 'https://example.com/second' });
   await waitFor(() => expect(status.textContent).toContain('Open sign-in page again'));
-  expect(screen.getByRole('link', { name: 'Open sign-in page' }).getAttribute('href')).toBe('https://example.com/second');
+  await fireEvent.click(screen.getByRole('button', { name: 'Open sign-in page' }));
+  expect(openPage).toHaveBeenLastCalledWith('https://example.com/second', '_blank', 'noreferrer');
   fake.send({ type: 'complete' });
   await screen.findByText('First sync finished · 3 added');
   expect(fake.posts('/mail-sign-in')[0].body?.client_id).toBe('00000000-0000-0000-0000-000000000001');
