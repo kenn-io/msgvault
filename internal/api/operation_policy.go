@@ -33,6 +33,8 @@ var operationPolicies = map[string]OperationPolicy{
 	"mcpEventsUnsubscribe":       {},
 	"getMessageTags":             {},
 	"getPersonMessagingRoutes":   {},
+	"getDeliveryPolicy":          {},
+	"writeDeliveryPolicy":        {},
 	"importMessage":              {},
 	"importMuesliRecording":      {},
 	"listCalendarEvents":         {AgentReadPermission: agentgrant.PermissionCalendarEventRead},

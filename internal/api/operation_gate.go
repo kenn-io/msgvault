@@ -483,6 +483,7 @@ var readOnlyPostRoutePatterns = []string{
 	kataEvidencePreparePath,
 	"/api/v1/messages/{id}/tags",
 	"/api/v1/messages/{id}/archive",
+	"/api/v1/people/delivery-policy/read",
 	"/api/v1/explore",
 	"/api/v1/explore/groups",
 	"/api/v1/explore/preflight",
