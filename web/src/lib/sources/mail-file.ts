@@ -2,6 +2,7 @@ import { listMailFiles as listMailFilesRequest, runCLI } from '../api/generated/
 import type { MailFile } from '../api/generated/models/mailFile';
 import type { APIClient } from '../api/client';
 import { readCompletedCLIRun } from '../api/cli-run';
+import { messageCount } from '../util/format';
 
 export async function listMailFiles(client: APIClient): Promise<MailFile[]> {
   const result = await listMailFilesRequest(client);
@@ -14,27 +15,19 @@ export function unquoteMailPath(path: string): string {
   return path.length >= 2 && path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path;
 }
 
-/** The file's name without its folders, for sentences about the import. A backslash splits only a Windows path (`C:\…`, `\\server\…`); on Unix it can be part of a name. */
-export function mailFileName(path: string): string {
-  const unquoted = unquoteMailPath(path.trim());
-  return unquoted.split(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(unquoted) ? /[\\/]/ : '/').pop()!;
-}
-
 /**
- * One sentence from the summary `import-mbox` and `import-pst` print (cmd/msgvault/cmd/import_mbox.go, import_pst.go), or
- * undefined when it has no `Added:` line. Both print file names on one line before the counters, so the first `Added:` and
- * `Errors:` lines are the counters. A resumed run counts only what it added since it stopped.
+ * One sentence from the `Result:` line `import-mbox` and `import-pst` print right after their header (printImportResult in
+ * cmd/msgvault/cmd/import_mbox.go), or undefined when there is none. Only the first match counts, since text from the
+ * imported file prints later. The importer percent-encodes the file's base name; one that isn't UTF-8 shows encoded.
  */
-export function importSummary(stdout: string, stderr: string, path: string, resumed = false): string | undefined {
-  const added = stdout.match(/^ {2}Added:\s+(\d+)/m);
-  if (!added) return undefined;
-  const count = Number(added[1]);
-  const file = `“${mailFileName(path)}”`;
-  const more = `${count.toLocaleString()} more ${count === 1 ? 'message' : 'messages'} added this time.`;
-  const sentence = resumed ? `Finished importing ${file}.${count ? ` ${more}` : ''}` :
-    count === 0 ? `No new messages in ${file}.` : `Added ${count.toLocaleString()} new ${count === 1 ? 'message' : 'messages'} from ${file}.`;
-  const errors = Number(stdout.match(/^ {2}Errors:\s+(\d+)/m)?.[1] ?? 0) > 0 || /^Import complete \(with errors\)\./m.test(stdout);
-  return errors ? `${sentence} The importer reported errors. See Details.` : stderr.trim() ? `${sentence} See Details.` : sentence;
+export function importSummary(stdout: string): string | undefined {
+  const result = stdout.match(/^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m);
+  if (!result) return undefined;
+  const added = Number(result[1]);
+  let file = result[3];
+  try { file = decodeURIComponent(file); } catch { /* not UTF-8: keep the encoded name */ }
+  const sentence = added ? `Added ${messageCount(added).replace(/ (messages?)$/, ' new $1')} from ${file}.` : `No new messages in ${file}.`;
+  return result[2] === 'true' ? `${sentence} The importer reported errors. See Details.` : sentence;
 }
 
 /** Aborting the signal stops the import; a rerun resumes it. */

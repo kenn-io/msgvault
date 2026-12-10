@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -245,6 +247,7 @@ Examples:
 		} else {
 			_, _ = fmt.Fprintln(out, "Import complete.")
 		}
+		printImportResult(out, exportPath, totalAdded, totalErrors > 0)
 		// One line per path, so a newline in a file name can't pass for a counter the Web UI reads.
 		for _, p := range processedFiles {
 			if p.Partial {
@@ -282,4 +285,11 @@ func init() {
 	importMboxCmd.Flags().IntVar(&importMboxCheckpointInterval, "checkpoint-interval", 200, "Save progress every N messages")
 	importMboxCmd.Flags().BoolVar(&importMboxNoAttachments, "no-attachments", false, "Do not store attachments (disk or database). Messages will still be marked as having attachments. Note: rerunning later without --no-attachments will not backfill attachments for already-imported messages.")
 	importMboxCmd.Flags().BoolVar(&noDefaultIdentityImportMbox, "no-default-identity", false, noDefaultIdentityHelp)
+}
+
+// printImportResult writes the line the Web UI reads for its import notice (web/src/lib/sources/mail-file.ts importSummary).
+// It must come right after the summary header, before any text taken from the imported file, so it is the first match.
+// The file name is percent-encoded so it stays on one ASCII line whatever bytes it holds.
+func printImportResult(out io.Writer, path string, added int64, withErrors bool) {
+	_, _ = fmt.Fprintf(out, "Result: added=%d with_errors=%t file=%s\n", added, withErrors, url.PathEscape(filepath.Base(path)))
 }

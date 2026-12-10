@@ -1,6 +1,6 @@
 import type { APIClient } from '../api/client';
 import { CLIRunError } from '../api/cli-run';
-import { importMailFile, importSummary } from './mail-file';
+import { importMailFile } from './mail-file';
 
 type State = 'idle' | 'running' | 'done' | 'failed' | 'stopped';
 
@@ -13,28 +13,21 @@ class MailFileImport {
   output = $state('');
   error = $state('');
   details = $state('');
-  /** The finished import's sentence, fixed from the path as submitted. */
-  summary = $state<string | undefined>();
   /** Bumped when an attempt ends, whatever its outcome, so Sources reloads what it changed. */
   ended = $state(0);
   #controller?: AbortController;
-  /** The path of the last attempt stopped before it finished, whose next import resumes it. */
-  stoppedPath?: string;
 
   async start(client: APIClient): Promise<void> {
     if (this.state === 'running') return;
     const controller = new AbortController();
     this.#controller = controller;
     this.state = 'running';
-    this.output = ''; this.error = ''; this.details = ''; this.summary = undefined;
-    const path = this.path.trim();
+    this.output = ''; this.error = ''; this.details = '';
     try {
-      const { stdout, stderr } = await importMailFile(client, path, this.email.trim(), controller.signal);
+      const { stdout, stderr } = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
       this.output = stdout;
-      this.summary = importSummary(stdout, stderr, path, this.stoppedPath === path);
       this.details = stderr.trim();
       this.state = 'done';
-      this.stoppedPath = undefined;
     } catch (err) {
       if (err instanceof CLIRunError) {
         this.output = err.stdout;
@@ -42,7 +35,6 @@ class MailFileImport {
       }
       this.error = err instanceof Error ? err.message : String(err);
       this.state = controller.signal.aborted ? 'stopped' : 'failed';
-      if (this.state === 'stopped') this.stoppedPath = path;
     }
     this.ended++;
   }
@@ -53,7 +45,7 @@ class MailFileImport {
   }
 
   dismiss(): void {
-    this.state = 'idle'; this.output = ''; this.error = ''; this.details = ''; this.summary = undefined;
+    this.state = 'idle'; this.output = ''; this.error = ''; this.details = '';
   }
 }
 
