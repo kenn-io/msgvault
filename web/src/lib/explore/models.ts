@@ -108,6 +108,7 @@ export type IdentitySearchSort = GeneratedIdentitySearchSort;
 
 export type ExploreWorkspace =
   | 'everything'
+  | 'timeline'
   | 'files'
   | 'relationships'
   | 'sources'
