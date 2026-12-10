@@ -507,6 +507,18 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
 	state.syncAttempts = newSyncAttempts(ctx, s, cfg.Sync.AlertCommand, logger)
+	// The monitor loads its baseline in the background, so a long sync
+	// history never holds up the listener. Stop it before the store closes.
+	syncAlertsCtx, stopSyncAlerts := context.WithCancel(ctx)
+	syncAlertsDone := make(chan struct{})
+	go func() {
+		defer close(syncAlertsDone)
+		state.syncAttempts.monitor.Run(syncAlertsCtx, syncAlertInterval)
+	}()
+	defer func() {
+		stopSyncAlerts()
+		<-syncAlertsDone
+	}()
 	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
@@ -1453,16 +1465,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		apiServer.SetLocalEmbeddings(localController)
 		apiServer.StartLocalEmbeddings(localController.Start)
-		syncAlertsDone := make(chan struct{})
-		go func() {
-			defer close(syncAlertsDone)
-			state.syncAttempts.monitor.Run(ctx, syncAlertInterval)
-		}()
-		// Stop the monitor before the store closes.
-		defer func() {
-			cancel()
-			<-syncAlertsDone
-		}()
 		if eventsService != nil && eventsService.Enabled() {
 			mcpEventsDone := make(chan struct{})
 			go func() {

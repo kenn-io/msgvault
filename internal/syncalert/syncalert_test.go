@@ -88,6 +88,23 @@ func TestMonitorFirstLoadIsBaseline(t *testing.T) {
 	assert.Empty(t, got, "a restart does not announce them again")
 }
 
+func TestMonitorBaselineEndsWithFirstRefreshEvenWhenItFails(t *testing.T) {
+	h := &history{err: errors.New("database is locked")}
+	m := syncalert.NewMonitor(h.list, nil, nil)
+	select {
+	case <-m.Baseline():
+		require.Fail(t, "no refresh has run yet")
+	default:
+	}
+
+	require.Error(t, m.Refresh(t.Context()))
+	select {
+	case <-m.Baseline():
+	default:
+		require.Fail(t, "a failed first refresh must not hold up sync attempts waiting for the baseline")
+	}
+}
+
 func TestMonitorKeepsLastListWhenHistoryIsUnreadable(t *testing.T) {
 	h := &history{}
 	h.set(beeper)
