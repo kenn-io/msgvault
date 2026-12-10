@@ -180,7 +180,7 @@ func buildCodexProxyBridge(ctx context.Context, t *testing.T) string {
 	// This read makes Go's test cache rerun the test when the child's inputs change.
 	_, err := os.ReadDir(filepath.Join("..", "..", "cmd", "msgvault-codex-bridge"))
 	require.NoError(t, err)
-	command := exec.CommandContext(ctx, "go", "build", "-o", bridge, "go.kenn.io/msgvault/cmd/msgvault-codex-bridge")
+	command := exec.CommandContext(ctx, "go", "build", "-race=false", "-o", bridge, "go.kenn.io/msgvault/cmd/msgvault-codex-bridge")
 	command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, string(output))

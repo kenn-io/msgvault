@@ -38,10 +38,12 @@ TEST_RERUNS := 2
 # Run go test through gotestsum. It records the test2json events in
 # gotestsum/<suite>.json, which CI uploads as an artifact, and reruns each
 # failed test up to twice, listing those tests in gotestsum/<suite>-reruns.txt.
-# Tests run in random order; a failed package line prints its -test.shuffle seed.
+# Tests run in random order. The post-run command prints each package's seed,
+# which gotestsum otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 	--jsonfile gotestsum/$(1).json --rerun-fails=$(TEST_RERUNS) --rerun-fails-report gotestsum/$(1)-reruns.txt \
+	--post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/$(1).json" \
 	--packages "$(2)" -- -shuffle=on $(3)
 
 # Cap on test binaries the PostgreSQL lanes run at once. go test defaults -p
