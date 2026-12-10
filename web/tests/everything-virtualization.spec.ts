@@ -299,17 +299,21 @@ test('a keyboard move saves the scroll position that reload restores', async ({ 
   const grid = page.getByRole('grid', { name: 'Messages results' });
   const scroller = messagesScroller(grid);
   await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeVisible();
-  // A scroll saves its position; a keyboard move afterwards saves the new one.
+  // A scroll saves its position and makes the first row in view active.
   await scroller.evaluate((element) => {
     element.scrollTop = 300 * 36;
     element.dispatchEvent(new Event('scroll'));
   });
-  await expect(grid.getByText('Synthetic subject 301', { exact: true })).toBeVisible();
+  await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-301$/);
+  // Page Up is the grid's own key: it moves a page and scrolls, and the
+  // position it leaves must replace the scrolled one.
   await grid.focus();
-  await page.keyboard.press('Home');
-  await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeInViewport();
+  await page.keyboard.press('PageUp');
+  await expect(grid).not.toHaveAttribute('aria-activedescendant', /message-3a-301$/);
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeLessThan(300 * 36);
+  const moved = await scroller.evaluate((element) => element.scrollTop);
+  expect(moved).toBeGreaterThan(0);
 
   await page.reload();
-  await expect(grid.getByText('Synthetic subject 1', { exact: true })).toBeInViewport();
-  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(moved);
 });
