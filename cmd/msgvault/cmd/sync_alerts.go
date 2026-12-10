@@ -16,6 +16,10 @@ import (
 // interval catches syncs run by CLI commands and sources retired since.
 const syncAlertInterval = 5 * time.Minute
 
+// syncAlertQueryTimeout bounds one read of sync history, so a slow read
+// cannot hold a read transaction open across WAL checkpoints.
+const syncAlertQueryTimeout = time.Minute
+
 // syncAttempts connects scheduled sync attempts to the failing-source
 // monitor, which reads sync history.
 type syncAttempts struct {
@@ -28,13 +32,16 @@ type syncAttempts struct {
 // started; runs above it belong to the attempt.
 type syncAttemptKey struct{}
 
-// newSyncAttempts builds the daemon's failing-source monitor and loads its
-// baseline, so a source that fails again while the daemon starts is still
+// newSyncAttempts builds the daemon's failing-source monitor. The monitor's
+// Run loads its baseline in the background; scheduled sync attempts wait for
+// it, so a source that fails again while the daemon starts is still
 // reported. Each source that starts or stops failing is logged and, when
 // configured, passed to the alert command.
 func newSyncAttempts(ctx context.Context, s *store.Store, alertCommand []string, logger *slog.Logger) *syncAttempts {
 	command := syncalert.CommandNotifier(ctx, alertCommand, logger)
 	monitor := syncalert.NewMonitor(func(ctx context.Context) ([]syncalert.Source, error) {
+		ctx, cancel := context.WithTimeout(ctx, syncAlertQueryTimeout)
+		defer cancel()
 		runs, err := s.ListSourceFailureRuns(ctx, syncalert.FailingThreshold)
 		if err != nil {
 			return nil, err
@@ -60,17 +67,19 @@ func newSyncAttempts(ctx context.Context, s *store.Store, alertCommand []string,
 			command(tr)
 		}
 	}, logger)
-	if err := monitor.Refresh(ctx); err != nil {
-		logger.Warn("could not check for failing sources", "error", err)
-	}
 	return &syncAttempts{store: s, monitor: monitor, logger: logger}
 }
 
-// wrap marks where sync history stood when a scheduled run started, so
-// record can tell whether the attempt wrote its own sync run, and refreshes
-// the monitor when the run ends.
+// wrap waits for the monitor's baseline, marks where sync history stood when
+// a scheduled run started, so record can tell whether the attempt wrote its
+// own sync run, and refreshes the monitor when the run ends.
 func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {
+		select {
+		case <-a.monitor.Baseline():
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		defer a.monitor.Poke()
 		if before, err := a.store.LatestSyncRunID(ctx); err == nil {
 			ctx = context.WithValue(ctx, syncAttemptKey{}, before)

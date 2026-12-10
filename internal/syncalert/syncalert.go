@@ -58,6 +58,9 @@ type Monitor struct {
 	refresh chan struct{}
 
 	refreshMu sync.Mutex // serializes Refresh
+	// baseline closes when the first Refresh ends, whether or not it loaded.
+	baseline     chan struct{}
+	baselineOnce sync.Once
 
 	mu      sync.Mutex
 	failing []Source
@@ -70,7 +73,17 @@ func NewMonitor(list func(context.Context) ([]Source, error), notify func(Transi
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Monitor{list: list, notify: notify, logger: logger, refresh: make(chan struct{}, 1)}
+	return &Monitor{
+		list: list, notify: notify, logger: logger,
+		refresh: make(chan struct{}, 1), baseline: make(chan struct{}),
+	}
+}
+
+// Baseline is closed once the first Refresh has ended. A sync attempt that
+// waits for it is compared against the baseline instead of becoming part of
+// it, so its failure is reported.
+func (m *Monitor) Baseline() <-chan struct{} {
+	return m.baseline
 }
 
 // Refresh reloads the failing sources and reports changes since the last
@@ -79,6 +92,7 @@ func NewMonitor(list func(context.Context) ([]Source, error), notify func(Transi
 func (m *Monitor) Refresh(ctx context.Context) error {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
+	defer m.baselineOnce.Do(func() { close(m.baseline) })
 	current, err := m.list(ctx)
 	if err != nil {
 		return err

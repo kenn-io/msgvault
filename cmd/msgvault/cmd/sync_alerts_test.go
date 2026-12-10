@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -38,6 +39,7 @@ func TestSyncAttemptsRecordFailureBeforeImporterStarts(t *testing.T) {
 	src, err := st.GetOrCreateSourceContext(ctx, "granola", "notes")
 	require.NoError(t, err)
 	attempts := newSyncAttempts(ctx, st, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, attempts.monitor.Refresh(ctx))
 	missingKey := errors.New(`granola source "notes" has no api_key`)
 
 	for range 3 {
@@ -77,4 +79,51 @@ func TestSyncAttemptsRecordFailureBeforeImporterStarts(t *testing.T) {
 	runs, err = st.ListSourceFailureRuns(ctx, 3)
 	require.NoError(t, err)
 	assert.Equal(t, 4, runs[0].ConsecutiveFailures)
+}
+
+// The daemon loads the failing-source baseline in the background. A
+// scheduled attempt waits for it, so a source that crosses the threshold
+// while the daemon starts is reported instead of absorbed into the baseline.
+func TestSyncAttemptsWaitForBaselineBeforeRunning(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	src, err := st.GetOrCreateSourceContext(ctx, "granola", "notes")
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, st.RecordNotStartedSync(ctx, src.ID, "unauthorized (401)"))
+	}
+	var logs bytes.Buffer
+	attempts := newSyncAttempts(ctx, st, nil, slog.New(slog.NewTextHandler(&logs, nil)))
+
+	ranBeforeBaseline := make(chan bool, 1)
+	attemptErr := make(chan error, 1)
+	go func() {
+		attemptErr <- attempts.wrap(func(ctx context.Context) error {
+			select {
+			case <-attempts.monitor.Baseline():
+				ranBeforeBaseline <- false
+			default:
+				ranBeforeBaseline <- true
+			}
+			return st.RecordNotStartedSync(ctx, src.ID, "unauthorized (401)")
+		})(ctx)
+	}()
+
+	require.NoError(t, attempts.monitor.Refresh(ctx))
+	require.NoError(t, <-attemptErr)
+	assert.False(t, <-ranBeforeBaseline, "the attempt ran before the baseline loaded")
+	assert.Empty(t, attempts.monitor.Failing(), "two failures were below the threshold at the baseline")
+	require.NoError(t, attempts.monitor.Refresh(ctx))
+	assert.Len(t, attempts.monitor.Failing(), 1)
+	assert.Contains(t, logs.String(), "source sync is failing")
+
+	// A stopped daemon does not leave attempts waiting for a baseline.
+	waiting := newSyncAttempts(ctx, st, nil, slog.New(slog.DiscardHandler))
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	err = waiting.wrap(func(context.Context) error {
+		require.Fail(t, "the attempt ran without a baseline")
+		return nil
+	})(stopped)
+	require.ErrorIs(t, err, context.Canceled)
 }
