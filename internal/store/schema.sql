@@ -4408,6 +4408,33 @@ AFTER DELETE ON message_bodies FOR EACH ROW BEGIN
  DELETE FROM loop_message_evidence WHERE message_id = OLD.message_id;
 END;
 
+-- Every write that can change an archived iMessage GUID or its ROWID bumps one
+-- counter, so a scheduled import can tell the archive is unchanged since a
+-- passed identity check without reading it. Upserts need no seed row.
+CREATE TRIGGER IF NOT EXISTS trg_imessage_raw_revision_insert
+AFTER INSERT ON message_raw FOR EACH ROW WHEN NEW.raw_format = 'imessage_json' BEGIN
+ INSERT INTO archive_metadata (key, value) VALUES ('imessage_raw_revision', '1')
+ ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_imessage_raw_revision_update
+AFTER UPDATE ON message_raw FOR EACH ROW
+WHEN (OLD.raw_format IS 'imessage_json' OR NEW.raw_format IS 'imessage_json') AND (OLD.message_id IS NOT NEW.message_id OR OLD.raw_data IS NOT NEW.raw_data OR OLD.raw_format IS NOT NEW.raw_format OR OLD.compression IS NOT NEW.compression) BEGIN
+ INSERT INTO archive_metadata (key, value) VALUES ('imessage_raw_revision', '1')
+ ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_imessage_raw_revision_delete
+AFTER DELETE ON message_raw FOR EACH ROW WHEN OLD.raw_format = 'imessage_json' BEGIN
+ INSERT INTO archive_metadata (key, value) VALUES ('imessage_raw_revision', '1')
+ ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_imessage_raw_revision_messages_rekey
+AFTER UPDATE OF source_id, source_message_id ON messages FOR EACH ROW
+WHEN (OLD.source_id IS NOT NEW.source_id OR OLD.source_message_id IS NOT NEW.source_message_id)
+ AND EXISTS (SELECT 1 FROM message_raw WHERE message_id = NEW.id AND raw_format = 'imessage_json') BEGIN
+ INSERT INTO archive_metadata (key, value) VALUES ('imessage_raw_revision', '1')
+ ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+END;
+
 -- Processing requests belong to the mirrored file and Docbank profile fingerprint.
 CREATE TABLE IF NOT EXISTS docbank_attachment_processing (
  destination_key TEXT NOT NULL,

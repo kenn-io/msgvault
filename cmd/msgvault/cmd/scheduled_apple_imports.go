@@ -108,14 +108,22 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	}
 	summary, err := importImessageRecorded(ctx, s, client, src.ID)
 	if err == nil && summary.Errors() == 0 && summary.FirstROWID > 0 {
-		encoded, marshalErr := json.Marshal(imessage.SyncCursor{
+		next := imessage.SyncCursor{
 			Version:     imessage.CursorVersion,
 			FullReadDay: today,
 			ROWID:       summary.LastROWID,
 			GUID:        summary.LastGUID,
 			FirstROWID:  summary.FirstROWID,
 			FirstGUID:   summary.FirstGUID,
-		})
+		}
+		// An overlap with archived payloads proves the check compared something; anchor
+		// matches alone must not stand in for it. A run that wrote advances the archive
+		// revision past the one saved here, so its evidence expires on its own.
+		if summary.ArchiveMatched > 0 && summary.ArchiveRevisionKnown {
+			next.CheckedDigest = summary.CheckedDigest
+			next.ArchiveRevision = summary.ArchiveRevision
+		}
+		encoded, marshalErr := json.Marshal(next)
 		if marshalErr == nil {
 			marshalErr = s.UpdateSourceSyncState(context.WithoutCancel(ctx), src.ID, string(encoded))
 		}
