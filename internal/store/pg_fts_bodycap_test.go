@@ -471,4 +471,12 @@ func TestPG_PersistMessage_IndexStoredFTS_MarksOverflowUnsearchable(t *testing.T
 	rerunID, err := f.Store.PersistMessageContext(t.Context(), data)
 	require.NoError(err)
 	assert.Equal(id, rerunID)
+
+	// Refreshing stored FTS (for example after a conversation rename) must also
+	// retain the terminal unsearchable marker without returning an overflow error.
+	require.NoError(f.Store.RefreshStoredMessageFTSContext(t.Context(), id))
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
+		`SELECT search_fts = ''::tsvector AND indexing_version = $1 FROM messages WHERE id = $2`,
+		store.CurrentFTSIndexingVersion, id).Scan(&terminal))
+	assert.True(terminal, "overflowing stored FTS must stay terminal after refresh")
 }
