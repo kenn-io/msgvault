@@ -363,19 +363,29 @@ func TestProcessPageReResolvesParticipantsAcrossBatches(t *testing.T) {
 	require.NoError(t, err)
 	targetID, err := st.EnsureParticipant("target@example.com", "Target", "example.com")
 	require.NoError(t, err)
+	memberTargetID, err := st.EnsureParticipant("member-target@example.com", "Member Target", "example.com")
+	require.NoError(t, err)
+
+	imp := NewImporter(st, nil, "T01")
+	// Leave UA and UC without emails so merging their bare Slack participants
+	// into targetID/memberTargetID keeps the surviving IDs on batch 2.
+	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{DisplayName: "Alice"}}
+	imp.res.users["UB"] = User{ID: "UB", Profile: UserProfile{Email: "ub@example.com", DisplayName: "Bob"}}
+	imp.res.users["UC"] = User{ID: "UC", Profile: UserProfile{DisplayName: "Carol"}}
+	uaInitID, err := imp.res.resolveID(t.Context(), "UA", conv)
+	require.NoError(t, err)
+	ucInitID, err := imp.res.resolveID(t.Context(), "UC", conv)
+	require.NoError(t, err)
 
 	var merged bool
 	client := NewClient("", "xoxp-test")
 	client.mediaTransport = funcRoundTripper(func(r *http.Request) (*http.Response, error) {
-		// Merge UA's resolved participant into targetID during the post-commit
-		// media download window between batch 1 and batch 2.
-		var oldID int64
-		if err := st.DB().QueryRowContext(r.Context(), st.Rebind(
-			`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
-			source.ID, "C01:500.000001").Scan(&oldID); err != nil {
+		// Merge UA (sender) and UC (non-sender direct recipient) during the
+		// post-commit media download window between batch 1 and batch 2.
+		if err := st.MergeParticipantsContext(r.Context(), uaInitID, targetID); err != nil {
 			return nil, err
 		}
-		if err := st.MergeParticipantsContext(r.Context(), oldID, targetID); err != nil {
+		if err := st.MergeParticipantsContext(r.Context(), ucInitID, memberTargetID); err != nil {
 			return nil, err
 		}
 		merged = true
@@ -386,17 +396,17 @@ func TestProcessPageReResolvesParticipantsAcrossBatches(t *testing.T) {
 			Request:    r,
 		}, nil
 	})
+	imp.client = client
 
-	imp := NewImporter(st, client, "T01")
-	// Leave UA without an email so merging its bare Slack participant into
-	// targetID keeps targetID as the surviving participant on batch 2.
-	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{DisplayName: "Alice"}}
-	imp.res.users["UB"] = User{ID: "UB", Profile: UserProfile{Email: "ub@example.com", DisplayName: "Bob"}}
 	cc := &convScope{
 		sourceID:  source.ID,
 		convID:    conv,
 		channelID: "C01",
-		opts:      ImportOptions{AttachmentsDir: t.TempDir()},
+		toRecipients: []messageRecipient{
+			{id: uaInitID, name: "Alice", userID: "UA"},
+			{id: ucInitID, name: "Carol", userID: "UC"},
+		},
+		opts: ImportOptions{AttachmentsDir: t.TempDir()},
 	}
 	msgs := []Message{
 		{
@@ -432,9 +442,66 @@ func TestProcessPageReResolvesParticipantsAcrossBatches(t *testing.T) {
 			source.ID, smid).Scan(&senderID))
 		assert.Equal(t, targetID, senderID, "message %s must point to surviving merged participant", smid)
 	}
+	// Batch 2 (sent by UA -> targetID) must exclude targetID from "to" and use surviving memberTargetID for UC.
+	var batch2To []int64
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`
+		SELECT mr.participant_id FROM message_recipients mr
+		JOIN messages m ON m.id = mr.message_id
+		WHERE m.source_id = ? AND m.source_message_id = ? AND mr.recipient_type = 'to'`),
+		source.ID, "C01:501.000001")
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var pid int64
+		require.NoError(t, rows.Scan(&pid))
+		batch2To = append(batch2To, pid)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []int64{memberTargetID}, batch2To, "direct recipients must refresh to surviving merged IDs and exclude merged sender")
 	var batch3Sender int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
 		source.ID, "C01:502.000001").Scan(&batch3Sender))
 	assert.Positive(t, batch3Sender, "batch 3 sender must stay resolved after mid-page refresh")
+}
+
+func TestResolvePageNormalizesCachedIDAfterBatchMerge(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	emailTargetID, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
+	require.NoError(t, err)
+
+	imp := NewImporter(st, nil, "T01")
+	// Pre-admit two Slack identifiers (U1 and U2) onto the same bare participant.
+	imp.res.users["U1"] = User{ID: "U1", Profile: UserProfile{DisplayName: "Alice"}}
+	imp.res.users["U2"] = User{ID: "U2", Profile: UserProfile{DisplayName: "Alice"}}
+	bareID, err := imp.res.resolveID(t.Context(), "U1", conv)
+	require.NoError(t, err)
+	_, err = st.AssociateParticipantIdentifierContext(t.Context(), "slack", "T01:U2", bareID)
+	require.NoError(t, err)
+	// Resolve U2 once so it is fully admitted on bareID and hits the batch fast path.
+	u2Before, err := imp.res.resolveID(t.Context(), "U2", conv)
+	require.NoError(t, err)
+	require.Equal(t, bareID, u2Before)
+
+	// Now U1 learns Alice's email, which merges bareID into emailTargetID while
+	// U2's fast-path entry in the same batch initially saw bareID.
+	imp.res.users["U1"] = User{ID: "U1", Profile: UserProfile{Email: "alice@example.com", DisplayName: "Alice"}}
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+	msgs := []Message{
+		{Type: "message", TS: "600.000001", User: "U1", Text: "first triggers merge", Raw: []byte(`{"type":"message","ts":"600.000001"}`)},
+		{Type: "message", TS: "601.000001", User: "U2", Text: "second shared bare participant", Raw: []byte(`{"type":"message","ts":"601.000001"}`)},
+	}
+	require.NoError(t, imp.processPage(t.Context(), cc, msgs, &ImportSummary{}))
+
+	for _, smid := range []string{"C01:600.000001", "C01:601.000001"} {
+		var senderID int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
+			source.ID, smid).Scan(&senderID))
+		assert.Equal(t, emailTargetID, senderID, "message %s must reference surviving merged participant", smid)
+	}
 }

@@ -416,6 +416,104 @@ func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
 	changes, err := st.ScanEmbeddingChanges(t.Context(), 0, 50)
 	require.NoError(t, err)
 	assert.NotEmpty(t, changes)
+
+	// Updating an unsent message with omitted IsSent must preserve is_sent=false.
+	unsentBatch := []*store.MessagePersistData{
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "b-unsent-1", MessageType: "slack",
+				SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+				IsSent:   sql.NullBool{Bool: false, Valid: true},
+			},
+			BodyText:       sql.NullString{String: "draft one", Valid: true},
+			PreserveLabels: true,
+		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "b-unsent-2", MessageType: "slack",
+				SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+				IsSent:   sql.NullBool{Bool: true, Valid: true},
+			},
+			BodyText:       sql.NullString{String: "sent two", Valid: true},
+			PreserveLabels: true,
+		},
+	}
+	unsentIDs, err := st.PersistMessagesContext(t.Context(), unsentBatch)
+	require.NoError(t, err)
+	_, err = st.PersistMessagesContext(t.Context(), []*store.MessagePersistData{
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "b-unsent-1", MessageType: "slack",
+				SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+			},
+			BodyText:       sql.NullString{String: "draft one updated", Valid: true},
+			PreserveLabels: true,
+		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "b-unsent-2", MessageType: "slack",
+				SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+			},
+			BodyText:       sql.NullString{String: "sent two updated", Valid: true},
+			PreserveLabels: true,
+		},
+	})
+	require.NoError(t, err)
+	var isSent1, isSent2 bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_sent FROM messages WHERE id = ?`), unsentIDs[0]).Scan(&isSent1))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_sent FROM messages WHERE id = ?`), unsentIDs[1]).Scan(&isSent2))
+	assert.False(t, isSent1, "omitted IsSent on update must preserve stored is_sent=false")
+	assert.True(t, isSent2)
+
+	// Existing non-email message with a stored 'from' email envelope must preserve
+	// envelope-based attribution when updated in a batch with omitted recipients.
+	envID, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: source.ID, ConversationID: conv,
+			SourceMessageID: "b-env-1", MessageType: "slack",
+			SenderID: sql.NullInt64{Int64: ownerPID, Valid: true},
+		},
+		BodyText: sql.NullString{String: "relayed from external", Valid: true},
+		Recipients: []store.RecipientSet{{
+			Type:           "from",
+			ParticipantIDs: []int64{ownerPID},
+			DisplayNames:   []string{"External"},
+			EmailAddresses: []string{"external@example.com"},
+		}},
+		PreserveLabels: true,
+	})
+	require.NoError(t, err)
+	_, err = st.PersistMessagesContext(t.Context(), []*store.MessagePersistData{
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "b-env-1", MessageType: "slack",
+				SenderID: sql.NullInt64{Int64: ownerPID, Valid: true},
+			},
+			BodyText:       sql.NullString{String: "relayed update without recipients", Valid: true},
+			PreserveLabels: true,
+		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "b-env-2", MessageType: "slack",
+				SenderID: sql.NullInt64{Int64: ownerPID, Valid: true},
+			},
+			BodyText:       sql.NullString{String: "companion owner message", Valid: true},
+			PreserveLabels: true,
+		},
+	})
+	require.NoError(t, err)
+	var envFromMe bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_from_me FROM messages WHERE id = ?`), envID).Scan(&envFromMe))
+	assert.False(t, envFromMe, "stored non-owner from envelope must override owner sender_id on recipientless batch update")
 }
 
 func TestPersistMessagesBatchFallsBackOnReclassification(t *testing.T) {

@@ -56,8 +56,9 @@ type convScope struct {
 }
 
 type messageRecipient struct {
-	id   int64
-	name string
+	id     int64
+	name   string
+	userID string
 }
 
 // committed is the run's total committed work for this conversation:
@@ -682,7 +683,7 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 		}
 		members = append(members, store.ConversationParticipantRef{ParticipantID: pid, Role: "member"})
 		if c.IsIM || c.IsMpim {
-			directRecipients = append(directRecipients, messageRecipient{id: pid, name: imp.res.displayName(userID)})
+			directRecipients = append(directRecipients, messageRecipient{id: pid, name: imp.res.displayName(userID), userID: userID})
 		}
 	}
 	// Two Slack users that resolve to one participant are still two members.

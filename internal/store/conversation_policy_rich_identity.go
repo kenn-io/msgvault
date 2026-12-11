@@ -128,6 +128,14 @@ func (s *Store) ResolveConversationParticipantsContext(
 			return nil, err
 		}
 		results[i] = res
+		resolved[i] = true
+		if res.MergedParticipantID != 0 {
+			for j := range results {
+				if resolved[j] && results[j].ParticipantID == res.MergedParticipantID {
+					results[j].ParticipantID = res.ParticipantID
+				}
+			}
+		}
 	}
 	return results, nil
 }

@@ -1075,7 +1075,7 @@ func (s *Store) withTxLockedContext(
 	var err error
 	if !joined {
 		evidenceErasePending := s.evidenceErasurePendingContext(ctx)
-		if s.IsPostgreSQL() && opts == nil && ctx.Value(pgManualTxKey{}) == true {
+		if opts == nil && ctx.Value(pgManualTxKey{}) == true && s.dialect != nil && s.IsPostgreSQL() {
 			tx, err = s.db.BeginManualTx(ctx)
 		} else {
 			tx, err = s.db.BeginTx(ctx, opts)

@@ -35,6 +35,29 @@ func (imp *Importer) batchBudgetExceeded(start time.Time) bool {
 	return pageWriteBatchBudget > 0 && imp.currentTime().Sub(start) >= pageWriteBatchBudget
 }
 
+func directRecipientUserIDs(recipients []messageRecipient) []string {
+	if len(recipients) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(recipients))
+	for _, r := range recipients {
+		if r.userID != "" {
+			ids = append(ids, r.userID)
+		}
+	}
+	return ids
+}
+
+func refreshDirectRecipients(recipients []messageRecipient, resolved map[string]int64) {
+	for i := range recipients {
+		if uid := recipients[i].userID; uid != "" {
+			if pid, ok := resolved[uid]; ok {
+				recipients[i].id = pid
+			}
+		}
+	}
+}
+
 // writePage runs a batch's message writes in one source write transaction.
 //
 // Callers resolve the page's participants before opening the transaction so
@@ -94,12 +117,14 @@ func (imp *Importer) writePageBatches(
 	if err != nil {
 		return err
 	}
-	if err := imp.res.resolvePage(ctx, cc.convID, msgs); err != nil {
+	recipientUsers := directRecipientUserIDs(cc.toRecipients)
+	if err := imp.res.resolvePage(ctx, cc.convID, msgs, recipientUsers...); err != nil {
 		return err
 	}
 	resolvedPage := imp.res.page
 	imp.res.page = nil
 	defer func() { imp.res.page = nil }()
+	refreshDirectRecipients(cc.toRecipients, resolvedPage)
 
 	for idx := 0; idx < len(msgs); {
 		end := min(idx+batchSize, len(msgs))
@@ -109,12 +134,13 @@ func (imp *Importer) writePageBatches(
 				return err
 			}
 			if curRev != resolvedRev {
-				if err := imp.res.resolvePage(ctx, cc.convID, msgs[idx:]); err != nil {
+				if err := imp.res.resolvePage(ctx, cc.convID, msgs[idx:], recipientUsers...); err != nil {
 					return err
 				}
 				resolvedPage = imp.res.page
 				imp.res.page = nil
 				resolvedRev = curRev
+				refreshDirectRecipients(cc.toRecipients, resolvedPage)
 			}
 		}
 		var rollback func()

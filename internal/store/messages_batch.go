@@ -85,10 +85,12 @@ var (
 type batchPriorMessageState struct {
 	bodylessMessageJournalState
 
-	bodyText        sql.NullString
-	bodyHTML        sql.NullString
-	hasAttachments  bool
-	attachmentCount int64
+	bodyText              sql.NullString
+	bodyHTML              sql.NullString
+	hasAttachments        bool
+	attachmentCount       int64
+	isSent                bool
+	hasStoredFromEnvelope bool
 }
 
 // canBatchPersistMessagesPG reports whether batch can use the pipelined
@@ -168,7 +170,9 @@ func (s *Store) persistMessagesBatchPG(
 			       EXISTS (SELECT 1 FROM embedding_changes ec WHERE ec.message_id = m.id),
 			       (mb.message_id IS NOT NULL), mb.body_text, mb.body_html,
 			       (m.deleted_at IS NOT NULL OR m.deleted_from_source_at IS NOT NULL),
-			       COALESCE(m.has_attachments, FALSE), COALESCE(m.attachment_count, 0)
+			       COALESCE(m.has_attachments, FALSE), COALESCE(m.attachment_count, 0),
+			       COALESCE(m.is_sent, TRUE),
+			       EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = m.id AND `+usableFromEnvelope+`)
 			FROM messages m LEFT JOIN message_bodies mb ON mb.message_id = m.id
 			WHERE m.source_id = $1 AND m.source_message_id = ANY($2::text[])`,
 			sourceID, sourceMsgIDs,
@@ -187,6 +191,7 @@ func (s *Store) persistMessagesBatchPG(
 				&p.senderID, &p.sourceIsFromMe, &p.subject,
 				&p.journaled, &p.hasBody, &p.bodyText, &p.bodyHTML,
 				&p.deleted, &p.hasAttachments, &p.attachmentCount,
+				&p.isSent, &p.hasStoredFromEnvelope,
 			); err != nil {
 				return fmt.Errorf("scan batch message state: %w", err)
 			}
@@ -217,7 +222,7 @@ func (s *Store) persistMessagesBatchPG(
 	}
 	for _, prior := range priors {
 		pt := nullStringValue(prior.messageType)
-		if IsEmailMessageType(pt) || IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent {
+		if IsEmailMessageType(pt) || IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent || prior.hasStoredFromEnvelope {
 			return nil, false, nil
 		}
 	}
@@ -357,7 +362,12 @@ func (s *Store) persistMessagesBatchPG(
 		srcFrom := m.IsFromMe && !m.IdentityDerivedIsFromMe
 		idFrom := m.SenderID.Valid && ownerSenders[m.SenderID.Int64]
 		isFromMes[i], srcFromMes[i], idFromMes[i] = srcFrom || idFrom, srcFrom, idFrom
-		subjects[i], snippets[i], sizeEsts[i], isSents[i] = m.Subject, m.Snippet, m.SizeEstimate, m.IsSent
+		subjects[i], snippets[i], sizeEsts[i] = m.Subject, m.Snippet, m.SizeEstimate
+		if prior.found && !m.IsSent.Valid {
+			isSents[i] = sql.NullBool{Bool: prior.isSent, Valid: true}
+		} else {
+			isSents[i] = m.IsSent
+		}
 		if prior.found && m.PreserveAttachmentStats {
 			hasAtts[i], attCounts[i] = prior.hasAttachments, prior.attachmentCount
 		} else {

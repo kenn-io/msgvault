@@ -221,9 +221,10 @@ func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, k
 	return result.ParticipantID, nil
 }
 
-// resolvePage resolves every participant a page's messages name, before the
-// page transaction opens, and serves them to that page's writes.
-func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs []Message) error {
+// resolvePage resolves every participant a page's messages (and optional extra
+// user IDs such as direct-chat recipients) name, before the page transaction
+// opens, and serves them to that page's writes.
+func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs []Message, extraUserIDs ...string) error {
 	r.page = nil
 	r.resolving = make(map[string]int64)
 	defer func() { r.resolving = nil }()
@@ -290,6 +291,9 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 			}
 		}
 	}
+	for _, uid := range extraUserIDs {
+		addUser(uid)
+	}
 	if len(pending) == 0 {
 		r.page = r.resolving
 		return nil
@@ -301,18 +305,20 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 	}
 	results, err := r.store.ResolveConversationParticipantsContext(ctx, room, inputs)
 	if err == nil {
-		for i, p := range pending {
-			res := results[i]
+		for _, res := range results {
 			if res.MergedParticipantID != 0 {
 				r.recordMerge(res.MergedParticipantID, res.ParticipantID)
 			}
+		}
+		for i, p := range pending {
+			pid := r.currentID(results[i].ParticipantID)
 			if p.email != "" {
-				r.rich[p.key] = res.ParticipantID
+				r.rich[p.key] = pid
 				delete(r.fallback, p.key)
 			} else {
-				r.fallback[p.key] = res.ParticipantID
+				r.fallback[p.key] = pid
 			}
-			r.resolving[p.key] = res.ParticipantID
+			r.resolving[p.key] = pid
 		}
 		r.page = r.resolving
 		return nil
