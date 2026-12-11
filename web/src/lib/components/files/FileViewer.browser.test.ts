@@ -1,14 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pdf = vi.hoisted(() => ({
-  getDocument: vi.fn(),
-  workerOptions: { workerSrc: '' }
+  getDocument: vi.fn()
 }));
 
 vi.mock('pdfjs-dist', () => ({
   getDocument: pdf.getDocument,
   TextLayer: class { render() { return Promise.resolve(); } update() {} cancel() {} },
-  GlobalWorkerOptions: pdf.workerOptions,
   PDFWorker: { create: vi.fn(({ port }: { port: unknown }) => ({ port, destroy: vi.fn() })) },
   version: '5.4.296'
 }));
@@ -31,6 +29,28 @@ function loadingTask(pages: Array<{ width: number; height: number }>) {
   };
   return { promise: Promise.resolve(document), destroy, cleanup };
 }
+
+beforeEach(() => {
+  vi.stubGlobal('Worker', class extends EventTarget {
+    terminate = vi.fn();
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message')));
+    }
+  });
+});
+
+it('stops a worker that is still loading when the preview is cancelled', async () => {
+  const terminate = vi.fn();
+  vi.stubGlobal('Worker', class extends EventTarget { terminate = terminate; });
+  const controller = new AbortController();
+  const pending = renderPDF(new TextEncoder().encode('%PDF-1.4'), document.createElement('div'), controller.signal);
+  controller.abort();
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(terminate).toHaveBeenCalled();
+  expect(pdf.getDocument).not.toHaveBeenCalled();
+});
 
 describe('PDF preview resource bounds', () => {
   beforeEach(() => {
@@ -162,7 +182,7 @@ describe('PDF preview resource bounds', () => {
     const host = document.createElement('div');
     const controller = new AbortController();
     const pending = renderPDF(new TextEncoder().encode('%PDF-1.4'), host, controller.signal);
-    await vi.waitFor(() => expect(task.promise).resolves.toBeDefined());
+    await vi.waitFor(() => expect(resolvePage).toBeDefined());
     controller.abort();
     resolvePage?.(page);
 

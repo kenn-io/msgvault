@@ -1,7 +1,8 @@
-import { GlobalWorkerOptions, TextLayer, getDocument, version } from 'pdfjs-dist';
+import { PDFWorker, TextLayer, getDocument, version } from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import './pdf-viewer.css';
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { PreviewLoadError } from './preview-bytes';
 
 export const PDFJS_PINNED_VERSION = '5.4.296';
 export const MAX_PDF_BYTES = 25 * 1024 * 1024;
@@ -15,7 +16,37 @@ export interface PDFRenderHandle {
   destroy(): void;
 }
 
-GlobalWorkerOptions.workerSrc = workerURL;
+// PDF.js remembers a failed worker load for the rest of the page's life, so
+// each preview starts its own worker. Its first message says it has loaded.
+function startWorker(signal: AbortSignal): Promise<Worker> {
+  const port = new Worker(workerURL, { type: 'module' });
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  return new Promise<Worker>((resolve, reject) => {
+    const fail = (reason: Error): void => { port.terminate(); reject(reason); };
+    port.addEventListener('message', () => resolve(port), options);
+    port.addEventListener('error', () => fail(new PreviewLoadError()), options);
+    signal.addEventListener('abort', () => fail(new DOMException('Preview cancelled', 'AbortError')), options);
+  }).finally(() => listeners.abort());
+}
+
+// Destroying the returned task also stops its worker.
+async function openDocument(bytes: Uint8Array, signal: AbortSignal) {
+  const port = await startWorker(signal);
+  const worker = PDFWorker.create({ port });
+  const task = getDocument({ data: bytes, worker });
+  return {
+    promise: task.promise,
+    async destroy(): Promise<void> {
+      try {
+        await task.destroy();
+      } finally {
+        worker.destroy();
+        port.terminate();
+      }
+    }
+  };
+}
 
 // Returns, for each page index, the baseline canvas pixels that page and every
 // later page need. Reserving them first keeps sharper early pages from
@@ -43,7 +74,7 @@ export async function renderPDF(
   if (bytes.byteLength > MAX_PDF_BYTES) throw new Error('This file is too large to preview.');
   if (signal.aborted) throw new DOMException('Preview cancelled', 'AbortError');
 
-  const loadingTask = getDocument({ data: bytes });
+  const loadingTask = await openDocument(bytes, signal);
   const pages = host.ownerDocument.createElement('div');
   pages.className = 'pdf-pages';
   const availableWidth = (): number => {

@@ -5,7 +5,7 @@
   import type { APIClient } from '../../api/client';
   import type { FileMetadata, FileViewerTarget } from '../../explore/models';
   import type { PDFRenderHandle } from './FileViewer.browser.svelte';
-  import { isSupportedImageMIME, PreviewTooLargeError, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
+  import { isSupportedImageMIME, PreviewLoadError, PreviewTooLargeError, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Minus from '@lucide/svelte/icons/minus';
   import Plus from '@lucide/svelte/icons/plus';
@@ -230,15 +230,26 @@
       if (bytes.length < 5 || new TextDecoder('ascii').decode(bytes.subarray(0, 5)) !== '%PDF-') {
         throw new Error('PDF preview was rejected because the file signature is invalid.');
       }
-      const { renderPDF } = await import('./FileViewer.browser.svelte');
+      const { renderPDF } = await loadRenderer();
       if (signal.aborted || currentGeneration !== generation || host !== pdfHost) return;
       const handle = await renderPDF(bytes, host, signal);
       if (signal.aborted || currentGeneration !== generation) return;
       renderHandle = handle;
       pdfPages = handle.pages;
     } catch (loadError) {
-      if (!signal.aborted && currentGeneration === generation) error = errorMessage(loadError);
+      if (!signal.aborted && currentGeneration === generation) showPDFError(loadError);
     }
+  }
+  async function loadRenderer() {
+    try {
+      return await import('./FileViewer.browser.svelte');
+    } catch {
+      throw new PreviewLoadError();
+    }
+  }
+  function showPDFError(cause: unknown): void {
+    canRetry ||= cause instanceof PreviewLoadError;
+    error = errorMessage(cause);
   }
   // Navigates an anchor straight at the same-origin, session-authenticated
   // content endpoint so the browser streams the file to disk itself — no JS
