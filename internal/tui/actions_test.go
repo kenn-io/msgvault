@@ -693,9 +693,9 @@ func TestExportAttachments_ErrBehavior(t *testing.T) {
 			require.True(ok, "expected ExportResultMsg, got %T", msg)
 
 			if tt.wantErr {
-				assert.Error(result.Err)
+				require.Error(result.Err)
 			} else {
-				assert.NoError(result.Err)
+				require.NoError(result.Err)
 			}
 			// Every failure here is a skip, so nothing is worth retrying.
 			assert.Nil(result.retry)
