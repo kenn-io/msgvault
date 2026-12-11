@@ -396,8 +396,8 @@
     selected = next;
   }
   // A timeout has no details: the sync may have started, so it keeps "Sync now".
-  function syncLabel(source: Source): string {
-    return triggerError?.details && triggerErrorSourceID === source.id ? 'Retry sync' : 'Sync now';
+  function syncFailed(source: Source): boolean {
+    return Boolean(triggerError?.details) && triggerErrorSourceID === source.id;
   }
   function syncing(source: Source): boolean {
     return (
@@ -417,7 +417,8 @@
 {/snippet}
 
 {#snippet syncErrorNotice()}
-  {#if triggerError}<InlineNotice {...triggerError} actionLabel="Refresh" onaction={refresh} />{/if}
+  <!-- A failed start already offers Retry sync; Refresh stays for a timeout, whose outcome is unknown. -->
+  {#if triggerError}<InlineNotice {...triggerError} actionLabel={triggerError.details ? undefined : 'Refresh'} onaction={triggerError.details ? undefined : refresh} />{/if}
 {/snippet}
 
 {#snippet statusErrorNotice()}
@@ -451,7 +452,7 @@
         <TableHeaderCell label="Source" />
         <TableHeaderCell label="Status" />
         <TableHeaderCell label="Last good sync" />
-        <TableHeaderCell label="Sync now" />
+        <TableHeaderCell label="Sync" />
       {/snippet}
       {#each sources as source (source.id)}
         {@const key = `source:${source.id}`}
@@ -483,8 +484,8 @@
                 size="sm"
                 tone="info"
                 surface="soft"
-                label={source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncRunning(source) ? 'Syncing…' : syncing(source) ? 'Starting…' : syncLabel(source)}
-                ariaLabel={`${syncLabel(source)} ${label(source)}`}
+                label={source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncRunning(source) ? 'Syncing…' : syncing(source) ? 'Starting…' : syncFailed(source) ? 'Retry' : 'Sync now'}
+                ariaLabel={`${syncFailed(source) ? 'Retry sync' : 'Sync now'} ${label(source)}`}
                 disabled={Boolean(triggering) || syncing(source)}
                 onclick={(event) => {
                   event.stopPropagation();
@@ -504,7 +505,7 @@
           {@const controller = contactControllers.get(connection.connection)!}
           {@const state = contactRunState(connection.status)}
           {@const chip = operationStateChip(state ?? 'Never synced')}
-          {@const syncLabel = controller.syncError && !controller.syncUnknown ? 'Retry sync' : 'Sync now'}
+          {@const syncFailed = Boolean(controller.syncError) && !controller.syncUnknown}
           <tr class:selected={selected === key} aria-selected={selected === key} onclick={() => toggle(key)}>
             <td>
               <div class="name">
@@ -531,8 +532,8 @@
                   size="sm"
                   tone="info"
                   surface="soft"
-                  label={controller.syncPending ? 'Syncing…' : syncLabel}
-                  ariaLabel={`${syncLabel} ${contactLabel(connection)}`}
+                  label={controller.syncPending ? 'Syncing…' : syncFailed ? 'Retry' : 'Sync now'}
+                  ariaLabel={`${syncFailed ? 'Retry sync' : 'Sync now'} ${contactLabel(connection)}`}
                   disabled={!controller.canSync}
                   onclick={(event) => {
                     event.stopPropagation();
@@ -557,7 +558,7 @@
       source={selectedSource}
       syncing={syncing(selectedSource)}
       starting={Boolean(triggering)}
-      syncLabel={syncLabel(selectedSource)}
+      syncLabel={syncFailed(selectedSource) ? 'Retry sync' : 'Sync now'}
       onSync={() => void syncNow(selectedSource)}
       onRestart={refresh}
       onclose={() => (selected = undefined)}

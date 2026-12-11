@@ -133,7 +133,6 @@
     } catch (cause: unknown) {
       if (!signal.aborted && currentGeneration === generation) {
         error = cause instanceof Error ? cause.message : 'File metadata could not be loaded.';
-        canRetry = true;
         loading = false;
       }
       return;
@@ -145,7 +144,6 @@
         responseError && typeof responseError === 'object' && 'message' in responseError
           ? String(responseError.message)
           : 'File metadata could not be loaded.';
-      canRetry = true;
       loading = false;
       return;
     }

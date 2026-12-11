@@ -148,7 +148,8 @@
       if (localController.signal.aborted) return;
       // A rejection with a diagnostic, such as a malformed config, ends what this page can follow.
       if (!response.ok && error?.message) {
-        if (localStatus) localStatus = { ...localStatus, running: false, phase: 'idle' };
+        // Drop the old status so the row offers a Retry that reads status again rather than Turn on.
+        localStatus = undefined;
         localError = error.message;
       }
       if (!response.ok || !data) return;
