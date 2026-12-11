@@ -378,6 +378,7 @@ func TestSettingsRestartHidesPeopleInferenceStatusThatFailsToRefresh(t *testing.
 	assert.NotContains(t, view, "Running: codex-a")
 	assert.NotContains(t, view, "[R] Restart")
 	assert.Contains(t, view, "msgvault restarted, but people inference status didn't reload: connection refused")
+	assert.Contains(t, view, "Relaunch msgvault tui to apply search changes.")
 	assert.True(t, model.settings.statusIsError)
 }
 
@@ -392,5 +393,5 @@ func TestSettingsRestartSkipsPeopleInferenceStatusThatWasNotShown(t *testing.T) 
 
 	assert.Equal(t, 0, backend.loadCalls)
 	assert.NotContains(t, stripANSI(model.renderView()), "People inference:")
-	assert.Equal(t, "msgvault restarted.", model.settings.status)
+	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to apply search changes.", model.settings.status)
 }

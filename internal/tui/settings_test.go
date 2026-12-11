@@ -11,7 +11,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/query"
 )
 
 func TestSettingsShortcutPreservesAndRestoresContentNavigation(t *testing.T) {
@@ -824,7 +823,7 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	model = sendSettingsMsg(t, model, restart())
 
 	assert.Equal(t, 1, backend.restarts)
-	assert.Equal(t, "msgvault restarted.", model.settings.status)
+	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to apply search changes.", model.settings.status)
 	assert.False(t, model.settings.statusIsError)
 	assert.Equal(t, 1, model.settings.groupCursor)
 	assert.Equal(t, 1, model.settings.rowCursor)
@@ -945,36 +944,27 @@ func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
 	})
 }
 
-func TestSettingsRestartSaysToRelaunchWhenSemanticSearchChanges(t *testing.T) {
+func TestSettingsRestartSaysToRelaunchTUI(t *testing.T) {
+	const relaunch = "Relaunch msgvault tui to apply search changes."
 	for _, tt := range []struct {
-		name     string
-		enabled  bool
-		searcher query.SemanticMessageSearcher
-		want     string
+		name       string
+		restartErr error
+		loadErr    error
 	}{
-		{name: "turned on", enabled: true, want: "msgvault restarted. Relaunch msgvault tui to update semantic search."},
-		{name: "turned off", searcher: &recordingSemanticSearcher{}, want: "msgvault restarted. Relaunch msgvault tui to update semantic search."},
-		{name: "unchanged on", enabled: true, searcher: &recordingSemanticSearcher{}, want: "msgvault restarted."},
-		{name: "unchanged off", want: "msgvault restarted."},
+		{name: "confirmed"},
+		{name: "unconfirmed", restartErr: fmt.Errorf("%w after 2 minutes", ErrRestartUnconfirmed)},
+		{name: "settings reload failed", loadErr: errors.New("connection refused")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			pending := restartPendingSnapshot()
-			pending.Fields = append(pending.Fields, SettingField{
-				Key: "vector.enabled", Group: "archive", Label: "Vector search",
-				Kind: SettingKindBoolean, Value: boolSettingValue(tt.enabled), RestartRequired: true,
-			})
-			restarted := pending
-			restarted.PendingRestart = false
-			backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
+			backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}, restartErr: tt.restartErr}
 			model := loadedSettingsModelWithBackend(t, backend)
-			model.semanticSearch = tt.searcher
+			backend.loadErr = tt.loadErr
 
 			model, restart := sendKey(t, model, key('R'))
 			require.NotNil(t, restart)
 			model = sendSettingsMsg(t, model, restart())
 
-			assert.Equal(t, tt.want, model.settings.status)
-			assert.False(t, model.settings.statusIsError)
+			assert.True(t, strings.HasSuffix(model.settings.status, "\n"+relaunch), model.settings.status)
 		})
 	}
 }
