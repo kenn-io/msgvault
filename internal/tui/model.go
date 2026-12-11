@@ -98,6 +98,11 @@ type Options struct {
 	// used by the Web UI. When nil, the Settings surface reports unavailable.
 	SettingsBackend SettingsBackend
 
+	// DaemonRestarted opens Settings at startup and reports that the daemon
+	// restarted, for the caller that reloads the TUI after a restart from
+	// Settings.
+	DaemonRestarted bool
+
 	// CollectionScopeLister optionally supplies named Email source scopes. The
 	// command root gates this capability on the daemon API schema version.
 	CollectionScopeLister query.CollectionScopeLister
@@ -408,6 +413,7 @@ type Model struct {
 	settingsBackend   SettingsBackend
 	settings          settingsState
 	settingsRequestID uint64
+	daemonRestarted   bool
 
 	// Version info for title bar
 	version      string
@@ -579,7 +585,7 @@ func New(engine query.Engine, opts Options) Model {
 		}
 	}
 
-	return Model{
+	m := Model{
 		reportScreen:          opts.ReportScreen,
 		reportAction:          opts.ReportAction,
 		contentScreen:         "email",
@@ -631,11 +637,21 @@ func New(engine query.Engine, opts Options) Model {
 		searchInput: ti,
 		searchMode:  searchModeFast,
 	}
+	if opts.DaemonRestarted {
+		m.beginSettings()
+		m.settings.announceRestart = true
+	}
+	return m
 }
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
+	var settingsLoad tea.Cmd
+	if m.settings.active {
+		settingsLoad = m.loadSettingsCmd()
+	}
 	return tea.Batch(
+		settingsLoad,
 		tea.RequestBackgroundColor,
 		m.loadData(),
 		m.loadStats(),
@@ -1457,6 +1473,8 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 		return m.handleSettingsLoaded(msg)
 	case settingsSavedMsg:
 		return m.handleSettingsSaved(msg)
+	case settingsRestartedMsg:
+		return m.handleSettingsRestarted(msg)
 	case peopleControlsLoadedMsg, peopleControlsActionMsg:
 		return m.handlePeopleInferenceControlMsg(msg)
 	case codexLoginStartedMsg, codexLoginPolledMsg, codexModelsLoadedMsg,

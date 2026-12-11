@@ -50,6 +50,8 @@ func TestSettingsViewportShortScreenPeopleDisable(t *testing.T) {
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Equal(t, page, screen.String())
 	assert.NotContains(t, screen.String(), "People inference disabled.")
+	// The restart notice with R makes the view more than two pages long.
+	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgUp})
 	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgUp})
 	screen = uv.NewScreenBuffer(40, 12)
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())

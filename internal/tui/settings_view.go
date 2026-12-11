@@ -40,7 +40,7 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 	if m.settings.restarting {
 		lines = append(lines, m.styles.flash.Render(settingsRestartingNotice))
 	} else if m.settingsRestartPending() {
-		lines = append(lines, m.styles.flash.Render(strings.Join(wrapText(settingsRestartNowNotice, max(m.width, 20)), "\n")))
+		lines = append(lines, m.styles.flash.Render(m.settingsRestartNoticeText()))
 	}
 	if status := m.settings.peopleInferenceStatus; status != nil {
 		configured := textutil.SanitizeTerminal(status.Configured)
@@ -239,15 +239,16 @@ func (m Model) settingsFieldValue(field SettingField) string {
 }
 
 func (m Model) settingsFooter() string {
+	return m.settingsFooterKeys() + m.settingsRestartAction()
+}
+
+func (m Model) settingsFooterKeys() string {
 	peopleEntry := ""
 	if m.peopleInferenceBackend() != nil {
 		peopleEntry = "  [p] People inference"
 	}
 	if m.peopleInferenceControlBackend() != nil {
 		peopleEntry += "  [i] People inference controls"
-	}
-	if m.settingsRestartPending() {
-		peopleEntry += "  [R] Restart"
 	}
 	if m.settings.saving {
 		return "Saving settings…"
@@ -266,4 +267,20 @@ func (m Model) settingsFooter() string {
 		return "[j/k] Row  [h/l] Category  [Enter] Set secret  [x] Clear" + peopleEntry + "  [Ctrl+S] Save  [Esc] Back"
 	}
 	return "[j/k] Row  [h/l] Category  [Enter] Edit  [Space] Toggle" + peopleEntry + "  [Ctrl+S] Save  [Esc] Back"
+}
+
+// settingsRestartNoticeText is the pending-restart notice: it offers R when
+// the current screen can restart now, and otherwise only the manual steps.
+func (m Model) settingsRestartNoticeText() string {
+	if m.settingsRestartOffered() {
+		return strings.Join(wrapText(settingsRestartNowNotice, max(m.width, 20)), "\n")
+	}
+	return settingsRestartNotice
+}
+
+func (m Model) settingsRestartAction() string {
+	if m.settingsRestartOffered() {
+		return "  [R] Restart"
+	}
+	return ""
 }

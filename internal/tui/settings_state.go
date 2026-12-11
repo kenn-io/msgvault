@@ -19,9 +19,9 @@ import (
 type SettingsBackend interface {
 	LoadSettings(ctx context.Context) (SettingsSnapshot, error)
 	SaveSettings(ctx context.Context, request SettingsSaveRequest) (SettingsSnapshot, error)
-	// RestartDaemon restarts the daemon and returns settings read from the
-	// new process.
-	RestartDaemon(ctx context.Context) (SettingsSnapshot, error)
+	// RestartDaemon restarts the daemon and returns once the new process
+	// answers.
+	RestartDaemon(ctx context.Context) error
 }
 
 // SettingsConflictScope identifies which optimistic-concurrency token became
@@ -145,7 +145,6 @@ type SettingsSnapshot struct {
 	Groups         []SettingsGroup
 	Fields         []SettingField
 	PendingRestart bool
-	InstanceID     string
 }
 
 // CredentialUpdate is a write-only provider-credential mutation. It is kept
@@ -190,6 +189,7 @@ type settingsState struct {
 	loading               bool
 	saving                bool
 	restarting            bool
+	announceRestart       bool
 	confirmDiscard        bool
 	narrowFields          bool
 	scrollOffset          int
@@ -301,20 +301,33 @@ type settingsSavedMsg struct {
 	reloadErr error
 }
 
+type settingsRestartedMsg struct {
+	err       error
+	requestID uint64
+}
+
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
+	m.beginSettings()
+	return m, m.loadSettingsCmd()
+}
+
+func (m *Model) beginSettings() {
 	m.settings = newSettingsState()
 	m.settings.active = true
 	m.settings.loading = true
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
-	requestID := m.settingsRequestID
+}
+
+func (m Model) loadSettingsCmd() tea.Cmd {
+	requestID := m.settings.requestID
 	backend := m.settingsBackend
 	if backend == nil {
-		return m, func() tea.Msg {
+		return func() tea.Msg {
 			return settingsLoadedMsg{err: errors.New("settings are unavailable"), requestID: requestID}
 		}
 	}
-	return m, func() tea.Msg {
+	return func() tea.Msg {
 		snapshot, err := backend.LoadSettings(context.Background())
 		return settingsLoadedMsg{snapshot: snapshot, err: err, requestID: requestID}
 	}
@@ -325,22 +338,18 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.settings.loading = false
-	restarted := m.settings.restarting
-	m.settings.restarting = false
+	announce := m.settings.announceRestart
+	m.settings.announceRestart = false
 	if !m.settings.codex.active && !m.settings.peopleControls.active {
 		m.settings.scrollOffset = 0
 	}
 	if msg.err != nil {
 		m.settings.status = "Could not load settings: " + msg.err.Error()
-		if restarted {
-			m.settings.status = msg.err.Error()
-		}
 		m.settings.statusIsError = true
 		return m, nil
 	}
 	m.applySettingsSnapshot(msg.snapshot, false)
-	if restarted {
-		m.settings.peopleInferenceStatus = nil
+	if announce {
 		m.settings.status = "msgvault restarted."
 		m.settings.statusIsError = false
 	}
@@ -354,17 +363,52 @@ func (m Model) settingsRestartPending() bool {
 		(m.settings.peopleInferenceStatus != nil && m.settings.peopleInferenceStatus.PendingRestart)
 }
 
+// settingsRestartOffered reports whether R restarts the daemon from the
+// current Settings screen: it shows a pending restart, nothing there is
+// unfinished, and no messages are selected.
+func (m Model) settingsRestartOffered() bool {
+	if m.settingsBackend == nil || m.settings.restarting || m.hasSelection() {
+		return false
+	}
+	s := m.settings
+	switch {
+	case s.peopleControls.active:
+		c := s.peopleControls
+		return c.status != nil && c.status.PendingRestart &&
+			!c.loading && !c.pending && c.confirm == "" && !s.dirty()
+	case s.codex.active:
+		return s.codex.stage == "selected" && s.codex.status.PendingRestart && !s.dirty()
+	default:
+		return m.settingsRestartPending() &&
+			!s.loading && !s.saving && !s.editing && !s.confirmDiscard && !s.dirty()
+	}
+}
+
+// settingsRestartBlocked explains why R can't restart from main Settings yet,
+// or returns "" when R should go on to the screen as any other key.
+func (m Model) settingsRestartBlocked() string {
+	s := m.settings
+	if s.peopleControls.active || s.codex.active || s.restarting || s.loading || s.saving || s.editing || s.confirmDiscard ||
+		!m.settingsRestartPending() {
+		return ""
+	}
+	if s.dirty() {
+		return "Save or discard your changes before restarting."
+	}
+	if m.hasSelection() {
+		return "Press Esc, then x to clear your selection before restarting."
+	}
+	return ""
+}
+
 func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
-	if !m.settingsRestartPending() || m.settings.loading {
-		return m, nil
+	var closeCmd tea.Cmd
+	if m.settings.peopleControls.active {
+		m = m.closePeopleInferenceControls()
 	}
-	if m.settings.dirty() {
-		m.settings.status = "Save or discard your changes before restarting."
-		m.settings.statusIsError = false
-		m.settings.scrollOffset = 0
-		return m, nil
+	if m.settings.codex.active {
+		m, closeCmd = m.closeCodexSettings()
 	}
-	m.settings.loading = true
 	m.settings.restarting = true
 	m.settings.status = ""
 	m.settings.scrollOffset = 0
@@ -372,10 +416,32 @@ func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 	m.settings.requestID = m.settingsRequestID
 	requestID := m.settingsRequestID
 	backend := m.settingsBackend
-	return m, func() tea.Msg {
-		snapshot, err := backend.RestartDaemon(context.Background())
-		return settingsLoadedMsg{snapshot: snapshot, err: err, requestID: requestID}
+	return m, tea.Batch(closeCmd, func() tea.Msg {
+		return settingsRestartedMsg{err: backend.RestartDaemon(context.Background()), requestID: requestID}
+	})
+}
+
+// handleSettingsRestarted quits on success so the caller reloads the app
+// against the new daemon.
+func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea.Cmd) {
+	if !m.settings.active || msg.requestID != m.settings.requestID {
+		return m, nil
 	}
+	m.settings.restarting = false
+	if msg.err != nil {
+		m.settings.status = msg.err.Error()
+		m.settings.statusIsError = true
+		return m, nil
+	}
+	m.daemonRestarted = true
+	m.quitting = true
+	return m, tea.Quit
+}
+
+// DaemonRestarted reports whether the TUI quit because Settings restarted
+// the daemon, so the caller should start it again.
+func (m Model) DaemonRestarted() bool {
+	return m.daemonRestarted
 }
 
 func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts bool) {

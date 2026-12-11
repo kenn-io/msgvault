@@ -394,10 +394,7 @@ func TestTUISettingsBackendRestartWaitsForNewInstance(t *testing.T) {
 		return "old"
 	}, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
 
-	snapshot, err := backend.RestartDaemon(t.Context())
-
-	require.NoError(t, err)
-	assert.Equal(t, "new", snapshot.InstanceID)
+	require.NoError(t, backend.RestartDaemon(t.Context()))
 	assert.Equal(t, int32(1), restarts.Load())
 	assert.Equal(t, int32(3), reads.Load())
 }
@@ -409,7 +406,7 @@ func TestTUISettingsBackendRestartRefusedReturnsMessage(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":"restart_unavailable","message":"Restart is not available"}`)
 	})
 
-	_, err := backend.RestartDaemon(t.Context())
+	err := backend.RestartDaemon(t.Context())
 
 	require.Error(t, err)
 	assert.Equal(t, "msgvault couldn't restart: Restart is not available", err.Error())
@@ -429,17 +426,14 @@ func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
 		}
 	})
 
-	snapshot, err := backend.RestartDaemon(t.Context())
-
-	require.NoError(t, err)
-	assert.Equal(t, "new", snapshot.InstanceID)
+	require.NoError(t, backend.RestartDaemon(t.Context()))
 }
 
 func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
 	backend, _, _ := restartTestServer(t, func(int32) string { return "old" }, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
 	tuiRestartTimeout = 50 * time.Millisecond
 
-	_, err := backend.RestartDaemon(t.Context())
+	err := backend.RestartDaemon(t.Context())
 
 	require.Error(t, err)
 	assert.Equal(t, "msgvault restart not confirmed within 2 minutes; check that it's running", err.Error())
