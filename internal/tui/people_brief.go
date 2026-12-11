@@ -280,8 +280,7 @@ var peopleBriefRefusals = map[string]string{
 		"sensitive content, which every brief carries.",
 	"person_brief_no_supported_lane": "No brief: the people inference profile does not allow " +
 		"conversation text, the only source a brief reads in this version.",
-	"brief_generation_unavailable": "No brief: briefs need the daemon's people sweep worker, " +
-		"which is not running.",
+	"brief_generation_unavailable": "No brief: brief generation isn't available on the daemon.",
 }
 
 // peopleBriefCommandFailureNotice turns a refused brief command into the
@@ -303,6 +302,8 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 				"Retry once it finishes.", true
 		case "person_brief_not_found", "person_brief_not_tracked", "person_profile_not_found":
 			return notice, false
+		case "person_brief_failed":
+			return "Brief failed: the daemon hit an internal error.", retryableAPIError(err)
 		}
 	}
 	return notice, retryableAPIError(err)

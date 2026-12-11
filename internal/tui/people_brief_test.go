@@ -422,7 +422,7 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
 		{code: "brief_generation_unavailable", status: http.StatusServiceUnavailable,
-			want: "No brief: briefs need the daemon's people sweep worker, which is not running."},
+			want: "No brief: brief generation isn't available on the daemon."},
 		{code: "person_brief_busy",
 			want: "No brief: another worker is sweeping this person right now. " +
 				"Retry once it finishes.",
@@ -460,6 +460,7 @@ func TestPeopleBriefGenerationServerErrorWarnsOfASecondCharge(t *testing.T) {
 	}
 	model := peopleBriefModel(backend, testPersonBrief())
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
+	assert.Equal(t, "Brief failed: the daemon hit an internal error.", model.peopleState.briefNotice)
 	assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
 	assert.Equal(t, "[r retry, may charge again]", model.peopleState.briefRetry.hint)
 }
