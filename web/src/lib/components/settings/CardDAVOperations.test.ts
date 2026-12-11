@@ -287,7 +287,8 @@ describe('CardDAVOperations', () => {
         bodies.push(await request.json());
         if (response === 'fail') return Response.json({ error: 'carddav_binding_failed', message: 'failed' }, { status: 500 });
         if (response === 'none') return Response.json({ ...conflictResult, conflicts: 0, conflict_details: [] });
-        return Response.json(conflictResult);
+        // A daemon restarted onto a newer build can send a reason this page predates.
+        return Response.json({ ...conflictResult, conflict_details: [...conflictResult.conflict_details, { participant_id: 15, person_ids: [6, 8], reason: 'newer_reason' }] });
       }
       throw new Error(`Unexpected ${request.method} ${path}`);
     }));
@@ -305,6 +306,7 @@ describe('CardDAVOperations', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
     expect(await screen.findByText('Participant 11: address shared by multiple people, people 3, 7')).toBeDefined();
     expect(screen.getByText('Participant 12: participant already belongs to another person, people 4, 7')).toBeDefined();
+    expect(screen.getByText('Participant 15: conflicting participant ownership, people 6, 8')).toBeDefined();
     expect(bodies).toEqual([{ dry_run: true, undo: false }, { dry_run: true, undo: false }, { dry_run: true, undo: false }]);
     controller.destroy();
   });

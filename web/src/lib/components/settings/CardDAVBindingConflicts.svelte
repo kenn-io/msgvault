@@ -10,7 +10,8 @@
 
   let { controller, sentence }: { controller: CardDAVController; sentence: Snippet } = $props();
 
-  // Keep in step with cardDAVParticipantBindingConflictExplanation in the CLI.
+  // Keep in step with cardDAVParticipantBindingConflictExplanation in the CLI, including its
+  // fallback for a reason added by a newer daemon this open page predates.
   const reasonCopy: Record<CardDAVParticipantBindingConflictReason, string> = {
     shared_address: 'address shared by multiple people',
     existing_person: 'participant already belongs to another person',
@@ -42,7 +43,7 @@
         {:else}
           <ul aria-label="CardDAV binding conflicts">
             {#each conflicts as conflict (conflict.participant_id)}
-              <li>Participant {conflict.participant_id}: {reasonCopy[conflict.reason]}, people {conflict.person_ids.join(', ')}</li>
+              <li>Participant {conflict.participant_id}: {reasonCopy[conflict.reason] ?? 'conflicting participant ownership'}, people {conflict.person_ids.join(', ')}</li>
             {/each}
           </ul>
         {/if}
