@@ -2168,6 +2168,12 @@ error. Run `add-chatwoot` again after you add new inboxes. See
 
 ---
 
+## source github sync
+
+Run `msgvault source github sync` to discover and follow GitHub threads your
+account has participated in. Configure the token and schedule as described in
+[GitHub activity](usage/github.md).
+
 ## source feeds add
 
 Follow RSS 2.0, Atom, or JSON feeds and archive their items. See

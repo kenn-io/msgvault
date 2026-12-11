@@ -2224,6 +2224,23 @@ To also archive media where other accounts tag this account, set
 a schedule, the scheduler job is `instagram_mentions:<source-identifier>`. See
 [Archive media that tags the account](usage/instagram-comments.md#archive-media-that-tags-the-account).
 
+### `[github]` {#github}
+
+Schedule the GitHub own-activity source. See [GitHub activity](usage/github.md)
+for token permissions and activity retention limits.
+
+```toml
+[github]
+enabled = true
+schedule = "0 * * * *"
+token_file = "github-token"
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `token_file` | Empty | Owner-only file holding the token; relative paths resolve against `config.toml` |
+| `token_env` | `MSGVAULT_GITHUB_TOKEN` | Daemon environment variable holding the token; set either this or `token_file` |
+
 ### `[feeds]` {#feeds}
 
 Schedule fetches for the RSS, Atom, and JSON feeds you follow with

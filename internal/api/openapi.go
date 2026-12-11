@@ -485,7 +485,8 @@ import (
 // 5.88.0 adds person_id, cadence and last_contact_channel to relationship rows, and cadence filters to POST /api/v1/relationships.
 // 5.89.0 adds owner-only contact delivery policy read and write routes.
 // 5.91.0 admits owner-only physical attachment verification through the CLI runner.
-const APISchemaVersion = "5.91.0"
+// 5.92.0 admits source github sync through the generic CLI runner and adds GitHub schedule settings.
+const APISchemaVersion = "5.92.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

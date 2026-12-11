@@ -68,13 +68,13 @@ func runStartupMigrationsContext(ctx context.Context, s *store.Store, state *inv
 // runStartupMigrationsForIngest is the pre-source-create hook for ingest
 // commands. The only startup migration today is MigrateLegacyIdentityConfig,
 // which writes to account_identities — and any pre-source-create write
-// races confirmDefaultIdentity by populating identity rows before the
-// source's own identifier is confirmed, causing confirmDefaultIdentity's
+// races ConfirmDefaultIdentity by populating identity rows before the
+// source's own identifier is confirmed, causing ConfirmDefaultIdentity's
 // `len(existing) > 0` guard to skip the source's own address (regression
 // caught upstream at iter20).
 //
 // All ingest paths already invoke runPostSourceCreateMigrationsForInvocation after
-// confirmDefaultIdentity, which handles the legacy migration correctly
+// ConfirmDefaultIdentity, which handles the legacy migration correctly
 // in the deferred (no-source) case and is a no-op once the migration
 // sentinel is set. So this pre-source call is intentionally a no-op
 // to avoid the race. Kept as a named hook so future startup work that
