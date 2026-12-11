@@ -1,6 +1,6 @@
 module go.kenn.io/msgvault
 
-go 1.27.4
+go 1.27.5
 
 // Carries https://github.com/emersion/go-imap/pull/791 (UTF-8 mailbox names after ENABLE IMAP4rev2)
 replace github.com/emersion/go-imap/v2 => github.com/mariusvniekerk/go-imap/v2 v2.0.0-beta.8.0.20261125121733-f27afa9d3b6a
