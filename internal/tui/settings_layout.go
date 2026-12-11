@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/mattn/go-runewidth"
 )
 
 // settingsViewport reserves space for the body and reachable actions.
@@ -42,11 +43,30 @@ func (m Model) settingsViewportContent(title, body, actions string) (int, int, s
 	return width, titleRows, wrapped, footer
 }
 
-// wrapActions keeps each key beside the first word of its label when wrapping.
+// wrapActions packs whole key labels into lines, wrapping inside a label only
+// when it is wider than the screen, and then keeping its key beside the first
+// word.
 func wrapActions(actions string, width int) []string {
-	lines := wrapText(strings.ReplaceAll(actions, "] ", "]\u00a0"), width)
-	for i := range lines {
-		lines[i] = strings.ReplaceAll(lines[i], "\u00a0", " ")
+	var lines []string
+	flush := func(line string) {
+		for _, wrapped := range wrapText(strings.ReplaceAll(line, "] ", "]\u00a0"), width) {
+			lines = append(lines, strings.ReplaceAll(wrapped, "\u00a0", " "))
+		}
+	}
+	for row := range strings.SplitSeq(actions, "\n") {
+		line := ""
+		for i, part := range strings.Split(row, "  ") {
+			switch {
+			case i == 0:
+				line = part
+			case runewidth.StringWidth(line+"  "+part) <= width:
+				line += "  " + part
+			default:
+				flush(line)
+				line = part
+			}
+		}
+		flush(line)
 	}
 	return lines
 }

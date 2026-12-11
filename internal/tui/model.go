@@ -92,6 +92,9 @@ type Options struct {
 	// RemoteDaemon marks a TUI attached to a configured remote daemon, whose
 	// configuration commands must run on the daemon host.
 	RemoteDaemon bool
+	// RefreshSemanticSearch rechecks semantic search after Settings restarts
+	// the daemon, since a restart can turn it on or off.
+	RefreshSemanticSearch func(context.Context) query.SemanticMessageSearcher
 
 	// AnalyticsNotice, when non-empty, is shown on the info line while
 	// aggregate views load. It explains slow first queries (for example,
@@ -102,11 +105,6 @@ type Options struct {
 	// SettingsBackend reads and writes the same daemon-owned settings catalog
 	// used by the Web UI. When nil, the Settings surface reports unavailable.
 	SettingsBackend SettingsBackend
-
-	// DaemonRestarted opens Settings at startup and reports that the daemon
-	// restarted, for the caller that reloads the TUI after a restart from
-	// Settings.
-	DaemonRestarted bool
 
 	// CollectionScopeLister optionally supplies named Email source scopes. The
 	// command root gates this capability on the daemon API schema version.
@@ -418,7 +416,6 @@ type Model struct {
 	settingsBackend   SettingsBackend
 	settings          settingsState
 	settingsRequestID uint64
-	daemonRestarted   bool
 
 	// Version info for title bar
 	version      string
@@ -509,6 +506,7 @@ type Model struct {
 	// Search state
 	searchMode        searchModeKind // Fast metadata, deep FTS, or semantic hybrid
 	semanticSearch    query.SemanticMessageSearcher
+	refreshSemantic   func(context.Context) query.SemanticMessageSearcher
 	searchInput       textinput.Model // Text input for search query
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination
@@ -596,7 +594,7 @@ func New(engine query.Engine, opts Options) Model {
 		}
 	}
 
-	m := Model{
+	return Model{
 		reportScreen:          opts.ReportScreen,
 		reportAction:          opts.ReportAction,
 		contentScreen:         "email",
@@ -615,6 +613,7 @@ func New(engine query.Engine, opts Options) Model {
 			AttachmentReader:    opts.AttachmentReader,
 		}),
 		semanticSearch:     opts.SemanticSearch,
+		refreshSemantic:    opts.RefreshSemanticSearch,
 		version:            opts.Version,
 		distribution:       opts.Distribution,
 		analyticsNotice:    opts.AnalyticsNotice,
@@ -649,21 +648,11 @@ func New(engine query.Engine, opts Options) Model {
 		searchInput: ti,
 		searchMode:  searchModeFast,
 	}
-	if opts.DaemonRestarted {
-		m.beginSettings()
-		m.settings.announceRestart = true
-	}
-	return m
 }
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
-	var settingsLoad tea.Cmd
-	if m.settings.active {
-		settingsLoad = m.loadSettingsCmd()
-	}
 	return tea.Batch(
-		settingsLoad,
 		tea.RequestBackgroundColor,
 		m.loadData(),
 		m.loadStats(),
