@@ -13,7 +13,7 @@ const (
 	settingsRestartSteps     = "On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags. Otherwise, run:\nmsgvault daemon restart\nwith the same --home and --config."
 	settingsRestartNotice    = "Restart pending. " + settingsRestartSteps
 	settingsRestartNowNotice = "Restart pending. Press R to restart msgvault now; running syncs stop."
-	settingsRestartRetry     = "Restart pending. Press R to try again. " + settingsRestartSteps
+	settingsRestartRetry     = "Restart pending. Press R to try again once the problem above is fixed. " + settingsRestartSteps
 	settingsRestartSaveFirst = "Restart pending. Save your changes, then press R to restart msgvault."
 	settingsRestartingNotice = "Restarting msgvault…"
 )
