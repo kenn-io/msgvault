@@ -1013,6 +1013,41 @@ func TestSettingsSemanticRecheckSurvivesLeavingSettings(t *testing.T) {
 	assert.NotContains(t, model.renderView(), "[R]")
 }
 
+func TestSettingsSemanticRecheckStaysOfferedWhenItsResultIsDiscarded(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted, restarted}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	checks := 0
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		checks++
+		if checks == 1 {
+			return nil, errors.New("stats unavailable")
+		}
+		return searcher, nil
+	}
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	model, staleRecheck := sendKey(t, model, key('R'))
+	require.NotNil(t, staleRecheck)
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model = sendSettingsMsg(t, model, staleRecheck())
+
+	assert.Contains(t, model.renderView(), "[R]")
+	model, recheck := sendKey(t, model, key('R'))
+	require.NotNil(t, recheck)
+	model = sendSettingsMsg(t, model, recheck())
+	assert.Same(t, searcher, model.semanticSearch)
+	assert.NotContains(t, model.renderView(), "[R]")
+}
+
 func TestSettingsRecheckDoesNotCallMissingSemanticSearchReady(t *testing.T) {
 	restarted := restartPendingSnapshot()
 	restarted.PendingRestart = false

@@ -943,7 +943,6 @@ func (m Model) settingsRecheck() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) recheckSettingsSemantic() (tea.Model, tea.Cmd) {
-	m.semanticRecheck = false
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
 	requestID, refresh := m.settingsRequestID, m.refreshSemantic
