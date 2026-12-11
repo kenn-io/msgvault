@@ -1,0 +1,4 @@
+### Bug fixes
+
+- Attachment search in `msgvault media search`, `GET /api/v1/media/search`, and MCP `search_media` now scopes unscoped searches to the Docbank mirror folder in a single request instead of listing every delivered version locally and chunking 4,096-ID fences sequentially, and starts Docbank's remote timeout after local SQLite lookups so large attachment mirrors fit inside the search budget.
+- `GET /api/v1/media/search` no longer acquires the daemon's serial operation gate while keeping its same-origin loopback check and rate limiter, so transcript and attachment search stay available during long-running archive operations. Non-streaming CLI busy waits now stop after one minute with the running operation's name and elapsed time, and MCP `search_media` returns `operation_in_progress` immediately when the daemon is busy.

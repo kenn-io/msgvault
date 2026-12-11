@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1007,6 +1008,81 @@ func TestAttributeWriteErrorResponseIsBounded(t *testing.T) {
 	t.Cleanup(func() { _ = resp.Body.Close() })
 	_, err = io.ReadAll(resp.Body)
 	require.ErrorContains(t, err, "error response exceeds 1024 KiB")
+}
+
+func TestGeneratedNonStreamingBusyRetryHonorsCeiling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+
+		var hits atomic.Int64
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				hits.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`)),
+				}, nil
+			}),
+		}
+
+		c, err := New(Config{
+			URL:           "http://127.0.0.1:8080",
+			APIKey:        "key",
+			AllowInsecure: true,
+			HTTPClient:    httpClient,
+			BusyWaitLimit: 5 * time.Second,
+		})
+		require.NoError(err)
+
+		var notified []string
+		c.SetBusyNotifier(func(message string) { notified = append(notified, message) })
+
+		_, err = c.GetStats()
+		require.Error(err)
+		busy, ok := errors.AsType[*OperationInProgressError](err)
+		require.True(ok, "expected OperationInProgressError, got %T: %v", err, err)
+		assert.Equal("operation_in_progress", busy.APIErrorCode())
+		assert.Equal("msgvault activity has been running for 9m26s", busy.Message)
+		assert.Contains(err.Error(), "msgvault activity has been running for 9m26s")
+		assert.GreaterOrEqual(hits.Load(), int64(2), "retried before hitting ceiling")
+		assert.NotEmpty(notified)
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGeneratedNonStreamingBusyRetryDisabledWithNegativeLimit(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		URL:           srv.URL,
+		APIKey:        "key",
+		AllowInsecure: true,
+		BusyWaitLimit: -1,
+	})
+	require.NoError(err)
+
+	_, err = c.GetStats()
+	require.Error(err)
+	busy, ok := errors.AsType[*OperationInProgressError](err)
+	require.True(ok, "expected OperationInProgressError, got %T: %v", err, err)
+	assert.Equal("msgvault activity has been running for 9m26s", busy.Message)
+	assert.Equal(int64(1), hits.Load(), "fails immediately without retrying")
+	assert.Equal("daemon request failed (503, operation_in_progress)", SafeMCPError(err).Error())
 }
 
 type boundaryErrorReader struct {

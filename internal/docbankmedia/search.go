@@ -17,6 +17,15 @@ type SearchFence struct {
 	ContentVersionIDs []string `json:"content_version_ids"`
 }
 
+type SearchScopeFilters struct {
+	UnderPath string `json:"under_path,omitempty"`
+}
+
+type SearchScope struct {
+	Kind    string              `json:"kind"`
+	Filters *SearchScopeFilters `json:"filters,omitempty"`
+}
+
 type SearchRequest struct {
 	Query        string                `json:"query"`
 	Mode         string                `json:"mode"`
@@ -24,6 +33,7 @@ type SearchRequest struct {
 	Profile      string                `json:"profile"`
 	ContentFirst bool                  `json:"content_first"`
 	Fence        *SearchFence          `json:"fence,omitempty"`
+	Scope        *SearchScope          `json:"scope,omitempty"`
 	MediaSources []SearchMediaSelector `json:"media_sources,omitempty"`
 }
 
@@ -95,7 +105,7 @@ func validSearchRequest(request SearchRequest) bool {
 
 // ValidateSearch checks an empty local scope without submitting an empty fence.
 func (c *Client) ValidateSearch(ctx context.Context, request SearchRequest) error {
-	if !validSearchRequest(request) || request.Fence != nil || len(request.MediaSources) != 0 {
+	if !validSearchRequest(request) || request.Fence != nil || request.Scope != nil || len(request.MediaSources) != 0 {
 		return ErrInvalidRequest
 	}
 	var response struct {
@@ -111,7 +121,7 @@ func (c *Client) ValidateSearch(ctx context.Context, request SearchRequest) erro
 }
 
 func (c *Client) Search(ctx context.Context, request SearchRequest) (SearchReport, error) {
-	if !validSearchRequest(request) || request.Fence == nil || request.Fence.VaultUID == "" || len(request.MediaSources) == 0 {
+	if !validSearchRequest(request) || request.Fence == nil || request.Scope != nil || request.Fence.VaultUID == "" || len(request.MediaSources) == 0 {
 		return SearchReport{}, ErrInvalidRequest
 	}
 	ids := make(map[string]bool, len(request.Fence.ContentVersionIDs))
@@ -209,6 +219,17 @@ func validSearchHit(hit SearchHit, vault string, ids map[string]bool) bool {
 	return hit.VaultUID == vault && ids[hit.ContentVersionID] && hit.NodeID > 0 && hit.Rank > 0 && len(hit.Excerpt) <= 2048
 }
 
+func validScopedSearchHit(hit SearchHit, vault *string) bool {
+	if hit.VaultUID == "" || hit.ContentVersionID == "" || hit.NodeID <= 0 || hit.Rank <= 0 || len(hit.Excerpt) > 2048 {
+		return false
+	}
+	if *vault == "" {
+		*vault = hit.VaultUID
+		return true
+	}
+	return hit.VaultUID == *vault
+}
+
 // VaultFence fences versions to Docbank's vault via an empty filtered
 // fence, so stale versions don't fail it; search skips them on its own.
 func (c *Client) VaultFence(ctx context.Context, versions []string) (SearchFence, error) {
@@ -225,19 +246,38 @@ func (c *Client) VaultFence(ctx context.Context, versions []string) (SearchFence
 	return SearchFence{VaultUID: response.Fence.VaultUID, ContentVersionIDs: versions}, nil
 }
 
-// SearchDocuments searches exact mirrored versions without transcript selectors.
+// SearchDocuments searches mirrored documents using either an explicit version
+// fence or an all_live folder scope, without transcript selectors.
 func (c *Client) SearchDocuments(ctx context.Context, request SearchRequest) (SearchReport, error) {
-	ids := make(map[string]bool, len(request.Fence.ContentVersionIDs))
-	for _, id := range request.Fence.ContentVersionIDs {
-		ids[id] = true
+	hasFence := request.Fence != nil
+	hasScope := request.Scope != nil
+	if !validSearchRequest(request) || len(request.MediaSources) != 0 || hasFence == hasScope {
+		return SearchReport{}, ErrInvalidRequest
+	}
+	var ids map[string]bool
+	if hasFence {
+		if request.Fence.VaultUID == "" || len(request.Fence.ContentVersionIDs) == 0 {
+			return SearchReport{}, ErrInvalidRequest
+		}
+		ids = make(map[string]bool, len(request.Fence.ContentVersionIDs))
+		for _, id := range request.Fence.ContentVersionIDs {
+			ids[id] = true
+		}
+	} else if request.Scope.Kind != "all_live" || request.Scope.Filters == nil || !strings.HasPrefix(request.Scope.Filters.UnderPath, "/") {
+		return SearchReport{}, ErrInvalidRequest
 	}
 	report, err := c.searchReport(ctx, request)
 	if err != nil {
 		return SearchReport{}, err
 	}
 	results := make([]SearchHit, 0, len(report.Results))
+	scopedVault := ""
 	for _, hit := range report.Results {
-		if !validSearchHit(hit, request.Fence.VaultUID, ids) {
+		if hasFence {
+			if !validSearchHit(hit, request.Fence.VaultUID, ids) {
+				return SearchReport{}, ErrInvalidReceipt
+			}
+		} else if !validScopedSearchHit(hit, &scopedVault) {
 			return SearchReport{}, ErrInvalidReceipt
 		}
 		content := false
