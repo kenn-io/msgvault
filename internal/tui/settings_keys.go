@@ -59,7 +59,7 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		return m.handleSettingsEditorKey(msg)
 	}
 
-	if m.settings.restarting && msg.String() != keyNameEsc {
+	if m.settings.restarting {
 		return m, nil
 	}
 	switch msg.String() {
