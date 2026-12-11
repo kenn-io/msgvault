@@ -807,7 +807,7 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	model := loadedSettingsModelWithBackend(t, backend)
 	model.selection.messageIDs[7] = true
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
-	model.refreshSemantic = func(context.Context) query.SemanticMessageSearcher { return searcher }
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) { return searcher, nil }
 	model.settings.groupCursor, model.settings.rowCursor = 1, 1
 
 	assert.Contains(t, model.renderView(), "[R] Restart")
@@ -876,4 +876,38 @@ func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
 	assert.Contains(t, view, "Save your changes, then press R to restart msgvault.")
 	assert.NotContains(t, view, "[R] Restart")
 	assert.True(t, model.settings.dirty())
+}
+
+func TestSettingsRestartReloadFailureDoesNotOfferRestartAgain(t *testing.T) {
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	backend.loadErr = errors.New("connection refused")
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.True(t, model.settings.statusIsError)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
+	assert.NotContains(t, view, "Restart pending")
+	assert.NotContains(t, view, "[R] Restart")
+	_, again := sendKey(t, model, key('R'))
+	assert.Nil(t, again)
+	assert.Equal(t, 1, backend.restarts)
+}
+
+func TestSettingsRestartKeepsSemanticSearchWhenTheCheckFails(t *testing.T) {
+	model := loadedSettingsModelWithBackend(t, &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}})
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.semanticSearch = searcher
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, errors.New("stats unavailable")
+	}
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.Same(t, searcher, model.semanticSearch)
 }

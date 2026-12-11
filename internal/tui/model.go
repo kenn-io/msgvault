@@ -90,7 +90,7 @@ type Options struct {
 
 	// RefreshSemanticSearch rechecks semantic search after Settings restarts
 	// the daemon, since a restart can turn it on or off.
-	RefreshSemanticSearch func(context.Context) query.SemanticMessageSearcher
+	RefreshSemanticSearch func(context.Context) (query.SemanticMessageSearcher, error)
 
 	// AnalyticsNotice, when non-empty, is shown on the info line while
 	// aggregate views load. It explains slow first queries (for example,
@@ -497,7 +497,7 @@ type Model struct {
 	// Search state
 	searchMode        searchModeKind // Fast metadata, deep FTS, or semantic hybrid
 	semanticSearch    query.SemanticMessageSearcher
-	refreshSemantic   func(context.Context) query.SemanticMessageSearcher
+	refreshSemantic   func(context.Context) (query.SemanticMessageSearcher, error)
 	searchInput       textinput.Model // Text input for search query
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination

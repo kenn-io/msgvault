@@ -168,6 +168,7 @@ func TestTUISemanticSearcherRequiresEnabledVectorBackend(t *testing.T) {
 		name          string
 		stats         map[string]any
 		schemaVersion string
+		statsFail     bool
 		wantSearch    bool
 	}{
 		{name: "ready without message scope", stats: map[string]any{"vector_status": "ready"}, schemaVersion: api.APISchemaVersion, wantSearch: true},
@@ -176,6 +177,7 @@ func TestTUISemanticSearcherRequiresEnabledVectorBackend(t *testing.T) {
 		{name: "initializing remains callable", stats: map[string]any{"vector_status": "initializing"}, schemaVersion: api.APISchemaVersion, wantSearch: true},
 		{name: "disabled", stats: map[string]any{"vector_status": "disabled"}, schemaVersion: api.APISchemaVersion},
 		{name: "legacy disabled", stats: map[string]any{"vector_search": map[string]any{"enabled": false}}, schemaVersion: api.APISchemaVersion},
+		{name: "stats failure", schemaVersion: api.APISchemaVersion, statsFail: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -189,6 +191,10 @@ func TestTUISemanticSearcherRequiresEnabledVectorBackend(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(body)
 			})
 			mux.HandleFunc("/api/v1/stats", func(w http.ResponseWriter, _ *http.Request) {
+				if tt.statsFail {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(tt.stats)
 			})
@@ -200,7 +206,8 @@ func TestTUISemanticSearcherRequiresEnabledVectorBackend(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, client.Close()) })
 			engine := daemonclient.NewEngineAdapter(client)
 
-			searcher := tuiSemanticSearcher(t.Context(), client, engine)
+			searcher, err := tuiSemanticSearcher(t.Context(), client, engine)
+			assert.Equal(t, tt.statsFail, err != nil)
 			if tt.wantSearch {
 				assert.NotNil(t, searcher)
 			} else {
