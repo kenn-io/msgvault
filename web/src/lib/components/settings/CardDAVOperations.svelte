@@ -158,24 +158,14 @@
     {/if}
     {#if controller.syncError}<p class="notice notice--error" role="alert">{controller.syncError}</p>{/if}
     {#if controller.syncStatus}<p class="notice notice--success" role="status">{controller.syncStatus}</p>{/if}
-    {#if (controller.bindingConflicts ?? 0) > 0 || controller.runs.some((run) => (run.binding_conflicts ?? 0) > 0)}
-      {#key `${controller.runs[0]?.id}:${controller.runs[0]?.state}:${controller.syncPending}`}
-        {#if (controller.bindingConflicts ?? 0) > 0}
-          <div class="notice notice--warning">
-            <CardDAVBindingConflicts {controller}>
-              {#snippet sentence()}<span role="status"
-                  >{controller.bindingConflicts?.toLocaleString()} CardDAV binding {controller.bindingConflicts === 1 ? 'conflict' : 'conflicts'} archive‑wide as of the last manual sync.</span
-                >{/snippet}
-            </CardDAVBindingConflicts>
-          </div>
-        {:else}
-          <div class="helper">
-            <CardDAVBindingConflicts {controller}>
-              {#snippet sentence()}<p class="helper">Some syncs found binding conflicts.</p>{/snippet}
-            </CardDAVBindingConflicts>
-          </div>
-        {/if}
-      {/key}
+    {#if (controller.bindingConflicts ?? 0) > 0}
+      <div class="notice notice--warning">
+        <CardDAVBindingConflicts {controller}>
+          {#snippet sentence()}<span role="status"
+              >{controller.bindingConflicts?.toLocaleString()} CardDAV binding {controller.bindingConflicts === 1 ? 'conflict' : 'conflicts'} archive‑wide as of the last manual sync.</span
+            >{/snippet}
+        </CardDAVBindingConflicts>
+      </div>
     {/if}
     {#if controller.syncUnknown}
       <div class="notice notice--error" role="alert">
@@ -286,6 +276,9 @@
     {/if}
     {#if !controller.runsLoading && controller.runs.length === 0}<p>No CardDAV sync history yet.</p>{/if}
     {#if controller.runs.length > 0}
+      {#if controller.runs.some((run) => (run.binding_conflicts ?? 0) > 0)}
+        <p class="helper">Review archive-wide binding conflicts with <code>msgvault carddav bind-participants --dry-run</code>.</p>
+      {/if}
       <ScrollBox class="history-scroll" axis="x" label="Scrollable CardDAV sync history">
         <Table ariaLabel="CardDAV sync history" zebra={false} class="history-table" unsorted>
           {#snippet header()}
@@ -376,6 +369,10 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-sm);
+  }
+  .helper code {
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
   .notice {
     display: flex;

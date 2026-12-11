@@ -1,3 +1,3 @@
 ### Improvements
 
-- CardDAV settings offer **Show conflicts** wherever they report archive-wide binding conflicts, listing each participant, the people it matches, and why, without changing any binding.
+- When **Sync now** in CardDAV settings reports archive-wide binding conflicts, **Show conflicts** lists them, with each participant, the people it matches, and why, without changing any binding.

@@ -11,15 +11,6 @@ function warningText(): string | undefined {
   return screen.queryByText(conflictWarning)?.textContent?.replace(/\s+/g, ' ').trim();
 }
 
-const configuredStatus = { configured: true, available: true, credential_configured: true, enabled: true, scheduled: false, schedule: '' };
-
-function conflictRun(id: number, state: string, bindingConflicts: number | undefined = 2) {
-  return {
-    id, account_id: 1, trigger: 'scheduled', full: false, state,
-    started_at: '2026-08-28T09:00:00Z', books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: bindingConflicts
-  };
-}
-
 const conflictResult = {
   cards_scanned: 4, participants_bound: 0, participants_unbound: 0, conflicts: 2,
   conflict_details: [
@@ -217,7 +208,7 @@ describe('CardDAVOperations', () => {
     controller.destroy();
   });
 
-  it('shows binding conflicts and Show conflicts in scheduled run history', async () => {
+  it('shows binding conflicts and the review command in scheduled run history', async () => {
     const client = createAPIClient(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       const path = new URL(request.url).pathname;
@@ -243,8 +234,7 @@ describe('CardDAVOperations', () => {
     const rows = screen.getAllByRole('row');
     expect(rows[1].textContent).toContain('2 binding conflicts archive‑wide as of this run');
     expect(rows[2].textContent).toContain('1 binding conflict archive‑wide as of this run');
-    expect(screen.getByText('Some syncs found binding conflicts.')).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Show conflicts' })).toBeDefined();
+    expect(screen.getAllByText('msgvault carddav bind-participants --dry-run')).toHaveLength(1);
     controller.destroy();
   });
 
@@ -308,56 +298,6 @@ describe('CardDAVOperations', () => {
     expect(screen.getByText('Participant 12: participant already belongs to another person, people 4, 7')).toBeDefined();
     expect(screen.getByText('Participant 15: conflicting participant ownership, people 6, 8')).toBeDefined();
     expect(bodies).toEqual([{ dry_run: true, undo: false }, { dry_run: true, undo: false }, { dry_run: true, undo: false }]);
-    controller.destroy();
-  });
-
-  it('offers one Show conflicts and closes its list for a finished or newer run, or a sync whose history reload fails', async () => {
-    let runs = [conflictRun(5, 'running', undefined), conflictRun(3, 'succeeded')];
-    let failRuns = false;
-    const controller = new CardDAVController(createAPIClient(async (input) => {
-      const path = new URL((input as Request).url).pathname;
-      if (path.endsWith('/status')) return Response.json(configuredStatus);
-      if (path.endsWith('/books')) return Response.json({ books: [] });
-      if (path.endsWith('/runs')) {
-        if (failRuns) return Response.json({ error: 'carddav_read_failed', message: 'failed' }, { status: 503 });
-        return Response.json({ runs });
-      }
-      if (path.endsWith('/participant-bindings')) return Response.json(conflictResult);
-      if (path.endsWith('/sync')) {
-        failRuns = true;
-        return Response.json({ books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: 0 });
-      }
-      throw new Error(`Unexpected ${path}`);
-    }));
-    await controller.load();
-    controller.bindingConflicts = 2;
-    render(CardDAVOperations, { controller });
-    const list = () => screen.queryByRole('list', { name: 'CardDAV binding conflicts' });
-    const show = async () => {
-      await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
-      await waitFor(() => expect(list()).not.toBeNull());
-    };
-
-    expect(screen.getAllByRole('button', { name: 'Show conflicts' })).toHaveLength(1);
-    expect(screen.queryByText('Some syncs found binding conflicts.')).toBeNull();
-    await show();
-    await controller.refreshRuns();
-    expect(list()).not.toBeNull();
-    runs = [conflictRun(5, 'succeeded'), conflictRun(3, 'succeeded')];
-    await controller.refreshRuns();
-    await waitFor(() => expect(list()).toBeNull());
-    await show();
-    runs = [conflictRun(6, 'succeeded'), ...runs];
-    await controller.refreshRuns();
-    await waitFor(() => expect(list()).toBeNull());
-    // Only history reports conflicts now, so the sync itself must close the list.
-    controller.bindingConflicts = undefined;
-    expect(await screen.findByText('Some syncs found binding conflicts.')).toBeDefined();
-    await show();
-    await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
-    await waitFor(() => expect(controller.syncPending).toBe(false));
-    expect(list()).toBeNull();
-    expect(screen.getByText('Some syncs found binding conflicts.')).toBeDefined();
     controller.destroy();
   });
 });

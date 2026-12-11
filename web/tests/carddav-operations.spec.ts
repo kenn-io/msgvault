@@ -232,11 +232,9 @@ test('keyboard publication ambiguity locks mutation, retries GET only, and repea
 
 test('binding conflict list stays with its sentence and separates wrapped items', async ({ page }) => {
   await installCardDAV(page, { configured: true });
-  await page.route('**/api/v1/carddav/runs**', (route) => route.fulfill({ json: { runs: [{
-    id: 7, account_id: 1, connection: 'default', state: 'succeeded', trigger: 'scheduled', full: false,
-    started_at: '2026-08-28T02:00:00Z', finished_at: '2026-08-28T02:01:00Z',
+  await page.route('**/api/v1/carddav/sync', (route) => route.fulfill({ json: {
     books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: 2
-  }] } }));
+  } }));
   await page.route('**/api/v1/carddav/participant-bindings', (route) => route.fulfill({ json: {
     cards_scanned: 4, participants_bound: 0, participants_unbound: 0, conflicts: 2,
     conflict_details: [
@@ -245,7 +243,9 @@ test('binding conflict list stays with its sentence and separates wrapped items'
     ]
   } }));
   await openCardDAVSettings(page);
-  const sentence = page.getByText('Some syncs found binding conflicts.', { exact: true });
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  const sentence = page.getByText('2 CardDAV binding conflicts archive‑wide as of the last manual sync.', { exact: true });
+  await expect(sentence).toBeVisible();
   await page.getByRole('button', { name: 'Show conflicts' }).click();
   const list = page.getByRole('list', { name: 'CardDAV binding conflicts' });
   await expect(list).toBeVisible();
