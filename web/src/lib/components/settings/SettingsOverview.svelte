@@ -210,5 +210,11 @@
     .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1 / -1; grid-row: 3; }
     .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { text-wrap: pretty; }
     .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: 0; }
+    /* With an error the message reads directly under the name, and Retry comes last. */
+    .row:has(> .row__error) .row__local, .row:has(> .row__error) .row__local :global(.kit-search-by-meaning) { display: contents; }
+    .row:has(> .row__error) .row__local :global(.kit-search-by-meaning__name) { grid-column: 1; grid-row: 1; }
+    .row:has(> .row__error) > .row__error { grid-row: 2; }
+    .row:has(> .row__error) .row__local :global(.kit-search-by-meaning__line), .row:has(> .row__error) .row__local :global(.kit-search-by-meaning__warning) { grid-row: 3; }
+    .row:has(> .row__error) .row__local :global(.kit-search-by-meaning__action) { grid-row: 4; }
   }
 </style>
