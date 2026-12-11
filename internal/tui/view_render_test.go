@@ -1144,14 +1144,16 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		}
 	}
 
-	t.Run("short terminal keeps the command and height", func(t *testing.T) {
-		model := NewBuilder().WithSize(40, 8).Build()
-		model.loading = false
-		noData := stripANSI(model.aggregateTableView())
-		updated, _ := model.Update(accountsLoadedMsg{})
-		model = asModel(t, updated)
-		view := stripANSI(model.aggregateTableView())
-		assert.Contains(t, view, "msgvault add-account")
-		assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))
-	})
+	for _, size := range []struct{ width, height int }{{40, 7}, {30, 8}} {
+		t.Run(fmt.Sprintf("short terminal keeps the command and height/%dx%d", size.width, size.height), func(t *testing.T) {
+			model := NewBuilder().WithSize(size.width, size.height).Build()
+			model.loading = false
+			noData := stripANSI(model.aggregateTableView())
+			updated, _ := model.Update(accountsLoadedMsg{})
+			model = asModel(t, updated)
+			view := stripANSI(model.aggregateTableView())
+			assert.Contains(t, strings.Join(strings.Fields(view), " "), "msgvault add-account <email>")
+			assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))
+		})
+	}
 }

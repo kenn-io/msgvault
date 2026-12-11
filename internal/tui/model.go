@@ -21,6 +21,15 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
+// nextStepError shows msg in the error box and keeps err for errors.Is.
+type nextStepError struct {
+	msg string
+	err error
+}
+
+func (e nextStepError) Error() string { return e.msg }
+func (e nextStepError) Unwrap() error { return e.err }
+
 // defaultAggregateLimit is the maximum number of aggregate rows to load for display.
 // The true total count is obtained via TotalUnique (COUNT(*) OVER()), so the
 // footer can show "N of M" even when M exceeds this limit. This limit only
@@ -1114,8 +1123,9 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				}
 			}
 			if errors.Is(err, vector.ErrNotEnabled) {
-				// Replace the daemon's text with the command that turns search by meaning on.
-				err = fmt.Errorf("Run msgvault setup providers\n%w", vector.ErrNotEnabled) //nolint:staticcheck // ST1005: the error box shows this line as the next step.
+				// Name the command that turns search by meaning on, on its own line
+				// because the error box doesn't wrap.
+				err = nextStepError{msg: "Semantic search is off.\nTo turn it on, run:\nmsgvault setup providers", err: vector.ErrNotEnabled}
 			}
 
 			return searchResultsMsg{

@@ -327,7 +327,7 @@ func (m Model) aggregateTableView() string {
 		sb.WriteString("\n")
 		emptyText := "No data"
 		if m.accountsLoaded && len(m.accounts) == 0 {
-			emptyText = "No mail yet. Run msgvault add-account <email> for Gmail, or add other sources in the web UI."
+			emptyText = "Run msgvault add-account <email> or use the web UI."
 		}
 		// Wrap under the three-column indent and keep the footer on short terminals.
 		emptyLines := strings.Split(ansi.Wrap(emptyText, max(m.width-3, 1), ""), "\n")

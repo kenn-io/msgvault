@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -388,7 +389,7 @@ func TestFailedSearchModeChangeDoesNotMislabelStaleResults(t *testing.T) {
 
 func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 	searcher := &recordingSemanticSearcher{err: fmt.Errorf("daemon said vector_not_enabled: %w", vector.ErrNotEnabled)}
-	model := NewBuilder().WithLevel(levelMessageList).WithSize(40, 8).Build()
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(30, 12).Build()
 	model.semanticSearch = searcher
 	model.searchMode = searchModeSemantic
 	model.searchRequestID = 1
@@ -402,7 +403,11 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 	updated, _ := model.Update(result)
 	model = asModel(t, updated)
 	assert.Equal(t, modalError, model.modal)
-	assert.Contains(t, stripANSI(model.View().Content), "Run msgvault setup providers")
+	var visible []string
+	for line := range strings.SplitSeq(model.View().Content, "\n") {
+		visible = append(visible, stripANSI(ansi.Truncate(line, 30, "")))
+	}
+	assert.Contains(t, strings.Join(visible, "\n"), "msgvault setup providers")
 }
 
 func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
