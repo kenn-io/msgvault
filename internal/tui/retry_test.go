@@ -194,6 +194,23 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	assert.Equal("Brief rejected.", model.peopleState.briefNotice)
 }
 
+func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
+	assert := assert.New(t)
+	// The brief has not loaded, or its load failed, so a reject has no
+	// version to name and would reject whatever is current when it lands.
+	backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}, brief: testPersonBrief()}
+	model := peopleBriefModel(backend, nil)
+
+	model, _ = sendKey(t, model, key(':'))
+	model = typePeopleBriefCommand(t, model, "brief reject wrong thread")
+	model, cmd := sendKey(t, model, keyEnter())
+
+	assert.Nil(cmd)
+	assert.Empty(backend.rejectRequests)
+	assert.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	assert.Equal("No brief on screen to reject.", model.peopleState.form.notice)
+}
+
 func TestBriefRejectOfReplacedVersionReloadsWithoutRetry(t *testing.T) {
 	assert := assert.New(t)
 	backend := &fakePeopleBriefBackend{
@@ -375,15 +392,19 @@ func TestLinkDownloadOffersNoRetry(t *testing.T) {
 	assert.Nil(t, result.retry)
 }
 
-func TestOpenRetryReopensTheDownloadedFile(t *testing.T) {
+func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
 	ctrl.markUntrusted = func(string) error { return nil }
 	var opened []string
+	var openedContent []string
 	ctrl.openTarget = func(_ context.Context, target string) error {
 		opened = append(opened, target)
+		got, err := os.ReadFile(target)
+		require.NoError(err)
+		openedContent = append(openedContent, string(got))
 		if len(opened) == 1 {
 			return errors.New("no opener")
 		}
@@ -393,17 +414,20 @@ func TestOpenRetryReopensTheDownloadedFile(t *testing.T) {
 
 	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
 	require.NotNil(first.retry)
+	// Something else is saved over the first copy before the reader retries.
+	firstCopy := filepath.Join(outputDir, "contract.pdf")
+	require.NoError(os.WriteFile(firstCopy, []byte("replacement"), 0o600))
 	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
 
 	assert.Equal("Attachment Opened", retried.Title)
-	saved := filepath.Join(outputDir, "contract.pdf")
-	assert.Equal([]string{saved, saved}, opened)
-	entries, err := os.ReadDir(outputDir)
+	assert.Equal([]string{firstCopy, filepath.Join(outputDir, "contract_1.pdf")}, opened)
+	assert.Equal([]string{"contract", "contract"}, openedContent)
+	got, err := os.ReadFile(firstCopy)
 	require.NoError(err)
-	assert.Len(entries, 1)
+	assert.Equal("replacement", string(got), "the retry leaves the existing file alone")
 }
 
-func TestMarkingFailureRetryMarksSavedCopy(t *testing.T) {
+func TestMarkingFailureRetryMarksAFreshCopy(t *testing.T) {
 	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
 	for _, name := range []string{"download", "open"} {
@@ -439,13 +463,12 @@ func TestMarkingFailureRetryMarksSavedCopy(t *testing.T) {
 			result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
 			require.NoError(result.Err)
 
-			saved := filepath.Join(outputDir, "contract.pdf")
-			assert.Equal([]string{saved, saved, saved}, marked)
-			entries, err := os.ReadDir(outputDir)
-			require.NoError(err)
-			assert.Len(entries, 1)
+			last := filepath.Join(outputDir, "contract_2.pdf")
+			assert.Equal([]string{
+				filepath.Join(outputDir, "contract.pdf"), filepath.Join(outputDir, "contract_1.pdf"), last,
+			}, marked)
 			if name == "open" {
-				assert.Equal([]string{saved}, opened)
+				assert.Equal([]string{last}, opened)
 			} else {
 				assert.Empty(opened)
 			}

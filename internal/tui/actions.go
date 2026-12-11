@@ -639,9 +639,8 @@ func (c *ActionController) exportAttachmentsZip(
 // DownloadAttachment writes one exact attachment into the local output
 // directory without overwriting an existing file.
 func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd {
-	var saved export.ExportedFile
 	return retryableAction(func() ExportResultMsg {
-		exported, err := c.exportOneAttachment(att, &saved)
+		exported, err := c.exportOneAttachment(att)
 		if err != nil {
 			// A link can never be downloaded.
 			msg := ExportResultMsg{Title: "Download Failed", Err: err, permanent: att.URL != ""}
@@ -661,7 +660,6 @@ func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd 
 // OpenAttachment opens a URL-backed attachment directly, or first downloads a
 // content-backed attachment locally and then hands it to the OS default app.
 func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
-	var saved export.ExportedFile
 	return retryableAction(func() ExportResultMsg {
 		target := att.URL
 		var savedPath string
@@ -674,7 +672,7 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			if err := validateAttachmentOpen(att); err != nil {
 				return ExportResultMsg{Title: "Open Blocked", Err: err, permanent: true}
 			}
-			exported, err := c.exportOneAttachment(att, &saved)
+			exported, err := c.exportOneAttachment(att)
 			if err != nil {
 				// Never open a saved file that could not be marked untrusted.
 				msg := ExportResultMsg{Title: "Open Failed", Err: err}
@@ -717,35 +715,33 @@ func (c *ActionController) openAttachmentTarget(att query.AttachmentInfo, target
 	return ExportResultMsg{Title: "Attachment Opened", Result: result}
 }
 
-// exportOneAttachment saves att and marks it untrusted. saved is the copy an
-// earlier try left; a retry reuses it while it still exists and downloads
-// again once it is gone.
-func (c *ActionController) exportOneAttachment(att query.AttachmentInfo, saved *export.ExportedFile) (export.ExportedFile, error) {
-	if _, err := os.Stat(saved.Path); err != nil {
-		if att.URL != "" {
-			return export.ExportedFile{}, errors.New("URL-backed attachments can be opened but not downloaded")
-		}
-		outputDir, err := c.attachmentOutputDirectory()
-		if err != nil {
-			return export.ExportedFile{}, err
-		}
-		result := export.AttachmentsToDirWithOpener(outputDir, []query.AttachmentInfo{att}, c.attachmentOpener())
-		if len(result.Files) != 1 {
-			if len(result.Errors) > 0 {
-				return export.ExportedFile{}, errors.New(result.Errors[0])
-			}
-			return export.ExportedFile{}, errors.New("attachment was not downloaded")
-		}
-		*saved = result.Files[0]
+// exportOneAttachment saves att to a new, unused filename and marks it
+// untrusted. Each try downloads again, so a retry never opens a file that
+// changed since the last try.
+func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export.ExportedFile, error) {
+	if att.URL != "" {
+		return export.ExportedFile{}, errors.New("URL-backed attachments can be opened but not downloaded")
 	}
-	marker := c.markUntrusted
-	if marker == nil {
-		marker = markAttachmentUntrusted
+	outputDir, err := c.attachmentOutputDirectory()
+	if err != nil {
+		return export.ExportedFile{}, err
 	}
-	if err := marker(saved.Path); err != nil {
-		return *saved, fmt.Errorf("mark downloaded attachment as untrusted: %w", err)
+	result := export.AttachmentsToDirWithOpener(outputDir, []query.AttachmentInfo{att}, c.attachmentOpener())
+	if len(result.Files) == 1 {
+		exported := result.Files[0]
+		marker := c.markUntrusted
+		if marker == nil {
+			marker = markAttachmentUntrusted
+		}
+		if err := marker(exported.Path); err != nil {
+			return exported, fmt.Errorf("mark downloaded attachment as untrusted: %w", err)
+		}
+		return exported, nil
 	}
-	return *saved, nil
+	if len(result.Errors) > 0 {
+		return export.ExportedFile{}, errors.New(result.Errors[0])
+	}
+	return export.ExportedFile{}, errors.New("attachment was not downloaded")
 }
 
 func (c *ActionController) attachmentOutputDirectory() (string, error) {

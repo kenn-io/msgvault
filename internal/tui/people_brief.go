@@ -443,13 +443,17 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 		form.notice = "Brief commands are unavailable on this backend."
 		return m, nil
 	}
-	form.close()
 	// Bind a reject to the version on screen, so a generation landing first
 	// cannot redirect it to a version the owner never saw.
 	version := 0
-	if command == peopleBriefCommandReject && m.peopleState.brief != nil {
+	if command == peopleBriefCommandReject {
+		if m.peopleState.brief == nil {
+			form.notice = "No brief on screen to reject."
+			return m, nil
+		}
 		version = m.peopleState.brief.Version
 	}
+	form.close()
 	return m.startPeopleBriefCommand(command, personID, reason, version)
 }
 
