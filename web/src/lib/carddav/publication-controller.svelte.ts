@@ -47,6 +47,8 @@ export type CardDAVPublicationOutcome =
 export type CardDAVPublicationReview = {
   vcard: string;
   token: string;
+  /** The address book approval publishes to. */
+  addressBook: CardDAVPublicationBook;
   /** The card changed after an earlier preview of it. */
   changed: boolean;
 };
@@ -228,11 +230,24 @@ export class CardDAVPublicationController {
       const result = await generatedPreviewCardDAVPublication({ personId: personID }, { ...this.client, signal });
       if (!this.currentMutation(context, mutation, personID, signal)) return { kind: 'ignored' };
       const preview = result.data;
-      if (preview?.person_id === personID && typeof preview.vcard === 'string' && preview.approval_token) {
-        this.review = { vcard: preview.vcard, token: preview.approval_token, changed };
+      if (preview?.kind === 'conflict') {
+        this.error = 'This contact has a CardDAV conflict. Resolve the conflict before publishing.';
+      } else if (
+        preview?.person_id === personID &&
+        typeof preview.vcard === 'string' &&
+        preview.approval_token &&
+        preview.address_book
+      ) {
+        this.review = {
+          vcard: preview.vcard,
+          token: preview.approval_token,
+          addressBook: { id: preview.address_book.id, name: preview.address_book.name },
+          changed,
+        };
         return { kind: 'review', action };
+      } else {
+        this.error = result.error?.message || 'Unable to load the contact card for review.';
       }
-      this.error = result.error?.message || 'Unable to load the contact card for review.';
     } catch {
       if (!this.currentMutation(context, mutation, personID, signal)) return { kind: 'ignored' };
       this.error = 'Unable to load the contact card for review.';

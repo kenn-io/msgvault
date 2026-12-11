@@ -198,6 +198,7 @@ describe('CardDAVPublicationControl', () => {
     const review = await screen.findByRole('group', { name: 'Review changes' });
     expect(review.textContent).toContain('TITLE:Engineer 1');
     expect(review.textContent).toContain('Some details were added automatically.');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Review changes' })));
     expect(document.body.textContent).not.toContain(unsafe.private_marker);
     await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
 
@@ -250,7 +251,36 @@ describe('CardDAVPublicationControl', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull());
-    expect((screen.getByRole('switch', { name: 'Publish person to CardDAV' }) as HTMLInputElement).checked).toBe(false);
+    const toggle = screen.getByRole('switch', { name: 'Publish person to CardDAV' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    expect(approvals).toEqual([]);
+  });
+
+  it('names the address book from the preview, which approval publishes to', async () => {
+    const { fetchFn } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ ...preview(1), address_book: { id: 6, name: 'Work' } })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    const review = await screen.findByRole('group', { name: 'Review changes' });
+    expect(review.textContent).toContain('Publishes to Work.');
+    expect(review.textContent).not.toContain('Synthetic contacts');
+  });
+
+  it('asks to resolve a conflict in place of a review the approval would not publish', async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ ...preview(1), kind: 'conflict', conflict_id: 3 })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Resolve the conflict before publishing.');
+    expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull();
     expect(approvals).toEqual([]);
   });
 

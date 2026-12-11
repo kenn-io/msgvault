@@ -59,6 +59,11 @@
   }
 
   async function settle(outcome: CardDAVPublicationOutcome): Promise<void> {
+    if (outcome.kind === 'review') {
+      await tick();
+      root?.querySelector<HTMLElement>('.review h4')?.focus();
+      return;
+    }
     if (outcome.kind !== 'confirmed' && outcome.kind !== 'reconciled') return;
     if (controller.announcement) onAnnounce(controller.announcement);
     if (outcome.kind !== 'confirmed') return;
@@ -66,6 +71,12 @@
     const target = root?.querySelector<HTMLElement>('input:not(:disabled)') ??
       root?.querySelector<HTMLElement>('h3');
     if (target?.isConnected) target.focus();
+  }
+
+  async function cancelReview(): Promise<void> {
+    controller.cancelReview();
+    await tick();
+    root?.querySelector<HTMLElement>('input:not(:disabled)')?.focus();
   }
 
   function workingText(action: NonNullable<typeof controller.pendingAction>): string {
@@ -133,12 +144,13 @@
           {@const review = controller.review}
           <div class="review" role="group" aria-labelledby={`person-${personID}-carddav-review-heading`}>
             <div class="review-heading">
-              <h4 id={`person-${personID}-carddav-review-heading`}>Review changes</h4>
+              <h4 id={`person-${personID}-carddav-review-heading`} tabindex="-1">Review changes</h4>
               <p>{review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
+              <p>Publishes to {review.addressBook.name}.</p>
             </div>
             <pre class="vcard">{#each review.vcard.replace(/\r?\n$/, '').split(/\r?\n/) as line, index (index)}<span>{line}</span>{/each}</pre>
             <div class="review-actions">
-              <Button label="Cancel" disabled={controller.pendingAction !== undefined} onclick={() => controller.cancelReview()} />
+              <Button label="Cancel" disabled={controller.pendingAction !== undefined} onclick={() => void cancelReview()} />
               <Button
                 surface="solid"
                 tone="info"
