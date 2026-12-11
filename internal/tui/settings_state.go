@@ -916,12 +916,12 @@ func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, er
 }
 
 // setSemanticSearcher installs the searcher. Turning semantic search off drops
-// the results page in flight: its searcher is gone, so a late page would
-// either fail with a modal or append rows from the old daemon.
+// the search or results page in flight: its searcher is gone, so a late answer
+// would either fail with a modal or show rows from the old daemon.
 func (m *Model) setSemanticSearcher(semantic query.SemanticMessageSearcher) {
 	m.semanticSearch = semantic
-	if semantic == nil && m.searchMode == searchModeSemantic && m.searchLoadingMore {
-		m.searchLoadingMore = false
+	if semantic == nil && m.searchMode == searchModeSemantic && m.searchQuery != "" && (m.searchLoadingMore || m.loading) {
+		m.searchLoadingMore, m.loading = false, false
 		m.searchRequestID++
 	}
 }
