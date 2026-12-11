@@ -1,6 +1,6 @@
 import type { APIClient } from '../api/client';
 import { CLIRunError } from '../api/cli-run';
-import { importMailFile } from './mail-file';
+import { importMailFile, mailFileNotFound } from './mail-file';
 
 type State = 'idle' | 'running' | 'done' | 'failed' | 'stopped';
 
@@ -33,7 +33,8 @@ class MailFileImport {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      this.error = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
+      this.error = mailFileNotFound(message) ?? message;
       this.state = controller.signal.aborted ? 'stopped' : 'failed';
     }
     this.ended++;

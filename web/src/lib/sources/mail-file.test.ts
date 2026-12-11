@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { importMailFile } from './mail-file';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { importMailFile, mailFileExamplePath, mailFileNotFound } from './mail-file';
 import type { APIClient } from '../api/client';
 import { runCLI } from '../api/generated/api/api';
 
@@ -14,5 +14,38 @@ describe('importMailFile', () => {
     const signal = new AbortController().signal;
     await expect(importMailFile(client, path, 'reader@example.com', signal)).resolves.toEqual({ stdout: summary, stderr: 'Skipped attachment: unreadable\n' });
     expect(runCLI).toHaveBeenCalledWith({ args: [command, '--', 'reader@example.com', path] }, { signal });
+  });
+});
+
+describe('mailFileNotFound', () => {
+  it.each([
+    ['file not found: "All mail.mbox"', 'All mail.mbox'],
+    ['file not found: "All mail.mbox"\r\nhint: export file: stat /home/you/Downlods/All mail.mbox: no such file or directory', 'All mail.mbox'],
+    ['file not found: "a\\nb.mbox"', 'a\nb.mbox'],
+  ])('names the file for %j', (message, name) => {
+    expect(mailFileNotFound(message)).toBe(`Can't find ${name} at that location. Check the path, or use Look in Downloads.`);
+  });
+
+  it.each([
+    'create extracted file: open /imports/x: no such file or directory',
+    'export file "/x" is not a regular file',
+    'file not found: All mail.mbox',
+    'file not found: "a\\q.mbox"',
+    'Import failed.',
+  ])('ignores %j', message => {
+    expect(mailFileNotFound(message)).toBeUndefined();
+  });
+});
+
+describe('mailFileExamplePath', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['Win32', 'C:\\Users\\you\\Downloads\\All mail.mbox'],
+    ['MacIntel', '/Users/you/Downloads/All mail.mbox'],
+    ['Linux x86_64', '/home/you/Downloads/All mail.mbox'],
+  ])('matches %s', (platform, path) => {
+    vi.stubGlobal('navigator', { platform, userAgent: '' });
+    expect(mailFileExamplePath()).toBe(path);
   });
 });

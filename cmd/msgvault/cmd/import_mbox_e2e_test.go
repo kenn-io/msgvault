@@ -504,3 +504,23 @@ func TestImportMboxCmd_RejectsZipWithRepeatedMemberPath(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Zero(t, count, "no member imports")
 }
+
+func TestImportMboxCmd_MissingFileIsNotFound(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	t.Cleanup(saveImportMboxState(t))
+	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(tmp))
+	importMboxNoAttachments = true
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(testCtx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	err := importMboxCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "All mail.mbox")})
+	got, ok := errors.AsType[*cliError](err)
+	require.True(ok, "error: %v", err)
+	assert.Equal(`file not found: "All mail.mbox"`, got.Message)
+	assert.Contains(got.Hint, "export file: stat ")
+}

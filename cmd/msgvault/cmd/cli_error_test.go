@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -321,5 +325,73 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		require.Error(err)
 		assert.Equal(6, ExitCode(err))
 		assert.Contains(stderr, "msgvault draft get <draft-id> --json")
+	})
+}
+
+func TestInputNotFoundErr(t *testing.T) {
+	tmp := t.TempDir()
+	missing := filepath.Join(tmp, "missing.mbox")
+	_, statErr := os.Stat(missing)
+
+	t.Run("missing input", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		cause := fmt.Errorf("export file: %w", statErr)
+		got, ok := errors.AsType[*cliError](inputNotFoundErr(missing, cause))
+		require.True(ok)
+		assert.Equal("file_not_found", got.Code)
+		assert.Equal(`file not found: "missing.mbox"`, got.Message)
+		assert.Equal(4, got.ExitCode)
+		assert.Equal(cause.Error(), got.Hint)
+		assert.ErrorIs(got, fs.ErrNotExist)
+	})
+
+	t.Run("relative input opened by absolute path", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		t.Chdir(tmp)
+		abs, err := filepath.Abs("gone.pst")
+		require.NoError(err)
+		_, openErr := os.Open(abs)
+		got, ok := errors.AsType[*cliError](inputNotFoundErr("gone.pst", fmt.Errorf("fingerprint pst: %w", openErr)))
+		require.True(ok)
+		assert.Equal(`file not found: "gone.pst"`, got.Message)
+	})
+
+	t.Run("path through a regular file", func(t *testing.T) {
+		file := filepath.Join(tmp, "plain")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		under := filepath.Join(file, "x.mbox")
+		_, err := os.Stat(under)
+		_, ok := errors.AsType[*cliError](inputNotFoundErr(under, err))
+		assert.True(t, ok)
+	})
+
+	t.Run("other failures pass through", func(t *testing.T) {
+		assert := assert.New(t)
+		_, otherErr := os.Stat(filepath.Join(tmp, "imports", "x"))
+		for name, err := range map[string]error{
+			"different path":     fmt.Errorf("create extracted file: %w", otherErr),
+			"permission denied":  &fs.PathError{Op: "open", Path: missing, Err: fs.ErrPermission},
+			"no path error":      fmt.Errorf("wrapped: %w", fs.ErrNotExist),
+			"not a regular file": fmt.Errorf("export file %q is not a regular file", missing),
+		} {
+			assert.Same(err, inputNotFoundErr(missing, err), name)
+		}
+	})
+
+	t.Run("unix file names", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("backslash and newline are not valid in Windows file names")
+		}
+		assert, require := assert.New(t), require.New(t)
+		for _, name := range []string{`2026\backup.mbox`, "a\nb.mbox"} {
+			path := filepath.Join(tmp, name)
+			_, err := os.Stat(path)
+			got, ok := errors.AsType[*cliError](inputNotFoundErr(path, err))
+			require.True(ok)
+			require.NotContains(got.Message, "\n")
+			var decoded string
+			require.NoError(json.Unmarshal([]byte(strings.TrimPrefix(got.Message, "file not found: ")), &decoded))
+			assert.Equal(name, decoded)
+		}
 	})
 }

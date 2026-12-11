@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -318,4 +319,24 @@ func TestPrintPstSummaryRetryAdvice(t *testing.T) {
 			assert.Equal(t, tc.image, bytes.Contains(out.Bytes(), []byte(images)), "image archiving")
 		})
 	}
+}
+
+func TestImportPstMissingFileIsNotFound(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	t.Cleanup(saveImportPstState(t))
+	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(tmp))
+	importPstNoAttachments = true
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(testCtx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	err := importPstCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "Outlook.pst")})
+	got, ok := errors.AsType[*cliError](err)
+	require.True(ok, "error: %v", err)
+	assert.Equal(`file not found: "Outlook.pst"`, got.Message)
+	assert.Contains(got.Hint, "fingerprint pst: ")
 }

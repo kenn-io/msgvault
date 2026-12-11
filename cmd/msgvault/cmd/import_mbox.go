@@ -123,7 +123,7 @@ Examples:
 
 		mboxFiles, err := mboxzip.ResolveMboxExport(exportPath, cfg.Data.DataDir, logger)
 		if err != nil {
-			return err
+			return inputNotFoundErr(exportPath, err)
 		}
 		// Sources names a ZIP's failures by the member's path inside it.
 		var members map[string]string

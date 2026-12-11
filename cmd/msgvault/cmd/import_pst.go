@@ -131,7 +131,7 @@ Examples:
 			if summary != nil {
 				printPstSummary(ctx, cmd.OutOrStdout(), pstPath, summary, true)
 			}
-			return err
+			return inputNotFoundErr(pstPath, err)
 		}
 		// These steps run for interrupted imports too (see the function), so
 		// a cancel must not stop them before the summary prints.
