@@ -1315,3 +1315,30 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
   expect(screen.queryByRole('status', { name: 'Search by meaning setup' })).toBeNull();
   expect(screen.getByText('1 unsaved change')).toBeDefined();
 });
+
+it.each([
+  { coverage: 'incomplete', actions: [], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--backstop', '--yes'] },
+  { coverage: 'unavailable', actions: ['build_index'], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--full-rebuild', '--yes'] },
+] as const)('retries a failed local search build with a $coverage index', async ({ coverage, actions, retry, args }) => {
+  let failed = true;
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: coverage, actions });
+    if (path === '/api/v1/cli/run') return new Response('{"type":"complete"}\n');
+    if (path === '/api/v1/embeddings/local') {
+      if (request.method === 'POST') failed = false;
+      return Response.json(localStatus({ enabled: true, provider: 'builtin', ...(failed ? { error: 'Index build failed.' } : {}) }), { status: request.method === 'POST' ? 202 : 200 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await screen.findByRole('list', { name: 'Features' });
+  const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+  await waitFor(() => expect(within(row()).getByText('Index build failed.')).toBeDefined(), { timeout: 3000 });
+  expect(within(row()).getAllByRole('button', { name: retry })).toHaveLength(1);
+  await fireEvent.click(within(row()).getByRole('button', { name: retry }));
+  if (actions.length) await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
+  await waitFor(() => expect(within(row()).queryByRole('alert')).toBeNull());
+  expect(seen.filter(request => request.path === '/api/v1/cli/run').map(request => request.body)).toEqual([{ args }]);
+  expect(localPosts(seen)).toHaveLength(1);
+});

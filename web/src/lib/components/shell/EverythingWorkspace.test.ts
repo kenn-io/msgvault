@@ -1708,6 +1708,39 @@ describe('EverythingWorkspace', () => {
   });
 
 
+  it('retries the explore page from a reading pane whose cache is unavailable', async () => {
+    const initialState = {
+      schemaVersion: 1, workspace: 'everything', query: '', searchMode: 'full_text', filters: [],
+      groupingChain: [], presentation: 'table', sort: [{ field: 'occurred_at', direction: 'desc' }],
+      columns: ['kind', 'people', 'title', 'excerpt', 'time', 'attachments'], columnWidths: {},
+      activeRow: 'message:1', selectedRow: 'message:1', inspectorPinned: true,
+      conversationAnchor: null, scrollAnchor: { key: 'message:1', offset: 0 }
+    };
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify(initialState))}`);
+    let explores = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (!new URL(request.url).pathname.endsWith('/explore')) return Response.json(exploreResponse());
+      if (++explores === 1) {
+        return Response.json({ error: 'cache_unavailable', message: 'Cache missing.', readiness: 'absent', recovery_action: 'msgvault build-cache' }, { status: 503 });
+      }
+      return Response.json(exploreResponse({ rows: [entry(1)], total_count: 1 }));
+    });
+    const state = new ExploreState(window);
+    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
+    try {
+      const pane = await screen.findByRole('complementary', { name: /^Reading pane/ });
+      await within(pane).findByText(/Cache missing\./);
+      await fireEvent.click(within(pane).getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByRole('complementary', { name: 'Reading pane: Synthetic subject 1' })).toBeDefined();
+      expect(explores).toBe(2);
+    } finally {
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+
   it('restores a later selected row with earlier focus geometry through Back and Forward', async () => {
     const initialState = {
       schemaVersion: 1, workspace: 'everything', query: '', searchMode: 'full_text', filters: [],

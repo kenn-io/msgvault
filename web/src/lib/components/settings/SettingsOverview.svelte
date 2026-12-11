@@ -14,6 +14,7 @@
     localError = '',
     onLocalSearch = () => undefined,
     onRetry = () => undefined,
+    onRetryBuild = () => undefined,
     working = {},
     onSetUp,
     onStart,
@@ -27,6 +28,8 @@
     onLocalSearch?: () => void;
     /** Reloads feature status after a row shows an error. */
     onRetry?: () => void;
+    /** Retries a failed local search index build. */
+    onRetryBuild?: () => void;
     onDetails?: (authority: OperationStatusAuthority) => void;
     /** Start actions in progress; each button waits for its own action. */
     working?: Readonly<Record<string, boolean>>;
@@ -37,9 +40,12 @@
 
 </script>
 
-{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean)}
+{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false)}
+      {@const rebuilds = failed && buildFailed && action?.kind === 'start' && action.id === 'messages'}
       <span class="row__action">
-        {#if failed}<Button size="sm" surface="soft" label="Retry" ariaLabel={`Retry, ${name}`} onclick={onRetry} />{/if}
+        {#if failed && !rebuilds}
+          <Button size="sm" surface="soft" label="Retry" ariaLabel={`Retry, ${name}`} disabled={buildFailed && Boolean(working.messages)} onclick={buildFailed ? onRetryBuild : onRetry} />
+        {/if}
         {#if authority}<Button size="sm" surface="soft" label="Details" ariaLabel={`Details, ${name}`} onclick={() => onDetails(authority)} />{/if}
         {#if action?.kind === 'settings'}
           <Button size="sm" label="Set up" ariaLabel={`Set up ${name}`} onclick={() => onSetUp(action)} />
@@ -47,7 +53,7 @@
           {#if working[action.id]}
             <Button size="sm" surface="soft" tone="info" ariaLabel={`Build index, ${name}`} label="Working…" disabled />
           {:else}
-            <BuildIndexAction size="sm" surface="soft" ariaLabel={`Build index, ${name}`} onconfirm={() => onStart(action)} />
+            <BuildIndexAction size="sm" surface="soft" label={rebuilds ? 'Retry' : 'Build index'} ariaLabel={`${rebuilds ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
           {/if}
         {:else if action?.kind === 'start'}
           <Button
@@ -89,7 +95,7 @@
               <span class="row__coverage">Message index <Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
               {#if error}<p class="row__error" role="alert">{error}</p>{/if}
             </div>
-            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error))}
+            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error), true)}
           </div>
         {/if}
       {:else}

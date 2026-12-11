@@ -71,6 +71,7 @@
   let contactsError = $state<RequestError>();
   let triggerError = $state<RequestError>();
   let triggerErrorSourceID = $state<number>();
+  let triggerErrorRunID: number | undefined;
   let triggering = $state<string>();
   $effect(() => {
     if (triggerError) return reportError(() => client, () => 'sync');
@@ -229,6 +230,8 @@
       if (!data) throw new Error(messageFor(responseError, 'Unable to load source status.'));
       const next = data.sources ?? [];
       sources = next;
+      // A newer run for the failed source supersedes its start error.
+      if (triggerError && next.some(source => source.id === triggerErrorSourceID && source.latest_sync?.id !== triggerErrorRunID)) triggerError = undefined;
       if (next.length) loading = false;
       let nextDelay: number | undefined;
       let lockHoldPoll = false;
@@ -329,6 +332,7 @@
     triggering = source.identifier;
     triggerError = undefined;
     triggerErrorSourceID = source.id;
+    triggerErrorRunID = source.latest_sync?.id;
     const signal = AbortSignal.timeout(requestTimeoutMs);
     try {
       const {
@@ -417,8 +421,7 @@
 {/snippet}
 
 {#snippet syncErrorNotice()}
-  <!-- A failed start already offers Retry sync; Refresh stays for a timeout, whose outcome is unknown. -->
-  {#if triggerError}<InlineNotice {...triggerError} actionLabel={triggerError.details ? undefined : 'Refresh'} onaction={triggerError.details ? undefined : refresh} />{/if}
+  {#if triggerError}<InlineNotice {...triggerError} actionLabel="Refresh" onaction={refresh} />{/if}
 {/snippet}
 
 {#snippet statusErrorNotice()}

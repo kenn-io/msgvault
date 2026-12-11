@@ -7,7 +7,9 @@
     getSettings as generatedGetSettings,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
     patchSettings as generatedPatchSettings,
+    runCLI as generatedRunCLI,
   } from '../../api/generated/api/api';
+  import { requireCompletedCLIRun } from '../../api/cli-run';
   import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
@@ -307,10 +309,26 @@
   }
   function startFeature(action: Extract<OverviewAction, { kind: 'start' }>): void {
     void build(action.id, async () => {
-      if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', 'initializing');
+      if (action.id === 'messages') {
+        await createExploreAPI(client).runCoverageAction('build_index', 'initializing');
+        return clearLocalBuildError();
+      }
       const result = await runOperationAction(action.id, client);
       if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
+  }
+  // Retries a failed local search build by finishing or topping up the index, as setup does.
+  function retryLocalBuild(): void {
+    void build('messages', async () => {
+      const { data, error, response } = await generatedRunCLI({ args: ['embeddings', 'build', '--backstop', '--yes'] }, client);
+      if (!response.ok) throw new Error(apiErrorMessage(error, "Can't build the index."));
+      requireCompletedCLIRun(data ?? '');
+      await clearLocalBuildError();
+    });
+  }
+  // The daemon keeps a failed setup's error until setup runs again; with search already on, setup only clears it.
+  async function clearLocalBuildError(): Promise<void> {
+    if (localError) await turnOnLocalSearch();
   }
 
   $effect(() => {
@@ -678,7 +696,7 @@
             <SettingsOverview
               localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
               localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
-              {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus}
+              {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}
         {:else if activeId === 'carddav'}
