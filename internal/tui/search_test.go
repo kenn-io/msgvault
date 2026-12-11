@@ -2235,7 +2235,9 @@ func TestSemanticSearchThatLandsAfterRestartIsDropped(t *testing.T) {
 func assertSearchUnavailableShown(t *testing.T, model Model) {
 	t.Helper()
 	view := model.View().Content
-	assert.Contains(t, view, "/ to search again, semantic off")
+	assert.Equal(t, 1, strings.Count(view, "/ to search again, semantic off"))
+	assert.Contains(t, view, fmt.Sprintf("Search: %q", model.searchQuery))
+	assert.NotContains(t, view, "Semantic:")
 	assert.NotContains(t, view, "No results found")
 	assert.NotContains(t, view, "0 results")
 	assert.NotContains(t, view, "0+ results")

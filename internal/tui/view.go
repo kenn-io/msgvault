@@ -319,12 +319,8 @@ func (m Model) searchCountInfo() string {
 	return ""
 }
 
-// searchInfo is the query and its outcome shown on the info line. A dropped
-// search leads with its next step so a long query cannot push it off screen.
+// searchInfo is the query and its outcome shown on the info line.
 func (m Model) searchInfo() string {
-	if m.searchDropped() {
-		return " " + m.droppedSearchNotice() + fmt.Sprintf(": %q", m.searchQuery)
-	}
 	return fmt.Sprintf(" Search: %q", m.searchQuery) + m.searchCountInfo()
 }
 
@@ -728,11 +724,10 @@ func (m Model) messageListView() string {
 		infoContent = " Resolving all deletion matches…"
 	} else if m.searchQuery != "" {
 		infoContent = m.searchInfo()
-		switch m.searchMode {
-		case searchModeFast:
-		case searchModeDeep:
+		switch {
+		case m.searchMode == searchModeDeep:
 			infoContent += " [Deep]"
-		case searchModeSemantic:
+		case m.searchMode == searchModeSemantic && !m.searchDropped():
 			infoContent += " [Semantic: active messages only]"
 		}
 	}
