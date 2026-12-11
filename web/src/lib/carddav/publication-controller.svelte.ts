@@ -234,7 +234,7 @@ export class CardDAVPublicationController {
       const preview = result.data;
       if (preview?.kind === 'conflict') return await this.reconcileMutation(personID, action, context, mutation);
       if (
-        preview?.person_id === personID &&
+        preview?.person_id === personID && (preview.kind === 'current' || preview.kind === 'pending') &&
         typeof preview.vcard === 'string' &&
         preview.approval_token &&
         preview.address_book

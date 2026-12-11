@@ -241,6 +241,19 @@ describe('CardDAVPublicationControl', () => {
     expect(approvals).toEqual([]);
   });
 
+  it('refuses to review a card whose preview kind it does not know', async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ ...preview(1), kind: 'superseded' })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Unable to load the contact card for review.');
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
+    expect(approvals).toEqual([]);
+  });
+
   it('closes Review changes on Cancel or Escape without approving', async () => {
     const dismissals: Array<{ cancel: boolean; dismiss: () => Promise<void> }> = [
       {
