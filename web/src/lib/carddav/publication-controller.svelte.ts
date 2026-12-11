@@ -254,9 +254,6 @@ export class CardDAVPublicationController {
       if (!this.currentMutation(context, mutation, personID, signal)) return { kind: 'ignored' };
       this.error = 'Unable to load the contact card for review.';
     }
-    return this.failPreview(action, mutation);
-  }
-  private failPreview(action: CardDAVPublicationAction, mutation: number): CardDAVPublicationOutcome {
     this.review = undefined;
     this.failedPreview = mutation;
     return { kind: 'error', action };
