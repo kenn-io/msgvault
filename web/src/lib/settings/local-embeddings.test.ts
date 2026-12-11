@@ -12,6 +12,7 @@ describe('local search row', () => {
     { name: 'off on this machine', status: { ...off, host: '' }, state: { kind: 'off', downloadBytes: 290000000 } },
     { name: 'downloaded on this machine', labels: { downloaded: undefined }, status: { ...off, host: '', download_bytes: 0 }, state: { kind: 'downloaded' } },
     { name: 'downloaded', labels: { downloaded: 'Already on archive.example.test' }, status: { ...off, download_bytes: 0 }, state: { kind: 'downloaded' } },
+    { name: 'custom provider not started', labels: { downloaded: '' }, status: { ...off, provider: 'configured', download_bytes: 0 }, state: { kind: 'downloaded' } },
     { name: 'Ollama not set up', labels: { downloaded: 'Uses Ollama on archive.example.test' }, status: { ...off, provider: 'ollama' }, state: { kind: 'downloaded' } },
     { name: 'Ollama', labels: { keepsIndex: '' }, status: { ...off, enabled: true, provider: 'ollama' }, state: { kind: 'ollama' } },
     { name: 'custom path on a shared host', labels: { on: 'On · embed.example.test/team-a' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0 }, state: { kind: 'on' } },
