@@ -2034,7 +2034,27 @@ func TestSemanticResultsStopPagingOnceSemanticSearchIsOff(t *testing.T) {
 	view := model.View().Content
 	assert.Contains(t, view, "[Semantic: active messages only]")
 	assert.NotContains(t, view, "PgDn for more")
-	assert.Contains(t, view, "semantic search is off, / to search again")
+	assert.Contains(t, view, "/ to search again, semantic off")
+}
+
+func TestSemanticSearchOffHintFitsTheInfoLine(t *testing.T) {
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{120, "[Semantic: active messages only]"},
+		{80, "/ to search again"},
+	} {
+		model := NewBuilder().WithLevel(levelMessageList).WithSize(tc.width, 20).
+			WithMessages(makeMessages(100)...).
+			WithActiveSearch("quarterly budget review", searchModeSemantic).Build()
+		model.inlineSearchActive = false
+		model.searchQuery = "quarterly budget review"
+		model.searchTotalCount = -1
+		model.semanticSearch = nil // a restart turned semantic search off
+
+		assert.Contains(t, stripANSI(model.View().Content), tc.want, "width %d", tc.width)
+	}
 }
 
 // semanticPageAcrossRestart starts loading the next page of semantic results,
@@ -2087,7 +2107,7 @@ func TestSemanticPageThatFailsDuringRestartIsDropped(t *testing.T) {
 	require.NoError(t, model.err)
 	assert.False(t, model.searchLoadingMore)
 	assert.Equal(t, wantMessages, model.messages)
-	assert.Contains(t, model.View().Content, "semantic search is off, / to search again")
+	assert.Contains(t, model.View().Content, "/ to search again, semantic off")
 }
 
 func TestSemanticPageThatLandsAfterRestartIsDropped(t *testing.T) {

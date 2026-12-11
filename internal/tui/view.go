@@ -274,7 +274,7 @@ func (m Model) buildBreadcrumb() string {
 // again once a restart has turned semantic search off.
 func (m Model) moreSearchResultsHint() string {
 	if m.searchMode == searchModeSemantic && m.semanticSearch == nil {
-		return "semantic search is off, / to search again"
+		return "/ to search again, semantic off"
 	}
 	return "PgDn for more"
 }
