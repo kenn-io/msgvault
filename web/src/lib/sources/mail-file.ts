@@ -23,13 +23,9 @@ export function mailFileExamplePath(): string {
 
 /** A plain sentence when the CLI's error says the selected file doesn't exist, else undefined. */
 export function mailFileNotFound(message: string): string | undefined {
-  const quoted = /^file not found: ("(?:[^"\\\n]|\\.)*")(?::|$)/.exec(message)?.[1];
+  const quoted = /^file not found: ("(?:[^"\\\n]|\\.)*")/.exec(message)?.[1];
   if (quoted === undefined) return undefined;
-  try {
-    return `Can't find ${JSON.parse(quoted) as string} at that location. Check the path, or use Look in Downloads.`;
-  } catch {
-    return undefined;
-  }
+  return `Can't find ${JSON.parse(quoted) as string} at that location. Check the path, or use Look in Downloads.`;
 }
 
 /** Aborting the signal stops the import; a rerun resumes it. */
