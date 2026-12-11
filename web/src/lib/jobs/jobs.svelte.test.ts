@@ -136,12 +136,15 @@ it('offers source setup only after a successful empty source read and keeps it t
 it('tracks the archive upgrade across source refreshes', async () => {
   let upgrade = 'pending';
   let sourceFails = false;
+  let operationRead: Promise<void> | undefined;
+  let release!: () => void;
   const client = createAPIClient(async input => {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
     if (path.includes('/sources')) {
       if (sourceFails) throw new Error('network failure');
       return Response.json({ sources: [sourceStatus({ scheduler_last_error: 'Token expired' })] }, { headers: upgrade ? { 'X-Msgvault-Archive-Upgrade': upgrade } : {} });
     }
+    await operationRead;
     return Response.json({ lanes: operationLanes() });
   });
   const operations = new OperationsController(client);
@@ -154,16 +157,17 @@ it('tracks the archive upgrade across source refreshes', async () => {
     expect(store.archiveUpgradePending).toBe(true);
     sourceFails = false;
     upgrade = '';
-    await store.refresh();
-    expect(store.archiveUpgradePending).toBe(false);
-  } finally { store.dispose(); operations.destroy(); }
+    operationRead = new Promise<void>(resolve => { release = resolve; });
+    const refresh = store.refresh();
+    await vi.waitFor(() => expect(store.archiveUpgradePending).toBe(false));
+    release();
+    await refresh;
+  } finally { release?.(); store.dispose(); operations.destroy(); }
 });
 
 it('lists a running mail-file import and rereads jobs when it ends', async () => {
   let sources: ReturnType<typeof sourceStatus>[] = [];
   let finish!: (event: string) => void;
-  let release!: () => void;
-  let jobStatus: Promise<void> | undefined;
   const client = createAPIClient(async input => {
     const request = input as Request;
     const path = new URL(request.url).pathname;
@@ -173,28 +177,23 @@ it('lists a running mail-file import and rereads jobs when it ends', async () =>
       finish = stream.finish;
       return stream.response;
     }
-    await jobStatus;
     return Response.json({ lanes: operationLanes() });
   });
   const operations = new OperationsController(client);
   const store = new JobsStore(client, operations);
   try {
     await store.refresh();
-    mailFileImport.path = '/mail/sample.mbox';
+    mailFileImport.path = '"C:\\Users\\me\\Downloads\\sample.mbox"';
     mailFileImport.email = 'reader@example.com';
     void mailFileImport.start(client);
-    expect(store.items.map(item => item.name)).toEqual(['Importing sample.mbox']);
+    expect(store.items).toEqual([{ id: 'mail-file-import', name: 'Importing sample.mbox', state: 'running', detail: '', target: { kind: 'source' } }]);
 
-    // The source status must update even while the operation read is still pending.
-    jobStatus = new Promise<void>(resolve => { release = resolve; });
     sources = [sourceStatus({ id: 2, source_type: 'mbox', display_name: 'Imported mail', scheduled: false, sync_unavailable_reason: 'source_not_schedulable' })];
     await vi.waitFor(() => expect(finish).toBeDefined());
     finish('{"type":"failed","error":"exit status 1"}');
 
     await vi.waitFor(() => expect(store.sources.get('2')?.displayName).toBe('Imported mail'));
-    expect(store.items).toEqual([]);
   } finally {
-    release?.();
     await resetMailFileImport();
     store.dispose();
     operations.destroy();

@@ -26,9 +26,6 @@ describe('jobs', () => {
       { kind: 'setting', target: { settingsCategory: 'people_catalog', settingsAuthority: '' } },
     ]);
   });
-  it('lists a running mail-file import', () => {
-    expect(collectJobs([], [], 'sample.mbox')).toEqual([{ id: 'mail-file-import', name: 'Importing sample.mbox', state: 'running', detail: '', target: { kind: 'source' } }]);
-  });
   it('sorts failures first and prioritizes running work over queued work in health', () => {
     const running = collectJobs([], [lane('visual_embedding', { active: activeRun })]);
     const queued = collectJobs([], [lane('person_enrichment', { active: { ...jobRun('person_enrichment'), state: 'queued', finished_at: undefined, error: undefined } })]);

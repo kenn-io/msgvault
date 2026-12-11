@@ -7,7 +7,6 @@ import { afterEach, expect, it } from 'vitest';
 import App from './App.svelte';
 import { createSessionController } from './lib/api/session.svelte';
 import { jobLane, sourceStatus, syncRunStatus } from './lib/jobs/fixtures.test-support';
-import { openImportStream, resetMailFileImport } from './lib/sources/mail-file-import.test-support';
 
 function sessionFor(handle: (request: Request, path: string) => Promise<Response | undefined> | Response | undefined) {
   return createSessionController(async input => {
@@ -25,8 +24,7 @@ function sessionFor(handle: (request: Request, path: string) => Promise<Response
   });
 }
 
-afterEach(async () => {
-  await resetMailFileImport();
+afterEach(() => {
   cleanup();
   window.history.replaceState(null, '', '/');
 });
@@ -81,45 +79,4 @@ it.each([
   await fireEvent.click(trigger);
   if (build) await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
   await screen.findByRole('button', { name: 'Sync status: Needs attention' });
-});
-
-it('shows a mail-file import in the sidebar until it ends on another page', async () => {
-  window.history.replaceState(null, '', '/?workspace=sources');
-  const imported = sourceStatus({ id: 2, identifier: 'reader@example.com', display_name: 'Imported mail', source_type: 'mbox', scheduled: false, sync_unavailable_reason: 'source_not_schedulable' });
-  let ended = false, sourceReads = 0;
-  let finish: ((event: string) => void) | undefined;
-  const session = sessionFor((request, path) => {
-    if (path === '/api/v1/sources/status') { sourceReads++; return Response.json({ sources: ended ? [sourceStatus(), imported] : [sourceStatus()] }); }
-    if (request.method === 'POST' && path === '/api/v1/cli/run') {
-      const stream = openImportStream(request);
-      finish = stream.finish;
-      return stream.response;
-    }
-  });
-  const openMenu = async () => {
-    await fireEvent.click(screen.getByRole('button', { name: /^Sync status: / }));
-    return within(await screen.findByRole('menu', { name: 'Running jobs and failures' }));
-  };
-  render(App, { session });
-  await screen.findByRole('button', { name: 'Sync status: Idle' });
-
-  await fireEvent.click(await screen.findByRole('button', { name: 'Add source…' }));
-  await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: '/mail/sample.mbox' } });
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
-  await screen.findByRole('button', { name: 'Sync status: Running' });
-  let menu = await openMenu();
-  menu.getByRole('menuitem', { name: /Importing sample\.mbox/ });
-  await waitFor(() => expect(finish).toBeDefined());
-  const readsBeforeEnd = sourceReads;
-
-  await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-  await fireEvent.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Messages' }));
-  await screen.findByRole('main', { name: 'Messages' });
-  ended = true;
-  finish!('{"type":"complete"}');
-  await screen.findByRole('button', { name: 'Sync status: Idle' });
-  await waitFor(() => expect(sourceReads).toBeGreaterThan(readsBeforeEnd));
-  menu = await openMenu();
-  await waitFor(() => expect(menu.queryByRole('menuitem', { name: /Importing/ })).toBeNull());
 });

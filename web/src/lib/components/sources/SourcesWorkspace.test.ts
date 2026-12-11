@@ -110,15 +110,6 @@ describe('SourcesWorkspace', () => {
       await screen.findByText('Importing a.mbox… a large file can take a while');
     });
 
-    it('names the file without the quotes pasted around its path', async () => {
-      const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
-      });
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-      await startImport('"C:\\Users\\me\\Downloads\\export.mbox"');
-      await screen.findByText('Importing export.mbox… a large file can take a while');
-    });
-
     it('stops the import on Cancel and says how to resume', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {
