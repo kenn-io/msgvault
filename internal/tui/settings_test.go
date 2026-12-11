@@ -945,6 +945,74 @@ func TestSettingsRestartRechecksSemanticSearchWithR(t *testing.T) {
 	assert.NotContains(t, model.renderView(), "[R]")
 }
 
+func TestSettingsReloadAfterRestartKeepsDrafts(t *testing.T) {
+	pending := restartPendingSnapshot()
+	pending.Fields = append(pending.Fields,
+		SettingField{Key: "vector.api_key", Group: "archive", Label: "Config key", Kind: SettingKindSecret, Secret: &SecretSettingState{}},
+		SettingField{
+			Key: "vector.embeddings.api_key", Group: "archive", Label: "Embedding API key",
+			Kind: SettingKindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{},
+		},
+	)
+	reloaded := pending
+	reloaded.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, reloaded}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	backend.loadErr = errors.New("connection refused")
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	model.settings.drafts["analytics.engine"] = SettingUpdate{Key: "analytics.engine", Value: stringSettingValue("duckdb")}
+	model.settings.configSecretDrafts["vector.api_key"] = ConfigSecretUpdate{Key: "vector.api_key", Action: "set", Value: "config-secret"}
+	model.settings.credentialDrafts["vector.embeddings.api_key"] = CredentialUpdate{
+		Key: "vector.embeddings.api_key", CredentialID: "vector.embeddings", Action: "set", Value: "credential-secret",
+	}
+	backend.loadErr = nil
+	model, reload := sendKey(t, model, key('R'))
+	require.NotNil(t, reload)
+	model = sendSettingsMsg(t, model, reload())
+
+	assert.False(t, model.settings.reloadFailed)
+	assert.Contains(t, model.settings.drafts, "analytics.engine")
+	assert.Contains(t, model.settings.configSecretDrafts, "vector.api_key")
+	assert.Contains(t, model.settings.credentialDrafts, "vector.embeddings.api_key")
+	assert.Equal(t, "Settings reloaded.", model.settings.status)
+}
+
+func TestSettingsSemanticRecheckSurvivesLeavingSettings(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted, restarted}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	checks := 0
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		checks++
+		if checks == 1 {
+			return nil, errors.New("stats unavailable")
+		}
+		return searcher, nil
+	}
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+
+	assert.Contains(t, model.renderView(), "[R]")
+	model, recheck := sendKey(t, model, key('R'))
+	require.NotNil(t, recheck)
+	model = sendSettingsMsg(t, model, recheck())
+	assert.Equal(t, 2, checks)
+	assert.Same(t, searcher, model.semanticSearch)
+	assert.NotContains(t, model.renderView(), "[R]")
+}
+
 func TestSettingsRecheckDoesNotCallMissingSemanticSearchReady(t *testing.T) {
 	restarted := restartPendingSnapshot()
 	restarted.PendingRestart = false

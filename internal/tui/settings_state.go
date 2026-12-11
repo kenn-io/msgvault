@@ -193,7 +193,6 @@ type settingsState struct {
 	restarting            bool
 	restartFailed         bool
 	reloadFailed          bool
-	semanticRecheck       bool
 	confirmDiscard        bool
 	narrowFields          bool
 	scrollOffset          int
@@ -371,9 +370,9 @@ func (m Model) settingsLoadResult(msg settingsLoadedMsg) Model {
 		m.settings.statusIsError = true
 		return m
 	}
-	m.applySettingsSnapshot(msg.snapshot, false)
+	m.applySettingsSnapshot(msg.snapshot, retried)
 	if retried {
-		m.settings.status = "Settings reloaded."
+		m.settings.status, m.settings.statusIsError = "Settings reloaded.", false
 	}
 	return m
 }
@@ -904,7 +903,7 @@ func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, er
 	if m.refreshSemantic == nil {
 		return
 	}
-	m.settings.semanticRecheck = err != nil
+	m.semanticRecheck = err != nil
 	if err == nil {
 		m.semanticSearch = semantic
 	}
@@ -914,7 +913,7 @@ func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, er
 // load or reruns the semantic search check that failed after a restart.
 func (m Model) settingsRecheckOffered() bool {
 	s := m.settings
-	return m.settingsBackend != nil && (s.reloadFailed || s.semanticRecheck && m.refreshSemantic != nil) &&
+	return m.settingsBackend != nil && (s.reloadFailed || m.semanticRecheck && m.refreshSemantic != nil) &&
 		!s.restarting && !s.peopleControls.active && !s.codex.active &&
 		!s.loading && !s.saving && !s.editing && !s.confirmDiscard
 }
@@ -944,7 +943,7 @@ func (m Model) settingsRecheck() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) recheckSettingsSemantic() (tea.Model, tea.Cmd) {
-	m.settings.semanticRecheck = false
+	m.semanticRecheck = false
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
 	requestID, refresh := m.settingsRequestID, m.refreshSemantic
