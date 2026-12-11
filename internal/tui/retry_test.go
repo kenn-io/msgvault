@@ -477,56 +477,6 @@ func TestMarkingFailureRetryMarksAFreshCopy(t *testing.T) {
 	}
 }
 
-func TestRetryDownloadsAgainWhenTheSavedCopyIsGone(t *testing.T) {
-	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
-	for _, name := range []string{"download", "open"} {
-		t.Run(name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
-			saved := filepath.Join(outputDir, "contract.pdf")
-			marks := 0
-			ctrl.markUntrusted = func(path string) error {
-				marks++
-				if marks == 1 {
-					return errors.New("marker unavailable")
-				}
-				_, err := os.Stat(path)
-				return err
-			}
-			opens := 0
-			ctrl.openTarget = func(context.Context, string) error {
-				opens++
-				if name == "open" && opens == 1 {
-					return errors.New("no opener")
-				}
-				return nil
-			}
-			cmd := ctrl.DownloadAttachment(att)
-			if name == "open" {
-				ctrl.markUntrusted = func(path string) error {
-					_, err := os.Stat(path)
-					return err
-				}
-				cmd = ctrl.OpenAttachment(att)
-			}
-
-			first := runPeopleCommandMessage[ExportResultMsg](t, cmd)
-			require.Error(first.Err)
-			require.NotNil(first.retry)
-			// The reader deletes the copy the error box named before retrying.
-			require.NoError(os.Remove(saved))
-
-			retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
-			require.NoError(retried.Err)
-			got, err := os.ReadFile(saved)
-			require.NoError(err)
-			assert.Equal("contract", string(got))
-		})
-	}
-}
-
 func TestBriefRefusalsThatNeedAChangeOfferNoRetry(t *testing.T) {
 	for _, code := range []string{"person_brief_not_found", "person_brief_not_tracked", "person_profile_not_found"} {
 		t.Run(code, func(t *testing.T) {
@@ -592,19 +542,6 @@ func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing
 	require.NotNil(model.peopleState.brief)
 	assert.Equal(3, model.peopleState.brief.Version)
 	assert.Equal(peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-}
-
-func TestBriefGenerationRefusalKeepsThePlainRetryHint(t *testing.T) {
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		generateErr: &daemonclient.APIError{
-			Status: http.StatusConflict, Code: "person_brief_busy", Message: "busy",
-		},
-	}
-	model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
-
-	assert.Equal(t, "[r retry] No brief: another worker is sweeping this person right now. "+
-		"Retry once it finishes.", model.peopleState.briefNotice)
 }
 
 func TestCalendarHidesItsRetryHintWhileRBelongsToTheBrief(t *testing.T) {

@@ -458,14 +458,15 @@ type Model struct {
 
 	// Modal state
 	modal            modalType
-	modalCursor      int    // Cursor position within modal (for selector modals)
-	modalResultTitle string // Optional title for action-result modals
-	modalResult      string // Result message to display
+	modalCursor      int                // Cursor position within modal (for selector modals)
+	modalResultTitle string             // Optional title for action-result modals
+	modalResult      string             // Result message to display
+	helpScroll       int                // Scroll offset for help modal
+	pendingManifest  *deletion.Manifest // Manifest being confirmed
+
 	// modalRetry repeats what the open result or error box reports as failed.
 	// Nil means the box can only be dismissed.
-	modalRetry      func(*Model) tea.Cmd
-	helpScroll      int                // Scroll offset for help modal
-	pendingManifest *deletion.Manifest // Manifest being confirmed
+	modalRetry func(*Model) tea.Cmd
 
 	// Action controller (deletion, export)
 	actions *ActionController
@@ -2496,8 +2497,8 @@ func (m *Model) cancelDeletionResolution() {
 	m.finishDeletionResolution()
 }
 
-// retryDeletionStage turns a staging step into the repeat r offers after a
-// failed preparation.
+// retryDeletionStage turns a staging step into the repeat r offers after it
+// failed.
 func retryDeletionStage(stage func(Model) (tea.Model, tea.Cmd)) func(*Model) tea.Cmd {
 	return func(m *Model) tea.Cmd {
 		updated, cmd := stage(*m)
@@ -2555,13 +2556,7 @@ func (m Model) confirmDeletion() (tea.Model, tea.Cmd) {
 		m.modal = modalDeleteResult
 		m.modalResult = fmt.Sprintf("Error: %v", err)
 		// Keep the batch so r can save it again.
-		m.modalRetry = func(m *Model) tea.Cmd {
-			updated, cmd := m.confirmDeletion()
-			if saved, ok := updated.(Model); ok {
-				*m = saved
-			}
-			return cmd
-		}
+		m.modalRetry = retryDeletionStage(Model.confirmDeletion)
 		return m, nil
 	}
 

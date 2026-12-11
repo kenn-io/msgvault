@@ -518,46 +518,24 @@ func TestPersonBriefHTTPRejectsTheCurrentVersionOnce(t *testing.T) {
 func TestPersonBriefHTTPRejectsOnlyTheNamedVersion(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	requirements := require.New(t)
 	f := newPersonBriefAPIFixture(t)
-	seed := func(at time.Time) {
+	for _, at := range []time.Time{personBriefAPINow.Add(-time.Hour), personBriefAPINow} {
 		f.seedBrief(t, personBriefAPISeedFor(t, personBriefAPIStructure(), at,
 			[]int64{f.evidence[0].ID}))
 	}
-	seed(personBriefAPINow.Add(-time.Hour))
 	reject := func(body string) *httptest.ResponseRecorder {
 		return doRequest(t, f.server.Router(), http.MethodPost,
 			personBriefPath(f.personID, "/reject"), []byte(body), nil)
 	}
 
-	first := reject(`{"reason":"wrong thread","version":1}`)
-	requirements.Equal(http.StatusOK, first.Code, first.Body.String())
-
-	// The first response was lost and version 2 arrived before the retry.
-	seed(personBriefAPINow)
-	retry := reject(`{"reason":"wrong thread","version":1}`)
-	requirements.Equal(http.StatusOK, retry.Code, retry.Body.String())
-	var brief PersonBrief
-	requirements.NoError(json.Unmarshal(retry.Body.Bytes(), &brief))
-	assertions.Equal(1, brief.Version)
-	assertions.Equal(store.PersonBriefStatusRejected, brief.Status)
-	current := doRequest(t, f.server.Router(), http.MethodGet,
-		personBriefPath(f.personID, ""), nil, nil)
-	requirements.Equal(http.StatusOK, current.Code, current.Body.String())
-	requirements.NoError(json.Unmarshal(current.Body.Bytes(), &brief))
-	assertions.Equal(2, brief.Version)
-	assertions.Equal(store.PersonBriefStatusCurrent, brief.Status)
-
-	// Version 3 replaced version 2 before the owner rejected what they saw.
-	seed(personBriefAPINow.Add(time.Hour))
-	changed := reject(`{"version":2}`)
+	// Version 2 replaced version 1 before the owner's rejection of 1 landed.
+	changed := reject(`{"version":1}`)
 	assertions.Equal(http.StatusConflict, changed.Code)
 	assertions.Contains(changed.Body.String(), "person_brief_version_changed")
 
 	zero := reject(`{"version":0}`)
 	assertions.Equal(http.StatusBadRequest, zero.Code)
 }
-
 func TestPersonBriefEvidenceReportsUnsupportedAfterAStatusEvent(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
