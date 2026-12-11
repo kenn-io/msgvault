@@ -377,7 +377,7 @@ func TestSettingsRestartHidesPeopleInferenceStatusThatFailsToRefresh(t *testing.
 	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
 	assert.NotContains(t, view, "Running: codex-a")
 	assert.NotContains(t, view, "[R] Restart")
-	assert.Contains(t, view, "msgvault restarted, but people inference status didn't reload: connection refused")
+	assert.Contains(t, view, "msgvault restarted, but a reload failed: connection refused")
 	assert.Contains(t, view, "Press i to reload people inference status.")
 	assert.Contains(t, view, "Relaunch msgvault tui to apply search changes.")
 	assert.True(t, model.settings.statusIsError)
@@ -395,7 +395,7 @@ func TestSettingsRestartSaysToReloadBothSettingsAndPeopleInferenceStatus(t *test
 		loads: []SettingsSnapshot{settingsFixture()},
 		status: PeopleInferenceStatus{Configured: "codex-b", ConfiguredFingerprint: "fp-b", ConfiguredEnabled: true,
 			Running: "codex-a", RunningFingerprint: "fp-a", RunningEnabled: true, PendingRestart: true},
-		loadErrors: []error{nil, errors.New("timed out")},
+		loadErrors: []error{nil, errors.New("load people inference status: API error (503)")},
 	}
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
 	model.settingsBackend = backend
@@ -411,8 +411,9 @@ func TestSettingsRestartSaysToReloadBothSettingsAndPeopleInferenceStatus(t *test
 	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
 	assert.NotContains(t, view, "Running: codex-a")
 	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
-	assert.Contains(t, view, "Press Esc, then , to reload Settings.")
-	assert.Contains(t, view, "People inference status didn't reload either: timed out")
+	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
+	assert.Contains(t, view, "Another reload failed: load people inference status: API error (503)")
+	assert.NotContains(t, view, "status: load people inference status")
 	assert.Contains(t, view, "Press i to reload people inference status.")
 	assert.Contains(t, view, "Relaunch msgvault tui to apply search changes.")
 	assert.True(t, model.settings.statusIsError)

@@ -875,7 +875,7 @@ func TestSettingsRestartUnconfirmedSaysToReopenSettings(t *testing.T) {
 	assert.NotContains(t, view, "msgvault daemon restart")
 	assert.NotContains(t, view, "Press R to")
 	assert.NotContains(t, view, "[R]")
-	assert.Contains(t, view, "Press Esc, then , to reload Settings.")
+	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
 
 	_, cmd := sendKey(t, model, key('R'))
 	assert.Nil(t, cmd)
@@ -912,7 +912,7 @@ func TestSettingsRestartReloadFailureSaysToReopenSettings(t *testing.T) {
 	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
 	assert.NotContains(t, view, "Restart pending")
 	assert.NotContains(t, view, "[R]")
-	assert.Contains(t, view, "Press Esc, then , to reload Settings.")
+	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
 
 	backend.loadErr = nil
 	model, _ = sendKey(t, model, keyEsc())
