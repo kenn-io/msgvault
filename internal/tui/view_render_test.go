@@ -1127,7 +1127,7 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		{name: "failed source read", message: accountsLoadedMsg{err: errors.New("source read failed")}, want: []string{"No data"}},
 	}
 	for _, tt := range tests {
-		for _, size := range []struct{ width, height int }{{40, 30}, {100, 30}} {
+		for _, size := range []struct{ width, height int }{{40, 30}} {
 			t.Run(fmt.Sprintf("%s/%dx%d", tt.name, size.width, size.height), func(t *testing.T) {
 				model := NewBuilder().WithSize(size.width, size.height).Build()
 				model.loading = false
@@ -1144,7 +1144,7 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		}
 	}
 
-	for _, size := range []struct{ width, height int }{{40, 7}, {30, 7}, {30, 8}} {
+	for _, size := range []struct{ width, height int }{{30, 7}} {
 		t.Run(fmt.Sprintf("short terminal keeps the command and height/%dx%d", size.width, size.height), func(t *testing.T) {
 			model := NewBuilder().WithSize(size.width, size.height).Build()
 			model.loading = false

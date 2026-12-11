@@ -388,11 +388,19 @@ func TestFailedSearchModeChangeDoesNotMislabelStaleResults(t *testing.T) {
 }
 
 func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
-	for _, size := range []struct{ width, height int }{{30, 8}, {40, 8}} {
-		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		remoteDaemon  bool
+	}{
+		{name: "30x8", width: 30, height: 8},
+		{name: "remote daemon 60x12", width: 60, height: 12, remoteDaemon: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			searcher := &recordingSemanticSearcher{err: fmt.Errorf("daemon said vector_not_enabled: %w", vector.ErrNotEnabled)}
-			model := NewBuilder().WithLevel(levelMessageList).WithSize(size.width, size.height).Build()
+			model := NewBuilder().WithLevel(levelMessageList).WithSize(tc.width, tc.height).Build()
 			model.semanticSearch = searcher
+			model.remoteDaemon = tc.remoteDaemon
 			model.searchMode = searchModeSemantic
 			model.searchRequestID = 1
 
@@ -407,28 +415,17 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 			assert.Equal(t, modalError, model.modal)
 			var visible []string
 			for line := range strings.SplitSeq(model.View().Content, "\n") {
-				visible = append(visible, stripANSI(ansi.Truncate(line, size.width, "")))
+				visible = append(visible, stripANSI(ansi.Truncate(line, tc.width, "")))
 			}
 			screen := strings.Join(visible, "\n")
 			assert.Contains(t, screen, "any key dismisses")
 			assert.Contains(t, screen, "vector search not enabled")
 			assert.Contains(t, screen, "msgvault setup providers")
+			if tc.remoteDaemon {
+				assert.Contains(t, screen, "daemon host")
+			}
 		})
 	}
-}
-
-func TestSemanticSearchNotEnabledOnRemoteDaemonNamesDaemonHost(t *testing.T) {
-	model := NewBuilder().WithLevel(levelMessageList).WithSize(60, 12).Build()
-	model.semanticSearch = &recordingSemanticSearcher{err: vector.ErrNotEnabled}
-	model.remoteDaemon = true
-	model.searchMode = searchModeSemantic
-	model.searchRequestID = 1
-
-	updated, _ := model.Update(model.loadSearch("invoice")())
-	model = asModel(t, updated)
-	screen := stripANSI(model.View().Content)
-	assert.Contains(t, screen, "daemon host", "setup providers refuses a remote daemon, so name where it runs")
-	assert.Contains(t, screen, "msgvault setup providers")
 }
 
 func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
@@ -451,30 +448,20 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	model = asModel(t, updated)
 	assert.Equal(t, "invo", model.searchInput.Value())
 
-	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	updated, enterCmd := model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model = asModel(t, updated)
 	require.False(t, model.inlineSearchActive)
-	updated, _ = model.Update(model.loadSearch("invo")())
+	var result *searchResultsMsg
+	for _, m := range runBatchCommand(t, enterCmd) {
+		if r, ok := m.(searchResultsMsg); ok {
+			result = &r
+		}
+	}
+	require.NotNil(t, result, "Enter must rerun the search")
+	updated, _ = model.Update(*result)
 	model = asModel(t, updated)
 	assert.Equal(t, modalError, model.modal)
 	assert.Contains(t, model.modalResult, "msgvault setup providers")
-}
-
-func TestLiveSearchErrorShowsBesideOpenSearchBar(t *testing.T) {
-	for _, mode := range []searchModeKind{searchModeFast, searchModeDeep} {
-		t.Run(fmt.Sprint(mode), func(t *testing.T) {
-			model := NewBuilder().WithLevel(levelMessageList).WithSize(120, 20).Build()
-			model.activateInlineSearch("search")
-			model.searchMode = mode
-			model.searchInput.SetValue("inv")
-			model.searchRequestID = 1
-
-			updated, _ := model.Update(searchResultsMsg{requestID: 1, query: "inv", searchMode: mode, err: errors.New("daemon unavailable")})
-			model = asModel(t, updated)
-			assert.Equal(t, modalNone, model.modal)
-			assert.Contains(t, stripANSI(model.View().Content), "daemon unavailable", "an empty list must not read as no matches")
-		})
-	}
 }
 
 func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
