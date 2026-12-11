@@ -381,3 +381,26 @@ func TestSettingsViewportListHeightSteadyAcrossDetailHeights(t *testing.T) {
 		assert.NotContains(t, screen.String(), "[PgUp/PgDn] Scroll")
 	}
 }
+
+func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
+	snapshot := settingsManyFieldsSnapshot(30, true)
+	snapshot.Fields[0].Validation.Hint = "Duration such as 30s, 15m, or 2h."
+	backend := &fakePeopleInferenceBackend{fakeSettingsBackend: fakeSettingsBackend{loads: []SettingsSnapshot{snapshot}}}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model = resizeModel(t, model, 100, 22)
+	for range 4 {
+		screen := uv.NewScreenBuffer(100, 22)
+		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+		lines := strings.Split(screen.String(), "\n")
+		footer := -1
+		for i, line := range lines {
+			if strings.HasPrefix(line, "[j/k]") {
+				footer = i
+			}
+		}
+		require.Positive(t, footer)
+		assert.Empty(t, strings.TrimSpace(lines[footer-1]))
+		model, _ = sendKey(t, model, key('j'))
+	}
+}
