@@ -1,0 +1,293 @@
+package signalexport
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"strings"
+
+	"go.kenn.io/msgvault/internal/contentverify"
+	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+const maxMedia int64 = 256 << 20
+
+// verifiedMedia opens contained regular files; long text is bounded and
+// verified in memory. Ordinary media is verified while streaming to storage.
+func verifiedMedia(ctx context.Context, r *reader, p *filePointer, limit int64, long bool) (io.ReadCloser, []byte, string, error) {
+	if p == nil || len(p.Locator.Hash) != 32 {
+		return nil, nil, "invalid_hash", nil
+	}
+	hash := hex.EncodeToString(p.Locator.Hash)
+	name, reason := r.mediaName(hash)
+	if reason != "" {
+		return nil, nil, reason, nil
+	}
+	rel := "files/" + hash[:2] + "/" + name
+	info, err := r.root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, nil, "unsafe_or_nonregular", nil //nolint:nilerr // Unavailable export media is counted and retried instead of failing the import.
+	}
+	if info.Size() > limit {
+		return nil, nil, "oversized", nil
+	}
+	f, err := r.root.Open(rel)
+	if err != nil {
+		return nil, nil, "missing_or_unsafe", nil //nolint:nilerr // Unavailable export media is counted and retried instead of failing the import.
+	}
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, "unsafe_or_nonregular", nil //nolint:nilerr // Unavailable export media is counted and retried instead of failing the import.
+	}
+	if info.Size() > limit {
+		_ = f.Close()
+		return nil, nil, "oversized", nil
+	}
+	if !long {
+		src, err := contentverify.NewReadCloser(f, hash)
+		if err != nil {
+			_ = f.Close()
+			return nil, nil, "invalid_hash", nil //nolint:nilerr // Invalid export media is counted and retried instead of failing the import.
+		}
+		return src, nil, "", nil
+	}
+	data, err := io.ReadAll(io.LimitReader(&export.ContextReader{Context: ctx, Reader: f}, limit+1))
+	err = errors.Join(err, f.Close())
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("read Signal media %s: %w", rel, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, nil, "oversized", nil
+	}
+	if err := contentverify.VerifyBytes(data, hash); err != nil {
+		return nil, nil, "hash_mismatch", nil //nolint:nilerr // Corrupt export media is counted and retried instead of failing the import.
+	}
+	return io.NopCloser(bytes.NewReader(data)), data, "", nil
+}
+
+type mediaResult struct {
+	body             string
+	writes           []store.AttachmentWrite
+	mediaChanged     bool
+	repairedLongText string
+	longTextRepaired bool
+}
+
+func mediaWrites(ctx context.Context, st *store.Store, r *reader, messageID int64, m *standardMessage, opts ImportOptions, s *ImportSummary) (mediaResult, error) {
+	var res mediaResult
+	if m.Text != nil {
+		res.body = m.Text.Body
+	}
+	mediaSlots, err := export.LoadMediaSlots(ctx, st, messageID)
+	if err != nil {
+		return mediaResult{}, err
+	}
+	type slot struct {
+		key  string
+		p    *filePointer
+		long bool
+	}
+	var slots []slot
+	var oldLongText *filePointer
+	if messageID == 0 {
+		slots = make([]slot, 0, len(m.Attachments)+1)
+		for i, a := range m.Attachments {
+			slots = append(slots, slot{key: fmt.Sprintf("attachment:%d", i), p: a.Pointer})
+		}
+		if m.LongText != nil {
+			slots = append(slots, slot{key: "long_text", p: m.LongText, long: true})
+		}
+	} else {
+		// Replays repair missing slots strictly against the saved snapshot's
+		// original attachment hashes and report later attachment changes.
+		hasExistingMedia := len(mediaSlots.Existing) > 0
+		if hasExistingMedia || len(m.Attachments) > 0 || m.LongText != nil {
+			raw, err := st.GetMessageRawContext(ctx, messageID)
+			if err != nil {
+				return mediaResult{}, fmt.Errorf("read saved attachment details: %w", err)
+			}
+			var old chatItem
+			if err := json.Unmarshal(raw, &old); err != nil {
+				return mediaResult{}, fmt.Errorf("read saved attachment details: %w", err)
+			}
+			if old.Standard != nil {
+				res.mediaChanged = attachmentsChanged(old.Standard, m)
+				oldLongText = old.Standard.LongText
+				claimed := map[int]bool{}
+				for i, a := range old.Standard.Attachments {
+					p := a.Pointer
+					if p == nil || len(p.Locator.Hash) == 0 {
+						p = matchingSavedPointer(a, old.Standard.Attachments, m, claimed)
+					}
+					slots = append(slots, slot{key: fmt.Sprintf("attachment:%d", i), p: p})
+				}
+				if old.Standard.LongText != nil {
+					p := old.Standard.LongText
+					if len(p.Locator.Hash) == 0 {
+						p = nil
+						if m.LongText != nil && len(old.Standard.LongText.Locator.Key) > 0 && bytes.Equal(old.Standard.LongText.Locator.Key, m.LongText.Locator.Key) {
+							p = m.LongText
+						}
+					}
+					slots = append(slots, slot{key: "long_text", p: p, long: true})
+				}
+			}
+		}
+	}
+
+	for _, slot := range slots {
+		if !mediaSlots.Pending(slot.key) {
+			if slot.long && messageID != 0 {
+				if prev := mediaSlots.Existing[slot.key]; prev.ContentHash != "" {
+					archived, err := st.GetMessageBodyText(ctx, messageID)
+					if err != nil {
+						return mediaResult{}, err
+					}
+					sameHash := m.LongText != nil && (hex.EncodeToString(m.LongText.Locator.Hash) == prev.ContentHash ||
+						(len(m.LongText.Locator.Hash) == 0 && oldLongText != nil && len(oldLongText.Locator.Key) > 0 && bytes.Equal(oldLongText.Locator.Key, m.LongText.Locator.Key)))
+					if !sameHash || contentverify.VerifyBytes([]byte(archived), prev.ContentHash) != nil {
+						res.mediaChanged = true
+					}
+					res.body = archived
+				}
+			}
+			continue
+		}
+		limit := maxMedia
+		if slot.long {
+			limit = maxRecord
+		}
+		src, data, reason, err := verifiedMedia(ctx, r, slot.p, limit, slot.long)
+		if err != nil {
+			return mediaResult{}, err
+		}
+		write := store.AttachmentWrite{
+			SourcePartKey: slot.key,
+			Filename:      "attachment",
+			MIMEType:      "application/octet-stream",
+			Role:          store.AttachmentRoleStandalone,
+			RoleSource:    store.AttachmentRoleSourceImporterSemantics,
+		}
+		if slot.p != nil {
+			if name := path.Base(strings.ReplaceAll(slot.p.FileName, "\\", "/")); name != "" && name != "." && name != "/" {
+				write.Filename = name
+			}
+			if slot.p.ContentType != "" {
+				write.MIMEType = slot.p.ContentType
+			}
+		}
+		if src != nil {
+			write.StoragePath, write.ContentHash, write.Size, err = export.StoreAttachmentStream(ctx, opts.AttachmentsDir, src, limit)
+			err = errors.Join(err, src.Close())
+			switch {
+			case ctx.Err() != nil:
+				return mediaResult{}, ctx.Err()
+			case errors.Is(err, contentverify.ErrMismatch):
+				reason = "hash_mismatch"
+			case errors.Is(err, export.ErrAttachmentTooLarge):
+				reason = "changed_file"
+			case err != nil:
+				return mediaResult{}, fmt.Errorf("read or store Signal media %s: %w", hex.EncodeToString(slot.p.Locator.Hash), err)
+			}
+			if reason != "" {
+				write.StoragePath, write.ContentHash, write.Size = "", "", 0
+			} else if slot.long {
+				if messageID == 0 {
+					res.body = string(data)
+				} else {
+					res.repairedLongText = string(data)
+					res.longTextRepaired = true
+				}
+			}
+		}
+		if reason != "" {
+			s.AttachmentsMissing++
+			s.MediaMissing[reason]++
+			if slot.long {
+				s.Omitted["incomplete_long_text"]++
+			}
+			if !mediaSlots.Keep(write) {
+				continue
+			}
+		} else {
+			s.AttachmentsStored++
+		}
+		res.writes = append(res.writes, write)
+	}
+	return res, nil
+}
+
+func attachmentsChanged(old, current *standardMessage) bool {
+	if len(old.Attachments) != len(current.Attachments) || (old.LongText == nil) != (current.LongText == nil) {
+		return true
+	}
+	for i := range old.Attachments {
+		if ok, _ := sameAttachmentIdentity(old.Attachments[i], current.Attachments[i]); !ok {
+			return true
+		}
+	}
+	if old.LongText != nil {
+		if ok, _ := samePointerIdentity(old.LongText, current.LongText); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// matchingSavedPointer fills a hashless saved attachment only from a unique,
+// unclaimed attachment in current sharing the same ClientUUID or locator key.
+func matchingSavedPointer(old messageAttachment, originals []messageAttachment, m *standardMessage, claimed map[int]bool) *filePointer {
+	for _, idFn := range []func(messageAttachment) []byte{
+		func(a messageAttachment) []byte { return a.ClientUUID },
+		func(a messageAttachment) []byte {
+			if a.Pointer == nil {
+				return nil
+			}
+			return a.Pointer.Locator.Key
+		},
+	} {
+		val := idFn(old)
+		if len(val) == 0 {
+			continue
+		}
+		origCount := 0
+		for _, a := range originals {
+			if bytes.Equal(val, idFn(a)) {
+				origCount++
+			}
+		}
+		if origCount != 1 {
+			continue
+		}
+		match, count := -1, 0
+		for i, a := range m.Attachments {
+			if a.Pointer != nil && bytes.Equal(val, idFn(a)) {
+				match, count = i, count+1
+			}
+		}
+		if count == 1 && !claimed[match] && compatibleSavedAttachment(old, m.Attachments[match]) {
+			claimed[match] = true
+			return m.Attachments[match].Pointer
+		}
+	}
+	return nil
+}
+
+func compatibleSavedAttachment(old, candidate messageAttachment) bool {
+	if len(old.ClientUUID) > 0 && len(candidate.ClientUUID) > 0 && !bytes.Equal(old.ClientUUID, candidate.ClientUUID) {
+		return false
+	}
+	if old.Pointer != nil && candidate.Pointer != nil {
+		if ok, _ := samePointerIdentity(old.Pointer, candidate.Pointer); !ok {
+			return false
+		}
+	}
+	return true
+}

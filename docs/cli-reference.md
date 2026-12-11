@@ -17,7 +17,7 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import weechat](#import-weechat), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
+| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import signal-export](#import-signal-export), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import weechat](#import-weechat), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
 | Search and browse | [search](#search), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
@@ -3344,6 +3344,29 @@ comes from `[telegram]`. See [Telegram](usage/telegram.md#sync-messages) for
 interrupted runs and skipped chats.
 
 ---
+
+## import signal-export
+
+Available on `main`, unreleased. Import standard messages and available media
+from a native Signal readable directory (`metadata.json` version 1,
+`main.jsonl`, optional `files/`):
+
+```bash
+msgvault import signal-export <export-dir> --phone <your-number>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--phone` | Required | Your Signal phone number in E.164 format (must start with `+`) |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
+
+The export directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`. See
+[Signal readable exports](usage/text-messages.md#import-signal-export) for
+coverage, identity, and limits.
+
+---
+
 ## import-telegram
 
 Import a Telegram Desktop machine-readable JSON export along with available

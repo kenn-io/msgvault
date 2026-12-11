@@ -17,6 +17,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 |---|---|
 | [WhatsApp](#import-whatsapp) | Decrypted Android `msgstore.db`, Apple `ChatStorage.sqlite`, or unpacked per-chat TXT |
 | [Signal](#import-signal) | Signal Android backup decrypted by signalbackup-tools |
+| [Signal readable export](#import-signal-export) | Native version-1 directory (`metadata.json`, `main.jsonl`, optional `files/`) |
 | [iMessage](#import-imessage) | macOS `chat.db` |
 | [iMazing Messages](#import-imazing-csv) | CSV export root or `csv/` directory |
 | [Google Voice](#import-gvoice) | Google Takeout Voice directory |
@@ -978,3 +979,20 @@ the last message of a log changed in the last three minutes, since WeeChat
 may still add lines to it; pass `--settled` when the logs are copies or
 WeeChat has stopped. Archived messages keep the text, sender, and time of their first import,
 including when you later pass a different `--timezone`.
+
+## import signal-export
+
+Available on `main`, unreleased. Import a native Signal readable export
+directory containing `metadata.json` (version 1), `main.jsonl`, and optional
+`files/` media:
+
+```bash
+msgvault import signal-export /path/to/signal-export --phone "+447700900000"
+```
+
+Pass `--phone` in E.164 format. Contacts resolve using Signal's `signal_aci`
+and `signal_pni` identifiers plus phone matching (`EnsureParticipantByPhone`),
+matching `import signal`. Re-running with a newer export adds new messages and
+repairs missing attachment slots while preserving each message's first archived
+snapshot. Pass `--no-default-identity` to skip confirming `--phone` as this
+source's "me" identity.
