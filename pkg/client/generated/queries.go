@@ -1290,6 +1290,45 @@ type ListPersonRelationshipsQuery struct {
 	IncludeEnded *bool `json:"include_ended,omitempty"`
 }
 
+type GetPersonCardQuery struct {
+	// AsOf RFC3339 evaluation time; defaults to collection time
+	AsOf *string `json:"as_of,omitempty"`
+
+	// MaxItems Ranked follow-up items (default 3, range 1-10)
+	MaxItems *int64 `json:"max_items,omitempty" validate:"omitempty,gte=1,lte=10"`
+
+	// MaxBytes Rendered payload byte budget (default 16384, range 2048-65536)
+	MaxBytes *int64 `json:"max_bytes,omitempty" validate:"omitempty,gte=2048,lte=65536"`
+
+	// Format json (default) or markdown; both return a JSON envelope
+	Format *GetPersonCardQueryFormat `json:"format,omitempty"`
+}
+
+func (g GetPersonCardQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if g.MaxItems != nil {
+		if err := typesValidator.Var(g.MaxItems, "omitempty,gte=1,lte=10"); err != nil {
+			errors = errors.Append("MaxItems", err)
+		}
+	}
+	if g.MaxBytes != nil {
+		if err := typesValidator.Var(g.MaxBytes, "omitempty,gte=2048,lte=65536"); err != nil {
+			errors = errors.Append("MaxBytes", err)
+		}
+	}
+	if g.Format != nil {
+		if v, ok := any(g.Format).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Format", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type ListPersonFactTargetsQuery struct {
 	// IncludeSensitive Include sensitive targets
 	IncludeSensitive *bool `json:"include_sensitive,omitempty"`

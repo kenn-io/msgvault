@@ -155,6 +155,7 @@ type ServeOptions struct {
 	OrganizationBackend    peoplebrowser.OrganizationLister
 	ChatDiscoveryBackend   ChatDiscoveryBackend
 	PersonAgendaBackend    PersonAgendaBackend
+	PersonCardsBackend     PersonCardsBackend
 	PersonTierBackend      PersonTierBackend
 	Kata                   KataBackend
 	ContactRoutesBackend   ContactRoutesBackend
@@ -527,6 +528,7 @@ func newMCPServerWithPolicy(
 		calendar:             opts.Calendar,
 		calEvents:            opts.CalEvents,
 		personAgendaBackend:  opts.PersonAgendaBackend,
+		personCards:          opts.PersonCardsBackend,
 		personTierBackend:    opts.PersonTierBackend,
 		kata:                 opts.Kata,
 		identityReview:       opts.IdentityReview,

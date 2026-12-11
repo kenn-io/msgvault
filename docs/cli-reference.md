@@ -5171,6 +5171,24 @@ the operation without enabling scheduled sweeps.
 
 ---
 
+## person card
+
+Read an owner-only, bounded brief for one person before a meeting or reply.
+
+```bash
+msgvault person card <person-ref> [--format markdown|json] [--json] [--as-of <rfc3339>] [--max-items 3] [--max-bytes 16384]
+```
+
+`<person-ref>` accepts a numeric person ID, `person:<id>`, `participant:<id>`,
+or `email:<address>` without creating contacts. Ambiguous email matches,
+observed-only participants, and unknown references return explicit status values.
+`--format` defaults to `markdown`; `--json` overrides `--format` and prints the
+full JSON envelope. `--as-of` evaluates overdue and staleness checks at the
+given timestamp without reconstructing historical profiles. Private notes,
+sensitive attributes, and media are excluded.
+
+---
+
 ## person brief
 
 Read a short summary before your next conversation with someone, or generate a

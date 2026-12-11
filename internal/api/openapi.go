@@ -484,7 +484,8 @@ import (
 // 5.87.0 adds Google Contacts sign-in through the daemon's loopback callback.
 // 5.88.0 adds person_id, cadence and last_contact_channel to relationship rows, and cadence filters to POST /api/v1/relationships.
 // 5.89.0 adds owner-only contact delivery policy read and write routes.
-const APISchemaVersion = "5.89.0"
+// 5.90.0 adds owner-only GET /api/v1/people/{ref}/card for bounded cited person cards.
+const APISchemaVersion = "5.90.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -492,6 +493,7 @@ func OpenAPIDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(false)
 	hardenSourceStatusPublicSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, false)
+	hardenPersonCardSchemas(doc, false)
 	relaxResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	return doc
@@ -501,6 +503,7 @@ func openAPIClientDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(true)
 	hardenSourceStatusClientSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, true)
+	hardenPersonCardSchemas(doc, true)
 	clearResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	applyClientCodegenExtensions(doc)
@@ -825,11 +828,24 @@ var embeddingStatusNullableFields = map[string][]string{
 	"EmbeddingSchedulerState": {"slot_held_since"},
 }
 
+var personCardNullableFields = map[string][]string{
+	"PersonCardResult": {"card", "content", "participant_id"},
+	"PersonCardCard":   {"last_interaction", "brief"},
+}
+
+func hardenPersonCardSchemas(doc *huma.OpenAPI, client bool) {
+	hardenNullableObjectFields(doc, personCardNullableFields, client)
+}
+
 func hardenEmbeddingStatusSchemas(doc *huma.OpenAPI, client bool) {
+	hardenNullableObjectFields(doc, embeddingStatusNullableFields, client)
+}
+
+func hardenNullableObjectFields(doc *huma.OpenAPI, fields map[string][]string, client bool) {
 	if doc == nil || doc.Components == nil || doc.Components.Schemas == nil {
 		return
 	}
-	for schemaName, names := range embeddingStatusNullableFields {
+	for schemaName, names := range fields {
 		if !client {
 			nullablePublicObjectRefs(doc, schemaName, names...)
 			continue
