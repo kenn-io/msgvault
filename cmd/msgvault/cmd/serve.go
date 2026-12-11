@@ -3828,9 +3828,9 @@ func (a *storeAPIAdapter) ListPersonBriefEvidenceContext(
 }
 
 func (a *storeAPIAdapter) RejectPersonBriefContext(
-	ctx context.Context, personID int64, reason string, at time.Time,
+	ctx context.Context, personID int64, version int, reason string, at time.Time,
 ) (*store.PersonBrief, error) {
-	return a.store.RejectPersonBriefContext(ctx, personID, reason, at)
+	return a.store.RejectPersonBriefContext(ctx, personID, version, reason, at)
 }
 
 func (a *storeAPIAdapter) GetPersonBriefEnrollmentContext(

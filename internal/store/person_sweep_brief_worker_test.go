@@ -577,7 +577,7 @@ func TestPersonSweepWorkerSchedulesRejectedBriefWithoutNewActivity(t *testing.T)
 	profile, err := f.config.Profile()
 	require.NoError(err)
 	sweepCursorsToHighWater(t, f.journal.store, f.journal.alicePersonID, profile, f.now)
-	_, err = f.journal.store.RejectPersonBriefContext(t.Context(), f.journal.alicePersonID,
+	_, err = f.journal.store.RejectPersonBriefContext(t.Context(), f.journal.alicePersonID, 0,
 		"The summary missed the point", f.now)
 	require.NoError(err)
 	regenerated, err := f.worker.Run(t.Context(), request)
@@ -621,7 +621,7 @@ func TestPersonSweepWorkerDoesNotRestoreRejectedEventMemoryFromAnInFlightWindow(
 		f.journal.aliceID, f.now.Add(-time.Hour))
 	addSweepBody(t, f.journal, newMessage, "I started a new role yesterday.")
 	f.runner.afterBrief = func() {
-		rejected, rejectErr := st.RejectPersonBriefContext(t.Context(), personID,
+		rejected, rejectErr := st.RejectPersonBriefContext(t.Context(), personID, 0,
 			"The event question was not wanted", f.now)
 		require.NoError(rejectErr)
 		assert.Equal(prior.Version, rejected.Version)

@@ -20,6 +20,9 @@ var (
 	// ErrPersonBriefNotFound reports that the requested brief version does not
 	// exist, including the case where no version is current.
 	ErrPersonBriefNotFound = errors.New("person brief not found")
+	// ErrPersonBriefVersionChanged reports that a rejection named a version a
+	// newer one has since replaced, so nothing was rejected.
+	ErrPersonBriefVersionChanged = errors.New("person brief version is no longer current")
 )
 
 // Brief version statuses. At most one version per person is current; a
@@ -441,19 +444,35 @@ func (s *Store) ListPersonBriefEvidenceContext(
 // RejectPersonBriefContext rejects the current version. The row keeps its
 // structure and rendered text; only the owner's verdict is recorded, and the
 // next regeneration produces the next version.
+//
+// A positive version rejects only that version, in the same statement that
+// checks it is current, so a generation landing first cannot redirect the
+// rejection to a version the owner never saw. If that version is already
+// rejected, it is returned unchanged: a retry after a lost response succeeds
+// without touching a newer version. If a newer version replaced it,
+// ErrPersonBriefVersionChanged reports that nothing was rejected. Zero
+// rejects whichever version is current.
 func (s *Store) RejectPersonBriefContext(
-	ctx context.Context, personID int64, reason string, at time.Time,
+	ctx context.Context, personID int64, version int, reason string, at time.Time,
 ) (*PersonBrief, error) {
 	if at.IsZero() {
 		return nil, errors.New("reject person brief: rejection time is required")
 	}
+	if version < 0 {
+		return nil, errors.New("reject person brief: version must not be negative")
+	}
 	var brief *PersonBrief
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE person_briefs
+		update := `UPDATE person_briefs
 			SET status = ?, rejected_at = ?, rejected_reason = ?
-			WHERE person_id = ? AND status = ?`,
-			PersonBriefStatusRejected, at.UTC(), strings.TrimSpace(reason),
-			personID, PersonBriefStatusCurrent)
+			WHERE person_id = ? AND status = ?`
+		args := []any{PersonBriefStatusRejected, at.UTC(), strings.TrimSpace(reason),
+			personID, PersonBriefStatusCurrent}
+		if version > 0 {
+			update += ` AND version = ?`
+			args = append(args, version)
+		}
+		result, err := tx.ExecContext(ctx, update, args...)
 		if err != nil {
 			return fmt.Errorf("reject person %d brief: %w", personID, err)
 		}
@@ -461,17 +480,31 @@ func (s *Store) RejectPersonBriefContext(
 		if err != nil {
 			return fmt.Errorf("reject person %d brief: %w", personID, err)
 		}
-		if changed == 0 {
+		if changed == 0 && version == 0 {
 			return fmt.Errorf("person %d has no current brief: %w", personID, ErrPersonBriefNotFound)
 		}
-		row := tx.QueryRowContext(ctx, `SELECT `+personBriefColumns+`
+		query := `SELECT ` + personBriefColumns + `
 			FROM person_briefs WHERE person_id = ? AND status = ?
-			ORDER BY version DESC LIMIT 1`, personID, PersonBriefStatusRejected)
-		rejected, err := scanPersonBrief(row)
+			ORDER BY version DESC LIMIT 1`
+		args = []any{personID, PersonBriefStatusRejected}
+		if version > 0 {
+			query = `SELECT ` + personBriefColumns + `
+				FROM person_briefs WHERE person_id = ? AND version = ?`
+			args = []any{personID, version}
+		}
+		named, err := scanPersonBrief(tx.QueryRowContext(ctx, query, args...))
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("person %d has no brief version %d: %w",
+				personID, version, ErrPersonBriefNotFound)
+		}
 		if err != nil {
 			return err
 		}
-		brief = &rejected
+		if named.Status != PersonBriefStatusRejected {
+			return fmt.Errorf("person %d brief version %d: %w",
+				personID, version, ErrPersonBriefVersionChanged)
+		}
+		brief = &named
 		return nil
 	})
 	if err != nil {

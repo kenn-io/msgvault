@@ -103,6 +103,31 @@ func TestPathTraversalInContentHash(t *testing.T) {
 	assert.True(found, "expected 'invalid content hash' error, got errors: %v", stats.Errors)
 }
 
+func TestAttachmentsWithOpenerKeepsAnExistingFileAndCountsSkips(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "export.zip")
+	require.NoError(os.WriteFile(zipPath, []byte("someone else's file"), 0o600))
+	open := func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("data")), nil
+	}
+
+	stats := AttachmentsWithOpener(zipPath, []query.AttachmentInfo{
+		{Filename: "a.pdf", ContentHash: hash},
+		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
+		{Filename: "bad.pdf", ContentHash: "not-a-hash"},
+	}, open)
+
+	assert.Equal(1, stats.Count)
+	assert.Equal(2, stats.Skipped)
+	assert.Equal(filepath.Join(dir, "export_1.zip"), stats.ZipPath)
+	kept, err := os.ReadFile(zipPath)
+	require.NoError(err)
+	assert.Equal("someone else's file", string(kept))
+}
+
 func TestContentHashValidation(t *testing.T) {
 	tests := []struct {
 		name    string

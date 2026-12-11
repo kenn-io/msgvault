@@ -35,13 +35,12 @@ type ExportResultMsg struct {
 	retry tea.Cmd
 }
 
-// retryableAction gives a failed action's result the command that repeats
-// it, unless the action already named a narrower retry.
+// retryableAction gives a failed action's result the command that repeats it.
 func retryableAction(run func() ExportResultMsg, wrap func(ExportResultMsg) tea.Msg) tea.Cmd {
 	var action tea.Cmd
 	action = func() tea.Msg {
 		result := run()
-		if result.Err != nil && !result.permanent && result.retry == nil {
+		if result.Err != nil && !result.permanent {
 			result.retry = action
 		}
 		return wrap(result)
@@ -609,8 +608,9 @@ func (c *ActionController) ExportAttachments(detail *query.MessageDetail, select
 }
 
 // exportAttachmentsZip writes attachments into a new ZIP named after
-// zipFilename in the output directory. Each run, retries included, takes an
-// unused name, so it never replaces an earlier ZIP or another file.
+// zipFilename in the output directory. Each run, retries included, gets an
+// unused name from the exporter, so it never replaces an earlier ZIP or
+// another file.
 func (c *ActionController) exportAttachmentsZip(
 	zipFilename, attachmentsDir string, attachments []query.AttachmentInfo,
 ) tea.Cmd {
@@ -619,12 +619,7 @@ func (c *ActionController) exportAttachmentsZip(
 		if err != nil {
 			return ExportResultMsg{Title: "Export Failed", Err: err}
 		}
-		reserved, zipPath, err := export.CreateExclusiveFile(filepath.Join(outputDir, zipFilename), 0o600)
-		if err != nil {
-			return ExportResultMsg{Title: "Export Failed", Err: err}
-		}
-		_ = reserved.Close()
-		stats := c.exportSelectedAttachments(zipPath, attachmentsDir, attachments)
+		stats := c.exportSelectedAttachments(filepath.Join(outputDir, zipFilename), attachmentsDir, attachments)
 		msg := ExportResultMsg{Title: "Export Complete", Result: export.FormatExportResult(stats)}
 		// Title a write error or an empty export as failed. A partial export
 		// still reports its ZIP and the error list under "Export Complete".
@@ -636,20 +631,9 @@ func (c *ActionController) exportAttachmentsZip(
 		}
 		// When every exportable attachment made it in, only links or invalid
 		// entries failed, and repeating the export cannot add them.
-		msg.permanent = msg.Err != nil && !stats.WriteError && stats.Count == exportableAttachments(attachments)
+		msg.permanent = msg.Err != nil && !stats.WriteError && stats.Count+stats.Skipped == len(attachments)
 		return msg
 	}, exportResult)
-}
-
-// exportableAttachments counts the attachments a ZIP export can hold.
-func exportableAttachments(attachments []query.AttachmentInfo) int {
-	n := 0
-	for _, att := range attachments {
-		if att.URL == "" && export.ValidateContentHash(att.ContentHash) == nil {
-			n++
-		}
-	}
-	return n
 }
 
 // DownloadAttachment writes one exact attachment into the local output
@@ -702,14 +686,7 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			target = exported.Path
 			savedPath = exported.Path
 		}
-		result := c.openAttachmentTarget(att, target, savedPath)
-		if result.Err != nil {
-			// Retry only the opener, so the saved file is not downloaded again.
-			result.retry = retryableAction(func() ExportResultMsg {
-				return c.openAttachmentTarget(att, target, savedPath)
-			}, exportResult)
-		}
-		return result
+		return c.openAttachmentTarget(att, target, savedPath)
 	}, exportResult)
 }
 
@@ -740,10 +717,11 @@ func (c *ActionController) openAttachmentTarget(att query.AttachmentInfo, target
 	return ExportResultMsg{Title: "Attachment Opened", Result: result}
 }
 
-// exportOneAttachment saves att and marks it untrusted. A set saved.Path is
-// a copy an earlier try could not mark, so a retry only marks it.
+// exportOneAttachment saves att and marks it untrusted. saved is the copy an
+// earlier try left; a retry reuses it while it still exists and downloads
+// again once it is gone.
 func (c *ActionController) exportOneAttachment(att query.AttachmentInfo, saved *export.ExportedFile) (export.ExportedFile, error) {
-	if saved.Path == "" {
+	if _, err := os.Stat(saved.Path); err != nil {
 		if att.URL != "" {
 			return export.ExportedFile{}, errors.New("URL-backed attachments can be opened but not downloaded")
 		}

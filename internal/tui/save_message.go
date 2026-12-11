@@ -42,8 +42,10 @@ func (c *ActionController) SaveMessage(detail *query.MessageDetail) tea.Cmd {
 		if err != nil {
 			return fail(fmt.Errorf("read message: %w", err))
 		}
+		// A later sync or duplicate merge can supply the raw email, so a
+		// retry can succeed.
 		if len(raw) == 0 {
-			return unsaveable("raw email is not available in the archive")
+			return fail(errors.New("raw email is not available in the archive"))
 		}
 		// Use only the local numeric ID, never untrusted headers, in the name.
 		name := filepath.Join(dir, fmt.Sprintf("message-%d.eml", id))

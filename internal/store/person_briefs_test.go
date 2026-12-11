@@ -271,14 +271,14 @@ func TestPersonBriefRejectionAppliesToCurrentVersionOnly(t *testing.T) {
 	f.applyBrief(t, f.briefInsert(1000, personBriefNow))
 	rejectedAt := personBriefNow.Add(2 * time.Hour)
 
-	rejected, err := f.store.RejectPersonBriefContext(t.Context(), f.personID, "wrong person", rejectedAt)
+	rejected, err := f.store.RejectPersonBriefContext(t.Context(), f.personID, 0, "wrong person", rejectedAt)
 	require.NoError(err)
 	assert.Equal(PersonBriefStatusRejected, rejected.Status)
 	assert.Equal("wrong person", rejected.RejectedReason)
 	require.NotNil(rejected.RejectedAt)
 	assert.True(rejectedAt.Equal(*rejected.RejectedAt))
 
-	_, err = f.store.RejectPersonBriefContext(t.Context(), f.personID, "again", rejectedAt)
+	_, err = f.store.RejectPersonBriefContext(t.Context(), f.personID, 0, "again", rejectedAt)
 	require.ErrorIs(err, ErrPersonBriefNotFound, "only a current version can be rejected")
 	_, err = f.store.GetPersonBriefContext(t.Context(), f.personID, 0)
 	require.ErrorIs(err, ErrPersonBriefNotFound)
@@ -289,6 +289,47 @@ func TestPersonBriefRejectionAppliesToCurrentVersionOnly(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(PersonBriefStatusRejected, history.Status,
 		"a rejected version stays readable in history")
+}
+
+func TestPersonBriefRejectionBoundToVersion(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newPersonBriefFixture(t, "reject-version")
+	f.applyBrief(t, f.briefInsert(1000, personBriefNow))
+	rejectedAt := personBriefNow.Add(time.Hour)
+
+	rejected, err := f.store.RejectPersonBriefContext(t.Context(), f.personID, 1, "stale", rejectedAt)
+	require.NoError(err)
+	assert.Equal(1, rejected.Version)
+	assert.Equal(PersonBriefStatusRejected, rejected.Status)
+
+	// The response was lost and a generation made version 2 current before the
+	// retry. The retry reports version 1 as rejected and leaves version 2 alone.
+	f.applyBrief(t, f.briefInsert(2000, personBriefNow.Add(2*time.Hour)))
+	retried, err := f.store.RejectPersonBriefContext(t.Context(), f.personID, 1, "stale",
+		rejectedAt.Add(time.Minute))
+	require.NoError(err)
+	assert.Equal(1, retried.Version)
+	assert.Equal("stale", retried.RejectedReason)
+	require.NotNil(retried.RejectedAt)
+	assert.True(rejectedAt.Equal(*retried.RejectedAt), "a retry keeps the first rejection")
+	current, err := f.store.GetPersonBriefContext(t.Context(), f.personID, 0)
+	require.NoError(err)
+	assert.Equal(2, current.Version)
+	assert.Equal(PersonBriefStatusCurrent, current.Status)
+
+	// Version 3 replaces version 2 before the owner's rejection of 2 lands.
+	f.applyBrief(t, f.briefInsert(3000, personBriefNow.Add(3*time.Hour)))
+	_, err = f.store.RejectPersonBriefContext(t.Context(), f.personID, 2, "late", rejectedAt)
+	require.ErrorIs(err, ErrPersonBriefVersionChanged)
+	current, err = f.store.GetPersonBriefContext(t.Context(), f.personID, 0)
+	require.NoError(err)
+	assert.Equal(3, current.Version, "a changed version rejects nothing")
+
+	_, err = f.store.RejectPersonBriefContext(t.Context(), f.personID, 9, "missing", rejectedAt)
+	require.ErrorIs(err, ErrPersonBriefNotFound)
+	_, err = f.store.RejectPersonBriefContext(t.Context(), f.personID, -1, "negative", rejectedAt)
+	require.Error(err)
 }
 
 func TestPersonBriefEvidencePointersReportSupportFromStatusEvents(t *testing.T) {
@@ -404,7 +445,7 @@ func TestPersonBriefReadsReportMissingVersions(t *testing.T) {
 	require.ErrorIs(err, ErrPersonBriefNotFound)
 	_, err = f.store.GetPersonBriefContext(t.Context(), f.personID, 7)
 	require.ErrorIs(err, ErrPersonBriefNotFound)
-	_, err = f.store.RejectPersonBriefContext(t.Context(), f.personID, "none", personBriefNow)
+	_, err = f.store.RejectPersonBriefContext(t.Context(), f.personID, 0, "none", personBriefNow)
 	require.ErrorIs(err, ErrPersonBriefNotFound)
 
 	// A person with no versions lists an empty history rather than failing:

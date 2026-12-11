@@ -15500,6 +15500,11 @@ components:
       properties:
         reason:
           type: string
+        version:
+          description: Reject only this version; 409 person_brief_version_changed when a newer version replaced it
+          format: int64
+          minimum: 1
+          type: integer
       type: object
     RejectedCandidate:
       additionalProperties: true
@@ -18685,7 +18690,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.91.0
+  version: 5.92.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -31498,6 +31503,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
           description: Error
         "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "409":
           content:
             application/json:
               schema:

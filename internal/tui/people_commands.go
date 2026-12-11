@@ -340,12 +340,17 @@ func (m Model) handlePeopleDirectoryDrift() (tea.Model, tea.Cmd) {
 }
 
 // peopleFormRetryHint names the key that submits the form again, unless the
-// daemon refused the request itself: then the draft must change first.
+// daemon refused the request itself: then the draft must change first. An
+// expired credential, a timeout, and rate limiting are not refusals of the
+// draft; signing in again or waiting lets the same submit succeed.
 func peopleFormRetryHint(err error, saveKey string) string {
 	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok &&
-		apiErr.Status >= 400 && apiErr.Status < 500 &&
-		apiErr.Status != http.StatusRequestTimeout && apiErr.Status != http.StatusTooManyRequests {
-		return ""
+		apiErr.Status >= 400 && apiErr.Status < 500 {
+		switch apiErr.Status {
+		case http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		default:
+			return ""
+		}
 	}
 	return " " + saveKey + " to retry."
 }

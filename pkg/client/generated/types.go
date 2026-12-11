@@ -15477,6 +15477,13 @@ func (r Reference) Validate() error {
 
 type RejectPersonBriefRequest struct {
 	Reason *string `json:"reason,omitzero"`
+
+	// Version Reject only this version; 409 person_brief_version_changed when a newer version replaced it
+	Version *int64 `json:"version,omitempty" validate:"omitempty,gte=1"`
+}
+
+func (r RejectPersonBriefRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
 type RejectedCandidate struct {

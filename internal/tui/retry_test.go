@@ -107,32 +107,41 @@ func TestBlockedAttachmentOffersNoRetry(t *testing.T) {
 }
 
 func TestSaveMessageFailureRetrySavesTheMessage(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	t.Chdir(t.TempDir())
-	calls := 0
-	model := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42}).Build()
-	model.actions = NewActionController(&querytest.MockEngine{
-		GetMessageRawFunc: func(context.Context, int64) ([]byte, error) {
-			calls++
-			if calls == 1 {
-				return nil, errors.New("archive unavailable")
-			}
-			return []byte("Subject: Test\r\n\r\nBody"), nil
-		},
-	}, "", nil)
-	model, cmd := sendKey(t, model, key('s'))
-	require.NotNil(cmd)
-	model = sendMsg(t, model, cmd())
+	// A sync or duplicate merge can supply a raw email the archive lacked.
+	for name, firstErr := range map[string]error{
+		"read error":  errors.New("archive unavailable"),
+		"missing raw": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			t.Chdir(t.TempDir())
+			calls := 0
+			model := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42}).Build()
+			model.actions = NewActionController(&querytest.MockEngine{
+				GetMessageRawFunc: func(context.Context, int64) ([]byte, error) {
+					calls++
+					if calls == 1 {
+						return nil, firstErr
+					}
+					return []byte("Subject: Test\r\n\r\nBody"), nil
+				},
+			}, "", nil)
+			model, cmd := sendKey(t, model, key('s'))
+			require.NotNil(cmd)
+			model = sendMsg(t, model, cmd())
+			assert.Equal("Save Failed", model.modalResultTitle)
 
-	model, cmd = sendKey(t, model, key('r'))
-	require.NotNil(cmd)
-	assert.True(model.savingMessage)
-	model = sendMsg(t, model, runPeopleCommandMessage[saveMessageResultMsg](t, cmd))
+			model, cmd = sendKey(t, model, key('r'))
+			require.NotNil(cmd)
+			assert.True(model.savingMessage)
+			model = sendMsg(t, model, runPeopleCommandMessage[saveMessageResultMsg](t, cmd))
 
-	assert.Equal("Message Saved", model.modalResultTitle)
-	_, err := os.Stat("message-42.eml")
-	require.NoError(err)
+			assert.Equal("Message Saved", model.modalResultTitle)
+			_, err := os.Stat("message-42.eml")
+			require.NoError(err)
+		})
+	}
 }
 
 func TestStagingFailureKeepsTheBatchForRetry(t *testing.T) {
@@ -169,13 +178,38 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
 	assert.Equal("[r retry] Brief command failed: daemon unavailable", model.peopleState.briefNotice)
 
+	// The first reject may have landed with its response lost, and a
+	// generation made version 3 current since. The retry still names version
+	// 2, the one on screen, so the daemon never rejects version 3.
 	backend.rejectErr = nil
+	newer := testPersonBrief()
+	newer.Version = 3
+	backend.brief = newer
 	model, cmd := sendKey(t, model, key('r'))
 	require.NotNil(cmd)
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
 
 	assert.Equal([]string{"wrong thread", "wrong thread"}, backend.rejectRequests)
+	assert.Equal([]int{2, 2}, backend.rejectVersions)
 	assert.Equal("Brief rejected.", model.peopleState.briefNotice)
+}
+
+func TestBriefRejectOfReplacedVersionReloadsWithoutRetry(t *testing.T) {
+	assert := assert.New(t)
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		rejectErr: &daemonclient.APIError{
+			Status: http.StatusConflict, Code: "person_brief_version_changed", Message: "replaced",
+		},
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
+
+	assert.Equal([]int{2}, backend.rejectVersions)
+	assert.Equal("Brief version 2 is no longer current; nothing was rejected.",
+		model.peopleState.briefNotice)
+	assert.Equal(peopleBriefCommandNone, model.peopleState.briefRetry.command)
+	assert.True(model.peopleState.briefLoading, "the newer version loads in place of the replaced one")
 }
 
 func TestBriefRetryWaitsForRunningWork(t *testing.T) {
@@ -214,6 +248,7 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 	require := require.New(t)
 	backend := &fakePeopleAttributesBackend{setAttributeErrs: []error{
 		errors.New("daemon unavailable"),
+		&daemonclient.APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "token expired"},
 		&daemonclient.APIError{Status: http.StatusBadRequest, Code: "attribute_value_invalid", Message: "too long"},
 	}}
 	model := peopleOverviewNotesModel(backend, true)
@@ -229,11 +264,16 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
 	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.notice)
 
+	// Signing in again fixes an expired credential, so the same draft can save.
+	model, save = sendKey(t, model, ctrlS)
+	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+	assert.Contains(model.peopleState.form.notice, "Ctrl+S to retry.")
+
 	model, save = sendKey(t, model, ctrlS)
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
 	assert.NotContains(model.peopleState.form.notice, "retry")
-	require.Len(backend.setRequests, 2)
-	assert.Equal("x", *backend.setRequests[1].Value.Text)
+	require.Len(backend.setRequests, 3)
+	assert.Equal("x", *backend.setRequests[2].Value.Text)
 }
 
 func exportRetryController(t *testing.T, data map[string][]byte) (*ActionController, string) {
@@ -409,6 +449,56 @@ func TestMarkingFailureRetryMarksSavedCopy(t *testing.T) {
 			} else {
 				assert.Empty(opened)
 			}
+		})
+	}
+}
+
+func TestRetryDownloadsAgainWhenTheSavedCopyIsGone(t *testing.T) {
+	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
+	for _, name := range []string{"download", "open"} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
+			saved := filepath.Join(outputDir, "contract.pdf")
+			marks := 0
+			ctrl.markUntrusted = func(path string) error {
+				marks++
+				if marks == 1 {
+					return errors.New("marker unavailable")
+				}
+				_, err := os.Stat(path)
+				return err
+			}
+			opens := 0
+			ctrl.openTarget = func(context.Context, string) error {
+				opens++
+				if name == "open" && opens == 1 {
+					return errors.New("no opener")
+				}
+				return nil
+			}
+			cmd := ctrl.DownloadAttachment(att)
+			if name == "open" {
+				ctrl.markUntrusted = func(path string) error {
+					_, err := os.Stat(path)
+					return err
+				}
+				cmd = ctrl.OpenAttachment(att)
+			}
+
+			first := runPeopleCommandMessage[ExportResultMsg](t, cmd)
+			require.Error(first.Err)
+			require.NotNil(first.retry)
+			// The reader deletes the copy the error box named before retrying.
+			require.NoError(os.Remove(saved))
+
+			retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+			require.NoError(retried.Err)
+			got, err := os.ReadFile(saved)
+			require.NoError(err)
+			assert.Equal("contract", string(got))
 		})
 	}
 }

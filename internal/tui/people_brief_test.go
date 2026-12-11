@@ -31,6 +31,7 @@ type fakePeopleBriefBackend struct {
 	run              *peoplebrowser.PersonBriefRun
 	generateErr      error
 	rejectRequests   []string
+	rejectVersions   []int
 	rejected         *peoplebrowser.PersonBrief
 	rejectErr        error
 }
@@ -76,9 +77,10 @@ func (b *fakePeopleBriefBackend) GeneratePersonBrief(
 }
 
 func (b *fakePeopleBriefBackend) RejectPersonBrief(
-	_ context.Context, _ int64, reason string,
+	_ context.Context, _ int64, version int, reason string,
 ) (*peoplebrowser.PersonBrief, error) {
 	b.rejectRequests = append(b.rejectRequests, reason)
+	b.rejectVersions = append(b.rejectVersions, version)
 	if b.rejectErr != nil {
 		return nil, b.rejectErr
 	}
@@ -518,7 +520,7 @@ func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
 		assert := assert.New(t)
 		model, pending := settledModel(t, func(m *Model) tea.Cmd {
 			m.peopleState.requestID++
-			cmd := m.runPeopleBriefCommand(peopleBriefCommandGenerate, 51, "")
+			cmd := m.runPeopleBriefCommand(peopleBriefCommandGenerate, 51, "", 0)
 			m.peopleState.briefCommandRunning = true
 			m.loading = true
 			return cmd

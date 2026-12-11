@@ -46,14 +46,18 @@ type peopleBriefLoadedMsg struct {
 }
 
 // peopleBriefRetry is the failed command r repeats; the zero value means none.
+// version is the brief a reject named, so a retry never rejects a version
+// generated after the owner looked.
 type peopleBriefRetry struct {
 	command peopleBriefCommand
 	reason  string
+	version int
 }
 
 type peopleBriefCommandMsg struct {
 	command                peopleBriefCommand
 	reason                 string
+	version                int
 	enrollment             *peoplebrowser.PersonBriefEnrollment
 	run                    *peoplebrowser.PersonBriefRun
 	brief                  *peoplebrowser.PersonBrief
@@ -165,7 +169,7 @@ func (m Model) handlePeopleBriefLoaded(msg peopleBriefLoadedMsg) (tea.Model, tea
 }
 
 func (m Model) runPeopleBriefCommand(
-	command peopleBriefCommand, personID int64, reason string,
+	command peopleBriefCommand, personID int64, reason string, version int,
 ) tea.Cmd {
 	writer, ok := m.peopleBriefWriter()
 	if !ok {
@@ -176,8 +180,9 @@ func (m Model) runPeopleBriefCommand(
 	presentationGeneration := m.presentationGeneration
 	result := func() peopleBriefCommandMsg {
 		msg := peopleBriefCommandMsg{
-			command: command, reason: reason, requestID: requestID, participantID: participantID,
-			personID: personID, presentationGeneration: presentationGeneration,
+			command: command, reason: reason, version: version, requestID: requestID,
+			participantID: participantID, personID: personID,
+			presentationGeneration: presentationGeneration,
 		}
 		switch command {
 		case peopleBriefCommandEnroll:
@@ -188,7 +193,7 @@ func (m Model) runPeopleBriefCommand(
 		case peopleBriefCommandGenerate:
 			msg.run, msg.err = writer.GeneratePersonBrief(context.Background(), personID)
 		case peopleBriefCommandReject:
-			msg.brief, msg.err = writer.RejectPersonBrief(context.Background(), personID, reason)
+			msg.brief, msg.err = writer.RejectPersonBrief(context.Background(), personID, version, reason)
 		case peopleBriefCommandNone:
 			msg.err = errors.New("unknown brief command")
 		}
@@ -198,7 +203,8 @@ func (m Model) runPeopleBriefCommand(
 		func() tea.Msg { return result() },
 		func(r any) tea.Msg {
 			return peopleBriefCommandMsg{
-				command: command, reason: reason, err: fmt.Errorf("people brief command panic: %v", r),
+				command: command, reason: reason, version: version,
+				err:       fmt.Errorf("people brief command panic: %v", r),
 				requestID: requestID, participantID: participantID, personID: personID,
 				presentationGeneration: presentationGeneration,
 			}
@@ -214,26 +220,36 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 		return m, nil
 	}
 	m.peopleState.briefCommandRunning = false
-	if msg.err != nil {
+	switch {
+	case peopleBriefVersionChanged(msg.err):
+		// The reject named a version a newer one replaced, and the daemon
+		// rejected nothing. Show the newer version instead of offering a retry
+		// that would keep failing.
+		m.peopleState.briefNotice = "Brief version " + strconv.Itoa(msg.version) +
+			" is no longer current; nothing was rejected."
+	case msg.err != nil:
 		notice, retryable := peopleBriefCommandFailureNotice(msg.err)
 		m.peopleState.briefNotice = notice
 		if retryable {
 			// Lead with the key so a long error cannot push it off the line.
 			m.peopleState.briefNotice = "[r retry] " + notice
-			m.peopleState.briefRetry = peopleBriefRetry{command: msg.command, reason: msg.reason}
+			m.peopleState.briefRetry = peopleBriefRetry{
+				command: msg.command, reason: msg.reason, version: msg.version,
+			}
 		}
 		m.updatePeopleLoading()
 		return m, nil
-	}
-	switch msg.command {
-	case peopleBriefCommandEnroll:
-		m.peopleState.briefNotice = "Person enrolled for briefs; tracking is on."
-	case peopleBriefCommandGenerate:
-		m.peopleState.briefNotice = peopleBriefRunNotice(msg.run)
-	case peopleBriefCommandReject:
-		m.peopleState.briefNotice = peopleBriefRejectNotice(msg.brief)
-	case peopleBriefCommandNone:
-		m.peopleState.briefNotice = ""
+	default:
+		switch msg.command {
+		case peopleBriefCommandEnroll:
+			m.peopleState.briefNotice = "Person enrolled for briefs; tracking is on."
+		case peopleBriefCommandGenerate:
+			m.peopleState.briefNotice = peopleBriefRunNotice(msg.run)
+		case peopleBriefCommandReject:
+			m.peopleState.briefNotice = peopleBriefRejectNotice(msg.brief)
+		case peopleBriefCommandNone:
+			m.peopleState.briefNotice = ""
+		}
 	}
 	if msg.command == peopleBriefCommandNone {
 		m.updatePeopleLoading()
@@ -279,6 +295,13 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 		}
 	}
 	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error()), true
+}
+
+// peopleBriefVersionChanged reports the daemon's answer to a reject whose
+// version a newer one replaced.
+func peopleBriefVersionChanged(err error) bool {
+	var coded interface{ APIErrorCode() string }
+	return errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_version_changed"
 }
 
 func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) string {
@@ -421,18 +444,24 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	form.close()
-	return m.startPeopleBriefCommand(command, personID, reason)
+	// Bind a reject to the version on screen, so a generation landing first
+	// cannot redirect it to a version the owner never saw.
+	version := 0
+	if command == peopleBriefCommandReject && m.peopleState.brief != nil {
+		version = m.peopleState.brief.Version
+	}
+	return m.startPeopleBriefCommand(command, personID, reason, version)
 }
 
 func (m Model) startPeopleBriefCommand(
-	command peopleBriefCommand, personID int64, reason string,
+	command peopleBriefCommand, personID int64, reason string, version int,
 ) (tea.Model, tea.Cmd) {
 	// The command captures the request ID its answer is matched against, so
 	// bump it first: an answer that arrives after the contact moved on is
 	// dropped by peopleAsyncContextMatches. The same bump supersedes a notes
 	// load still in flight, which bumpRequestID settles rather than strands.
 	m.peopleState.bumpRequestID()
-	cmd := m.runPeopleBriefCommand(command, personID, reason)
+	cmd := m.runPeopleBriefCommand(command, personID, reason, version)
 	m.peopleState.briefCommandRunning = true
 	m.peopleState.briefRetry = peopleBriefRetry{}
 	m.peopleState.briefNotice = peopleBriefRunningNotice(command)
