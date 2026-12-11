@@ -76,6 +76,8 @@ export class CardDAVPublicationController {
   private generation = 0;
   private readGeneration = 0;
   private mutationGeneration = 0;
+  /** The mutation whose card preview failed; a newer mutation or person makes it stale. */
+  private failedPreview?: number;
   private readAbort?: AbortController;
   private mutationAbort?: AbortController;
   constructor(client: APIClient) {
@@ -105,9 +107,9 @@ export class CardDAVPublicationController {
     if (this.personID === undefined || this.disposed) return;
     await this.readState(this.personID);
   }
-  async retryState(): Promise<void> {
-    if (this.personID === undefined || this.disposed || this.loading) return;
-    await this.readState(this.personID);
+  async retryState(): Promise<CardDAVPublicationOutcome | undefined> {
+    if (this.failedPreview === this.mutationGeneration) return await this.publish();
+    if (this.personID !== undefined && !this.disposed && !this.loading) await this.readState(this.personID);
   }
   async publish(): Promise<CardDAVPublicationOutcome> {
     return await this.mutate('publish');
@@ -252,7 +254,11 @@ export class CardDAVPublicationController {
       if (!this.currentMutation(context, mutation, personID, signal)) return { kind: 'ignored' };
       this.error = 'Unable to load the contact card for review.';
     }
+    return this.failPreview(action, mutation);
+  }
+  private failPreview(action: CardDAVPublicationAction, mutation: number): CardDAVPublicationOutcome {
     this.review = undefined;
+    this.failedPreview = mutation;
     return { kind: 'error', action };
   }
   private async reconcileMutation(

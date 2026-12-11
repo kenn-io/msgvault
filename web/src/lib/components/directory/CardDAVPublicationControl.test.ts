@@ -195,7 +195,7 @@ describe('CardDAVPublicationControl', () => {
 
     await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
 
-    const review = await screen.findByRole('group', { name: 'Review changes' });
+    const review = await screen.findByRole('dialog', { name: 'Review changes' });
     expect(review.textContent).toContain('TITLE:Engineer 1');
     expect(review.textContent).toContain('Some details were added automatically.');
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Review changes' })));
@@ -203,7 +203,7 @@ describe('CardDAVPublicationControl', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
 
     expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
-    expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
     expect(approvals).toEqual(['token-1']);
     await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Published this person to CardDAV in Synthetic contacts.'));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Remove person from CardDAV' })));
@@ -237,7 +237,7 @@ describe('CardDAVPublicationControl', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('A CardDAV write for this person is still pending.');
-    expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
     expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(false);
     expect(approvals).toEqual([]);
   });
@@ -247,14 +247,46 @@ describe('CardDAVPublicationControl', () => {
     render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
 
     await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
-    await screen.findByRole('group', { name: 'Review changes' });
+    await screen.findByRole('dialog', { name: 'Review changes' });
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull());
     const toggle = screen.getByRole('switch', { name: 'Publish person to CardDAV' }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(toggle));
     expect(approvals).toEqual([]);
+  });
+
+  it('closes Review changes on Escape without approving and returns focus to the toggle', async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    const toggle = await screen.findByRole('switch', { name: 'Publish person to CardDAV' });
+    toggle.focus();
+    await fireEvent.click(toggle);
+    await screen.findByRole('dialog', { name: 'Review changes' });
+    await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Publish person to CardDAV' })));
+    expect(approvals).toEqual([]);
+  });
+
+  it('retries the failed preview when asked to retry publication and approves it', async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ error: 'internal', message: 'Synthetic preview failure.' }, { status: 503 })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Synthetic preview failure.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry CardDAV publication' }));
+
+    const review = await screen.findByRole('dialog', { name: 'Review changes' });
+    expect(review.textContent).toContain('TITLE:Engineer 2');
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
+    expect(approvals).toEqual(['token-2']);
   });
 
   it('names the address book from the preview, which approval publishes to', async () => {
@@ -265,7 +297,7 @@ describe('CardDAVPublicationControl', () => {
 
     await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
 
-    const review = await screen.findByRole('group', { name: 'Review changes' });
+    const review = await screen.findByRole('dialog', { name: 'Review changes' });
     expect(review.textContent).toContain('Publishes to Work.');
     expect(review.textContent).not.toContain('Synthetic contacts');
   });
@@ -280,7 +312,7 @@ describe('CardDAVPublicationControl', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Resolve the conflict before publishing.');
-    expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
     expect(approvals).toEqual([]);
   });
 
