@@ -1127,7 +1127,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 			}
 
 			retry := load
-			if m.searchMode == searchModeSemantic && m.semanticSearch == nil {
+			if errors.Is(err, query.ErrSemanticSearchRefused) {
 				retry = nil
 			}
 			return searchResultsMsg{

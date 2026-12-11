@@ -215,9 +215,11 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 	}
 	m.peopleState.briefCommandRunning = false
 	if msg.err != nil {
-		m.peopleState.briefNotice = peopleBriefCommandFailureNotice(msg.err)
-		if peopleBriefCommandRetryable(msg.err) {
-			m.peopleState.briefNotice += " [r retry]"
+		notice, retryable := peopleBriefCommandFailureNotice(msg.err)
+		m.peopleState.briefNotice = notice
+		if retryable {
+			// Lead with the key so a long error cannot push it off the line.
+			m.peopleState.briefNotice = "[r retry] " + notice
 			m.peopleState.briefRetry = peopleBriefRetry{command: msg.command, reason: msg.reason}
 		}
 		m.updatePeopleLoading()
@@ -253,41 +255,30 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 // peopleBriefCommandFailureNotice turns a refused brief command into the
 // sentence the owner can act on. The daemon answers each gate a manual
 // generation can hit with its own stable code, so the palette says what stands
-// in the way instead of echoing an HTTP status line.
-func peopleBriefCommandFailureNotice(err error) string {
+// in the way instead of echoing an HTTP status line. retryable reports whether
+// running the command again unchanged can succeed.
+func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) {
 	var coded interface{ APIErrorCode() string }
 	if errors.As(err, &coded) {
 		switch coded.APIErrorCode() {
 		case "person_brief_not_enrolled":
-			return "No brief: this person is not enrolled. Run brief enroll first."
+			return "No brief: this person is not enrolled. Run brief enroll first.", false
 		case "person_brief_lane_disabled":
-			return "No brief: brief generation is turned off in the daemon configuration."
+			return "No brief: brief generation is turned off in the daemon configuration.", false
 		case "person_brief_policy_refused":
 			return "No brief: the people inference profile does not allow sensitive " +
-				"content, which every brief carries."
+				"content, which every brief carries.", false
 		case "person_brief_no_supported_lane":
 			return "No brief: the people inference profile does not allow conversation " +
-				"text, the only source a brief reads in this version."
+				"text, the only source a brief reads in this version.", false
 		case "person_brief_busy":
 			return "No brief: another worker is sweeping this person right now. " +
-				"Retry once it finishes."
+				"Retry once it finishes.", true
+		case "person_brief_not_found", "person_brief_not_tracked", "person_profile_not_found":
+			return "Brief command failed: " + textutil.SanitizeTerminal(err.Error()), false
 		}
 	}
-	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error())
-}
-
-// peopleBriefCommandRetryable reports whether running a refused command again
-// can succeed. The other coded refusals need the owner to change something.
-func peopleBriefCommandRetryable(err error) bool {
-	var coded interface{ APIErrorCode() string }
-	if errors.As(err, &coded) {
-		switch coded.APIErrorCode() {
-		case "person_brief_not_enrolled", "person_brief_lane_disabled",
-			"person_brief_policy_refused", "person_brief_no_supported_lane":
-			return false
-		}
-	}
-	return true
+	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error()), true
 }
 
 func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) string {

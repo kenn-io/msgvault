@@ -414,8 +414,8 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
 		{code: "person_brief_busy",
-			want: "No brief: another worker is sweeping this person right now. " +
-				"Retry once it finishes. [r retry]"},
+			want: "[r retry] No brief: another worker is sweeping this person right now. " +
+				"Retry once it finishes."},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			backend := &fakePeopleBriefBackend{

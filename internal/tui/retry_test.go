@@ -3,12 +3,18 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
@@ -160,7 +166,7 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	}
 	model := peopleBriefModel(backend, testPersonBrief())
 	model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
-	assert.Contains(model.peopleState.briefNotice, "daemon unavailable [r retry]")
+	assert.Equal("[r retry] Brief command failed: daemon unavailable", model.peopleState.briefNotice)
 
 	backend.rejectErr = nil
 	model, cmd := sendKey(t, model, key('r'))
@@ -169,4 +175,174 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 
 	assert.Equal([]string{"wrong thread", "wrong thread"}, backend.rejectRequests)
 	assert.Equal("Brief rejected.", model.peopleState.briefNotice)
+}
+
+func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	backend := &fakePeopleAttributesBackend{setAttributeErrs: []error{
+		errors.New("daemon unavailable"),
+		&daemonclient.APIError{Status: http.StatusBadRequest, Code: "attribute_value_invalid", Message: "too long"},
+	}}
+	model := peopleOverviewNotesModel(backend, true)
+	model.peopleState.attributes = &peoplebrowser.Attributes{
+		PersonID: 51, Groups: []peoplebrowser.AttributeGroup{{Definition: peopleNotesDefinition()}},
+	}
+	model.peopleState.attributesLoaded = true
+	model, _ = sendKey(t, model, key('n'))
+	model, _ = sendKey(t, model, key('x'))
+	ctrlS := tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
+
+	model, save := sendKey(t, model, ctrlS)
+	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.notice)
+
+	model, save = sendKey(t, model, ctrlS)
+	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+	assert.NotContains(model.peopleState.form.notice, "retry")
+	require.Len(backend.setRequests, 2)
+	assert.Equal("x", *backend.setRequests[1].Value.Text)
+}
+
+func exportRetryController(t *testing.T, data map[string][]byte) (*ActionController, string) {
+	t.Helper()
+	outputDir := t.TempDir()
+	return NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+		AttachmentReader:    mapAttachmentReader{data: data},
+		AttachmentOutputDir: outputDir,
+	}), outputDir
+}
+
+func TestPartialExportRetryKeepsTheSavedZip(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	const goodHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	const missingHash = "def456abc123def456abc123def456abc123def456abc123def456abc123def4"
+	data := map[string][]byte{goodHash: []byte("good")}
+	ctrl, outputDir := exportRetryController(t, data)
+	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
+		{Filename: "good.pdf", ContentHash: goodHash},
+		{Filename: "missing.pdf", ContentHash: missingHash},
+		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
+	}}
+
+	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true, 2: true}))
+	require.NotNil(first.retry)
+	assert.Equal("Export Complete", first.Title)
+	firstZip := filepath.Join(outputDir, "Test_1.zip")
+	saved, err := os.ReadFile(firstZip)
+	require.NoError(err)
+
+	data[missingHash] = []byte("found")
+	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+	require.NoError(retried.Err)
+	assert.Contains(retried.Result, "Exported 1 attachment")
+	assert.Contains(retried.Result, filepath.Join(outputDir, "Test_1_1.zip"))
+	kept, err := os.ReadFile(firstZip)
+	require.NoError(err)
+	assert.Equal(saved, kept)
+}
+
+func TestPartialExportWhoseOnlyFailureIsALinkOffersNoRetry(t *testing.T) {
+	const goodHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	ctrl, _ := exportRetryController(t, map[string][]byte{goodHash: []byte("good")})
+	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
+		{Filename: "good.pdf", ContentHash: goodHash},
+		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
+	}}
+
+	result := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true}))
+
+	assert.Nil(t, result.retry)
+}
+
+func TestLinkDownloadOffersNoRetry(t *testing.T) {
+	ctrl, _ := exportRetryController(t, nil)
+
+	result := runPeopleCommandMessage[ExportResultMsg](t, ctrl.DownloadAttachment(query.AttachmentInfo{Filename: "a.pdf", URL: "https://example.com/a.pdf"}))
+
+	require.Error(t, result.Err)
+	assert.Nil(t, result.retry)
+}
+
+func TestOpenRetryReopensTheDownloadedFile(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
+	ctrl.markUntrusted = func(string) error { return nil }
+	var opened []string
+	ctrl.openTarget = func(_ context.Context, target string) error {
+		opened = append(opened, target)
+		if len(opened) == 1 {
+			return errors.New("no opener")
+		}
+		return nil
+	}
+	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
+
+	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
+	require.NotNil(first.retry)
+	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+
+	assert.Equal("Attachment Opened", retried.Title)
+	saved := filepath.Join(outputDir, "contract.pdf")
+	assert.Equal([]string{saved, saved}, opened)
+	entries, err := os.ReadDir(outputDir)
+	require.NoError(err)
+	assert.Len(entries, 1)
+}
+
+func TestMarkingFailureOffersNoRetry(t *testing.T) {
+	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	ctrl, _ := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
+	ctrl.markUntrusted = func(string) error { return errors.New("marker unavailable") }
+	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
+
+	for name, cmd := range map[string]tea.Cmd{
+		"download": ctrl.DownloadAttachment(att),
+		"open":     ctrl.OpenAttachment(att),
+	} {
+		result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
+		require.Error(t, result.Err, name)
+		assert.Nil(t, result.retry, name)
+	}
+}
+
+func TestBriefRefusalsThatNeedAChangeOfferNoRetry(t *testing.T) {
+	for _, code := range []string{"person_brief_not_found", "person_brief_not_tracked", "person_profile_not_found"} {
+		t.Run(code, func(t *testing.T) {
+			backend := &fakePeopleBriefBackend{
+				fakePeopleBackend: &fakePeopleBackend{},
+				rejectErr:         &daemonclient.APIError{Status: http.StatusNotFound, Code: code, Message: "missing"},
+			}
+			model := peopleBriefModel(backend, testPersonBrief())
+			model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
+
+			assert.NotContains(t, model.peopleState.briefNotice, "[r retry]")
+			assert.Equal(t, peopleBriefCommandNone, model.peopleState.briefRetry.command)
+		})
+	}
+}
+
+func TestMeetingSearchParseErrorOffersNoRetry(t *testing.T) {
+	model := New(&querytest.MockEngine{}, Options{})
+
+	loaded := runPeopleCommandMessage[meetingSearchLoadedMsg](t, model.loadMeetingSearch("after:banana", 0, false))
+
+	require.Error(t, loaded.err)
+	assert.Nil(t, loaded.retry)
+}
+
+func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).
+		WithActiveSearch("needle include:cold", searchModeSemantic).Build()
+	model.semanticSearch = &recordingSemanticSearcher{
+		err: fmt.Errorf("refused: %w", query.ErrSemanticSearchRefused),
+	}
+
+	loaded := runPeopleCommandMessage[searchResultsMsg](t, model.loadSearch("needle include:cold"))
+
+	require.Error(t, loaded.err)
+	assert.Nil(t, loaded.retry)
 }

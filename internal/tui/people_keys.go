@@ -321,10 +321,12 @@ func (m Model) handlePeopleOverviewKey(
 		if m.peopleState.err != nil {
 			return m, nil, false
 		}
-		// r answers whichever failure the info line shows; notes errors and
-		// notices take that line ahead of the brief's.
+		// r answers whichever failure the info line shows; an Overview notes
+		// error or notice takes that line ahead of the brief's.
+		notesErrShown := m.peopleState.attributesLoadErr != nil &&
+			m.peopleState.attributesLoadErrTab == peopleTabOverview
 		if retry := m.peopleState.briefRetry; retry.command != peopleBriefCommandNone &&
-			m.peopleState.attributesLoadErr == nil && m.peopleState.attributesNotice == "" {
+			!notesErrShown && m.peopleState.attributesNotice == "" {
 			updated, cmd := m.startPeopleBriefCommand(retry.command, m.peopleBriefPersonID(), retry.reason)
 			return updated, cmd, true
 		}

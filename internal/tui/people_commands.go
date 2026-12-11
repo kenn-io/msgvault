@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -335,6 +337,17 @@ func (m Model) handlePeopleDirectoryDrift() (tea.Model, tea.Cmd) {
 	m.peopleState.loadingMore = false
 	m.loading = true
 	return m, m.loadPeopleDirectory("", false)
+}
+
+// peopleFormRetryHint names the key that submits the form again, unless the
+// daemon refused the request itself: then the draft must change first.
+func peopleFormRetryHint(err error, saveKey string) string {
+	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok &&
+		apiErr.Status >= 400 && apiErr.Status < 500 &&
+		apiErr.Status != http.StatusRequestTimeout && apiErr.Status != http.StatusTooManyRequests {
+		return ""
+	}
+	return " " + saveKey + " to retry."
 }
 
 func isPeopleRevisionChange(err error) bool {
@@ -1551,7 +1564,7 @@ func (m Model) handlePeopleFieldCreated(msg peopleFieldCreatedMsg) (tea.Model, t
 	}
 	m.peopleState.form.submitting = false
 	if msg.err != nil {
-		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v. Enter to retry.", msg.err)
+		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v.", msg.err) + peopleFormRetryHint(msg.err, "Enter")
 		return m, nil
 	}
 	if msg.definition == nil {
@@ -1585,7 +1598,11 @@ func (m Model) handlePeopleAttributeSet(msg peopleAttributeSetMsg) (tea.Model, t
 			m.loading = true
 			return m, m.loadPeopleAttributes(msg.personID, msg.tab)
 		}
-		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v. Enter to retry.", msg.err)
+		saveKey := "Enter"
+		if m.peopleState.form.longText {
+			saveKey = "Ctrl+S"
+		}
+		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v.", msg.err) + peopleFormRetryHint(msg.err, saveKey)
 		return m, nil
 	}
 	// The write response is intentionally not copied into loaded values. The

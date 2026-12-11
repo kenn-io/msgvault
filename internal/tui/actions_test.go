@@ -704,8 +704,8 @@ func TestExportAttachments_ErrBehavior(t *testing.T) {
 func TestExportAttachments_PartialSuccess(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	// Partial success: one valid file exports, one missing file fails.
-	// Err should be nil because stats.Count > 0 (some files succeeded).
+	// Partial success: one valid file exports, one missing file fails. The
+	// ZIP stays, and the failure is reported so it can be retried.
 	env := newTestEnv(t)
 	outputDir := filepath.Join(env.Dir, "exports")
 	env.Ctrl.attachmentOutputDir = outputDir
@@ -735,8 +735,8 @@ func TestExportAttachments_PartialSuccess(t *testing.T) {
 	result, ok := msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 
-	// Partial success should NOT set Err
-	require.NoError(result.Err, "expected Err to be nil for partial success")
+	require.Error(result.Err)
+	assert.NotNil(result.retry)
 
 	// Result should contain both success info and error details
 	assert.NotEmpty(result.Result)

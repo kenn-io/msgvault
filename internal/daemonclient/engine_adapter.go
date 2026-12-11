@@ -81,6 +81,15 @@ func (e *Engine) Close() error {
 	return e.store.Close()
 }
 
+// semanticSearchRefusedError reports a semantic search the request itself rules out.
+type semanticSearchRefusedError string
+
+func (e semanticSearchRefusedError) Error() string { return string(e) }
+
+func (semanticSearchRefusedError) Is(target error) bool {
+	return target == query.ErrSemanticSearchRefused
+}
+
 // SearchSemanticMessages runs the daemon's hybrid message search while
 // preserving the TUI's exact source, drill-down, date, and attachment scope.
 func (e *Engine) SearchSemanticMessages(
@@ -89,19 +98,19 @@ func (e *Engine) SearchSemanticMessages(
 ) (*query.SemanticMessageSearchResult, error) {
 	filter := request.Filter
 	if filter.SourceIDs != nil {
-		return nil, errors.New("semantic TUI search does not support multi-account source scope")
+		return nil, semanticSearchRefusedError("semantic TUI search does not support multi-account source scope")
 	}
 	if !query.SemanticMessageSearchSupportsFilter(filter) {
-		return nil, errors.New("semantic TUI search cannot preserve the current display-name or empty-value scope")
+		return nil, semanticSearchRefusedError("semantic TUI search cannot preserve the current display-name or empty-value scope")
 	}
 	transportQuery := strings.TrimSpace(request.Query)
 	if transportQuery == "" {
-		return nil, errors.New("semantic search requires a query")
+		return nil, semanticSearchRefusedError("semantic search requires a query")
 	}
 
 	parsedQuery := search.Parse(transportQuery)
 	if parsedQuery.IncludeCold {
-		return nil, errors.New("use Fast or Deep search with include:cold")
+		return nil, semanticSearchRefusedError("use Fast or Deep search with include:cold")
 	}
 	parseErr := parsedQuery.Err()
 	queryMessageTypes := parsedQuery.MessageTypes
@@ -118,7 +127,7 @@ func (e *Engine) SearchSemanticMessages(
 		return &query.SemanticMessageSearchResult{}, nil
 	}
 	if parseErr == nil && len(parsedQuery.TextTerms) == 0 {
-		return nil, errors.New("semantic search requires free text")
+		return nil, semanticSearchRefusedError("semantic search requires free text")
 	}
 	if parseErr == nil {
 		// Carry message types through the structured API parameter after

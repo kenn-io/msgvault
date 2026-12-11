@@ -111,9 +111,9 @@ func (m Model) loadMeetingSearch(queryString string, offset int, _ bool) tea.Cmd
 		func() tea.Msg {
 			parsed := search.ParseOR(queryString)
 			if err := parsed.Err(); err != nil {
+				// The query must be edited, so offer no retry.
 				return meetingSearchLoadedMsg{
-					retry: load,
-					err:   err, requestID: requestID, offset: offset,
+					err: err, requestID: requestID, offset: offset,
 					presentationGeneration: presentationGeneration,
 				}
 			}
