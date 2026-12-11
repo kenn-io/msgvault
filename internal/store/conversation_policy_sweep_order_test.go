@@ -186,25 +186,32 @@ func TestPostgresPolicyPeopleRebuildLocksDefinitionsBeforePeople(t *testing.T) {
 	peer.DB().SetMaxOpenConns(1)
 	requirements.NoError(peer.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Cold),
 		"the tier change commits while a definition change holds its lock")
+	gate, err := s.db.BeginTx(ctx, nil)
+	requirements.NoError(err)
+	defer func() { _ = gate.Rollback() }()
+	var gatePID int
+	requirements.NoError(gate.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID))
+	requirements.NoError(s.lockProfileIdentityKeyTxContext(ctx, gate, "person-fact-generation", person))
 	var peerPID int
 	requirements.NoError(peer.DB().QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&peerPID))
 	rebuilt := make(chan error, 1)
 	go func() { rebuilt <- peer.RefreshConversationPolicyPeopleContext(ctx) }()
-	var waiting bool
-	for !waiting {
-		select {
-		case err := <-rebuilt:
-			requirements.NoError(err)
-			requirements.FailNow("the people rebuild finished without waiting for the definition lock")
-		default:
+	waitForBlocker := func(blocker int) {
+		var waiting bool
+		for !waiting {
+			select {
+			case err := <-rebuilt:
+				requirements.NoError(err)
+				requirements.FailNow("the people rebuild finished without waiting for its locks")
+			default:
+			}
+			requirements.NoError(ctx.Err())
+			requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT $1 = ANY(pg_blocking_pids($2))`, blocker, peerPID).Scan(&waiting))
 		}
-		requirements.NoError(ctx.Err())
-		// The activity query and blocking PIDs can reflect different moments:
-		// wait for this holder and the expected statement to appear together.
-		requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1
-			FROM pg_stat_activity WHERE pid = $1 AND $2 = ANY(pg_blocking_pids(pid))
-			AND query LIKE '%attribute_definitions%')`, peerPID, holderPID).Scan(&waiting))
 	}
+	waitForBlocker(gatePID)
+	requirements.NoError(gate.Rollback())
+	waitForBlocker(holderPID)
 	var locked int64
 	requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT id FROM persons WHERE id = $1 FOR UPDATE NOWAIT`, person).Scan(&locked),
 		"the waiting rebuild holds no person row")
