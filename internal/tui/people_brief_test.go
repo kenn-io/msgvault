@@ -467,35 +467,47 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 // TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp covers a
 // generation the daemon finished without a new version. A provider hiccup can
 // clear on a second try, which may charge again; a policy or budget refusal
-// cannot, so it gets no retry.
+// cannot, so it gets no retry. At 80 columns the reason leads the line, ahead
+// of the full-length attempt ID, so the retry hint never hides it.
 func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.T) {
+	const attempt = "7c9e6679-7425-40de-944b-e07fc1f099a1"
 	for _, test := range []struct {
-		class string
-		hint  string
+		class  string
+		reason string
+		hint   string
 	}{
-		{class: "rate_limited", hint: "[r retry, may charge again]"},
-		{class: "timeout", hint: "[r retry, may charge again]"},
-		{class: "provider_http", hint: "[r retry, may charge again]"},
-		{class: "internal", hint: "[r retry, may charge again]"},
-		{class: "policy"},
-		{class: "budget"},
-		{class: "invalid_output"},
-		{class: "archive_gap"},
+		{class: "rate_limited", reason: "No brief: the provider hit its rate limit.",
+			hint: "[r retry, may charge again]"},
+		{class: "timeout", reason: "No brief: the provider timed out.",
+			hint: "[r retry, may charge again]"},
+		{class: "provider_http", reason: "No brief: the provider returned an error.",
+			hint: "[r retry, may charge again]"},
+		{class: "internal", reason: "No brief: the daemon hit an internal error.",
+			hint: "[r retry, may charge again]"},
+		{class: "policy", reason: "No brief (policy)."},
+		{class: "budget", reason: "No brief (budget)."},
+		{class: "invalid_output", reason: "No brief (invalid_output)."},
+		{class: "archive_gap", reason: "No brief (archive_gap)."},
 	} {
 		t.Run(test.class, func(t *testing.T) {
 			backend := &fakePeopleBriefBackend{
 				fakePeopleBackend: &fakePeopleBackend{},
 				run: &peoplebrowser.PersonBriefRun{
-					RunID: "run-1", AttemptID: "attempt-1", BriefFailureClass: test.class,
+					RunID: "run-1", AttemptID: attempt, BriefFailureClass: test.class,
 				},
 			}
 			model := peopleBriefModel(backend, testPersonBrief())
+			model.width = 80
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
-			assert.Equal(t, "Brief attempt attempt-1: no new version ("+test.class+").",
-				model.peopleState.briefNotice)
+			assert.Equal(t, test.reason+" Attempt "+attempt+".", model.peopleState.briefNotice)
 			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
 			if test.hint != "" {
 				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+				line, _ := model.peopleContactStatus()
+				plain := stripANSI(line)
+				assert.True(t, strings.HasPrefix(plain, test.reason), plain)
+				assert.True(t, strings.HasSuffix(plain, test.hint), plain)
+				assert.Equal(t, 80, lipgloss.Width(model.renderInfoLine(line, false)))
 			}
 		})
 	}

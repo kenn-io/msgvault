@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -337,8 +338,18 @@ func peopleBriefVersionChanged(err error) bool {
 	return errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_version_changed"
 }
 
-// peopleBriefRunNotice words a finished generation. retryable reports a run
-// that ended without a version for a reason a second try can clear.
+// peopleBriefTransientFailures words each failure class a provider or daemon
+// hiccup causes, which running the generation again can clear.
+var peopleBriefTransientFailures = map[string]string{
+	"rate_limited":  "No brief: the provider hit its rate limit.",
+	"timeout":       "No brief: the provider timed out.",
+	"provider_http": "No brief: the provider returned an error.",
+	"internal":      "No brief: the daemon hit an internal error.",
+}
+
+// peopleBriefRunNotice words a finished generation, leading with the reason so
+// a long attempt ID gives way first beside the retry hint. retryable reports a
+// run that ended without a version for a reason a second try can clear.
 func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) (notice string, retryable bool) {
 	if run == nil {
 		return "Brief generation returned no run.", false
@@ -351,22 +362,11 @@ func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) (notice string, ret
 		return "Brief attempt " + textutil.SanitizeTerminal(attempt) +
 			": version " + strconv.Itoa(run.BriefVersion) + ".", false
 	}
-	failure := run.BriefFailureClass
-	if failure == "" {
-		failure = "no reason reported"
+	reason, retryable := peopleBriefTransientFailures[run.BriefFailureClass]
+	if !retryable {
+		reason = "No brief (" + textutil.SanitizeTerminal(cmp.Or(run.BriefFailureClass, "no reason reported")) + ")."
 	}
-	return "Brief attempt " + textutil.SanitizeTerminal(attempt) +
-		": no new version (" + textutil.SanitizeTerminal(failure) + ").", peopleBriefTransientFailure(failure)
-}
-
-// peopleBriefTransientFailure reports a failure class a provider or daemon
-// hiccup causes, which running the generation again can clear.
-func peopleBriefTransientFailure(class string) bool {
-	switch class {
-	case "rate_limited", "timeout", "provider_http", "internal":
-		return true
-	}
-	return false
+	return reason + " Attempt " + textutil.SanitizeTerminal(attempt) + ".", retryable
 }
 
 func peopleBriefRejectNotice(brief *peoplebrowser.PersonBrief) string {
