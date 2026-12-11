@@ -4,7 +4,6 @@
 
   import type { APIClient } from '../../api/client';
   import { CardDAVPublicationController, type CardDAVPublicationOutcome } from '../../carddav/publication-controller.svelte';
-  import Dialog from '../common/Dialog.svelte';
 
   interface Props {
     client: APIClient;
@@ -130,7 +129,25 @@
           </p>
         {/if}
 
-        {#if publication.state === 'unpublished' && publication.address_book}
+        {#if controller.review}
+          {@const review = controller.review}
+          <div class="review" role="group" aria-labelledby={`person-${personID}-carddav-review-heading`}>
+            <h4 id={`person-${personID}-carddav-review-heading`}>Review changes</h4>
+            <p>{review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
+            <pre class="vcard">{review.vcard}</pre>
+            <div class="review-actions">
+              <Button label="Cancel" disabled={controller.pendingAction !== undefined} onclick={() => controller.cancelReview()} />
+              <Button
+                surface="solid"
+                tone="info"
+                label="Approve and publish"
+                disabled={controller.pendingAction !== undefined}
+                busy={controller.pendingAction === 'approve'}
+                onclick={() => void controller.approve().then(settle)}
+              />
+            </div>
+          </div>
+        {:else if publication.state === 'unpublished' && publication.address_book}
           <Toggle
             checked={controller.pendingAction === 'publish'}
             ariaLabel="Publish person to CardDAV"
@@ -179,21 +196,6 @@
   </Card>
 </section>
 
-{#if controller.review}
-  <Dialog
-    title="Review changes"
-    primaryLabel="Approve and publish"
-    busy={controller.pendingAction !== undefined}
-    onclose={() => controller.cancelReview()}
-    onprimary={() => void controller.approve().then(settle)}
-  >
-    <div class="review">
-      <p>{controller.review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
-      <pre class="vcard">{controller.review.vcard}</pre>
-    </div>
-  </Dialog>
-{/if}
-
 <style>
   .publication, .publication-content, .state-copy { display: grid; gap: var(--space-3); min-width: 0; }
   .heading-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
@@ -203,9 +205,12 @@
   .working { display: flex; align-items: center; gap: var(--space-2); }
   .notice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
   .notice--error { border-color: var(--status-error-ink); background: var(--status-error-bg); color: var(--status-error-ink); }
-  .review { display: grid; gap: var(--space-3); }
+  .review { display: grid; gap: var(--space-3); min-width: 0; }
+  h4 { margin: 0; font-size: var(--font-size-sm); }
   .review p { color: var(--text-muted); font-size: var(--font-size-sm); }
-  .vcard { margin: 0; padding: var(--space-3); max-height: 16rem; overflow: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Each vCard line stays one line; a long one scrolls sideways so a wrapped value never reads as another line. */
+  .vcard { margin: 0; padding: var(--space-3); max-height: 16rem; overflow: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre; }
+  .review-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
   @media (max-width: 760px) {
     .heading-row, .notice { align-items: stretch; flex-direction: column; }

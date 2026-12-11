@@ -511,7 +511,7 @@ approval with `POST /api/v1/carddav/conflicts/{id}/resolve` and
 
 The preview route is the only CardDAV response that returns a raw vCard, and it
 can include Private Notes. In the Web UI, the person's
-**Publish to address book** toggle opens **Review changes** when approval is
+**Publish to address book** toggle shows **Review changes** when approval is
 required. It shows the contact card and publishes it with **Approve and publish**.
 
 ### Recover a connection removed from config

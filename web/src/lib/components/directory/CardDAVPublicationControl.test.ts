@@ -195,14 +195,14 @@ describe('CardDAVPublicationControl', () => {
 
     await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
 
-    const dialog = await screen.findByRole('dialog', { name: 'Review changes' });
-    expect(dialog.textContent).toContain('TITLE:Engineer 1');
-    expect(dialog.textContent).toContain('Some details were added automatically.');
+    const review = await screen.findByRole('group', { name: 'Review changes' });
+    expect(review.textContent).toContain('TITLE:Engineer 1');
+    expect(review.textContent).toContain('Some details were added automatically.');
     expect(document.body.textContent).not.toContain(unsafe.private_marker);
     await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
 
     expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
-    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull();
     expect(approvals).toEqual(['token-1']);
     await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Published this person to CardDAV in Synthetic contacts.'));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Remove person from CardDAV' })));
@@ -226,7 +226,7 @@ describe('CardDAVPublicationControl', () => {
     expect(approvals).toEqual(['token-1', 'token-2']);
   });
 
-  it("shows the server's reason in place of the dialog when the card can't be previewed", async () => {
+  it("shows the server's reason in place of the review when the card can't be previewed", async () => {
     const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
       Response.json({ error: 'carddav_publication_pending', message: 'A CardDAV write for this person is still pending.' }, { status: 409 })
     ]);
@@ -236,7 +236,7 @@ describe('CardDAVPublicationControl', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('A CardDAV write for this person is still pending.');
-    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull();
     expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(false);
     expect(approvals).toEqual([]);
   });
@@ -246,10 +246,10 @@ describe('CardDAVPublicationControl', () => {
     render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
 
     await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
-    await screen.findByRole('dialog', { name: 'Review changes' });
+    await screen.findByRole('group', { name: 'Review changes' });
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Review changes' })).toBeNull());
     expect((screen.getByRole('switch', { name: 'Publish person to CardDAV' }) as HTMLInputElement).checked).toBe(false);
     expect(approvals).toEqual([]);
   });
