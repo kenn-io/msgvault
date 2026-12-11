@@ -13,6 +13,7 @@
     localLabels,
     localError = '',
     onLocalSearch = () => undefined,
+    onRetry = () => undefined,
     working = {},
     onSetUp,
     onStart,
@@ -24,6 +25,8 @@
     localLabels?: Partial<SearchByMeaningLabels>;
     localError?: string;
     onLocalSearch?: () => void;
+    /** Reloads feature status after a row shows an error. */
+    onRetry?: () => void;
     onDetails?: (authority: OperationStatusAuthority) => void;
     /** Start actions in progress; each button waits for its own action. */
     working?: Readonly<Record<string, boolean>>;
@@ -36,6 +39,7 @@
 
 {#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean)}
       <span class="row__action">
+        {#if failed}<Button size="sm" surface="soft" label="Retry" ariaLabel={`Retry, ${name}`} onclick={onRetry} />{/if}
         {#if authority}<Button size="sm" surface="soft" label="Details" ariaLabel={`Details, ${name}`} onclick={() => onDetails(authority)} />{/if}
         {#if action?.kind === 'settings'}
           <Button size="sm" label="Set up" ariaLabel={`Set up ${name}`} onclick={() => onSetUp(action)} />
@@ -43,7 +47,7 @@
           {#if working[action.id]}
             <Button size="sm" surface="soft" tone="info" ariaLabel={`Build index, ${name}`} label="Working…" disabled />
           {:else}
-            <BuildIndexAction size="sm" surface="soft" label={failed ? 'Retry' : 'Build index'} ariaLabel={`${failed ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
+            <BuildIndexAction size="sm" surface="soft" ariaLabel={`Build index, ${name}`} onconfirm={() => onStart(action)} />
           {/if}
         {:else if action?.kind === 'start'}
           <Button

@@ -603,11 +603,13 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createCaptureClient(fetchFn, events) });
     await screen.findByText('Failed');
     expect(events).toEqual([]);
-    for (const count of [1, 2]) {
-      await fireEvent.click(screen.getByRole('button', { name: 'Sync now Archive' }));
+    for (const [count, name] of [[1, 'Sync now Archive'], [2, 'Retry sync Archive']] as const) {
+      await fireEvent.click(screen.getByRole('button', { name }));
       await screen.findByText('Credentials unavailable');
       await waitFor(() => expect(events).toHaveLength(count));
     }
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('button', { name: /^Retry sync$/ })).toBeDefined();
     expect(events).toEqual(Array(2).fill({ event: 'error_shown', properties: { surface: 'web', kind: 'sync' } }));
   });
 

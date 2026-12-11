@@ -395,6 +395,10 @@
     const next = selected === key ? undefined : key;
     selected = next;
   }
+  // A timeout has no details: the sync may have started, so it keeps "Sync now".
+  function syncLabel(source: Source): string {
+    return triggerError?.details && triggerErrorSourceID === source.id ? 'Retry sync' : 'Sync now';
+  }
   function syncing(source: Source): boolean {
     return (
       triggering === source.identifier ||
@@ -479,8 +483,8 @@
                 size="sm"
                 tone="info"
                 surface="soft"
-                label={source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncRunning(source) ? 'Syncing…' : syncing(source) ? 'Starting…' : 'Sync now'}
-                ariaLabel={`Sync now ${label(source)}`}
+                label={source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncRunning(source) ? 'Syncing…' : syncing(source) ? 'Starting…' : syncLabel(source)}
+                ariaLabel={`${syncLabel(source)} ${label(source)}`}
                 disabled={Boolean(triggering) || syncing(source)}
                 onclick={(event) => {
                   event.stopPropagation();
@@ -553,6 +557,7 @@
       source={selectedSource}
       syncing={syncing(selectedSource)}
       starting={Boolean(triggering)}
+      syncLabel={syncLabel(selectedSource)}
       onSync={() => void syncNow(selectedSource)}
       onRestart={refresh}
       onclose={() => (selected = undefined)}

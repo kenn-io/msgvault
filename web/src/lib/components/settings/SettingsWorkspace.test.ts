@@ -1245,7 +1245,7 @@ it.each(['http 503', 'network'] as const)('shows status diagnostics and refreshe
   const generic = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   expect(within(generic).queryByRole('button', { name: 'Turn on' })).toBeNull();
   if (failure === 'http 503') expect((await within(generic).findByRole('alert')).textContent).toBe('sqlite-vec support is not compiled in; rebuild with `make build`, then re-run setup.');
-  await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
+  await fireEvent.click(failure === 'http 503' ? within(generic).getByRole('button', { name: 'Retry, Search by meaning' }) : screen.getByRole('button', { name: 'Refresh feature status' }));
   await screen.findByRole('progressbar', { name: 'Search by meaning setup' });
   const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   expect((await within(row).findByRole('alert', {}, { timeout: 3000 })).textContent).toBe('toml: line 3: expected value but found "=" instead.');
