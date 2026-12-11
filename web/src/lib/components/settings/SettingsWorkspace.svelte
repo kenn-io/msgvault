@@ -318,15 +318,8 @@
       if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
   }
-  // A saved provider retries through Turn on's job, which starts, publishes, and builds it again.
-  // A followed server, or a page that couldn't read the status, has no saved settings, so it keeps the CLI build that finishes or tops up its index.
+  // Retries a failed local search build by finishing or topping up the index, as setup does.
   function retryLocalBuild(): void {
-    if (localStatus && localStatus.provider !== 'server') {
-      buildError = '';
-      buildFailedID = '';
-      void turnOnLocalSearch();
-      return;
-    }
     void build('messages', async () => {
       const { data, error, response } = await generatedRunCLI({ args: ['embeddings', 'build', '--backstop', '--yes'] }, client);
       if (!response.ok) throw new Error(apiErrorMessage(error, "Can't build the index."));
@@ -699,7 +692,6 @@
             <SettingsOverview
               localSearch={localStatus && (localStatus.provider !== 'configured' || localStatus.error || localStatus.running || localStatus.phase !== 'idle') ? localSearchState(localStatus, embeddingStatus) : undefined}
               localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
-              followedServer={localStatus?.provider === 'server'}
               {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}
