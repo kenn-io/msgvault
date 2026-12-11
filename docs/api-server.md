@@ -1683,11 +1683,12 @@ change without the message reappearing. Refresh those on your own schedule.
 > Measured on one machine against three concurrent writers, eight clients paging
 > the feed in a tight loop cut writer throughput to **15%** of the unloaded
 > rate, whereas eight clients running an equivalent plain `SELECT` left **49%**.
-> One consumer polling once a second is free. The endpoint limits each client IP
-> to two requests per second with a burst of four; honor a `429` response's
-> `Retry-After` header. Poll on an interval, and drain a backlog with `has_more`
-> or a larger `limit` instead of polling faster. PostgreSQL establishes the same
-> bound without taking a lock.
+> One consumer polling once a second is free. The endpoint limits each
+> authenticated credential (or client IP when unauthenticated) to two requests
+> per second with a burst of four and caps concurrent requests server-wide with
+> a short queue wait; honor a `429` response's `Retry-After` header. Poll on an
+> interval, and drain a backlog with `has_more` or a larger `limit` instead of
+> polling faster. PostgreSQL establishes the same bound without taking a lock.
 
 **The cursor is opaque.** Store the `next_cursor` returned by a response and
 send it back unchanged; do not parse, construct, compare, or order cursors. What
@@ -3958,16 +3959,39 @@ message content.
 
 ## Rate Limiting
 
-The API enforces a rate limit of 10 requests per second per client IP, with a
-burst of 20 requests. If you exceed the limit, the server responds with HTTP 429
-and a `Retry-After` header telling you how long to wait before retrying.
+The API uses two separate general rate limiters, configurable under
+[`[server]`](configuration.md#server):
 
-Trusted loopback requests skip this limit when no API key is configured, or
-when the request carries a valid API key, remote client key, or browser session
-cookie. Credential-free loopback `GET /api/ping` and `GET /api/daemon/identity`
-requests also skip it so local clients can find a busy daemon. Loopback
-requests with a wrong or missing credential, along with session login requests,
-stay rate-limited.
+- **Unauthenticated, failed-auth, non-loopback keyless, and session-login
+  requests** are keyed by client IP (`r.RemoteAddr`) at `rate_limit_rps`
+  requests per second (default `10`) with a burst of `rate_limit_burst`
+  (default `20`).
+- **Authenticated requests** (owner API key, remote client key, agent grant, or
+  browser session) are keyed by credential at `auth_rate_limit_rps` requests per
+  second (default `100`) with a burst of `auth_rate_limit_burst` (default
+  `200`). Set `auth_rate_limit_rps = 0` to disable authenticated rate limiting.
+  Keying by credential isolates distinct agents and prevents a reverse proxy
+  from collapsing all authenticated callers into one IP bucket.
+
+When a request exceeds a limit, the server responds with HTTP `429` and a
+`Retry-After` header telling you how long to wait before retrying. The
+`msgvault` daemon client honors `Retry-After` on `429` responses automatically
+for replayable requests.
+
+Trusted loopback requests skip the general limiter when no API key is
+configured, or when the request carries a valid owner API key, remote client
+key, or browser session cookie. Credential-free loopback `GET /api/ping` and
+`GET /api/daemon/identity` requests also skip it so local clients can find a
+busy daemon. Loopback requests with a wrong or missing credential, along with
+session login requests, stay under the strict per-IP limit.
+
+Three resource-intensive routes apply their own per-credential rate limits
+(falling back to IP when unauthenticated or keyless) plus server-wide
+concurrency caps with a brief queue wait:
+
+- `GET /api/v1/messages/changes`: 2 req/s (burst 4), up to 2 concurrent requests
+- `GET /api/v1/media/search`: 1 req/s (burst 2), up to 2 concurrent requests
+- `GET /api/v1/multimodal/status?coverage=1`: 1 request per 15 seconds (burst 1), 1 concurrent scan
 
 ## CORS
 
