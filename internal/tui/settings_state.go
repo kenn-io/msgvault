@@ -321,8 +321,8 @@ type settingsSemanticCheckedMsg struct {
 	err       error
 }
 
-// settingsRestartCheckTimeout bounds the reload and semantic search check that
-// follow a restart, so a stalled request can't leave Settings waiting.
+// settingsRestartCheckTimeout bounds settings loads and the semantic search
+// check, so a stalled request can't leave Settings waiting.
 const settingsRestartCheckTimeout = 15 * time.Second
 
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
@@ -344,10 +344,16 @@ func (m Model) reloadSettings() (tea.Model, tea.Cmd) {
 			return settingsLoadedMsg{err: errors.New("settings are unavailable"), requestID: requestID}
 		}
 	}
-	return m, func() tea.Msg {
-		snapshot, err := backend.LoadSettings(context.Background())
-		return settingsLoadedMsg{snapshot: snapshot, err: err, requestID: requestID}
-	}
+	return m, func() tea.Msg { return loadSettingsWithin(backend, requestID) }
+}
+
+// loadSettingsWithin loads settings, giving up when the daemon takes too long
+// to answer.
+func loadSettingsWithin(backend SettingsBackend, requestID uint64) settingsLoadedMsg {
+	ctx, cancel := context.WithTimeout(context.Background(), settingsRestartCheckTimeout)
+	defer cancel()
+	snapshot, err := backend.LoadSettings(ctx)
+	return settingsLoadedMsg{snapshot: snapshot, err: settingsCheckError(err), requestID: requestID}
 }
 
 func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) {
