@@ -564,7 +564,7 @@ func (m *Model) clampSettingsRow() {
 }
 
 func (m Model) saveSettings() (tea.Model, tea.Cmd) {
-	if m.settings.saving || !m.settings.dirty() {
+	if m.settings.saving || m.settings.loading || !m.settings.dirty() {
 		if !m.settings.dirty() {
 			m.settings.status, m.settings.scrollOffset = "No unsaved changes.", 0
 			m.settings.statusIsError = false
