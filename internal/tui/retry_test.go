@@ -25,7 +25,7 @@ import (
 func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	calls := 0
+	calls, statsCalls := 0, 0
 	engine := &querytest.MockEngine{
 		ListMessagesFunc: func(context.Context, query.MessageFilter) ([]query.MessageSummary, error) {
 			calls++
@@ -34,11 +34,22 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 			}
 			return []query.MessageSummary{{ID: 1, Subject: "Hello"}}, nil
 		},
+		GetTotalStatsFunc: func(context.Context, query.StatsOptions) (*query.TotalStats, error) {
+			statsCalls++
+			if statsCalls == 1 {
+				return nil, errors.New("archive unavailable")
+			}
+			return &query.TotalStats{MessageCount: 7}, nil
+		},
 	}
 	model := NewBuilder().WithLevel(levelMessageList).WithSize(100, 30).Build()
 	model.engine = engine
 
-	model = sendMsg(t, model, model.loadMessages()())
+	// A filter change reloads the list and its totals, and both fail.
+	statsCmd := model.refreshStats()
+	for _, msg := range runBatchCommand(t, tea.Batch(model.loadMessages(), statsCmd)) {
+		model = sendMsg(t, model, msg)
+	}
 	require.Equal(modalError, model.modal)
 	assert.Contains(stripANSI(model.renderErrorModal()), "[r] Retry")
 
@@ -51,11 +62,15 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 	assert.Equal(modalNone, model.modal)
 	assert.True(model.loading)
 
-	model = sendMsg(t, model, runPeopleCommandMessage[messagesLoadedMsg](t, cmd))
+	for _, msg := range runBatchCommand(t, cmd) {
+		model = sendMsg(t, model, msg)
+	}
 	assert.Equal(modalNone, model.modal)
 	assert.False(model.loading)
 	require.Len(model.messages, 1)
 	assert.Equal("Hello", model.messages[0].Subject)
+	require.NotNil(model.stats, "retry reloads the totals that failed with the list")
+	assert.Equal(int64(7), model.stats.MessageCount)
 }
 
 func TestAttachmentFailureRetryRepeatsTheDownload(t *testing.T) {

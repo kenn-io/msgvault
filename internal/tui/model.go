@@ -1629,6 +1629,20 @@ func (m *Model) showLoadError(err error, retry tea.Cmd, busy func(*Model)) {
 	}
 }
 
+// showListLoadError is showLoadError for a list or aggregate load. Unless
+// the failed load was a load-more, which leaves the totals alone, r rereads
+// the totals too: the action that failed refreshed them with the list.
+func (m *Model) showListLoadError(err error, retry tea.Cmd, busy func(*Model), loadingMore bool) {
+	m.showLoadError(err, retry, busy)
+	reload := m.modalRetry
+	if reload == nil || loadingMore {
+		return
+	}
+	m.modalRetry = func(m *Model) tea.Cmd {
+		return tea.Batch(reload(m), m.refreshStats())
+	}
+}
+
 // handleTextConversationsLoaded processes text conversations load completion.
 func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (tea.Model, tea.Cmd) {
 	if msg.requestID != m.textRequestID {
@@ -1778,7 +1792,7 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		if active {
-			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, nil)
+			m.showListLoadError(query.HintRepairEncoding(msg.err), msg.retry, nil, false)
 		}
 		m.restorePosition = false // Clear flag on error to prevent stale state
 		return m, nil
@@ -1959,7 +1973,7 @@ func (m Model) handleMessagesLoaded(msg messagesLoadedMsg) (tea.Model, tea.Cmd) 
 	m.msgListLoadingMore = false
 	if msg.err != nil {
 		if active {
-			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.msgListLoadingMore = msg.append })
+			m.showListLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.msgListLoadingMore = msg.append }, msg.append)
 		}
 		m.restorePosition = false // Clear flag on error to prevent stale state
 	} else {
@@ -2064,7 +2078,7 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		if active {
-			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.searchLoadingMore = msg.append })
+			m.showListLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.searchLoadingMore = msg.append }, msg.append)
 		}
 		return m, nil
 	}
