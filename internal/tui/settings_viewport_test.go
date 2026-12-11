@@ -413,3 +413,12 @@ func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
 		model, _ = sendKey(t, model, key('j'))
 	}
 }
+
+func TestSettingsViewportRestartNoticePagedFieldsUseSpace(t *testing.T) {
+	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, true)), 40, 12)
+	model, _ = sendKey(t, model, key('l'))
+	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	screen := uv.NewScreenBuffer(40, 12)
+	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+	assert.GreaterOrEqual(t, settingsListRows(screen.String()), 2)
+}
