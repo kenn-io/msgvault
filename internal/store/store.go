@@ -87,10 +87,16 @@ type Store struct {
 	// maintenance a successful sync triggers (see optimizeAfterSync).
 	syncOptimizeMu   sync.Mutex
 	lastSyncOptimize time.Time
-	// syncOptimizeNow and checkpointRetryBackoff are test seams, nil in
-	// production.
+	// walTruncateMu guards lastWALTruncateAttempt, which throttles post-sync
+	// oversized-WAL truncation so a long-lived reader does not stall every sync.
+	walTruncateMu          sync.Mutex
+	lastWALTruncateAttempt time.Time
+	// syncOptimizeNow, walTruncateNow, walTruncateThreshold, and
+	// checkpointRetryBackoff are test seams, nil/zero in production.
 	syncOptimizeNow        func() time.Time
 	syncOptimizeHook       func()
+	walTruncateNow         func() time.Time
+	walTruncateThreshold   atomic.Int64
 	checkpointRetryBackoff []time.Duration
 	// Test-only seams into migration, backfill, and transaction paths, nil in
 	// production and settable only from test files. They belong to the

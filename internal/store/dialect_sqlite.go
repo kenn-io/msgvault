@@ -26,8 +26,9 @@ const SQLiteTimestampLayout = "2006-01-02 15:04:05.000"
 // instant it has proved the database had no write in flight, which the Store's
 // single long-lived instance accumulates across pages.
 type SQLiteDialect struct {
-	quiescentMu sync.Mutex
-	quiescentAt time.Time
+	quiescentMu         sync.Mutex
+	quiescentAt         time.Time
+	checkpointBusyLimit time.Duration // test seam; zero uses sqliteCheckpointBusyTimeout
 }
 
 func (d *SQLiteDialect) DriverName() string { return sqliteutil.DriverName() }
@@ -88,10 +89,19 @@ func (d *SQLiteDialect) TimestampParam(t time.Time) any {
 // lock contention.
 const sqliteQuiescentProbeTimeout = 250 * time.Millisecond
 
-// sqliteCheckpointBusyTimeout caps one scheduled WAL checkpoint attempt. The
+// sqlitePassiveCheckpointTimeout bounds waiting for a pooled connection on a
+// best-effort passive WAL checkpoint.
+const sqlitePassiveCheckpointTimeout = time.Second
+
+// sqliteCheckpointBusyTimeout caps one TRUNCATE WAL checkpoint attempt. The
 // busy handler cannot always be interrupted promptly by sqlite3_interrupt, so
-// the attempt must not inherit the connection's normal 30-second timeout.
-const sqliteCheckpointBusyTimeout = time.Second
+// the attempt must not inherit the connection's normal 30-second timeout, while
+// waiting long enough for brief readers to finish.
+const sqliteCheckpointBusyTimeout = 5 * time.Second
+
+// errWALCheckpointBusy is returned when PRAGMA wal_checkpoint(TRUNCATE) reports
+// busy != 0 because an active reader still pins an older WAL snapshot.
+var errWALCheckpointBusy = errors.New("WAL checkpoint incomplete: database busy")
 
 // ReadWatermarkBounds implements Dialect.
 //
@@ -2143,7 +2153,7 @@ func (d *SQLiteDialect) SchemaFiles() []string {
 // readers or writers. ctx also bounds waiting for a pooled connection, and
 // frames it could not copy are reported as an error.
 func (d *SQLiteDialect) CheckpointWALPassive(ctx context.Context, db *sql.DB) error {
-	ctx, cancel := context.WithTimeout(ctx, sqliteCheckpointBusyTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sqlitePassiveCheckpointTimeout)
 	defer cancel()
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -2189,7 +2199,11 @@ func (d *SQLiteDialect) CheckpointWALContext(ctx context.Context, db *sql.DB) er
 	if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&configuredBusyTimeout); err != nil {
 		return fmt.Errorf("read SQLite busy timeout for WAL checkpoint: %w", err)
 	}
-	busyTimeout := min(configuredBusyTimeout, sqliteCheckpointBusyTimeout.Milliseconds())
+	limit := d.checkpointBusyLimit
+	if limit <= 0 {
+		limit = sqliteCheckpointBusyTimeout
+	}
+	busyTimeout := min(configuredBusyTimeout, limit.Milliseconds())
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline).Milliseconds()
 		busyTimeout = min(busyTimeout, max(remaining, int64(0)))
@@ -2213,8 +2227,7 @@ func (d *SQLiteDialect) CheckpointWALContext(ctx context.Context, db *sql.DB) er
 	}
 	if busy != 0 {
 		return fmt.Errorf(
-			"WAL checkpoint incomplete: database busy "+
-				"(log=%d, checkpointed=%d)", log, checkpointed,
+			"%w (log=%d, checkpointed=%d)", errWALCheckpointBusy, log, checkpointed,
 		)
 	}
 	return nil

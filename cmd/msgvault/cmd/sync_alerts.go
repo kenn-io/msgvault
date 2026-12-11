@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -12,8 +13,8 @@ import (
 )
 
 // syncAlertInterval is how often the daemon rereads sync history for
-// failing sources. Scheduled runs refresh it as soon as they end; the
-// interval catches syncs run by CLI commands and sources retired since.
+// failing sources. Failed scheduled runs trigger an immediate refresh; the
+// interval catches recoveries, CLI syncs, and retired sources.
 const syncAlertInterval = 5 * time.Minute
 
 // syncAlertQueryTimeout bounds one read of sync history, so a slow read
@@ -28,9 +29,23 @@ type syncAttempts struct {
 	logger  *slog.Logger
 }
 
-// syncAttemptKey carries the newest sync run ID when a scheduled run
-// started; runs above it belong to the attempt.
+// syncAttemptKey carries a syncAttemptState for the active scheduled run.
 type syncAttemptKey struct{}
+
+// syncAttemptState tracks where sync history stood when a scheduled run
+// started and whether any source failed during the run.
+type syncAttemptState struct {
+	before int64
+	failed atomic.Bool
+}
+
+func isSyncAttemptFailure(ctx context.Context, err error) bool {
+	return err != nil &&
+		ctx.Err() == nil &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, jobctx.ErrYieldedToWaiter) &&
+		!errors.Is(err, jobctx.ErrRunBudgetExceeded)
+}
 
 // newSyncAttempts builds the daemon's failing-source monitor. The monitor's
 // Run loads its baseline in the background; scheduled sync attempts wait for
@@ -71,8 +86,8 @@ func newSyncAttempts(ctx context.Context, s *store.Store, alertCommand []string,
 }
 
 // wrap waits for the monitor's baseline, marks where sync history stood when
-// a scheduled run started, so record can tell whether the attempt wrote its
-// own sync run, and refreshes the monitor when the run ends.
+// a scheduled run started so record can tell whether the attempt wrote its
+// own sync run, and refreshes the monitor only when the run failed.
 func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {
 		select {
@@ -80,11 +95,16 @@ func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Contex
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		defer a.monitor.Poke()
+		var attempt *syncAttemptState
 		if before, err := a.store.LatestSyncRunID(ctx); err == nil {
-			ctx = context.WithValue(ctx, syncAttemptKey{}, before)
+			attempt = &syncAttemptState{before: before}
+			ctx = context.WithValue(ctx, syncAttemptKey{}, attempt)
 		}
-		return run(ctx)
+		err := run(ctx)
+		if isSyncAttemptFailure(ctx, err) || (attempt != nil && attempt.failed.Load()) {
+			a.monitor.Poke()
+		}
+		return err
 	}
 }
 
@@ -93,14 +113,14 @@ func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Contex
 // expired or an API key is missing. Without it the failure never reaches
 // sync history and the source never counts as failing.
 func (a *syncAttempts) record(ctx context.Context, sourceType, identifier string, err error) {
-	if a == nil || err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) ||
-		errors.Is(err, jobctx.ErrYieldedToWaiter) || errors.Is(err, jobctx.ErrRunBudgetExceeded) {
+	if a == nil || !isSyncAttemptFailure(ctx, err) {
 		return
 	}
-	before, ok := ctx.Value(syncAttemptKey{}).(int64)
+	attempt, ok := ctx.Value(syncAttemptKey{}).(*syncAttemptState)
 	if !ok {
 		return // not a scheduled run
 	}
+	attempt.failed.Store(true)
 	src, lookupErr := a.store.GetSourceByTypeAndIdentifier(ctx, sourceType, identifier)
 	if lookupErr != nil {
 		return // never archived, or not stored under this identifier
@@ -109,7 +129,7 @@ func (a *syncAttempts) record(ctx context.Context, sourceType, identifier string
 	if latestErr != nil && !errors.Is(latestErr, store.ErrSyncRunNotFound) {
 		return
 	}
-	if latest != nil && latest.ID > before {
+	if latest != nil && latest.ID > attempt.before {
 		return // the importer recorded this attempt
 	}
 	// Finish the record once begun, so a stop request cannot leave it running.

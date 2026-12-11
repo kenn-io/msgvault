@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -158,4 +161,60 @@ func TestGitHubSyncRecordsFailureBeforeImporterStarts(t *testing.T) {
 			assert.Equal(t, 3, runs[0].ConsecutiveFailures)
 		})
 	}
+}
+
+func TestSyncAttemptsPokeMonitorOnlyOnFailure(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSourceContext(t.Context(), "granola", "notes")
+	require.NoError(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var refreshes atomic.Int32
+		monitor := syncalert.NewMonitor(func(context.Context) ([]syncalert.Source, error) {
+			refreshes.Add(1)
+			return nil, nil
+		}, nil, slog.New(slog.DiscardHandler))
+		attempts := &syncAttempts{store: st, monitor: monitor, logger: slog.New(slog.DiscardHandler)}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			monitor.Run(ctx, syncAlertInterval)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+
+		synctest.Wait()
+		require.Equal(t, int32(1), refreshes.Load(), "startup baseline runs once")
+
+		// Healthy and interrupted runs must not trigger extra refreshes.
+		require.NoError(t, attempts.wrap(func(context.Context) error { return nil })(ctx))
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return context.Canceled })(ctx), context.Canceled)
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return jobctx.ErrYieldedToWaiter })(ctx), jobctx.ErrYieldedToWaiter)
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return jobctx.ErrRunBudgetExceeded })(ctx), jobctx.ErrRunBudgetExceeded)
+		synctest.Wait()
+		assert.Equal(t, int32(1), refreshes.Load(), "successful and interrupted runs must not poke the monitor")
+
+		// A returned sync failure pokes the monitor.
+		syncErr := errors.New("provider timeout")
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return syncErr })(ctx), syncErr)
+		synctest.Wait()
+		assert.Equal(t, int32(2), refreshes.Load(), "a returned failure must poke the monitor")
+
+		// A recorded sub-account failure also pokes the monitor even if the job returns nil.
+		require.NoError(t, attempts.wrap(func(ctx context.Context) error {
+			attempts.record(ctx, "granola", "notes", errors.New("unauthorized (401)"))
+			return nil
+		})(ctx))
+		synctest.Wait()
+		assert.Equal(t, int32(3), refreshes.Load(), "a recorded sub-account failure must poke the monitor")
+
+		// The fixed interval still refreshes without any pokes.
+		time.Sleep(syncAlertInterval)
+		synctest.Wait()
+		assert.Equal(t, int32(4), refreshes.Load(), "the periodic ticker must still refresh the monitor")
+	})
 }
