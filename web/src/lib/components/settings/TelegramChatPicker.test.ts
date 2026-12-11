@@ -69,6 +69,23 @@ describe('Telegram chat picker', () => {
     expect(signal!.aborted).toBe(true);
   });
 
+  it('reports a failed archived chat load and loads again without Telegram', async () => {
+    const requests: string[] = [];
+    let failures = 1;
+    const client = createAPIClient(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      requests.push(request.method + ' ' + new URL(request.url).pathname);
+      if (failures-- > 0) return Response.json({ error: 'boom' }, { status: 500 });
+      return Response.json({ chats: archived, errors: [] });
+    });
+    render(TelegramChatPicker, { client, included: ['chat22'], excluded: [], onchange: vi.fn() });
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not load the archived chats.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Load again' }));
+    expect(await screen.findByText('Book club')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(requests).toEqual(['GET /api/v1/telegram/chats', 'GET /api/v1/telegram/chats']);
+  });
+
   it('asks Telegram only when the user refreshes the list', async () => {
     const { client, requests } = chatsClient();
     render(TelegramChatPicker, { client, included: ['chat22'], excluded: [], onchange: vi.fn() });
@@ -100,6 +117,14 @@ describe('Telegram chat picker', () => {
     expect(await screen.findByText('Ada Example')).toBeTruthy();
     await fireEvent.click(refresh);
     await vi.waitFor(() => expect(screen.queryByText('Ada Example')).toBeNull());
+  });
+
+  it('tells the user to add an account when a refresh finds none', async () => {
+    const { client } = chatsClient({ chats: [], errors: [] });
+    render(TelegramChatPicker, { client, included: [], excluded: [], onchange: vi.fn() });
+    await fireEvent.click(screen.getByRole('button', { name: /Refresh chat list/ }));
+    expect((await screen.findByRole('alert')).textContent).toContain('No Telegram account. Add one with msgvault add-telegram.');
+    expect(screen.queryByText('Chat list updated')).toBeNull();
   });
 
   it('shows each account that failed and offers to retry', async () => {

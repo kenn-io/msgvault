@@ -61,13 +61,21 @@
   const items = $derived(chats.map((chat) => ({ key: chat.key, title: chat.username ? `${chat.title} @${chat.username}` : chat.title, group: chat.type })));
   const failed = $derived(accountErrors.length > 0 || requestError !== '');
 
+  let localError = $state('');
+  let localAttempt = $state(0);
+
   $effect(() => {
+    void localAttempt;
     const controller = new AbortController();
+    localError = '';
     listTelegramChats({ ...client, signal: controller.signal })
       .then(({ data }) => {
         if (data) archived = usernamesLast(data.chats);
+        else localError = 'Could not load the archived chats.';
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) localError = 'Could not load the archived chats.';
+      });
     return () => controller.abort();
   });
 
@@ -80,6 +88,10 @@
       const { data, response, error } = await refreshTelegramChats({ ...client, signal: refreshController.signal });
       if (!response.ok || !data) {
         requestError = error?.message ?? 'Could not refresh the chat list.';
+        return;
+      }
+      if (data.chats.length === 0 && data.errors.length === 0) {
+        requestError = 'No Telegram account. Add one with msgvault add-telegram.';
         return;
       }
       const failedAccounts = new Set(data.errors.map((failure) => failure.account));
@@ -114,6 +126,12 @@
     </span>
   {/snippet}
   {#snippet messages()}
+    {#if localError}
+      <p class="error" role="alert">
+        {localError}
+        <Button size="sm" surface="soft" label="Load again" onclick={() => localAttempt++} />
+      </p>
+    {/if}
     {#if requestError}<p class="error" role="alert">{requestError}</p>{/if}
     {#each accountErrors as failure (failure.account)}
       <p class="error" role="alert">{failure.account}: {failure.message}</p>

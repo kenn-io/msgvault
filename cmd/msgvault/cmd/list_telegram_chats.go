@@ -47,8 +47,8 @@ func daemonTelegramDialogsLister(ctx context.Context, tokensDir string, userID i
 
 // telegramRefreshTimeout bounds one refresh of every Telegram account,
 // including the session lock wait, the connection, and dialog pages. It stays
-// below the daemon request timeout, so a refresh that runs out of time can
-// still return the chats it listed.
+// below the daemon request timeout, so a refresh that runs out of time still
+// reports it. At one request a second, it lists about 4500 chats an account.
 const telegramRefreshTimeout = 50 * time.Second
 
 // telegramChats serves the Telegram chats that Settings can choose from.
@@ -152,21 +152,17 @@ func (c *telegramChats) refreshAccount(ctx context.Context, src *store.Source) (
 		return nil, failure("unavailable", err.Error())
 	}
 	dialogs, err := c.listDialogs(ctx, c.tokensDir, userID)
-	var chats []api.TelegramChat
-	if err == nil || ctx.Err() != nil {
+	switch {
+	case err == nil:
+		chats := make([]api.TelegramChat, 0, len(dialogs))
 		for _, chat := range dialogs {
 			chats = append(chats, api.TelegramChat{Account: src.Identifier, Key: chat.Key, Type: chat.Type, Title: telegramChatTitle(chat.Title, chat.Key), Username: chat.Username})
 		}
-	}
-	switch {
-	case err == nil:
 		return chats, nil
 	case errors.Is(err, telegramsync.ErrSessionBusy):
 		return nil, failure("busy", "A sync is using this account. Try again when it ends.")
-	case ctx.Err() != nil && len(chats) > 0:
-		return chats, failure("partial", "Telegram did not list all chats in time. The list shows the most recent chats. Run msgvault list-telegram-chats for all chats.")
 	case ctx.Err() != nil:
-		return nil, failure("timeout", "Telegram did not answer in time.")
+		return nil, failure("timeout", "Telegram did not list the chats in time. Run msgvault list-telegram-chats and copy the keys to [telegram] in config.toml.")
 	default:
 		return nil, failure("unavailable", err.Error())
 	}
