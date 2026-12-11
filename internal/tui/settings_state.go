@@ -963,6 +963,16 @@ func (m *Model) dropSearchInFlight() {
 	}
 }
 
+// dropSearchPageInFlight discards the next page of results still loading, so
+// it cannot land on results the user left. The results already shown stay, and
+// scrolling fetches the page again.
+func (m *Model) dropSearchPageInFlight() {
+	if m.searchLoadingMore {
+		m.searchLoadingMore = false
+		m.searchRequestID++
+	}
+}
+
 // dropFirstSearchPage marks the dropped first page as unavailable, unfreezes
 // the screen, stops the email spinners, and clears the failed search's own
 // error popup with its error and message. In Texts and Meetings those flags
