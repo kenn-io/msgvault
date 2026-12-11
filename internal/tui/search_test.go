@@ -465,6 +465,23 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	assert.Contains(t, model.modalResult, "msgvault setup providers")
 }
 
+func TestLiveSearchErrorShowsBesideOpenSearchBar(t *testing.T) {
+	for _, mode := range []searchModeKind{searchModeFast, searchModeDeep} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			model := NewBuilder().WithLevel(levelMessageList).WithSize(120, 20).Build()
+			model.activateInlineSearch("search")
+			model.searchMode = mode
+			model.searchInput.SetValue("inv")
+			model.searchRequestID = 1
+
+			updated, _ := model.Update(searchResultsMsg{requestID: 1, query: "inv", searchMode: mode, err: errors.New("daemon unavailable")})
+			model = asModel(t, updated)
+			assert.Equal(t, modalNone, model.modal)
+			assert.Contains(t, stripANSI(model.View().Content), "daemon unavailable", "an empty list must not read as no matches")
+		})
+	}
+}
+
 func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
