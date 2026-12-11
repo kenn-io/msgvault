@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
@@ -675,6 +676,7 @@ type fakeSettingsBackend struct {
 
 	restartErr error
 	restarts   int
+	loadStalls bool
 }
 
 func (b *fakeSettingsBackend) RestartDaemon(context.Context) error {
@@ -686,7 +688,11 @@ type fakeSettingsSave struct {
 	SettingsSaveRequest
 }
 
-func (b *fakeSettingsBackend) LoadSettings(context.Context) (SettingsSnapshot, error) {
+func (b *fakeSettingsBackend) LoadSettings(ctx context.Context) (SettingsSnapshot, error) {
+	if b.loadStalls {
+		<-ctx.Done()
+		return SettingsSnapshot{}, ctx.Err()
+	}
 	if b.loadErr != nil {
 		return SettingsSnapshot{}, b.loadErr
 	}
@@ -910,4 +916,59 @@ func TestSettingsRestartKeepsSemanticSearchWhenTheCheckFails(t *testing.T) {
 	model = sendSettingsMsg(t, model, restart())
 
 	assert.Same(t, searcher, model.semanticSearch)
+}
+
+func TestSettingsRestartRechecksSemanticSearchWithR(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	checks := 0
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		checks++
+		if checks == 1 {
+			return nil, errors.New("stats unavailable")
+		}
+		return searcher, nil
+	}
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.True(t, model.settings.statusIsError)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "stats unavailable")
+	assert.Contains(t, view, "[R]")
+
+	model, recheck := sendKey(t, model, key('R'))
+	require.NotNil(t, recheck)
+	model = sendSettingsMsg(t, model, recheck())
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.Equal(t, 2, checks)
+	assert.Same(t, searcher, model.semanticSearch)
+	assert.False(t, model.settings.statusIsError)
+	assert.NotContains(t, model.renderView(), "[R]")
+}
+
+func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+		model := loadedSettingsModelWithBackend(t, backend)
+		backend.loadStalls = true
+		model.refreshSemantic = func(ctx context.Context) (query.SemanticMessageSearcher, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+
+		model, restart := sendKey(t, model, key('R'))
+		require.NotNil(t, restart)
+		model = sendSettingsMsg(t, model, restart())
+
+		assert.False(t, model.settings.restarting)
+		assert.True(t, model.settings.statusIsError)
+		assert.NotContains(t, model.renderView(), "Restarting msgvault")
+	})
 }

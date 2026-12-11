@@ -26,8 +26,8 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.settings.scrollOffset = v.YOffset()
 		return m, nil
 	}
-	if msg.String() == "R" && m.settingsRestartOffered() {
-		return m.restartSettingsDaemon()
+	if next, cmd, ok := m.settingsRestartKey(msg); ok {
+		return next, cmd
 	}
 	if m.settings.peopleControls.active {
 		return m.handlePeopleInferenceControlKey(msg)
