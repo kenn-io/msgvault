@@ -101,7 +101,6 @@ func TestAttachmentFailureRetryRepeatsTheDownload(t *testing.T) {
 }
 
 func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
-	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	link := query.AttachmentInfo{Filename: "a.pdf", URL: "https://example.com/a.pdf"}
 	noHash := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf"}
 	for _, tc := range []struct {

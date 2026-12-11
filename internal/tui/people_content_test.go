@@ -554,7 +554,6 @@ func TestPeopleFileExportCompletionRequiresCurrentPeopleSelection(t *testing.T) 
 		updated := sendMsg(t, changed, result)
 		assert.Equal(t, modalNone, updated.modal)
 	})
-
 }
 
 func TestPeopleFileExportRetryKeepsTheSelectionChecks(t *testing.T) {
