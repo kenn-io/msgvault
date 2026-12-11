@@ -48,4 +48,9 @@ describe('mailFileExamplePath', () => {
     vi.stubGlobal('navigator', { platform, userAgent: '' });
     expect(mailFileExamplePath()).toBe(path);
   });
+
+  it('uses the userAgent when platform is empty', () => {
+    vi.stubGlobal('navigator', { platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+    expect(mailFileExamplePath()).toBe('C:\\Users\\you\\Downloads\\All mail.mbox');
+  });
 });

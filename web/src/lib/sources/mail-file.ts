@@ -17,7 +17,7 @@ export function unquoteMailPath(path: string): string {
 
 /** An example path in the browser's operating system's style. */
 export function mailFileExamplePath(): string {
-  if (typeof navigator !== 'undefined' && /Win/.test(navigator.platform ?? navigator.userAgent ?? '')) return 'C:\\Users\\you\\Downloads\\All mail.mbox';
+  if (typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent || '')) return 'C:\\Users\\you\\Downloads\\All mail.mbox';
   return isMacPlatform() ? '/Users/you/Downloads/All mail.mbox' : '/home/you/Downloads/All mail.mbox';
 }
 
