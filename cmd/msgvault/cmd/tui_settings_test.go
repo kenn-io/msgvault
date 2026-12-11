@@ -414,7 +414,7 @@ func TestTUISettingsBackendRestartRefusedReturnsMessage(t *testing.T) {
 }
 
 func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
-	backend, _, _ := restartTestServer(t, func(read int32) string {
+	backend, reads, _ := restartTestServer(t, func(read int32) string {
 		if read > 1 {
 			return "new"
 		}
@@ -427,6 +427,7 @@ func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
 	})
 
 	require.NoError(t, backend.RestartDaemon(t.Context()))
+	assert.GreaterOrEqual(t, reads.Load(), int32(2))
 }
 
 func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
