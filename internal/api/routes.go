@@ -368,6 +368,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", s.mediaSearchGuard("media search", s.handleMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
 	s.registerTelemetryRoutes(apiV1)
 	s.registerPersonProfileRoutes(apiV1)
+	s.registerWhoKnowsRoutes(apiV1)
 	s.registerPersonIdentityRoutes(apiV1)
 	s.registerContactRouteRoutes(apiV1)
 	s.registerDeliveryPolicyRoutes(apiV1)

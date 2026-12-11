@@ -72,6 +72,18 @@ func PostgreSQLBodyPredicate(arg string, terms []string) string {
 	return "(m.search_fts @@ to_tsquery('simple', " + arg + ") AND ((m.search_fts_fields IS NULL AND m.search_fts @@ to_tsquery('simple', '" + TSQuery(terms, "D", " <-> ") + "')) OR (m.search_fts_fields IS NOT NULL AND " + strings.Join(checks, " AND ") + ")))"
 }
 
+// PostgreSQLSubjectBodyPredicate confirms every term against the subject (A) or body (D) field.
+func PostgreSQLSubjectBodyPredicate(arg string, terms []string) string {
+	checks := []string{}
+	for _, term := range terms {
+		canonical := CanonicalFTSText(term)
+		if canonical != "" {
+			checks = append(checks, "(strpos(' ' || m.search_fts_fields[1], ' "+canonical+"') > 0 OR strpos(' ' || m.search_fts_fields[5], ' "+canonical+"') > 0)")
+		}
+	}
+	return "(m.search_fts @@ to_tsquery('simple', " + arg + ") AND ((m.search_fts_fields IS NULL AND m.search_fts @@ to_tsquery('simple', '" + TSQuery(terms, "AD", " <-> ") + "')) OR (m.search_fts_fields IS NOT NULL AND " + strings.Join(checks, " AND ") + ")))"
+}
+
 func ftsTokenRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // EscapeTSQueryTerm tokenizes a single user-supplied search term into

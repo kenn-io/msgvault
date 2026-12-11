@@ -150,6 +150,7 @@ import type {
   FilteredMessagesResponse,
   FindContactCandidatesParams,
   FindKataIssuesParams,
+  FindPeopleWhoKnowParams,
   FindSimilarMessagesParams,
   GeneratePersonBriefPathParameters,
   GetActivityDayParams,
@@ -522,6 +523,7 @@ import type {
   VerifyCLIParams,
   VisualBuildRequest,
   VisualRetryRequest,
+  WhoKnowsResponse,
 } from "../models";
 
 import { orvalFetch } from "../../runtime";
@@ -3337,6 +3339,19 @@ export const previewPersonTiers = (
 ) => {
   return orvalFetch<PersonTierPreview>(
     { url: `/api/v1/people/tiers`, method: "GET" },
+    options,
+  );
+};
+/**
+ * Ranks saved people, then unsaved contacts, by how many recent full-text matching messages they wrote plus matching declared ask_me_about topics. Each entry cites its messages. limits lists each way the search came up short: pool_full when more messages matched beyond the search pool, partial_index when full-text search was unavailable and fell back to subjects and snippets, and declared_truncated when declared topics were searched only in part. A message's From address is not a verified identity unless its citation has sender_authenticated.
+ * @summary Find people who wrote about a topic
+ */
+export const findPeopleWhoKnow = (
+  params: FindPeopleWhoKnowParams,
+  options?: SecondParameter<typeof orvalFetch<WhoKnowsResponse>>,
+) => {
+  return orvalFetch<WhoKnowsResponse>(
+    { url: `/api/v1/people/who-knows`, method: "GET", params },
     options,
   );
 };

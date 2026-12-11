@@ -192,12 +192,34 @@ limits, notification behavior, and reconciliation instructions.
 `POST /api/v1/cli/add-calendar/plan` also accepts `write=true` to plan opt-in
 `calendar.events` consent while keeping existing Google scopes.
 
+## Find who knows about a topic
+
+On unreleased `main`, `GET /api/v1/people/who-knows` ranks the people who wrote
+about a topic. The route is owner-only and returns `Cache-Control: no-store`.
+Restricted agent tokens cannot use it. API schema 5.90.0 adds the route.
+
+Query parameters are `topic` (required plain words; search operators return
+`400 invalid_parameter`, blank text returns `400 missing_free_text`) and
+optional `limit` (1–50, default 10), `evidence` (1–10, default 3), and `after`
+/ `before` (RFC3339 or YYYY-MM-DD).
+
+The response holds `topic`, `people`, `unsaved_contacts`, and `limits`
+(`pool_full` when more matching messages exist beyond the 200-message search
+pool, `partial_index` when full-text search was unavailable and fell back to
+subjects and snippets, and `declared_truncated` when more than 5,000 declared
+`ask_me_about` values exist). Each entry splits `score` into `message_score`
+and `declared_boost`, reports `authored_messages` and `citations`, and sets
+`person_id` for a saved person or `participant_id` for an unsaved contact. A
+citation's `sender_authenticated` is true only when the source sets the sender.
+
 ## API compatibility
 
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.90.0**.
+
+Schema 5.90.0 adds owner-only [`GET /api/v1/people/who-knows`](#find-who-knows-about-a-topic).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to
