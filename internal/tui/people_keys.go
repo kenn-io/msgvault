@@ -321,12 +321,17 @@ func (m Model) handlePeopleOverviewKey(
 		if m.peopleState.err != nil {
 			return m, nil, false
 		}
+		// A reload now would take a fresh request ID and drop the running
+		// brief command's result.
+		if m.peopleState.briefCommandRunning {
+			return m, nil, true
+		}
 		// r answers whichever failure the info line shows; an Overview notes
 		// error or notice takes that line ahead of the brief's.
 		notesErrShown := m.peopleState.attributesLoadErr != nil &&
 			m.peopleState.attributesLoadErrTab == peopleTabOverview
 		if retry := m.peopleState.briefRetry; retry.command != peopleBriefCommandNone &&
-			!notesErrShown && m.peopleState.attributesNotice == "" {
+			!notesErrShown && m.peopleState.attributesNotice == "" && !m.peopleState.attributesLoading {
 			updated, cmd := m.startPeopleBriefCommand(retry.command, m.peopleBriefPersonID(), retry.reason)
 			return updated, cmd, true
 		}

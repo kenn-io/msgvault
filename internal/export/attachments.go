@@ -41,13 +41,9 @@ func ValidateContentHash(hash string) error {
 
 // ExportStats contains structured results of an attachment export operation.
 type ExportStats struct {
-	Count  int
-	Size   int64
-	Errors []string
-	// Failed lists the attachments whose content could not be read or
-	// written. Link and invalid-hash entries are left out: exporting them
-	// again cannot succeed.
-	Failed     []query.AttachmentInfo
+	Count      int
+	Size       int64
+	Errors     []string
 	ZipPath    string
 	WriteError bool // true if a write error occurred and the zip was removed
 }
@@ -66,13 +62,7 @@ func Attachments(zipFilename, attachmentsDir string, attachments []query.Attachm
 func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInfo, open AttachmentOpener) ExportStats {
 	zipFile, err := os.Create(zipFilename)
 	if err != nil {
-		stats := ExportStats{Errors: []string{fmt.Sprintf("failed to create zip file: %v", err)}}
-		for _, att := range attachments {
-			if att.URL == "" && ValidateContentHash(att.ContentHash) == nil {
-				stats.Failed = append(stats.Failed, att)
-			}
-		}
-		return stats
+		return ExportStats{Errors: []string{fmt.Sprintf("failed to create zip file: %v", err)}}
 	}
 
 	zipWriter := zip.NewWriter(zipFile)
@@ -94,7 +84,6 @@ func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInf
 		n, err := addAttachmentToZip(zipWriter, open, att, usedNames)
 		if err != nil {
 			stats.Errors = append(stats.Errors, fmt.Sprintf("%s: %v", att.Filename, err))
-			stats.Failed = append(stats.Failed, att)
 			if isWriteError(err) {
 				writeError = true
 			}

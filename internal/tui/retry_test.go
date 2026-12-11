@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -177,6 +178,37 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	assert.Equal("Brief rejected.", model.peopleState.briefNotice)
 }
 
+func TestBriefRetryWaitsForRunningWork(t *testing.T) {
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		rejectErr:         errors.New("daemon unavailable"),
+	}
+	failed := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief reject wrong thread")
+
+	t.Run("brief command running", func(t *testing.T) {
+		model, cmd := sendKey(t, failed, key('r'))
+		require.NotNil(t, cmd)
+		requestID := model.peopleState.requestID
+
+		model, cmd = sendKey(t, model, key('r'))
+		assert.Nil(t, cmd)
+		assert.Equal(t, requestID, model.peopleState.requestID)
+		assert.True(t, model.peopleState.briefCommandRunning)
+	})
+
+	t.Run("notes loading", func(t *testing.T) {
+		model := failed
+		model.peopleState.attributesLoading = true
+		requestID := model.peopleState.requestID
+
+		model, cmd := sendKey(t, model, key('r'))
+		assert.Nil(t, cmd)
+		assert.Equal(t, requestID, model.peopleState.requestID)
+		assert.True(t, model.peopleState.attributesLoading)
+		assert.False(t, model.peopleState.briefCommandRunning)
+	})
+}
+
 func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -213,7 +245,19 @@ func exportRetryController(t *testing.T, data map[string][]byte) (*ActionControl
 	}), outputDir
 }
 
-func TestPartialExportRetryKeepsTheSavedZip(t *testing.T) {
+func zipEntryNames(t *testing.T, path string) []string {
+	t.Helper()
+	r, err := zip.OpenReader(path)
+	require.NoError(t, err)
+	defer r.Close()
+	var names []string
+	for _, f := range r.File {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	const goodHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
@@ -235,12 +279,38 @@ func TestPartialExportRetryKeepsTheSavedZip(t *testing.T) {
 
 	data[missingHash] = []byte("found")
 	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
-	require.NoError(retried.Err)
-	assert.Contains(retried.Result, "Exported 1 attachment")
-	assert.Contains(retried.Result, filepath.Join(outputDir, "Test_1_1.zip"))
+	retryZip := filepath.Join(outputDir, "Test_1_1.zip")
+	assert.Contains(retried.Result, "Exported 2 attachment(s)")
+	assert.Contains(retried.Result, retryZip)
+	assert.Nil(retried.retry)
+	assert.ElementsMatch([]string{"good.pdf", "missing.pdf"}, zipEntryNames(t, retryZip))
 	kept, err := os.ReadFile(firstZip)
 	require.NoError(err)
 	assert.Equal(saved, kept)
+}
+
+func TestExportRetryKeepsAFileCreatedAfterTheFailure(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	data := map[string][]byte{}
+	ctrl, outputDir := exportRetryController(t, data)
+	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
+		{Filename: "a.pdf", ContentHash: hash},
+	}}
+
+	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true}))
+	require.NotNil(first.retry)
+	assert.Equal("Export Failed", first.Title)
+	target := filepath.Join(outputDir, "Test_1.zip")
+	require.NoError(os.WriteFile(target, []byte("irreplaceable"), 0o600))
+
+	data[hash] = []byte("a")
+	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+	assert.Contains(retried.Result, filepath.Join(outputDir, "Test_1_1.zip"))
+	kept, err := os.ReadFile(target)
+	require.NoError(err)
+	assert.Equal("irreplaceable", string(kept))
 }
 
 func TestPartialExportWhoseOnlyFailureIsALinkOffersNoRetry(t *testing.T) {
@@ -293,19 +363,53 @@ func TestOpenRetryReopensTheDownloadedFile(t *testing.T) {
 	assert.Len(entries, 1)
 }
 
-func TestMarkingFailureOffersNoRetry(t *testing.T) {
+func TestMarkingFailureRetryMarksSavedCopy(t *testing.T) {
 	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	ctrl, _ := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
-	ctrl.markUntrusted = func(string) error { return errors.New("marker unavailable") }
 	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
+	for _, name := range []string{"download", "open"} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
+			var marked []string
+			ctrl.markUntrusted = func(path string) error {
+				marked = append(marked, path)
+				if len(marked) < 3 {
+					return errors.New("marker unavailable")
+				}
+				return nil
+			}
+			var opened []string
+			ctrl.openTarget = func(_ context.Context, target string) error {
+				opened = append(opened, target)
+				return nil
+			}
+			cmd := ctrl.DownloadAttachment(att)
+			if name == "open" {
+				cmd = ctrl.OpenAttachment(att)
+			}
 
-	for name, cmd := range map[string]tea.Cmd{
-		"download": ctrl.DownloadAttachment(att),
-		"open":     ctrl.OpenAttachment(att),
-	} {
-		result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
-		require.Error(t, result.Err, name)
-		assert.Nil(t, result.retry, name)
+			for range 2 {
+				result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
+				require.Error(result.Err)
+				require.NotNil(result.retry)
+				assert.Empty(opened)
+				cmd = result.retry
+			}
+			result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
+			require.NoError(result.Err)
+
+			saved := filepath.Join(outputDir, "contract.pdf")
+			assert.Equal([]string{saved, saved, saved}, marked)
+			entries, err := os.ReadDir(outputDir)
+			require.NoError(err)
+			assert.Len(entries, 1)
+			if name == "open" {
+				assert.Equal([]string{saved}, opened)
+			} else {
+				assert.Empty(opened)
+			}
+		})
 	}
 }
 
