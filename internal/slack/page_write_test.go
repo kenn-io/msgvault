@@ -2,6 +2,9 @@ package slack
 
 import (
 	"database/sql"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,9 +93,14 @@ func TestThreadDrainRollsBackResumePointWithFailedPage(t *testing.T) {
 }
 
 func TestProcessPageChunksLargePages(t *testing.T) {
-	prev := pageWriteBatchSize
+	prevSize := pageWriteBatchSize
+	prevBudget := pageWriteBatchBudget
 	pageWriteBatchSize = 2
-	t.Cleanup(func() { pageWriteBatchSize = prev })
+	pageWriteBatchBudget = 0
+	t.Cleanup(func() {
+		pageWriteBatchSize = prevSize
+		pageWriteBatchBudget = prevBudget
+	})
 
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("slack", "T01:UME")
@@ -277,11 +285,19 @@ func TestProcessPageSetsIsFromMeForOwnerIdentity(t *testing.T) {
 
 func TestThreadDrainChunksLargeReplyPage(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail reply 4 in chunk 2")
-	prev := pageWriteBatchSize
+	prevSize := pageWriteBatchSize
+	prevBudget := pageWriteBatchBudget
 	pageWriteBatchSize = 2
-	t.Cleanup(func() { pageWriteBatchSize = prev })
+	pageWriteBatchBudget = 0
+	t.Cleanup(func() {
+		pageWriteBatchSize = prevSize
+		pageWriteBatchBudget = prevBudget
+	})
 
 	f := newFakeSlack(t)
+	f.pageSize = 10
+	var repliesCalls int
+	f.onReplies = func(string, string) { repliesCalls++ }
 	f.users = []map[string]any{{"id": "UME", "name": "me", "profile": map[string]any{"email": "me@example.com"}}}
 	rootTS := ts(0)
 	f.convs = []*fakeConv{{ID: "C01", Name: "test", Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{{
@@ -300,6 +316,7 @@ func TestThreadDrainChunksLargeReplyPage(t *testing.T) {
 	require.NoError(t, err)
 	src, err := imp.store.GetOrCreateSource(sourceTypeSlack, "T01:UME")
 	require.NoError(t, err)
+	repliesCalls = 0
 
 	_, err = imp.store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_fourth_reply BEFORE INSERT ON message_raw
 		WHEN (SELECT source_message_id FROM messages WHERE id = NEW.message_id) = 'C01:`+ts(4)+`'
@@ -307,6 +324,7 @@ func TestThreadDrainChunksLargeReplyPage(t *testing.T) {
 	require.NoError(t, err)
 	sum, err := imp.Import(t.Context(), opts)
 	require.ErrorContains(t, err, "failed fourth reply")
+	assert.Equal(t, 1, repliesCalls, "all five replies must arrive in a single API response")
 	assert.Equal(t, 2, sum.RepliesFetched, "chunk 1 replies committed while chunk 2 rolled back")
 	state := requireResumeState(t, imp, src.ID).EnsureConv("C01")
 	require.Len(t, state.PendingThreads, 1)
@@ -322,4 +340,88 @@ func TestThreadDrainChunksLargeReplyPage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Len(t, ids, 5)
+}
+
+type funcRoundTripper func(*http.Request) (*http.Response, error)
+
+func (fn funcRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestProcessPageReResolvesParticipantsAcrossBatches(t *testing.T) {
+	prevSize := pageWriteBatchSize
+	prevBudget := pageWriteBatchBudget
+	pageWriteBatchSize = 1
+	pageWriteBatchBudget = 0
+	t.Cleanup(func() {
+		pageWriteBatchSize = prevSize
+		pageWriteBatchBudget = prevBudget
+	})
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	targetID, err := st.EnsureParticipant("target@example.com", "Target", "example.com")
+	require.NoError(t, err)
+
+	var merged bool
+	client := NewClient("", "xoxp-test")
+	client.mediaTransport = funcRoundTripper(func(r *http.Request) (*http.Response, error) {
+		// Merge UA's resolved participant into targetID during the post-commit
+		// media download window between batch 1 and batch 2.
+		var oldID int64
+		if err := st.DB().QueryRowContext(r.Context(), st.Rebind(
+			`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
+			source.ID, "C01:500.000001").Scan(&oldID); err != nil {
+			return nil, err
+		}
+		if err := st.MergeParticipantsContext(r.Context(), oldID, targetID); err != nil {
+			return nil, err
+		}
+		merged = true
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/plain"}},
+			Body:       io.NopCloser(strings.NewReader("bytes")),
+			Request:    r,
+		}, nil
+	})
+
+	imp := NewImporter(st, client, "T01")
+	// Leave UA without an email so merging its bare Slack participant into
+	// targetID keeps targetID as the surviving participant on batch 2.
+	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{DisplayName: "Alice"}}
+	cc := &convScope{
+		sourceID:  source.ID,
+		convID:    conv,
+		channelID: "C01",
+		opts:      ImportOptions{AttachmentsDir: t.TempDir()},
+	}
+	msgs := []Message{
+		{
+			Type:  "message",
+			TS:    "500.000001",
+			User:  "UA",
+			Text:  "batch 1 with media",
+			Raw:   []byte(`{"type":"message","ts":"500.000001"}`),
+			Files: []File{{ID: "F50", Name: "f.txt", Size: 5, URLPrivate: "https://files.slack.com/files-pri/F50"}},
+		},
+		{
+			Type: "message",
+			TS:   "501.000001",
+			User: "UA",
+			Text: "batch 2 after participant merge",
+			Raw:  []byte(`{"type":"message","ts":"501.000001"}`),
+		},
+	}
+	require.NoError(t, imp.processPage(t.Context(), cc, msgs, &ImportSummary{}))
+	require.True(t, merged, "media download must trigger inter-batch participant merge")
+
+	for _, smid := range []string{"C01:500.000001", "C01:501.000001"} {
+		var senderID int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
+			source.ID, smid).Scan(&senderID))
+		assert.Equal(t, targetID, senderID, "message %s must point to surviving merged participant", smid)
+	}
 }

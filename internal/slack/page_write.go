@@ -66,6 +66,62 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSu
 	return nil
 }
 
+// writePageBatches persists msgs in bounded source write transactions,
+// resolving each batch's participants right before opening its transaction so
+// concurrent participant merges between batches cannot leave stale IDs in
+// imp.res.page.
+func (imp *Importer) writePageBatches(
+	ctx context.Context,
+	cc *convScope,
+	msgs []Message,
+	sum *ImportSummary,
+	onBatch func() func(),
+	each func(ctx context.Context, m *Message) error,
+) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	batchSize := pageWriteBatchSize
+	if batchSize <= 0 {
+		batchSize = len(msgs)
+	}
+	defer func() { imp.res.page = nil }()
+	for idx := 0; idx < len(msgs); {
+		end := min(idx+batchSize, len(msgs))
+		if err := imp.res.resolvePage(ctx, cc.convID, msgs[idx:end]); err != nil {
+			return err
+		}
+		var rollback func()
+		if onBatch != nil {
+			rollback = onBatch()
+		}
+		batchStart := imp.currentTime()
+		next := idx
+		err := imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
+			next = idx
+			for next < end {
+				if err := each(ctx, &msgs[next]); err != nil {
+					return err
+				}
+				next++
+				if next < end && imp.batchBudgetExceeded(batchStart) {
+					break
+				}
+			}
+			return nil
+		})
+		imp.res.page = nil
+		if err != nil {
+			if rollback != nil {
+				rollback()
+			}
+			return err
+		}
+		idx = next
+	}
+	return nil
+}
+
 // processPage persists a fetched page's messages in bounded source write
 // transactions.
 func (imp *Importer) processPage(ctx context.Context, cc *convScope, msgs []Message, sum *ImportSummary) error {
@@ -76,33 +132,7 @@ func (imp *Importer) processPage(ctx context.Context, cc *convScope, msgs []Mess
 	if err != nil {
 		return err
 	}
-	if err := imp.res.resolvePage(ctx, cc.convID, msgs); err != nil {
-		return err
-	}
-	defer func() { imp.res.page = nil }()
-	batchSize := pageWriteBatchSize
-	if batchSize <= 0 {
-		batchSize = len(msgs)
-	}
-	for idx := 0; idx < len(msgs); {
-		batchStart := imp.currentTime()
-		next := idx
-		if err := imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
-			next = idx
-			for count := 0; next < len(msgs) && count < batchSize; count++ {
-				if err := imp.processMessageWithExisting(ctx, cc, &msgs[next], existing, sum); err != nil {
-					return err
-				}
-				next++
-				if next < len(msgs) && count+1 < batchSize && imp.batchBudgetExceeded(batchStart) {
-					break
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		idx = next
-	}
-	return nil
+	return imp.writePageBatches(ctx, cc, msgs, sum, nil, func(ctx context.Context, m *Message) error {
+		return imp.processMessageWithExisting(ctx, cc, m, existing, sum)
+	})
 }

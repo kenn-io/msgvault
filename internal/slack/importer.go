@@ -953,70 +953,39 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			}
 			msgs = append(msgs, page.Messages[i])
 		}
-		if len(msgs) > 0 {
-			if err := imp.res.resolvePage(ctx, cc.convID, msgs); err != nil {
+		if err := imp.writePageBatches(ctx, cc, msgs, sum, func() func() {
+			chunkSaved := *pt
+			// Keep the resume point at the last committed batch if this batch
+			// rolls back, so an interrupted run retries only uncommitted replies.
+			return func() { *pt = chunkSaved }
+		}, func(ctx context.Context, m *Message) error {
+			if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
+				// The entry was anchored at a REPLY (an unparseable-permalink
+				// sweep hit): replies(ts=<reply>) serves ONLY that reply
+				// (probed live — no bound or limit changes it). The reply's
+				// own thread_ts names the true root; adopt it and keep
+				// draining so the FULL thread is fetched, the parent guard
+				// can fire, and sibling replies are covered.
+				pt.RootTS = m.ThreadTS
+				reanchored = true
+			}
+			if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
 				return err
 			}
-			batchSize := pageWriteBatchSize
-			if batchSize <= 0 {
-				batchSize = len(msgs)
-			}
-			for idx := 0; idx < len(msgs); {
-				batchStart := imp.currentTime()
-				next := idx
-				chunkSaved := *pt
-				chunkBudget := cc.budgetUsed
-				chunkProgressed := progressed
-				chunkReanchored := reanchored
-				err = imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
-					next = idx
-					for count := 0; next < len(msgs) && count < batchSize; count++ {
-						m := &msgs[next]
-						if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
-							// The entry was anchored at a REPLY (an unparseable-permalink
-							// sweep hit): replies(ts=<reply>) serves ONLY that reply
-							// (probed live — no bound or limit changes it). The reply's
-							// own thread_ts names the true root; adopt it and keep
-							// draining so the FULL thread is fetched, the parent guard
-							// can fire, and sibling replies are covered.
-							pt.RootTS = m.ThreadTS
-							reanchored = true
-						}
-						if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
-							return err
-						}
-						cc.budgetUsed++
-						if m.IsThreadReply() {
-							sum.RepliesFetched++
-							if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
-								pt.DrainedTo = m.TS
-								progressed = true
-							}
-							if pt.Forecast > 0 {
-								pt.Forecast--
-							}
-						}
-						next++
-						if next < len(msgs) && count+1 < batchSize && imp.batchBudgetExceeded(batchStart) {
-							break
-						}
-					}
-					return nil
-				})
-				if err != nil {
-					imp.res.page = nil
-					// The batch rolled back. Keep the resume point at the last
-					// committed batch so an interrupted run retries only
-					// uncommitted replies.
-					*pt = chunkSaved
-					cc.budgetUsed = chunkBudget
-					progressed = chunkProgressed
-					reanchored = chunkReanchored
-					return err
+			cc.budgetUsed++
+			if m.IsThreadReply() {
+				sum.RepliesFetched++
+				if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
+					pt.DrainedTo = m.TS
+					progressed = true
 				}
-				idx = next
+				if pt.Forecast > 0 {
+					pt.Forecast--
+				}
 			}
-			imp.res.page = nil
+			return nil
+		}); err != nil {
+			return err
 		}
 		if page.NextCursor == "" {
 			if reanchored {

@@ -3054,13 +3054,19 @@ func (s *Store) persistMessageWith(
 			fts = &row.fts
 		}
 		if fts != nil {
-			if _, err := s.upsertFTSOrUnsearchable(q, *fts); err != nil {
+			var ftsErr error
+			if s.IsPostgreSQL() && data.FTS != nil && inserted && !ftsDocMayOverflowPG(*fts) {
+				ftsErr = s.dialect.FTSUpsert(q, *fts)
+			} else {
+				_, ftsErr = s.upsertFTSOrUnsearchable(q, *fts)
+			}
+			if ftsErr != nil {
 				if !s.IsPostgreSQL() && data.OnFTSError != nil {
-					if err = data.OnFTSError(err); err != nil {
-						return 0, fmt.Errorf("upsert fts: %w", err)
+					if ftsErr = data.OnFTSError(ftsErr); ftsErr != nil {
+						return 0, fmt.Errorf("upsert fts: %w", ftsErr)
 					}
 				} else {
-					return 0, fmt.Errorf("upsert fts: %w", err)
+					return 0, fmt.Errorf("upsert fts: %w", ftsErr)
 				}
 			}
 		}
@@ -8685,13 +8691,12 @@ func ftsDocMayOverflowPG(doc FTSDoc) bool {
 }
 
 // upsertFTSOrUnsearchable requires an existing transaction and isolates a
-// PostgreSQL FTS attempt with derived_fts when the document could approach the
-// tsvector size limit. Only IsFTSValueTooLargeError permits rolling back that
-// attempt and recording a terminal empty vector; other errors propagate for the
-// caller to roll back. It reports false if overflow finds an already terminal
-// row, but still attempts indexing on every call.
+// PostgreSQL FTS attempt with derived_fts. Only IsFTSValueTooLargeError permits
+// rolling back that attempt and recording a terminal empty vector; other errors
+// propagate for the caller to roll back. It reports false if overflow finds an
+// already terminal row, but still attempts indexing on every call.
 func (s *Store) upsertFTSOrUnsearchable(q querier, doc FTSDoc) (bool, error) {
-	if !s.IsPostgreSQL() || (doc.voiceLoaded && !ftsDocMayOverflowPG(doc)) {
+	if !s.IsPostgreSQL() {
 		if err := s.dialect.FTSUpsert(q, doc); err != nil {
 			return false, err
 		}
