@@ -455,6 +455,19 @@ func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing
 	lines := strings.Join(model.peopleOverviewRelationshipLines(), "\n")
 	assert.Contains(lines, "calendar unavailable")
 	assert.NotContains(lines, "[r retry]", "r would run the brief command, not reload the calendar")
+
+	// The reload failed too, and notes never loaded: r still runs the command.
+	model.peopleState.briefErr = errors.New("daemon unavailable")
+	model.peopleState.attributesLoaded = false
+	overview := strings.Join(append(model.peopleOverviewBriefLines(), model.peopleOverviewNotesLines()...), "\n")
+	assert.Contains(overview, "Brief is unavailable.")
+	assert.NotContains(overview, "Press r to retry", "r would generate again, not reload")
+
+	// r does nothing while a brief command runs, so nothing offers it.
+	model.peopleState.briefRetry = peopleBriefRetry{}
+	model.peopleState.briefCommandRunning = true
+	overview = strings.Join(append(model.peopleOverviewBriefLines(), model.peopleOverviewNotesLines()...), "\n")
+	assert.NotContains(overview, "Press r to retry", "r waits for the running command")
 }
 
 func deletionPrepModel(engine query.Engine) Model {

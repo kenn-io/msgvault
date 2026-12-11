@@ -533,11 +533,11 @@ func (m Model) peopleOverviewBriefLines() []string {
 	}
 	switch {
 	case m.peopleState.briefErr != nil:
-		return append(heading, " Brief is unavailable. Press r to retry.")
+		return append(heading, " Brief is unavailable."+m.reloadHint(" Press r to retry."))
 	case m.peopleState.briefLoading && m.peopleState.brief == nil:
 		return append(heading, " "+m.spinnerIndicator()+" Loading brief...")
 	case !m.peopleState.briefLoaded:
-		return append(heading, " The brief has not loaded. Press r to retry.")
+		return append(heading, " The brief has not loaded."+m.reloadHint(" Press r to retry."))
 	case m.peopleState.brief == nil:
 		return append(heading, " No brief yet. Press : to run "+briefCommandUsage)
 	}
