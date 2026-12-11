@@ -40,6 +40,8 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 		{"import-telegram", "--me", "482111", "/export"},
 		{"import-reddit", "--me", "fictional_owner", "/export"},
 		{"import", "weechat", "--me", "alex", "--timezone", "UTC", "/logs"},
+		{"import", "instagram", "--account", "orbit.example", "--self-name", "Nova Example", "/export"},
+		{"import", "google-chat", "--me", "owner@example.com", "/part-a", "/part-b"},
 		{"add-twenty", "work"},
 		{"sync-twenty", "work", "--full"},
 		{"import-x", "--me", "100001", "/export"},

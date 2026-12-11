@@ -505,7 +505,7 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 3. Export and download the archive.
 4. Extract the ZIP file, then pass the `Voice` folder inside `Takeout` to `msgvault import-gvoice`.
 
-## import-instagram
+## import instagram
 
 Import retained Instagram chats and available media from an extracted account
 JSON download (unreleased on `main`). This personal export import is separate
@@ -513,7 +513,7 @@ from [professional account comment sync](instagram-comments.md) and
 [Meta inbox sync](meta-messages.md).
 
 ```bash
-msgvault import-instagram --account orbit.example --self-name "Nova Example" ./export
+msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
 ```
 
 Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
@@ -806,7 +806,7 @@ A later backup adds the messages the archive lacks and leaves archived messages 
 
 Encrypted backups are not supported; decrypt or re-make the backup without a password first. LINE for Mac and LINE for Windows keep their own stores and are not read.
 
-## import-google-chat
+## import google-chat
 
 **Unreleased on main.** Tested evidence covers redacted public 2024 personal-account
 exports with English, UTC-suffixed dates: a two-person DM, Space records, thread
@@ -820,7 +820,7 @@ Extract each supplied archive part locally, then pass all part directories and
 your exporting account's email:
 
 ```bash
-msgvault import-google-chat --me owner@example.com /path/to/part-001 /path/to/part-002
+msgvault import google-chat --me owner@example.com /path/to/part-001 /path/to/part-002
 ```
 
 The command accepts a directory containing `Takeout/Google Chat`, `Google Chat`,

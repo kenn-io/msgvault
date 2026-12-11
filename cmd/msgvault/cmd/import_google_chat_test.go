@@ -39,7 +39,7 @@ func TestImportGoogleChatRefreshesCacheAfterPartialFailure(t *testing.T) {
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "Groups/DM a/messages.json", []byte(`{"messages":[{"message_id":"a/topic/one","creator":{"email":"owner@example.com"},"text":"committed synthetic text","created_date":"Monday, January 18, 2021 at 1:27:33 PM UTC"}]}`))
 	testutil.WriteFile(t, root, "Groups/Space b/messages.json", []byte(`{"messages":[`))
-	command := &cobra.Command{Use: "import-google-chat"}
+	command := &cobra.Command{Use: "google-chat"}
 	command.SetContext(withStoreResolverConfig(t, cfg))
 	var out bytes.Buffer
 	command.SetOut(&out)
