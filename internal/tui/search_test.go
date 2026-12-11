@@ -2214,6 +2214,7 @@ func TestSemanticSearchThatFailsDuringRestartIsDropped(t *testing.T) {
 	require.NoError(t, model.err)
 	assert.False(t, model.loading)
 	assert.Empty(t, model.messages)
+	assertSearchUnavailableShown(t, model)
 }
 
 func TestSemanticSearchThatLandsAfterRestartIsDropped(t *testing.T) {
@@ -2226,4 +2227,16 @@ func TestSemanticSearchThatLandsAfterRestartIsDropped(t *testing.T) {
 
 	assert.False(t, model.loading)
 	assert.Empty(t, model.messages)
+	assertSearchUnavailableShown(t, model)
+}
+
+// assertSearchUnavailableShown checks that a search dropped before it answered
+// tells the user how to search again rather than claiming it found nothing.
+func assertSearchUnavailableShown(t *testing.T, model Model) {
+	t.Helper()
+	view := model.View().Content
+	assert.Contains(t, view, "/ to search again, semantic off")
+	assert.NotContains(t, view, "No results found")
+	assert.NotContains(t, view, "0 results")
+	assert.NotContains(t, view, "0+ results")
 }

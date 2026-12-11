@@ -279,6 +279,36 @@ func (m Model) moreSearchResultsHint() string {
 	return "PgDn for more"
 }
 
+// searchDropped reports whether a semantic search was discarded before it
+// answered, so an empty list says nothing about what the search would find.
+func (m Model) searchDropped() bool {
+	return m.searchMode == searchModeSemantic && m.semanticSearch == nil &&
+		m.searchQuery != "" && len(m.messages) == 0
+}
+
+// emptyMessagesNotice is the row shown in place of an empty message list.
+func (m Model) emptyMessagesNotice() string {
+	if m.searchDropped() {
+		return "   Search unavailable, semantic off"
+	}
+	return "   No results found"
+}
+
+// searchCountInfo is the result count shown after the search query.
+func (m Model) searchCountInfo() string {
+	switch {
+	case m.searchDropped():
+		return " (search unavailable, " + m.moreSearchResultsHint() + ")"
+	case m.searchTotalCount > 0:
+		return fmt.Sprintf(" (%d results)", m.searchTotalCount)
+	case m.searchTotalCount == 0:
+		return " (0 results)"
+	case m.searchTotalCount == -1:
+		return fmt.Sprintf(" (%d+ results, %s)", len(m.messages), m.moreSearchResultsHint())
+	}
+	return ""
+}
+
 // buildStatsString builds the stats summary string for the header.
 func (m Model) buildStatsString() string {
 	if m.searchQuery != "" && m.searchMode == searchModeSemantic {
@@ -558,7 +588,7 @@ func (m Model) messageListView() string {
 
 	// Show "No results" indicator when search returned zero matches
 	if len(m.messages) == 0 && !m.loading {
-		sb.WriteString(m.styles.normalRow.Render(padRight("   No results found", m.width)))
+		sb.WriteString(m.styles.normalRow.Render(padRight(m.emptyMessagesNotice(), m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -679,13 +709,7 @@ func (m Model) messageListView() string {
 		infoContent = " Resolving all deletion matches…"
 	} else if m.searchQuery != "" {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
-		if m.searchTotalCount > 0 {
-			infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
-		} else if m.searchTotalCount == 0 {
-			infoContent += " (0 results)"
-		} else if m.searchTotalCount == -1 {
-			infoContent += fmt.Sprintf(" (%d+ results, %s)", len(m.messages), m.moreSearchResultsHint())
-		}
+		infoContent += m.searchCountInfo()
 		switch m.searchMode {
 		case searchModeFast:
 		case searchModeDeep:
