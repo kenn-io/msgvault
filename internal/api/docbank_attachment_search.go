@@ -47,12 +47,17 @@ func docbankCallContext(ctx, remoteCtx context.Context) (context.Context, contex
 
 // SearchAttachments searches delivered mirrored attachments. Unscoped archive
 // searches with a configured mirror folder query Docbank once under that folder
-// and map hits to currently visible messages. Person-scoped or folderless
-// searches fence exact delivered versions in bounded batches.
+// and map hits to currently visible messages, falling back to an eligible
+// version fence if excluded files crowd out visible results. Person-scoped or
+// folderless searches fence exact delivered versions in bounded batches.
 func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.Context, query, mode string, limit int, scope *personscope.Scope, resolve func() (*personscope.Scope, error)) (MediaAttachmentSearch, error) {
 	if scope == nil && reader.Folder != "" {
 		return reader.searchFolderAttachments(ctx, remoteCtx, query, mode, limit, resolve)
 	}
+	return reader.searchFencedAttachments(ctx, remoteCtx, query, mode, limit, scope, resolve)
+}
+
+func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx context.Context, query, mode string, limit int, scope *personscope.Scope, resolve func() (*personscope.Scope, error)) (MediaAttachmentSearch, error) {
 	response := MediaAttachmentSearch{Results: []MediaAttachmentResult{}, RequestedMode: mode, ActualMode: "unavailable", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Degradations: []string{}}
 	fail := func(err error) (MediaAttachmentSearch, error) {
 		response.Error = attachmentSearchError(err)
@@ -182,6 +187,23 @@ func (reader *DocbankAttachmentReader) searchFolderAttachments(ctx, remoteCtx co
 	if err := reader.visible(ctx, &response, report.Results, limit, resolve); err != nil {
 		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
 		return response, err
+	}
+	if report.Truncated && len(response.Results) < limit {
+		// Excluded or deleted files in the mirror folder may have crowded out
+		// visible matches above Docbank's candidate cap. Fall back to an
+		// eligible-version fence under the remaining remote budget, preserving
+		// the folder-scoped response if the fallback cannot finish.
+		fenced, fallbackErr := reader.searchFencedAttachments(ctx, callCtx, query, mode, limit, nil, resolve)
+		if fallbackErr == nil {
+			return fenced, nil
+		}
+		if _, scopeErr := errors.AsType[*mediaSearchScopeError](fallbackErr); scopeErr || ctx.Err() != nil {
+			return fenced, fallbackErr
+		}
+		slog.WarnContext(ctx, "search mirrored attachments fallback", "code", attachmentSearchError(fallbackErr).Error)
+		response.Truncated = true
+		response.Partial = true
+		response.Coverage.State = "incomplete"
 	}
 	return response, nil
 }
