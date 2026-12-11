@@ -512,6 +512,7 @@ type Model struct {
 	searchInput       textinput.Model // Text input for search query
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination
+	searchStale       bool            // A restart left the search behind: its next page could repeat or skip rows
 	searchLoadingMore bool            // True when loading additional results
 	searchFailed      bool            // True when the last search errored, so empty results mean "failed", not "no matches"
 
@@ -2171,7 +2172,7 @@ func (m *Model) appendSearchResults(msg searchResultsMsg) {
 // replaceSearchResults replaces the current results with new search results.
 func (m *Model) replaceSearchResults(msg searchResultsMsg) {
 	m.messages = msg.messages
-	m.searchOffset = len(msg.messages)
+	m.searchOffset, m.searchStale = len(msg.messages), false
 	m.searchTotalCount = msg.totalCount
 	m.cursor = 0
 	m.scrollOffset = 0
