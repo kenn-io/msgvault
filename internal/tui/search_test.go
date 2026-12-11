@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -475,6 +476,8 @@ func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 		{name: "message list 100 columns", level: levelMessageList, width: 100},
 		{name: "message list remote daemon", level: levelMessageList, remoteDaemon: true, width: 80},
 		{name: "message list remote daemon 100 columns", level: levelMessageList, remoteDaemon: true, width: 100},
+		{name: "message list 160 columns", level: levelMessageList, width: 160},
+		{name: "message list remote daemon 160 columns", level: levelMessageList, remoteDaemon: true, width: 160},
 		{name: "aggregate list", level: levelAggregates, width: 80},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -493,8 +496,17 @@ func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 			assert.Contains(t, screen, "msgvault setup providers")
 			assert.Contains(t, screen, "/> invoice", "the typed query stays on screen")
 			if tc.level == levelMessageList {
-				assert.Contains(t, screen, "[Semantic", "the search mode stays on screen")
+				assert.Contains(t, screen, "[Semantic]/>", "the mode reads the same at every width")
 			}
+			errLine := regexp.MustCompile(`/> invoice\s{1,3}(\S.*?)\s*$`)
+			var errText string
+			for line := range strings.SplitSeq(screen, "\n") {
+				if m := errLine.FindStringSubmatch(line); m != nil {
+					errText = m[1]
+				}
+			}
+			require.NotEmpty(t, errText, "the error sits right after the typed query")
+			assert.Contains(t, model.View().Content, model.styles.err.Render(errText), "the error uses the error style")
 		})
 	}
 }

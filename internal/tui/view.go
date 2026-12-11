@@ -1180,9 +1180,10 @@ func (m Model) spinnerIndicator() string {
 }
 
 // inlineSearchLine renders the open search bar after modeTag, with any live
-// search error beside it. The mode tag and the typed query stay on screen:
-// when the line runs short, the tag shrinks to shortTag and the error drops
-// its leading clauses so the fix it names at its end stays visible.
+// search error beside it in the error style. The mode tag and the typed query
+// stay on screen: beside an error the tag is always shortTag, so it reads the
+// same at every width, and on a short line the error drops its leading
+// clauses so the fix it names at its end stays visible.
 func (m Model) inlineSearchLine(modeTag, shortTag string) string {
 	input := m.searchInput
 	if m.inlineSearchError == "" {
@@ -1191,21 +1192,14 @@ func (m Model) inlineSearchLine(modeTag, shortTag string) string {
 	line := max(m.width-2, 1)
 	// The input draws one cell past its width for the cursor.
 	query := max(min(lipgloss.Width(input.Value()), input.Width()), 1)
-	fixed := func(tag string) int { return lipgloss.Width(tag+"/"+input.Prompt+"  ") + query + 1 }
-	errText := m.inlineSearchError
-	if fixed(modeTag)+lipgloss.Width(errText) > line {
-		modeTag = shortTag
-	}
+	prefix := shortTag + "/" + input.Prompt + "  "
 	// A long query gives up input cells before the error loses its fix.
-	fix := lipgloss.Width(searchErrorTail(errText, 0))
-	errText = searchErrorTail(errText, max(line-fixed(modeTag), min(fix, line/2)))
-	width := line - lipgloss.Width(modeTag+"/"+input.Prompt+"  "+errText) - 1
-	if errText != m.inlineSearchError {
-		width = min(width, query) // keep the trimmed error beside the query
-	}
-	input.SetWidth(max(min(width, input.Width()), 1))
+	fix := lipgloss.Width(searchErrorTail(m.inlineSearchError, 0))
+	errText := searchErrorTail(m.inlineSearchError, max(line-lipgloss.Width(prefix)-query-1, min(fix, line/2)))
+	width := min(line-lipgloss.Width(prefix+errText)-1, query) // keep the error beside the query
+	input.SetWidth(max(width, 1))
 	input.SetCursor(input.Position()) // scroll the narrower input to the cursor
-	return modeTag + "/" + input.View() + "  " + errText
+	return shortTag + "/" + input.View() + "  " + m.styles.err.Render(errText)
 }
 
 // searchErrorTail fits err into room cells by dropping its leading clauses,
