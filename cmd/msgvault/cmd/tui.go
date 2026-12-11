@@ -123,6 +123,7 @@ HTTP Mode:
 			ManifestSaver:         backend.client,
 			AttachmentReader:      tuiAttachmentOpener{client: backend.client},
 			SemanticSearch:        semanticSearch,
+			RemoteDaemon:          backend.info.Kind == HTTPStoreConfiguredRemote,
 			AnalyticsNotice:       notice,
 			SettingsBackend:       backend.settings,
 			CollectionScopeLister: collectionScopes,

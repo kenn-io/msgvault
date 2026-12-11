@@ -179,7 +179,7 @@ In a message list, press `Tab` while the search bar is open to switch search mod
 | Deep | Subjects and full message bodies | Find a word absent from the snippet |
 | Semantic | Hybrid keyword and vector ranking over active messages | Describe a topic in your own words |
 
-The TUI only offers modes that can preserve your current scope. Semantic search requires a configured [vector index](/docs/usage/vector-search/) and free text, and it is unavailable inside sender-name, recipient-name, or mailing-list drill-downs and for named collection scopes. Deep search works on single-source collections; collections with several sources offer Fast search. If search by meaning is off, a Semantic search says to run `msgvault setup providers`.
+The TUI only offers modes that can preserve your current scope. Semantic search requires a configured [vector index](/docs/usage/vector-search/) and free text, and it is unavailable inside sender-name, recipient-name, or mailing-list drill-downs and for named collection scopes. Deep search works on single-source collections; collections with several sources offer Fast search. If search by meaning is off, a Semantic search says to run `msgvault setup providers`, on the daemon host when the TUI uses a remote daemon. While the search bar is open, a failed live search shows its error beside the bar.
 
 Press `Enter` to keep the search, or press `Esc` to clear it and restore the previous list. While the search bar is open, press `↑` and `↓` to recall recent searches from the current session. Deep search loads another page when you reach the bottom of the list, while semantic results are bounded by the server's ranking window.
 

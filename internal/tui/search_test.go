@@ -417,6 +417,20 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 	}
 }
 
+func TestSemanticSearchNotEnabledOnRemoteDaemonNamesDaemonHost(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(60, 12).Build()
+	model.semanticSearch = &recordingSemanticSearcher{err: vector.ErrNotEnabled}
+	model.remoteDaemon = true
+	model.searchMode = searchModeSemantic
+	model.searchRequestID = 1
+
+	updated, _ := model.Update(model.loadSearch("invoice")())
+	model = asModel(t, updated)
+	screen := stripANSI(model.View().Content)
+	assert.Contains(t, screen, "daemon host", "setup providers refuses a remote daemon, so name where it runs")
+	assert.Contains(t, screen, "msgvault setup providers")
+}
+
 func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	searcher := &recordingSemanticSearcher{err: vector.ErrNotEnabled}
 	model := NewBuilder().WithLevel(levelMessageList).Build()
@@ -429,6 +443,9 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	updated, _ := model.Update(model.loadSearch("inv")())
 	model = asModel(t, updated)
 	assert.Equal(t, modalNone, model.modal, "an error box would swallow the next typed key")
+	assert.Contains(t, model.inlineSearchError, "vector search not enabled")
+	assert.Contains(t, model.inlineSearchError, "msgvault setup providers")
+	assert.NotContains(t, model.inlineSearchError, "\n", "the error shares the one-line search bar")
 
 	updated, _ = model.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
 	model = asModel(t, updated)
@@ -441,6 +458,23 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	model = asModel(t, updated)
 	assert.Equal(t, modalError, model.modal)
 	assert.Contains(t, model.modalResult, "msgvault setup providers")
+}
+
+func TestLiveSearchErrorShowsBesideOpenSearchBar(t *testing.T) {
+	for _, mode := range []searchModeKind{searchModeFast, searchModeDeep} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			model := NewBuilder().WithLevel(levelMessageList).WithSize(120, 20).Build()
+			model.activateInlineSearch("search")
+			model.searchMode = mode
+			model.searchInput.SetValue("inv")
+			model.searchRequestID = 1
+
+			updated, _ := model.Update(searchResultsMsg{requestID: 1, query: "inv", searchMode: mode, err: errors.New("daemon unavailable")})
+			model = asModel(t, updated)
+			assert.Equal(t, modalNone, model.modal)
+			assert.Contains(t, stripANSI(model.View().Content), "daemon unavailable", "an empty list must not read as no matches")
+		})
+	}
 }
 
 func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
