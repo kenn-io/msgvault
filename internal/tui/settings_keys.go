@@ -59,7 +59,12 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		return m.handleSettingsEditorKey(msg)
 	}
 
+	if m.settings.restarting && msg.String() != keyNameEsc {
+		return m, nil
+	}
 	switch msg.String() {
+	case "R":
+		return m.restartSettingsDaemon()
 	case "p":
 		return m.openCodexSettings()
 	case "i":

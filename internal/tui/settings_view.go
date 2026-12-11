@@ -9,6 +9,11 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
+const (
+	settingsRestartNowNotice = "Press R to restart msgvault now; running syncs stop."
+	settingsRestartingNotice = "Restarting msgvault… Settings reload when it's back."
+)
+
 const settingsRestartNotice = "Restart pending. On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags. Otherwise, run:\nmsgvault daemon restart\nwith the same --home and --config."
 
 func (m Model) renderSettingsView() string {
@@ -32,8 +37,10 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 		}
 		lines = append(lines, status)
 	}
-	if m.settings.pendingRestart || (m.settings.peopleInferenceStatus != nil && m.settings.peopleInferenceStatus.PendingRestart) {
-		lines = append(lines, m.styles.flash.Render(settingsRestartNotice))
+	if m.settings.restarting {
+		lines = append(lines, m.styles.flash.Render(settingsRestartingNotice))
+	} else if m.settingsRestartPending() {
+		lines = append(lines, m.styles.flash.Render(settingsRestartNowNotice+"\n"+settingsRestartNotice))
 	}
 	if status := m.settings.peopleInferenceStatus; status != nil {
 		configured := textutil.SanitizeTerminal(status.Configured)

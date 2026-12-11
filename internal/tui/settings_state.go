@@ -19,6 +19,9 @@ import (
 type SettingsBackend interface {
 	LoadSettings(ctx context.Context) (SettingsSnapshot, error)
 	SaveSettings(ctx context.Context, request SettingsSaveRequest) (SettingsSnapshot, error)
+	// RestartDaemon restarts the daemon and returns settings read from the
+	// new process.
+	RestartDaemon(ctx context.Context) (SettingsSnapshot, error)
 }
 
 // SettingsConflictScope identifies which optimistic-concurrency token became
@@ -142,6 +145,7 @@ type SettingsSnapshot struct {
 	Groups         []SettingsGroup
 	Fields         []SettingField
 	PendingRestart bool
+	InstanceID     string
 }
 
 // CredentialUpdate is a write-only provider-credential mutation. It is kept
@@ -185,6 +189,7 @@ type settingsState struct {
 	peopleInferenceStatus *PeopleInferenceStatus
 	loading               bool
 	saving                bool
+	restarting            bool
 	confirmDiscard        bool
 	narrowFields          bool
 	scrollOffset          int
@@ -320,16 +325,57 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.settings.loading = false
+	restarted := m.settings.restarting
+	m.settings.restarting = false
 	if !m.settings.codex.active && !m.settings.peopleControls.active {
 		m.settings.scrollOffset = 0
 	}
 	if msg.err != nil {
 		m.settings.status = "Could not load settings: " + msg.err.Error()
+		if restarted {
+			m.settings.status = msg.err.Error()
+		}
 		m.settings.statusIsError = true
 		return m, nil
 	}
 	m.applySettingsSnapshot(msg.snapshot, false)
+	if restarted {
+		m.settings.peopleInferenceStatus = nil
+		m.settings.status = "msgvault restarted."
+		m.settings.statusIsError = false
+	}
 	return m, nil
+}
+
+// settingsRestartPending reports whether main Settings says the daemon needs
+// a restart.
+func (m Model) settingsRestartPending() bool {
+	return m.settings.pendingRestart ||
+		(m.settings.peopleInferenceStatus != nil && m.settings.peopleInferenceStatus.PendingRestart)
+}
+
+func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
+	if !m.settingsRestartPending() || m.settings.loading {
+		return m, nil
+	}
+	if m.settings.dirty() {
+		m.settings.status = "Save or discard your changes before restarting."
+		m.settings.statusIsError = false
+		m.settings.scrollOffset = 0
+		return m, nil
+	}
+	m.settings.loading = true
+	m.settings.restarting = true
+	m.settings.status = ""
+	m.settings.scrollOffset = 0
+	m.settingsRequestID++
+	m.settings.requestID = m.settingsRequestID
+	requestID := m.settingsRequestID
+	backend := m.settingsBackend
+	return m, func() tea.Msg {
+		snapshot, err := backend.RestartDaemon(context.Background())
+		return settingsLoadedMsg{snapshot: snapshot, err: err, requestID: requestID}
+	}
 }
 
 func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts bool) {

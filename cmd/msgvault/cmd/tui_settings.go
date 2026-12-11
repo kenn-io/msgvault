@@ -10,10 +10,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/tui"
+	apiclient "go.kenn.io/msgvault/pkg/client"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 const (
@@ -28,6 +31,14 @@ type tuiDaemonSettingsBackend struct {
 
 var _ tui.SettingsBackend = (*tuiDaemonSettingsBackend)(nil)
 
+// Restart waits match the Web UI: each settings read gets 10 seconds, and the
+// whole wait ends after 2 minutes so a daemon that never returns stops polling.
+var (
+	tuiRestartTimeout      = 2 * time.Minute
+	tuiRestartReadTimeout  = 10 * time.Second
+	tuiRestartPollInterval = time.Second
+)
+
 func newTUISettingsBackend(client *daemonclient.Client) *tuiDaemonSettingsBackend {
 	return &tuiDaemonSettingsBackend{client: client}
 }
@@ -38,6 +49,7 @@ type tuiSettingsHTTPResponse struct {
 	PersonEnrichmentProviders []tuiPersonEnrichmentProvider `json:"person_enrichment_providers"`
 	CredentialETag            string                        `json:"credential_etag"`
 	PendingRestart            bool                          `json:"pending_restart"`
+	InstanceID                string                        `json:"instance_id"`
 }
 
 type tuiSettingsHTTPGroup struct {
@@ -116,6 +128,47 @@ func (b *tuiDaemonSettingsBackend) LoadSettings(ctx context.Context) (tui.Settin
 	return tuiSettingsSnapshot(document, resp.Header.Get("ETag"), credentialETag), nil
 }
 
+// RestartDaemon asks the daemon to restart, then returns settings once a new
+// daemon process answers.
+func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) (tui.SettingsSnapshot, error) {
+	if b == nil || b.client == nil {
+		return tui.SettingsSnapshot{}, errors.New("daemon settings client unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, tuiRestartTimeout)
+	defer cancel()
+	current, err := b.loadSettingsWithin(ctx)
+	if err != nil {
+		return tui.SettingsSnapshot{}, err
+	}
+	_, err = daemonclient.APIResponseWithStatuses(b.client, []int{http.StatusAccepted}, func(api *apiclient.Client) (*generated.RestartDaemonResp, error) {
+		return api.RestartDaemonWithResponse(ctx)
+	})
+	// Only a refusal the daemon sent ends the wait early: a dropped response
+	// may mean it already began shutting down.
+	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok {
+		return tui.SettingsSnapshot{}, fmt.Errorf("msgvault couldn't restart: %s", apiErr.Message)
+	}
+	ticker := time.NewTicker(tuiRestartPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return tui.SettingsSnapshot{}, errors.New("msgvault restart not confirmed within 2 minutes; check that it's running")
+		case <-ticker.C:
+		}
+		snapshot, err := b.loadSettingsWithin(ctx)
+		if err == nil && snapshot.InstanceID != current.InstanceID {
+			return snapshot, nil
+		}
+	}
+}
+
+func (b *tuiDaemonSettingsBackend) loadSettingsWithin(ctx context.Context) (tui.SettingsSnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, tuiRestartReadTimeout)
+	defer cancel()
+	return b.LoadSettings(ctx)
+}
+
 func tuiSettingsSnapshot(
 	document tuiSettingsHTTPResponse,
 	etag string,
@@ -125,6 +178,7 @@ func tuiSettingsSnapshot(
 		ETag:           etag,
 		CredentialETag: credentialETag,
 		PendingRestart: document.PendingRestart,
+		InstanceID:     document.InstanceID,
 		Groups:         make([]tui.SettingsGroup, 0, len(document.Groups)),
 		Fields: make(
 			[]tui.SettingField,

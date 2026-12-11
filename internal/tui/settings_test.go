@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -670,6 +671,15 @@ type fakeSettingsBackend struct {
 	saveErr   error
 	save      SettingsSnapshot
 	saves     []fakeSettingsSave
+
+	restart    SettingsSnapshot
+	restartErr error
+	restarts   int
+}
+
+func (b *fakeSettingsBackend) RestartDaemon(context.Context) (SettingsSnapshot, error) {
+	b.restarts++
+	return b.restart, b.restartErr
 }
 
 type fakeSettingsSave struct {
@@ -762,4 +772,89 @@ func TestSecretSettingDisplayShowsTheDaemonHint(t *testing.T) {
 			assert.Equal(t, tc.want, model.secretSettingDisplay(SettingField{Key: "k", Kind: SettingKindSecret, Secret: tc.secret}))
 		})
 	}
+}
+
+func restartPendingSnapshot() SettingsSnapshot {
+	return SettingsSnapshot{
+		ETag:           "etag-1",
+		PendingRestart: true,
+		InstanceID:     "old",
+		Groups:         []SettingsGroup{{ID: "archive", Label: "Archive"}},
+		Fields: []SettingField{{
+			Key: "analytics.engine", Group: "archive", Label: "Analytics engine",
+			Kind: SettingKindString, Value: stringSettingValue("sql"), RestartRequired: true,
+		}},
+	}
+}
+
+func TestSettingsRestartPendingOffersRWithManualSteps(t *testing.T) {
+	model := loadedSettingsModelWithBackend(t, &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}})
+
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "Press R to restart msgvault now; running syncs stop.")
+	assert.Contains(t, view, "msgvault daemon restart")
+}
+
+func TestSettingsRestartWithRReloadsSettings(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	restarted.InstanceID = "new"
+	restarted.ETag = "etag-2"
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}, restart: restarted}
+	model := loadedSettingsModelWithBackend(t, backend)
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	assert.Contains(t, model.renderView(), "Restarting msgvault")
+	for _, r := range []rune{'p', 'i', 'R'} {
+		var cmd tea.Cmd
+		model, cmd = sendKey(t, model, key(r))
+		assert.Nil(t, cmd)
+	}
+	assert.False(t, model.settings.codex.active)
+	assert.False(t, model.settings.peopleControls.active)
+
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.Equal(t, "etag-2", model.settings.etag)
+	assert.Equal(t, "msgvault restarted.", model.settings.status)
+	assert.False(t, model.settings.statusIsError)
+	view := model.renderView()
+	assert.NotContains(t, view, "Press R to restart")
+	assert.NotContains(t, view, "Restarting msgvault")
+}
+
+func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
+	backend := &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{restartPendingSnapshot()},
+		restartErr: errors.New("msgvault couldn't restart: Restart is not available"),
+	}
+	model := loadedSettingsModelWithBackend(t, backend)
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.True(t, model.settings.statusIsError)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "msgvault couldn't restart: Restart is not available")
+	assert.Contains(t, view, "msgvault daemon restart")
+	assert.Contains(t, view, "Press R to restart")
+
+	_, retry := sendKey(t, model, key('R'))
+	require.NotNil(t, retry)
+}
+
+func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	model.settings.drafts["analytics.engine"] = SettingUpdate{Key: "analytics.engine", Value: stringSettingValue("duckdb")}
+
+	model, cmd := sendKey(t, model, key('R'))
+
+	assert.Nil(t, cmd)
+	assert.Equal(t, 0, backend.restarts)
+	assert.Equal(t, "Save or discard your changes before restarting.", model.settings.status)
+	assert.True(t, model.settings.dirty())
 }
