@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -328,4 +329,55 @@ func TestSettingsViewportCodexLoginPollPreservesPage(t *testing.T) {
 	model = sendSettingsMsg(t, model, codexLoginPolledMsg{poll: CodexLoginPoll{Failed: true}, err: errors.New("sign-in expired"), requestID: model.settings.codex.requestID})
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Contains(t, screen.String(), "sign-in expired")
+}
+
+func settingsManyFieldsSnapshot(count int, pending bool) SettingsSnapshot {
+	snapshot := SettingsSnapshot{PendingRestart: pending, Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}}}
+	for i := range count {
+		snapshot.Fields = append(snapshot.Fields, SettingField{Key: fmt.Sprintf("archive.f%d", i), Group: "archive", Label: fmt.Sprintf("Field %d", i), Kind: SettingKindString, Value: stringSettingValue("value")})
+	}
+	return snapshot
+}
+
+func settingsListRows(screen string) int {
+	return len(regexp.MustCompile(`Field \d+ +value`).FindAllString(screen, -1))
+}
+
+func TestSettingsViewportRestartNoticeListFillsPanel(t *testing.T) {
+	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, true)), 100, 14)
+	screen := uv.NewScreenBuffer(100, 14)
+	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+	assert.Contains(t, screen.String(), "Field 3")
+	assert.Contains(t, screen.String(), "Key: archive.f0")
+	rows := settingsListRows(screen.String())
+	for i := range 10 {
+		model, _ = sendKey(t, model, key('j'))
+		screen := uv.NewScreenBuffer(100, 14)
+		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+		assert.Contains(t, screen.String(), fmt.Sprintf("▶   Field %d", i+1))
+		assert.Equal(t, rows, settingsListRows(screen.String()))
+	}
+}
+
+func TestSettingsViewportListFillsPanelWithoutNotice(t *testing.T) {
+	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, false)), 100, 30)
+	screen := uv.NewScreenBuffer(100, 30)
+	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+	assert.Contains(t, screen.String(), "Field 23")
+}
+
+func TestSettingsViewportListHeightSteadyAcrossDetailHeights(t *testing.T) {
+	snapshot := settingsManyFieldsSnapshot(12, false)
+	snapshot.Fields[3].Validation.Hint = strings.Repeat("example ", 20)
+	model := resizeModel(t, loadedSettingsModel(t, snapshot), 100, 20)
+	screen := uv.NewScreenBuffer(100, 20)
+	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+	rows := settingsListRows(screen.String())
+	for range 6 {
+		model, _ = sendKey(t, model, key('j'))
+		screen := uv.NewScreenBuffer(100, 20)
+		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+		assert.Equal(t, rows, settingsListRows(screen.String()))
+		assert.NotContains(t, screen.String(), "[PgUp/PgDn] Scroll")
+	}
 }
