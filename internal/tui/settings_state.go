@@ -941,20 +941,21 @@ func (m *Model) dropSearchInFlight() {
 
 // dropFirstSearchPage marks the dropped first page as unavailable, unfreezes
 // the screen, stops the email spinners, and clears the failed search's own
-// error popup. In Texts and Meetings those flags belong to that mode's own
-// load, which a restart leaves running.
+// error popup with its error and message. In Texts and Meetings those flags
+// belong to that mode's own load, which a restart leaves running.
 func (m *Model) dropFirstSearchPage() {
 	m.searchTotalCount = searchTotalDropped
 	if m.mode == modeEmail {
-		m.modal, m.loading, m.inlineSearchLoading, m.transitionBuffer = m.modalWithoutFailedSearch(), false, false, ""
+		m.modal, m.loading, m.inlineSearchLoading, m.transitionBuffer = m.dropFailedSearchPopup(), false, false, ""
 	}
 }
 
-// modalWithoutFailedSearch returns the modal that stays once the dropped first
-// page is gone: the failed search's own error popup goes, any other stays.
-func (m Model) modalWithoutFailedSearch() modalType {
+// dropFailedSearchPopup removes the dropped first page's own error popup along
+// with its error and message, and returns the modal that stays. Any other error
+// and its popup stay.
+func (m *Model) dropFailedSearchPopup() modalType {
 	if _, failed := m.err.(searchFailure); m.modal == modalError && failed {
-		return modalNone
+		m.err, m.modalResult, m.modal = nil, "", modalNone
 	}
 	return m.modal
 }

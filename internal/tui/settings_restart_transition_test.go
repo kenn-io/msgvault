@@ -194,3 +194,25 @@ func TestRestartDroppingSearchKeepsAClosedDetailsError(t *testing.T) {
 	assert.Equal(t, modalError, model.modal)
 	assert.Contains(t, model.View().Content, "couldn't load the message")
 }
+
+// Once a restart clears a failed search's error popup, clearing the search
+// back to an empty folder shows the plain empty list rather than an empty
+// results table.
+func TestClearingSearchAfterRestartClearedItsErrorShowsNoMessages(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model := searchFailedWhileSettingsOpen(t, &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}})
+	model.preSearchMessages = []query.MessageSummary{}
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	model, _ = sendKey(t, model, keyEsc())
+	require.Equal(t, modalNone, model.modal)
+	model, _ = sendKey(t, model, keyEsc())
+	require.Empty(t, model.searchQuery)
+
+	view := model.View().Content
+	assert.Contains(t, view, "No messages")
+	assert.NotContains(t, view, "No results found")
+}
