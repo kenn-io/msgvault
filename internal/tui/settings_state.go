@@ -36,6 +36,11 @@ const (
 	SettingsConflictPeopleCredentials SettingsConflictScope = "people_credentials"
 )
 
+// ErrRestartUnconfirmed reports that a restart request got no confirmation in
+// time, so the daemon may still be restarting, may have stopped, or may never
+// have received the request.
+var ErrRestartUnconfirmed = errors.New("msgvault restart not confirmed")
+
 // SettingsConflictError reports an optimistic-concurrency conflict. The TUI
 // reloads the latest snapshot and reapplies the user's unsaved drafts.
 type SettingsConflictError struct {
@@ -445,9 +450,7 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 	}
 	m.settings.restarting = false
 	if msg.err != nil {
-		m.settings.restartFailed = true
-		m.settings.status = msg.err.Error()
-		m.settings.statusIsError = true
+		m.failSettingsRestart(msg.err)
 		return m, nil
 	}
 	m.applySettingsSemantic(msg.semantic, msg.semanticErr)
@@ -457,6 +460,18 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 	}
 	m.settings.status, m.settings.statusIsError = settingsRestartedStatus(msg)
 	return m, nil
+}
+
+// failSettingsRestart shows a failed restart. When the request went unconfirmed, the
+// daemon's state is unknown, so it stops offering a restart and has R reload
+// settings, which shows whether a restart is still pending.
+func (m *Model) failSettingsRestart(err error) {
+	s := &m.settings
+	s.restartFailed = true
+	s.status, s.statusIsError = err.Error(), true
+	if errors.Is(err, ErrRestartUnconfirmed) {
+		s.peopleInferenceStatus, s.pendingRestart, s.reloadFailed = nil, false, true
+	}
 }
 
 func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts bool) {
@@ -954,7 +969,7 @@ func (m *Model) dropFirstSearchPage() {
 // with its error and message, and returns the modal that stays. Any other error
 // and its popup stay.
 func (m *Model) dropFailedSearchPopup() modalType {
-	if _, failed := m.err.(searchFailure); m.modal == modalError && failed {
+	if _, failed := errors.AsType[searchError](m.err); m.modal == modalError && failed {
 		m.err, m.modalResult, m.modal = nil, "", modalNone
 	}
 	return m.modal
