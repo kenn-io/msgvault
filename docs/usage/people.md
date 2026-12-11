@@ -576,6 +576,45 @@ attributes, historical values, and unsupported attribute types. Use the exact
 directory for membership enumeration and `get_person_profile` for current
 values and provenance.
 
+## Find who knows about a topic
+
+On unreleased `main`, find the people who wrote about a topic:
+
+```bash
+msgvault person who-knows "kubernetes networking"
+msgvault person who-knows "certificate rotation" --after 2026-01-01 --json
+```
+
+The command lists up to 10 saved people, then up to 5 unsaved contacts. Each
+entry shows a score split into its message part and its declared part, the
+number of matching messages the person wrote, and dated citations labeled
+`(message <id>)`, which you can open with `msgvault show-message <id>`. Unsaved
+contacts are senders bound to no saved person and show `(participant <id>)`;
+promote one with `msgvault person promote <participant-id>`. The topic is plain
+words; search operators such as `from:` are refused.
+
+The search pulls up to 200 active messages matching the topic via full-text
+search (falling back to subjects and snippets if FTS is unavailable). Each
+counted message weighs its recency, which halves every 180 days and stops at
+0.1, measured from today or from `--before` when that date is in the past. In
+each conversation, the best message contributes full weight and each additional
+message contributes one tenth, rewarding evidence across threads. The message
+part of the score is `log(1 + total weight)`. List mail and email from a sender
+you never wrote to earn the weight of their best single message only.
+
+A matching user- or address-book-declared `ask_me_about` value adds 0.25 and
+prints as `declared: ...`. For someone who wrote about the topic, a value
+matches when one side's words all appear in the other; a saved person with no
+matching messages is listed as `declared, no messages` only when a value holds
+every word of the topic. Only human authors count: you (across linked
+addresses), automated senders (`noreply@`, bots, webhooks), meeting
+transcripts, and calendar entries are excluded. A citation's
+`sender_authenticated` is true only when the source sets the sender; email
+citations print `unverified sender`.
+
+The owner-only [HTTP endpoint](/docs/api-server/#find-who-knows-about-a-topic)
+provides the same result. See the [CLI options](/docs/cli-reference/#person-who-knows).
+
 ## Find files related to a person
 
 Pass a saved person ID to find attachments across their linked identities:

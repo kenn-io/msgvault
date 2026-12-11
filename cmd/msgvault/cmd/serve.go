@@ -2452,6 +2452,25 @@ func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
 	return a.store.DirectoryPeopleForParticipantsAtContext(ctx, participantIDs, evaluatedAt)
 }
 
+func (a *storeAPIAdapter) SearchTopicMessageIDsContext(ctx context.Context, terms []string, after, before *time.Time, limit int) ([]int64, int64, bool, error) {
+	return a.store.SearchTopicMessageIDsContext(ctx, terms, after, before, limit)
+}
+
+func (a *storeAPIAdapter) OwnerFamilyContext(ctx context.Context) ([]int64, error) {
+	return a.store.OwnerFamilyContext(ctx)
+}
+
+func (a *storeAPIAdapter) TopicAuthorsContext(ctx context.Context, messageIDs, owner []int64) (map[int64]store.TopicAuthor, error) {
+	return a.store.TopicAuthorsContext(ctx, messageIDs, owner)
+}
+
+func (a *storeAPIAdapter) AskMeAboutValuesContext(
+	ctx context.Context, owner []int64, match func(store.PersonAskMeAbout) bool,
+) ([]store.PersonAskMeAbout, bool, error) {
+	return a.store.AskMeAboutValuesContext(ctx, owner, match)
+}
+
+var _ api.WhoKnowsStore = (*storeAPIAdapter)(nil)
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
