@@ -128,9 +128,7 @@ chat or person has a public username (without `@`); `key` is the value for
 `[telegram] chats` and `exclude_chats`, and an untitled chat has its key as the
 title. A refresh lists an
 account that fails under `errors` with `code` `busy` (a sync holds the session),
-`partial` (the deadline came first, and `chats` has only the most recent chats
-of the account), `timeout`, or `unavailable`, and still lists the other
-accounts. Both are
+`timeout`, or `unavailable`, and still lists the other accounts. Both are
 owner-only.
 
 ### Calendar control

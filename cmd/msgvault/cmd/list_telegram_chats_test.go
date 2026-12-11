@@ -184,6 +184,9 @@ func TestTelegramChatsRefreshKeepsFastAccountsWhenOneIsSlow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lister := func(ctx context.Context, _ string, userID int64) ([]telegramsync.Dialog, error) {
 			if userID == 43 {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				return []telegramsync.Dialog{{Key: "chat7", Type: telegramsync.DialogGroup, Title: "Book club"}}, nil
 			}
 			<-ctx.Done()
@@ -197,23 +200,5 @@ func TestTelegramChatsRefreshKeepsFastAccountsWhenOneIsSlow(t *testing.T) {
 		require.Len(t, response.Errors, 1)
 		assert.Equal(t, "user42", response.Errors[0].Account)
 		assert.Equal(t, "timeout", response.Errors[0].Code)
-	})
-}
-
-func TestTelegramChatsRefreshKeepsChatsListedBeforeTheDeadline(t *testing.T) {
-	cfg, s := newAddTelegramTestConfig(t)
-	_, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
-	require.NoError(t, err)
-	synctest.Test(t, func(t *testing.T) {
-		lister := func(ctx context.Context, _ string, _ int64) ([]telegramsync.Dialog, error) {
-			<-ctx.Done()
-			return []telegramsync.Dialog{{Key: "user7", Type: telegramsync.DialogPrivate, Title: "Alice Example"}}, ctx.Err()
-		}
-		response, err := newTelegramChats(s, cfg.TokensDir(), lister).Refresh(t.Context())
-		require.NoError(t, err)
-		require.Len(t, response.Chats, 1)
-		assert.Equal(t, "user7", response.Chats[0].Key)
-		require.Len(t, response.Errors, 1)
-		assert.Equal(t, "partial", response.Errors[0].Code)
 	})
 }

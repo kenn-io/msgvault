@@ -5,7 +5,7 @@ import type { TelegramChatsAccountErrorCode } from "./telegramChatsAccountErrorC
 
 export interface TelegramChatsAccountError {
   account: string;
-  /** busy: a sync or another command holds the session; partial: the refresh ran out of time, and chats has only the most recent chats of the account; timeout: the refresh ran out of time before any chat was listed; unavailable: Telegram or the session failed */
+  /** busy: a sync or another command holds the session; timeout: the refresh ran out of time; unavailable: Telegram or the session failed */
   code: TelegramChatsAccountErrorCode;
   message: string;
   [key: string]: unknown;

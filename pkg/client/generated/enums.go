@@ -3542,12 +3542,11 @@ func (t TelegramChatType) Validate() error {
 	}
 }
 
-// TelegramChatsAccountErrorCode busy: a sync or another command holds the session; partial: the refresh ran out of time, and chats has only the most recent chats of the account; timeout: the refresh ran out of time before any chat was listed; unavailable: Telegram or the session failed
+// TelegramChatsAccountErrorCode busy: a sync or another command holds the session; timeout: the refresh ran out of time; unavailable: Telegram or the session failed
 type TelegramChatsAccountErrorCode string
 
 const (
 	Busy                                     TelegramChatsAccountErrorCode = "busy"
-	TelegramChatsAccountErrorCodePartial     TelegramChatsAccountErrorCode = "partial"
 	TelegramChatsAccountErrorCodeTimeout     TelegramChatsAccountErrorCode = "timeout"
 	TelegramChatsAccountErrorCodeUnavailable TelegramChatsAccountErrorCode = "unavailable"
 )
@@ -3555,7 +3554,7 @@ const (
 // Validate checks if the TelegramChatsAccountErrorCode value is valid
 func (t TelegramChatsAccountErrorCode) Validate() error {
 	switch t {
-	case Busy, TelegramChatsAccountErrorCodePartial, TelegramChatsAccountErrorCodeTimeout, TelegramChatsAccountErrorCodeUnavailable:
+	case Busy, TelegramChatsAccountErrorCodeTimeout, TelegramChatsAccountErrorCodeUnavailable:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid TelegramChatsAccountErrorCode value, got: %v", t))

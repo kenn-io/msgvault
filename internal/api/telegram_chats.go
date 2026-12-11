@@ -17,7 +17,7 @@ type TelegramChat struct {
 // TelegramChatsAccountError reports an account whose chats could not be listed.
 type TelegramChatsAccountError struct {
 	Account string `json:"account"`
-	Code    string `json:"code" enum:"busy,partial,timeout,unavailable" doc:"busy: a sync or another command holds the session; partial: the refresh ran out of time, and chats has only the most recent chats of the account; timeout: the refresh ran out of time before any chat was listed; unavailable: Telegram or the session failed"`
+	Code    string `json:"code" enum:"busy,timeout,unavailable" doc:"busy: a sync or another command holds the session; timeout: the refresh ran out of time; unavailable: Telegram or the session failed"`
 	Message string `json:"message"`
 }
 

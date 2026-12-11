@@ -17971,7 +17971,7 @@ func (t TelegramChat) Validate() error {
 type TelegramChatsAccountError struct {
 	Account string `json:"account" validate:"required"`
 
-	// Code busy: a sync or another command holds the session; partial: the refresh ran out of time, and chats has only the most recent chats of the account; timeout: the refresh ran out of time before any chat was listed; unavailable: Telegram or the session failed
+	// Code busy: a sync or another command holds the session; timeout: the refresh ran out of time; unavailable: Telegram or the session failed
 	Code    TelegramChatsAccountErrorCode `json:"code" validate:"required"`
 	Message string                        `json:"message" validate:"required"`
 }

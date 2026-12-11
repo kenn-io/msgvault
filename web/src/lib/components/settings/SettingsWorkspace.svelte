@@ -373,7 +373,7 @@
       const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings({ ...client, signal }), inference.load(signal)]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
-      settings = document.settings;
+      adoptSettings(document.settings);
       groups = document.groups;
       providers = document.person_enrichment_providers ?? [];
       pendingRestart = document.pending_restart;
@@ -405,16 +405,23 @@
     }
     drafts = { ...drafts, [key]: value };
   }
-  // A chat selection drafts both lists, or neither, so a reload cannot pair
-  // one drafted list with a newer stored value of the other.
-  function setSelectionDrafts(values: Record<string, unknown>) {
-    const next = { ...drafts };
-    const changed = Object.entries(values).some(([key, value]) => isChange(find(key), value));
-    for (const [key, value] of Object.entries(values)) {
-      if (changed) next[key] = value;
-      else delete next[key];
+  // A chat selection is one edit of both lists and its mode. When the stored
+  // lists change under it, the edit no longer applies, so it is dropped and the
+  // picker shows the stored selection.
+  const SELECTION_KEYS = ['telegram.chats', 'telegram.exclude_chats'];
+  function storedSelection(list: readonly SettingState[]): string {
+    return JSON.stringify(SELECTION_KEYS.map((key) => {
+      const setting = list.find((candidate) => candidate.key === key);
+      return setting ? persistedValue(setting) : undefined;
+    }));
+  }
+  function adoptSettings(next: SettingState[]) {
+    if (storedSelection(settings) !== storedSelection(next)) {
+      drafts = Object.fromEntries(Object.entries(drafts).filter(([key]) => !SELECTION_KEYS.includes(key)));
+      selectionModes = {};
+      blockSave('telegram.chats', undefined);
     }
-    drafts = next;
+    settings = next;
   }
   // After a reload that keeps local edits, drop the ones the daemon already
   // holds: a draft equal to the new persisted value, or a clear for a secret
@@ -537,7 +544,7 @@
     return Object.hasOwn(drafts, `${credentialID}.endpoint`) ? 'Save endpoint settings first before changing this credential.' : '';
   }
   function providerSaved(document: SettingsDocument, nextETag: string) {
-    settings = document.settings;
+    adoptSettings(document.settings);
     providers = document.person_enrichment_providers ?? providers;
     pendingRestart = document.pending_restart;
     [etag, credentialETag] = [nextETag, document.credential_etag || credentialETag];
@@ -650,7 +657,10 @@
             included={stringList(currentValue(setting))}
             excluded={excludeSetting ? stringList(currentValue(excludeSetting)) : []}
             bind:mode={selectionModes[setting.key]}
-            onchange={(included, excluded) => setSelectionDrafts(excludeSetting ? { 'telegram.chats': included, 'telegram.exclude_chats': excluded } : { 'telegram.chats': included })}
+            onchange={(included, excluded) => {
+              setDraft('telegram.chats', included);
+              if (excludeSetting) setDraft('telegram.exclude_chats', excluded);
+            }}
             onblock={(reason) => blockSave(setting.key, reason)}
           />
         {:else}

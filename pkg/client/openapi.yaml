@@ -17710,10 +17710,9 @@ components:
         account:
           type: string
         code:
-          description: "busy: a sync or another command holds the session; partial: the refresh ran out of time, and chats has only the most recent chats of the account; timeout: the refresh ran out of time before any chat was listed; unavailable: Telegram or the session failed"
+          description: "busy: a sync or another command holds the session; timeout: the refresh ran out of time; unavailable: Telegram or the session failed"
           enum:
             - busy
-            - partial
             - timeout
             - unavailable
           type: string

@@ -82,8 +82,6 @@ func runSession(ctx context.Context, tokensDir string, userID int64, appVersion 
 	return asFloodWait(err)
 }
 
-// ListDialogs lists the dialogs of the account, most recent first. On an
-// error it also returns the dialogs listed before the error.
 func ListDialogs(ctx context.Context, api *tg.Client) ([]Dialog, error) {
 	var out []Dialog
 	err := dialogs.NewQueryBuilder(api).GetDialogs().BatchSize(100).ForEach(ctx, func(_ context.Context, elem dialogs.Elem) error {
@@ -93,7 +91,7 @@ func ListDialogs(ctx context.Context, api *tg.Client) ([]Dialog, error) {
 		return nil
 	})
 	if err != nil {
-		return out, fmt.Errorf("list Telegram dialogs: %w", asFloodWait(err))
+		return nil, fmt.Errorf("list Telegram dialogs: %w", asFloodWait(err))
 	}
 	return out, nil
 }

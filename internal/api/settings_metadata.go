@@ -75,7 +75,7 @@ var settingsGroups = []SettingGroup{
 			{ID: sourceTypeSlack, Label: "Slack"},
 			{ID: sourceTypeInline, Label: "Inline"},
 			{ID: "github", Label: "GitHub", Description: "Archive threads touched by your GitHub account."},
-			{ID: sourceTypeTelegram, Label: "Telegram", Description: "msgvault list-telegram-chats shows the chat keys."},
+			{ID: sourceTypeTelegram, Label: "Telegram", Description: "Add an account with msgvault add-telegram before you turn on sync."},
 			{ID: feeds.SourceType, Label: "Feeds", Description: "Follow feeds with msgvault source feeds add."},
 			{ID: "carddav", Label: "CardDAV", Description: "Change these in the CardDAV account category."},
 		},
