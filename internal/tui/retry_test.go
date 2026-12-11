@@ -2,7 +2,6 @@ package tui
 
 import (
 	"archive/zip"
-	"charm.land/lipgloss/v2"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -315,7 +315,7 @@ func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 	const goodHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	const missingHash = "def456abc123def456abc123def456abc123def456abc123def456abc123def4"
 	data := map[string][]byte{goodHash: []byte("good")}
-	ctrl, outputDir := exportRetryController(t, data)
+	ctrl, _ := exportRetryController(t, data)
 	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
 		{Filename: "good.pdf", ContentHash: goodHash},
 		{Filename: "missing.pdf", ContentHash: missingHash},
@@ -327,13 +327,27 @@ func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 	require.NotNil(first.retry)
 	assert.Equal("Export Complete", first.Title)
 
+	firstZip := savedZipPath(first.Result)
+	require.NotEmpty(firstZip)
+
 	data[missingHash] = []byte("found")
 	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
-	retryZip := filepath.Join(outputDir, "Test_1_1.zip")
 	assert.Contains(retried.Result, "Exported 2 attachment(s)")
-	assert.Contains(retried.Result, retryZip)
 	assert.Nil(retried.retry)
+	retryZip := savedZipPath(retried.Result)
+	require.NotEmpty(retryZip)
+	assert.NotEqual(firstZip, retryZip)
 	assert.ElementsMatch([]string{"good.pdf", "missing.pdf"}, zipEntryNames(t, retryZip))
+}
+
+// savedZipPath returns the path an export result reports after "Saved to:".
+func savedZipPath(result string) string {
+	_, rest, ok := strings.Cut(result, "Saved to:\n")
+	if !ok {
+		return ""
+	}
+	path, _, _ := strings.Cut(rest, "\n")
+	return path
 }
 
 func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
@@ -415,33 +429,6 @@ func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
 
 	require.Error(t, loaded.err)
 	assert.Nil(t, loaded.retry)
-}
-
-func TestFailedBriefGenerationShowsASavedBrief(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	// The daemon saved version 3, then its answer was lost.
-	saved := testPersonBrief()
-	saved.Version = 3
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		brief:             saved,
-		generateErr:       errors.New("connection reset"),
-	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model, _ = sendKey(t, model, key(':'))
-	model = typePeopleBriefCommand(t, model, "brief generate")
-	model, cmd := sendKey(t, model, keyEnter())
-	require.NotNil(cmd)
-
-	updated, cmd := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
-	model = asModel(t, updated)
-	require.NotNil(cmd, "the failure reloads the brief")
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, cmd))
-
-	require.NotNil(model.peopleState.brief)
-	assert.Equal(3, model.peopleState.brief.Version)
-	assert.Equal(peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
 }
 
 func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.T) {

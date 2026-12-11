@@ -697,6 +697,8 @@ func TestExportAttachments_ErrBehavior(t *testing.T) {
 			} else {
 				assert.NoError(result.Err)
 			}
+			// Every failure here is a skip, so nothing is worth retrying.
+			assert.Nil(result.retry)
 		})
 	}
 }

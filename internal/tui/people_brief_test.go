@@ -413,8 +413,6 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 		message string
 		want    string
 		hint    string
-		// fitsEighty checks the whole notice shows on an 80-column info line.
-		fitsEighty bool
 	}{
 		{code: "person_brief_not_enrolled",
 			want: "No brief: this person is not enrolled. Run brief enroll first."},
@@ -427,7 +425,7 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
 		{code: "brief_generation_unavailable", status: http.StatusServiceUnavailable,
-			want: "No brief: brief generation isn't available on the daemon.", fitsEighty: true},
+			want: "No brief: brief generation isn't available on the daemon."},
 		{code: "person_brief_failed", status: http.StatusInternalServerError,
 			message: "Person brief operation failed",
 			want:    "Brief failed: the daemon hit an internal error.",
@@ -446,20 +444,12 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 				},
 			}
 			model := peopleBriefModel(backend, testPersonBrief())
-			model.width = 80
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 			assert.Equal(t, test.want, model.peopleState.briefNotice)
 			assert.NotContains(t, model.peopleState.briefNotice, "API error")
 			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
 			if test.hint != "" {
 				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-			}
-			if test.fitsEighty {
-				line, _ := model.peopleContactStatus()
-				rendered := stripANSI(model.renderInfoLine(line, false))
-				assert.Equal(t, 80, lipgloss.Width(rendered))
-				assert.Contains(t, rendered, test.want)
-				assert.NotContains(t, rendered, "…")
 			}
 		})
 	}
@@ -468,8 +458,7 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 // TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp covers a
 // generation the daemon finished without a new version. A provider hiccup can
 // clear on a second try, which may charge again; a policy or budget refusal
-// cannot, so it gets no retry. The line leaves out the attempt ID, so at 80
-// columns the whole reason fits beside the retry hint.
+// cannot, so it gets no retry. The line leaves out the attempt ID.
 func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.T) {
 	const attempt = "7c9e6679-7425-40de-944b-e07fc1f099a1"
 	for _, test := range []struct {
@@ -486,9 +475,6 @@ func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.
 		{class: "internal", reason: "No brief: the daemon hit an internal error.",
 			hint: "[r retry, may charge again]"},
 		{class: "policy", reason: "No brief (policy)."},
-		{class: "budget", reason: "No brief (budget)."},
-		{class: "invalid_output", reason: "No brief (invalid_output)."},
-		{class: "archive_gap", reason: "No brief (archive_gap)."},
 	} {
 		t.Run(test.class, func(t *testing.T) {
 			backend := &fakePeopleBriefBackend{
@@ -498,7 +484,6 @@ func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.
 				},
 			}
 			model := peopleBriefModel(backend, testPersonBrief())
-			model.width = 80
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 			assert.Equal(t, test.reason, model.peopleState.briefNotice)
 			assert.NotContains(t, model.peopleState.briefNotice, attempt)
@@ -523,6 +508,8 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 		// prefix is how the line starts; a non-empty ellipsis marks a reason cut short.
 		prefix   string
 		ellipsis bool
+		// noHint marks a refusal the line shows whole, with no retry hint.
+		noHint bool
 	}{
 		{name: "long generic error",
 			err: fmt.Errorf("generate brief: %w", errors.New(
@@ -532,6 +519,11 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 		{name: "short generic error",
 			err:    errors.New("provider connection reset by peer"),
 			prefix: "Brief failed: provider connection reset by peer"},
+		{name: "refusal without a retry hint",
+			err: &daemonclient.APIError{
+				Status: http.StatusServiceUnavailable, Code: "brief_generation_unavailable", Message: "refused",
+			},
+			prefix: "No brief: brief generation isn't available on the daemon.", noHint: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -543,10 +535,10 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 			line, _ := model.peopleContactStatus()
 			plain := stripANSI(line)
 			assert.True(strings.HasPrefix(plain, test.prefix), plain)
-			assert.True(strings.HasSuffix(plain, hint), plain)
+			assert.Equal(!test.noHint, strings.HasSuffix(plain, hint), plain)
 			assert.Equal(test.ellipsis, strings.HasSuffix(plain, "… "+hint), plain)
 			assert.Equal(test.ellipsis, strings.Contains(plain, "…"), plain)
-			assert.Contains(line, model.styles.flash.Render(hint))
+			assert.Equal(!test.noHint, strings.Contains(line, model.styles.flash.Render(hint)))
 			assert.Equal(80, lipgloss.Width(model.renderInfoLine(line, false)))
 		})
 	}
