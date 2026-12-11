@@ -1302,14 +1302,14 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
 });
 
 it.each([
-  { coverage: 'incomplete', actions: [], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--backstop', '--yes'] },
-  { coverage: 'unavailable', actions: ['build_index'], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--full-rebuild', '--yes'] },
-] as const)('retries a failed local search build with a $coverage index', async ({ coverage, actions, retry, args }) => {
+  { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--backstop', '--yes'] },
+  { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--full-rebuild', '--yes'] },
+] as const)('retries a failed local search build with a $coverage index', async ({ coverage, counts, actions, retry, args }) => {
   let built = false;
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    if (path === '/api/v1/search/coverage') return Response.json(built ? { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] } : { eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: coverage, actions });
+    if (path === '/api/v1/search/coverage') return Response.json(built ? { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] } : { ...counts, cache_revision: 'cache-1', status: coverage, actions });
     if (path === '/api/v1/cli/run') {
       built = true;
       return new Response('{"type":"complete"}\n');
@@ -1346,7 +1346,7 @@ it('builds the index after a failed local status read without turning on local s
 });
 
 it.each([
-  { provider: 'configured', local: undefined },
+  { provider: 'configured', local: { provider: 'configured' } },
   { provider: 'built-in', local: { enabled: true, provider: 'builtin' } },
 ] as const)('offers Retry on the $provider row when a failed build leaves no Build index', async ({ local }) => {
   let runs = 0;
@@ -1356,7 +1356,7 @@ it.each([
     // The failed build left an unfinished index, so the server offers no build action.
     if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
     if (path === '/api/v1/cli/run') return ++runs === 1 ? Response.json({ error: 'internal', message: 'embedding endpoint failed' }, { status: 500 }) : new Response('{"type":"complete"}\n');
-    if (path === '/api/v1/embeddings/local' && local) return Response.json(localStatus(local));
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus(local));
   });
   render(SettingsWorkspace, { client, operationsController });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;

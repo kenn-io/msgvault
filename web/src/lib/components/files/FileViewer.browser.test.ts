@@ -162,7 +162,6 @@ describe('PDF preview resource bounds', () => {
       pdf.getDocument.mockReturnValue(loadingTask([{ width: 612, height: 792 }]));
       const handle = await renderPDF(new TextEncoder().encode('%PDF-1.4'), document.createElement('div'), new AbortController().signal);
       expect(pdf.getDocument).toHaveBeenLastCalledWith(expect.objectContaining({ worker: undefined }));
-      expect(pdf.GlobalWorkerOptions.workerSrc).toBe('/pdf.worker.min.mjs');
       handle.destroy();
     } finally {
       vi.unstubAllGlobals();

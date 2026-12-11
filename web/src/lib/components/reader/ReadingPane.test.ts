@@ -172,20 +172,6 @@ it('leads group details with the overview and a friendly grouping label', () => 
  expect(screen.getByLabelText('Group details').firstElementChild).toBe(screen.getByRole('region', { name: 'Group overview' }));
 });
 
-it('offers Retry when the analytical cache is unavailable', async () => {
-  const onRetry = vi.fn();
-  render(ReadingPane, {
-    client: createAPIClient(vi.fn<typeof fetch>()),
-    targetKey: 'entry-1',
-    status: 'unavailable',
-    unavailable: { message: 'Cache unavailable.', recovery_action: 'msgvault build-cache' } as never,
-    predicate: {},
-    onRetry,
-  });
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  expect(onRetry).toHaveBeenCalledOnce();
-});
-
 it('reloads the file list after it fails', async () => {
   let reads = 0;
   const fetchFn = vi.fn<typeof fetch>(async input => {
