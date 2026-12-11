@@ -951,11 +951,9 @@ func (m *Model) dropFirstSearchPage() {
 }
 
 // modalWithoutFailedSearch returns the modal that stays once the dropped first
-// page is gone. An error popup over a search that has stopped loading is that
-// search's own failure; one over a search still loading belongs to something
-// else.
+// page is gone: the failed search's own error popup goes, any other stays.
 func (m Model) modalWithoutFailedSearch() modalType {
-	if m.modal == modalError && !m.loading && !m.inlineSearchLoading {
+	if _, failed := m.err.(searchFailure); m.modal == modalError && failed {
 		return modalNone
 	}
 	return m.modal

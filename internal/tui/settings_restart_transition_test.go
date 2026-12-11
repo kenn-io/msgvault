@@ -146,3 +146,51 @@ func TestRestartDroppingSearchKeepsAnUnrelatedError(t *testing.T) {
 	assert.Equal(t, modalError, model.modal)
 	assert.Contains(t, model.View().Content, "couldn't load the thread")
 }
+
+// A restart that drops a semantic search still loading leaves the error of a
+// message detail closed before it loaded, which failed while Settings was open.
+func TestRestartDroppingSearchKeepsAClosedDetailsError(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model := NewBuilder().WithSize(160, 20).
+		WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+
+	model, first := sendKey(t, model, key('a'))
+	require.NotNil(t, first)
+	model = sendSettingsMsg(t, model, searchResultsMsg{
+		query: model.searchQuery, searchMode: searchModeSemantic, messages: makeMessages(3), totalCount: 3,
+		requestID: model.searchRequestID, presentationGeneration: model.presentationGeneration,
+	})
+	model, open := sendKey(t, model, keyEnter())
+	require.NotNil(t, open)
+	require.Equal(t, levelMessageDetail, model.level)
+	detail := messageDetailLoadedMsg{
+		err:       errors.New("couldn't load the message"),
+		requestID: model.detailRequestID, presentationGeneration: model.presentationGeneration,
+	}
+	model, _ = sendKey(t, model, keyEsc())
+	model, _ = sendKey(t, model, keyEsc())
+	model, search := sendKey(t, model, key('a'))
+	require.NotNil(t, search)
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model = sendSettingsMsg(t, model, detail)
+	require.Equal(t, modalError, model.modal)
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.Nil(t, model.semanticSearch)
+	model, _ = sendKey(t, model, keyEsc())
+
+	assert.Equal(t, modalError, model.modal)
+	assert.Contains(t, model.View().Content, "couldn't load the message")
+}

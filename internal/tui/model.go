@@ -2124,6 +2124,10 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+type searchFailure struct{ error }
+
+func (f searchFailure) Unwrap() error { return f.error }
+
 // withSemanticSetupCommand names the command that turns on search by meaning,
 // and where to run it when the daemon is remote.
 func (m Model) withSemanticSetupCommand(err error) error {
@@ -2146,7 +2150,7 @@ func (m *Model) showSearchError(msg searchResultsMsg) {
 		m.inlineSearchError = strings.Join(strings.Fields(err.Error()), " ")
 		return
 	}
-	m.showListLoadError(err, msg.retry, func(m *Model) { m.searchLoadingMore = msg.append }, msg.append)
+	m.showListLoadError(searchFailure{err}, msg.retry, func(m *Model) { m.searchLoadingMore = msg.append }, msg.append)
 }
 
 // appendSearchResults appends paginated search results to existing results.
