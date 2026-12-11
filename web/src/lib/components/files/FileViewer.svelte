@@ -411,7 +411,7 @@
           </EmptyState>
         {:else if error || previewKind(metadata) === 'none'}
           <div role={error ? 'alert' : undefined}>
-            <EmptyState title={error || 'No preview for this file type'} description="Download it to open in another app.">
+            <EmptyState title={error || 'No preview for this file type'} description={error && canRetry ? undefined : 'Download it to open in another app.'}>
               {#snippet icon()}<FileIcon size={48} />{/snippet}
               {#if error && canRetry}<Button label="Retry" size="sm" surface="soft" onclick={startLoad} />{/if}
             </EmptyState>
@@ -452,8 +452,10 @@
           {#if textTruncated}<p class="truncated">Showing the start of this file.</p>{/if}
         {/if}
       {:else if error}
-        <p class="error" role="alert">{error}</p>
-        <Button label="Retry" size="sm" surface="soft" onclick={startLoad} />
+        <div class="load-error">
+          <p class="error" role="alert">{error}</p>
+          <Button label="Retry" size="sm" surface="soft" onclick={startLoad} />
+        </div>
       {/if}
     </div>
   </div>
@@ -559,11 +561,18 @@
     width: 100%;
     height: 100%;
   }
+  .load-error {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
   .error {
+    justify-self: stretch;
+    margin: 0;
     padding: var(--pane-pad-y) var(--pane-pad-x);
     border: 1px solid var(--border-muted);
     border-radius: var(--radius-md);
-    margin-top: var(--space-3);
     color: var(--accent-red);
   }
   .viewer-footer,

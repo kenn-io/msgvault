@@ -248,7 +248,7 @@
           <p role="alert">
             {unavailable.message} Rebuild the cache with <code>{unavailable.recovery_action}</code>.
           </p>
-          {#if onRetry}<Button label="Retry" size="sm" surface="soft" onclick={onRetry} />{/if}
+          {#if onRetry}<div><Button label="Retry" size="sm" surface="soft" onclick={onRetry} /></div>{/if}
         {:else}
           <div role={status === 'error' || status === 'missing' ? 'alert' : undefined}>
             <EmptyState
