@@ -251,7 +251,7 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 		// being left. Do not let them obscure or animate the destination mode.
 		m.transitionBuffer, m.submittedQuery = "", ""
 		m.inlineSearchLoading = false
-		m.searchLoadingMore = false
+		m.dropSearchPageInFlight()
 		switch m.mode {
 		case modeTexts:
 			return m, m.activateTextPresentation(), true

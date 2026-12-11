@@ -2126,6 +2126,55 @@ func TestSemanticPageThatLandsAfterRestartIsDropped(t *testing.T) {
 	assert.NotContains(t, model.View().Content, "from the old daemon")
 }
 
+// Switching modes while the next semantic page loads drops that page, so a
+// restart that turns semantic search off cannot have it land on the parked
+// results, and a later scroll can fetch the page again.
+func TestSemanticPageLoadingWhenModeSwitchesIsDroppedAcrossRestart(t *testing.T) {
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{{ID: 3, Subject: "from the old daemon"}},
+		HasMore:  true,
+	}}
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(
+			query.MessageSummary{ID: 2, Subject: "higher-ranked"},
+			query.MessageSummary{ID: 1, Subject: "lower-ranked"},
+		).WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.searchTotalCount = -1
+	model.searchOffset = 2
+	model.semanticSearch = searcher
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+	wantMessages := append([]query.MessageSummary(nil), model.messages...)
+
+	model, page := sendKey(t, model, key('j'))
+	require.NotNil(t, page)
+	require.True(t, model.searchLoadingMore)
+	model, _ = sendKey(t, model, key('m'))
+	require.NotEqual(t, modeEmail, model.mode)
+
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.Nil(t, model.semanticSearch)
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+
+	model = sendMsg(t, model, page())
+
+	assert.Equal(t, wantMessages, model.messages)
+	assert.Equal(t, 2, model.searchOffset, "the dropped page is fetched again from the same offset")
+	assert.False(t, model.searchLoadingMore, "a later scroll can fetch the page again")
+}
+
 func TestSearchAgainAfterRestartThenEscRestoresTheUnfilteredList(t *testing.T) {
 	unfiltered := []query.MessageSummary{
 		{ID: 1, Subject: "first in the folder"},
