@@ -94,16 +94,18 @@ func (s *Server) handleVisualStatus(w http.ResponseWriter, r *http.Request) {
 					"configure an API key for cross-origin access")
 			return
 		}
-		if !s.visualCoverageRateLimiter.Allow(clientIP(r)) {
+		if !s.visualCoverageRateLimiter.Allow(s.routeRateLimitKey(r)) {
 			writeRateLimitExceeded(w)
 			return
 		}
-		if !s.visualCoverageScan.TryLock() {
-			writeError(w, http.StatusTooManyRequests, "visual_coverage_busy",
-				"A coverage scan is already running; retry shortly or omit coverage=1")
+		releaseSlot, ok := s.acquireRouteSlot(
+			w, r, s.visualCoverageSlots, "visual_coverage_busy",
+			"A coverage scan is already running; retry shortly or omit coverage=1",
+		)
+		if !ok {
 			return
 		}
-		defer s.visualCoverageScan.Unlock()
+		defer releaseSlot()
 	}
 	status, err := statusFn(r.Context(), includeCoverage)
 	if err != nil {

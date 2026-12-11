@@ -48,7 +48,7 @@ func TestMediaSearchStatus(t *testing.T) {
 			server.mediaSearchRateLimiter.Close()
 			server.mediaSearchRateLimiter = NewRateLimiter(1, 1)
 			t.Cleanup(server.mediaSearchRateLimiter.Close)
-			require.True(server.mediaSearchRateLimiter.Allow("127.0.0.1"))
+			require.True(server.mediaSearchRateLimiter.Allow("owner"))
 			gate := &recordingOperationGate{allow: false}
 			server.operationGate = gate
 			switch state {
@@ -73,6 +73,9 @@ func TestMediaSearchStatus(t *testing.T) {
 			assert.Zero(begin)
 			if state == "no reader" {
 				server.operationGate = nil
+				server.mediaSearchRateLimiter.Close()
+				server.mediaSearchRateLimiter = NewRateLimiter(1, 1)
+				t.Cleanup(server.mediaSearchRateLimiter.Close)
 				code, _, raw := searchMediaFor(t, server, "q=words")
 				assert.Equal(http.StatusServiceUnavailable, code, raw)
 				assert.Contains(raw, "media_search_unavailable")
@@ -1861,7 +1864,7 @@ func TestMediaSearchGuardBypassesOperationGate(t *testing.T) {
 	server.mediaSearchRateLimiter.Close()
 	server.mediaSearchRateLimiter = NewRateLimiter(1, 1)
 	t.Cleanup(server.mediaSearchRateLimiter.Close)
-	require.True(server.mediaSearchRateLimiter.Allow("127.0.0.1"))
+	require.True(server.mediaSearchRateLimiter.Allow("owner"))
 	limited := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/media/search?q=quartz", nil)
 	limited.RemoteAddr = "127.0.0.1:4321"
 	limited.Header.Set("X-Api-Key", recordingsTestAPIKey)

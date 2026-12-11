@@ -1113,6 +1113,10 @@ setup, see [MCP Server](/docs/usage/chat/#streamablehttp-transport), or fetch
 | `hex_recording_max_bytes` | `4294967296` (4 GiB) | Server limit per streamed Hex WAV track; `0` uses the default. Independent of the recorder cap |
 | `muesli_recording_max_bytes` | `4294967296` (4 GiB) | Server limit for streamed Muesli audio uploads; `0` uses the default. Independent of the recorder's `recording_max_bytes` |
 | `daemon_auto_start` | `true` | Let CLI, TUI, and MCP commands start a local background daemon when none is running; set `false` when a supervisor runs `msgvault serve` |
+| `rate_limit_rps` | `10` | Per-IP requests per second for unauthenticated, failed-auth, non-loopback keyless, and session-login requests; `0` uses the default |
+| `rate_limit_burst` | `20` | Per-IP burst size for unauthenticated, failed-auth, non-loopback keyless, and session-login requests; `0` uses `20` (or `ceil(2 * rate_limit_rps)` when `rate_limit_rps` is set) |
+| `auth_rate_limit_rps` | `100` | Per-credential requests per second for authenticated callers (owner key, remote client key, agent grant, browser session); set `0` to disable authenticated rate limiting |
+| `auth_rate_limit_burst` | `200` | Per-credential burst size for authenticated callers; unset uses `200` (or `ceil(2 * auth_rate_limit_rps)` when `auth_rate_limit_rps` is set) |
 | `remote_clients` | `[]` | Read-only API keys for remote CLIs; requires an effective server API key. See below. |
 
 Each `[[server.remote_clients]]` entry gives one remote CLI its own read-only key. See [read-only remote clients](guides/remote-deployment.md#read-only-remote-clients) for what those keys can do and their limits.

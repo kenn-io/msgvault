@@ -16,10 +16,15 @@ func (s *Server) mediaSearchGuard(next http.HandlerFunc) http.HandlerFunc {
 					"configure an API key for cross-origin access")
 			return
 		}
-		if !s.mediaSearchRateLimiter.Allow(clientIP(r)) {
+		if !s.mediaSearchRateLimiter.Allow(s.routeRateLimitKey(r)) {
 			writeRateLimitExceeded(w)
 			return
 		}
+		releaseSlot, ok := s.acquireRouteSlot(w, r, s.mediaSearchSlots, "", "")
+		if !ok {
+			return
+		}
+		defer releaseSlot()
 		next(w, r)
 	}
 }
