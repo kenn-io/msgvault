@@ -1841,3 +1841,35 @@ type GetTextStatsQuery struct {
 	// SearchQuery Search query
 	SearchQuery *string `json:"search_query,omitempty"`
 }
+
+type GetTimelineQuery struct {
+	// Mode View: day, relationship, or anchor; inferred from with or around when omitted
+	Mode *string `json:"mode,omitempty"`
+
+	// Date One local date (YYYY-MM-DD)
+	Date *string `json:"date,omitempty"`
+
+	// From First local date, inclusive; requires to
+	From *string `json:"from,omitempty"`
+
+	// To Last local date, inclusive; requires from
+	To *string `json:"to,omitempty"`
+
+	// Days Days ending today (1-31); defaults to two without other date bounds
+	Days *int64 `json:"days,omitempty"`
+
+	// With Person, participant, email, or exact display name reference
+	With *string `json:"with,omitempty"`
+
+	// Around Message, conversation, event, date, or RFC3339 datetime reference
+	Around *string `json:"around,omitempty"`
+
+	// Before Anchor neighbors before the target (0-50); default five
+	Before *int64 `json:"before,omitempty"`
+
+	// After Anchor neighbors after the target (0-50); default five
+	After *int64 `json:"after,omitempty"`
+
+	// Format Response encoding: json (default) or markdown
+	Format *string `json:"format,omitempty"`
+}

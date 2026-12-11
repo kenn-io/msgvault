@@ -1,0 +1,1 @@
+5.90.0 adds GET /api/v1/timeline (operationId getTimeline) for bounded day, relationship, and anchor timeline views with JSON and Markdown responses.

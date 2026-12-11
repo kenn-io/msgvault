@@ -183,6 +183,7 @@ var topLevelCommandGroups = map[string]string{
 	"skills":                   helpGroupOperations,
 	"stage-delete":             helpGroupDelete,
 	"stats":                    helpGroupRead,
+	"timeline":                 helpGroupRead,
 	"sync":                     helpGroupSources,
 	"sync-beeper":              helpGroupSources,
 	"sync-calendar":            helpGroupSources,
