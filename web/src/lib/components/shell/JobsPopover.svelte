@@ -17,7 +17,10 @@
 </script>
 
 {#if store.archiveUpgradePending}<p class="empty upgrade">Saved results may be out of date until the archive upgrade finishes.</p>{/if}
-{#if store.error}<p class="empty" role="alert">{store.error}</p>{/if}
+{#if store.error}
+  <p class="empty" role="alert">{store.error}</p>
+  <MenuItem textValue="Retry" closeOnSelect={false} onselect={() => void store.refresh(true)}>Retry</MenuItem>
+{/if}
 {#if store.items.length === 0 && !store.error}
   <p class="empty">{store.loaded ? 'Nothing running, nothing failed' : 'Loading…'}</p>
 {:else}

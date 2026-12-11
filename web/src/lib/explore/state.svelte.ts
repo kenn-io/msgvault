@@ -30,7 +30,7 @@ import { isCalendarDate } from '../directory/dates';
 import { isGroupingDimension, validateGroupingChain } from '../grouping/catalog';
 import { canonicalFingerprint, hasValidSearchAuthority, predicateFingerprint } from './selection';
 import { parseAttachmentSelection } from './attachment-authority';
-import { parseRecordingSelection } from '../archive/recording-selection';
+import { parseRecordingSelection, recordingSelection } from '../archive/recording-selection';
 import { ARCHIVE_MEETING_HISTORY_KEY, parseArchiveMeetingHistory, type ArchiveMeetingHistory } from '../meetings/archive-selection';
 import { relationshipHistoryState } from '../relationships/reader-history';
 import {
@@ -635,6 +635,19 @@ export function parseExploreURLState(search: string): ExploreURLState {
   });
 }
 
+// A /messages/N link opens message N, whether the page loads at it or a host
+// app that embeds the page calls pushState to it and then dispatches popstate.
+export function rewriteMessagePath(browser: Pick<ExploreWindow, 'location' | 'history'>): void {
+  const messageID = Number(/^\/messages\/([1-9]\d*)\/?$/.exec(browser.location.pathname)?.[1]);
+  if (!messageID) return;
+  const search = new URLSearchParams(serializeExploreURLState({
+    ...defaultExploreURLState,
+    selectedRow: recordingSelection(messageID),
+  }));
+  search.delete('mode');
+  browser.history.replaceState(browser.history.state, '', `/?${search}${browser.location.hash}`);
+}
+
 export class ExploreState {
   current = $state<ExploreURLState>(freshDefaults());
   restorationEpoch = $state(1);
@@ -947,6 +960,7 @@ export class ExploreState {
   }
 
   private readURLState(): ExploreURLState {
+    rewriteMessagePath(this.browser);
     const history = this.browser.history.state;
     const parsed = isRecord(history) && history.exploreSearch === this.browser.location.search &&
       isRecord(history.exploreState)

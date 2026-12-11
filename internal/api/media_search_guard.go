@@ -7,7 +7,7 @@ const (
 	mediaSearchRequestBurst      = 2
 )
 
-func (s *Server) mediaSearchGuard(label string, next http.HandlerFunc) http.HandlerFunc {
+func (s *Server) mediaSearchGuard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.requestAuthentication(r).Mode == AuthModeLoopback &&
 			s.crossOriginAmbientReadRequest(r) {
@@ -25,14 +25,6 @@ func (s *Server) mediaSearchGuard(label string, next http.HandlerFunc) http.Hand
 			return
 		}
 		defer releaseSlot()
-		if s.operationGate != nil {
-			done, ok := beginGateWorkBounded(r.Context(), s.operationGate, label)
-			if !ok {
-				writeOperationGateBusy(w, r, s.operationGate)
-				return
-			}
-			defer done()
-		}
 		next(w, r)
 	}
 }

@@ -1763,9 +1763,8 @@ func (m *Model) prepareSearchReplacement() {
 	m.contextStats = nil
 	m.cursor = 0
 	m.scrollOffset = 0
-	m.searchOffset = 0
-	m.searchTotalCount = 0
-	m.searchLoadingMore = false
+	m.searchOffset, m.searchTotalCount = 0, 0
+	m.searchLoadingMore, m.searchFailed = false, false
 }
 
 // reloadCurrentView triggers a data reload based on the current level.

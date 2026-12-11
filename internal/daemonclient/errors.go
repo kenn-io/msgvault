@@ -143,7 +143,12 @@ type OperationInProgressError struct {
 }
 
 func (e *OperationInProgressError) Error() string {
-	return e.Message
+	return "daemon busy: " + e.Message
+}
+
+// APIErrorCode returns the daemon's stable machine-readable busy code.
+func (e *OperationInProgressError) APIErrorCode() string {
+	return operationInProgressCode
 }
 
 func operationInProgressFromBody(body []byte) error {
@@ -310,6 +315,18 @@ func generatedResponse[R any](
 	}
 	waiter := &operationBusyWaiter{c: c}
 	ctx := c.requestContext()
+	retryOpts := []backoff.RetryOption{
+		backoff.WithBackOff(backoff.NewConstantBackOff(operationBusyRetryDelay)),
+		backoff.WithNotify(waiter.notify),
+	}
+	switch {
+	case c.busyWaitLimit < 0:
+		retryOpts = append(retryOpts, backoff.WithMaxTries(1), backoff.WithMaxElapsedTime(0))
+	case c.busyWaitLimit > 0:
+		retryOpts = append(retryOpts, backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(c.busyWaitLimit))
+	default:
+		retryOpts = append(retryOpts, backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(operationBusyWaitLimit))
+	}
 	resp, err := backoff.Retry(ctx, func() (R, error) {
 		resp, err := request(client)
 		checkErr := checkResponse(resp, err)
@@ -323,8 +340,7 @@ func generatedResponse[R any](
 			return zero, backoff.Permanent(checkErr)
 		}
 		return zero, checkErr
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(operationBusyRetryDelay)),
-		backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0), backoff.WithNotify(waiter.notify))
+	}, retryOpts...)
 	if err == nil {
 		return resp, nil
 	}

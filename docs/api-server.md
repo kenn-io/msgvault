@@ -2464,9 +2464,11 @@ Schema 3.27.0 adds an optional `attachments` object with `results`,
 `truncated`, and an optional `error` (`error` and `message`). Each result
 contains `message_id`, `conversation_id`, `attachment_id`, `filename`,
 `containing_title`, optional `occurred_at`, and a plain `excerpt`. It searches
-delivered mirror versions using text extracted by Docbank, batching more than
-4,096 files in groups of 4,096 and interleaving results by position within each
-batch so ordering across batches is approximate. A Docbank result limit or
+delivered mirror versions using text extracted by Docbank: unscoped archive
+searches query Docbank's mirror folder in a single request and filter hits to
+visible delivered messages, while person-scoped searches fence exact versions
+and batch more than 4,096 files in groups of 4,096 (interleaving results by
+position within each batch so ordering across batches is approximate). A Docbank result limit or
 occurrence limit sets `truncated`, meaning more matches may exist, and Docbank
 may include filename-only candidates in its limit even when all extracted-text
 matches fit. Visibility and **Person** scope apply to both lists, while `limit`

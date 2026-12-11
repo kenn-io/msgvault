@@ -325,20 +325,28 @@ func (m Model) aggregateTableView() string {
 		sb.WriteString("\n")
 		sb.WriteString(m.styles.separator.Render(strings.Repeat("\u2500", m.width)))
 		sb.WriteString("\n")
-		emptyText := "   No data"
+		emptyText := "No data"
 		if m.accountsLoaded && len(m.accounts) == 0 {
-			emptyText = "   No mail yet. Run `msgvault setup` to see how to add a source."
+			emptyText = "Gmail: msgvault add-account <email>; others: web UI"
 		}
-		sb.WriteString(m.styles.normalRow.Render(padRight(emptyText, m.width)))
-		sb.WriteString("\n")
-		// 1 "No data" + (pageSize-2) blanks = pageSize-1 data rows,
-		// then +1 info line = pageSize body rows total.
-		for i := 1; i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+		// Wrap under the three-column indent and keep the footer on short terminals.
+		emptyLines := strings.Split(ansi.Wrap(emptyText, max(m.width-3, 1), ""), "\n")
+		emptyLines = emptyLines[:min(len(emptyLines), max(m.pageSize, 1))]
+		for _, line := range emptyLines {
+			sb.WriteString(m.styles.normalRow.Render(padRight("   "+line, m.width)))
 			sb.WriteString("\n")
 		}
-		sb.WriteString(m.renderInfoLine("", m.loading))
-		s := sb.String()
+		// Text rows + blanks = pageSize-1 data rows,
+		// then +1 info line = pageSize body rows total.
+		// Text that needs every body row takes the blank info line's place.
+		if len(emptyLines) < m.pageSize {
+			for i := len(emptyLines); i < m.pageSize-1; i++ {
+				sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+				sb.WriteString("\n")
+			}
+			sb.WriteString(m.renderInfoLine("", m.loading))
+		}
+		s := strings.TrimSuffix(sb.String(), "\n")
 		if m.modal != modalNone {
 			return m.overlayModal(s)
 		}
@@ -464,10 +472,7 @@ func (m Model) aggregateTableView() string {
 	// Info line - show inline search bar when active, search filter when searching, otherwise blank
 	var infoContent string
 	if m.inlineSearchActive {
-		infoContent = "/" + m.searchInput.View()
-		if m.inlineSearchError != "" {
-			infoContent += "  " + m.inlineSearchError
-		}
+		infoContent = m.inlineSearchLine("", "")
 	} else if m.searchQuery != "" {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 	} else if m.loading && m.analyticsNotice != "" {
@@ -549,7 +554,7 @@ func (m Model) messageListView() string {
 	endRow := min(m.scrollOffset+m.pageSize-1, len(m.messages))
 
 	// Show "No results" indicator when search returned zero matches
-	if len(m.messages) == 0 && !m.loading {
+	if len(m.messages) == 0 && !m.loading && !m.searchFailed {
 		sb.WriteString(m.styles.normalRow.Render(padRight("   No results found", m.width)))
 		sb.WriteString("\n")
 	}
@@ -644,7 +649,7 @@ func (m Model) messageListView() string {
 	// Fill remaining space (minus 1 for info line).
 	// Account for the "No results found" line when messages is empty.
 	dataRows := endRow - m.scrollOffset
-	if len(m.messages) == 0 && !m.loading {
+	if len(m.messages) == 0 && !m.loading && !m.searchFailed {
 		dataRows = 1 // the "No results found" row
 	}
 	for i := dataRows; i < m.pageSize-1; i++ {
@@ -655,25 +660,22 @@ func (m Model) messageListView() string {
 	// Info line - show inline search bar when active, search info when searching, otherwise blank
 	var infoContent string
 	if m.inlineSearchActive {
-		modeTag := "[Fast]"
+		modeTag, shortTag := "[Fast]", "[Fast]"
 		switch m.searchMode {
 		case searchModeFast:
 		case searchModeDeep:
-			modeTag = "[Deep]"
+			modeTag, shortTag = "[Deep]", "[Deep]"
 		case searchModeSemantic:
-			modeTag = "[Semantic: active messages only]"
+			modeTag, shortTag = "[Semantic: active messages only]", "[Semantic]"
 		}
-		infoContent = modeTag + "/" + m.searchInput.View()
-		if m.inlineSearchError != "" {
-			infoContent += "  " + m.inlineSearchError
-		}
+		infoContent = m.inlineSearchLine(modeTag, shortTag)
 	} else if m.deletionLoading {
 		infoContent = " Resolving all deletion matches…"
 	} else if m.searchQuery != "" {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 		if m.searchTotalCount > 0 {
 			infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
-		} else if m.searchTotalCount == 0 {
+		} else if m.searchTotalCount == 0 && !m.searchFailed {
 			infoContent += " (0 results)"
 		} else if m.searchTotalCount == -1 {
 			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))
@@ -1177,6 +1179,56 @@ func (m Model) spinnerIndicator() string {
 	return spinnerFrames[0]
 }
 
+// inlineSearchLine renders the open search bar after modeTag, with any live
+// search error beside it in the error style. The mode tag and the typed query
+// stay on screen: beside an error the tag is always shortTag, so it reads the
+// same at every width, and on a short line the error drops its leading
+// clauses so the fix it names at its end stays visible.
+func (m Model) inlineSearchLine(modeTag, shortTag string) string {
+	input := m.searchInput
+	if m.inlineSearchError == "" {
+		return modeTag + "/" + input.View()
+	}
+	line := max(m.width-2, 1)
+	// The input draws one cell past its width for the cursor.
+	query := max(min(lipgloss.Width(input.Value()), input.Width()), 1)
+	prefix := shortTag + "/" + input.Prompt + "  "
+	// A long query gives up input cells before the error loses its fix.
+	fix := lipgloss.Width(searchErrorTail(m.inlineSearchError, 0))
+	errText := searchErrorTail(m.inlineSearchError, max(line-lipgloss.Width(prefix)-query-1, min(fix, line/2)))
+	width := min(line-lipgloss.Width(prefix+errText)-1, query) // keep the error beside the query
+	input.SetWidth(max(width, 1))
+	input.SetCursor(input.Position()) // scroll the narrower input to the cursor
+	return shortTag + "/" + input.View() + "  " + m.styles.err.Render(errText)
+}
+
+// searchErrorTail fits err into room cells by dropping its leading clauses,
+// those ending in ": " or "; ", and then any leading cells, marking the cut
+// with an ellipsis. With room 0 it returns the shortest clause form.
+// For example, "vector search not enabled; on the daemon host: msgvault setup
+// providers" first loses "vector search not enabled; ", then "on the daemon
+// host: ".
+func searchErrorTail(err string, room int) string {
+	if lipgloss.Width(err) <= room {
+		return err
+	}
+	rest := err
+	for {
+		i := strings.IndexAny(rest, ":;")
+		if i < 0 || i+2 > len(rest) || rest[i+1] != ' ' {
+			break
+		}
+		rest = strings.TrimPrefix(rest[i+2:], "— ")
+		if lipgloss.Width("…"+rest) <= room {
+			return "…" + rest
+		}
+	}
+	if room == 0 {
+		return "…" + rest
+	}
+	return ansi.TruncateLeft(rest, lipgloss.Width(rest)-room+1, "…")
+}
+
 // renderInfoLine renders the info/notification line with optional right-aligned loading spinner.
 // Used on the second-to-last line of table views (before footer).
 func (m Model) renderInfoLine(content string, loading bool) string {
@@ -1511,9 +1563,12 @@ func (m Model) renderExportAttachmentsModal() string {
 
 // renderErrorModal renders the error modal content.
 func (m Model) renderErrorModal() string {
-	return m.styles.modalTitle.Render("Error") + "\n\n" +
-		ansi.Wrap(m.modalResult, max(m.width-m.styles.modal.GetHorizontalFrameSize(), 20), "") + "\n\n" +
-		m.modalHint("Dismiss", "Press any key to dismiss")
+	title := "Error (any key dismisses)"
+	if m.modalRetry != nil {
+		title = "[r] Retry  Other: dismiss"
+	}
+	return m.styles.modalTitle.Render(title) + "\n" +
+		ansi.Wrap(m.modalResult, max(m.width-4, 20), "")
 }
 
 // renderExportResultModal renders the export result modal content.
@@ -1558,7 +1613,11 @@ func (m Model) overlayModal(background string) string {
 	}
 
 	// Render modal box
-	modal := m.styles.modal.Render(modalContent)
+	modalStyle := m.styles.modal
+	if m.modal == modalError {
+		modalStyle = modalStyle.Padding(0, 1)
+	}
+	modal := modalStyle.Render(modalContent)
 
 	// Split background and modal into lines
 	bgLines := strings.Split(background, "\n")

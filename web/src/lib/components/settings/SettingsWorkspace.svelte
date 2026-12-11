@@ -7,7 +7,9 @@
     getSettings as generatedGetSettings,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
     patchSettings as generatedPatchSettings,
+    runCLI as generatedRunCLI,
   } from '../../api/generated/api/api';
+  import { requireCompletedCLIRun } from '../../api/cli-run';
   import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
@@ -132,6 +134,8 @@
   let saving = $state(false);
   let error = $state('');
   let buildError = $state('');
+  // The start action whose build failed, so its button offers Retry while the error shows.
+  let buildFailedID = $state('');
   let activeCategory = $state(untrack(() => category));
   let peopleInference = $state<PeopleInferenceSettings>();
   let root = $state<HTMLElement>();
@@ -148,7 +152,8 @@
       if (localController.signal.aborted) return;
       // A rejection with a diagnostic, such as a malformed config, ends what this page can follow.
       if (!response.ok && error?.message) {
-        if (localStatus) localStatus = { ...localStatus, running: false, phase: 'idle' };
+        // Drop the old status so the row offers a Retry that reads status again rather than Turn on.
+        localStatus = undefined;
         localError = error.message;
       }
       if (!response.ok || !data) return;
@@ -278,12 +283,14 @@
     if (building[id]) return;
     building[id] = true;
     buildError = '';
+    buildFailedID = '';
     try {
       const operation = run();
       onStatusChange();
       await operation;
     } catch (cause) {
       buildError = cause instanceof Error ? cause.message : "Can't build the index.";
+      buildFailedID = id;
     } finally {
       delete building[id];
       statusRevision += 1;
@@ -309,6 +316,14 @@
       if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', 'initializing');
       const result = await runOperationAction(action.id, client);
       if (result.outcome !== 'succeeded') throw new Error(result.message);
+    });
+  }
+  // Retries a failed local search build by finishing or topping up the index, as setup does.
+  function retryLocalBuild(): void {
+    void build('messages', async () => {
+      const { data, error, response } = await generatedRunCLI({ args: ['embeddings', 'build', '--backstop', '--yes'] }, client);
+      if (!response.ok) throw new Error(apiErrorMessage(error, "Can't build the index."));
+      requireCompletedCLIRun(data ?? '');
     });
   }
 
@@ -677,7 +692,7 @@
             <SettingsOverview
               localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
               localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
-              {localError} onLocalSearch={() => void turnOnLocalSearch()}
+              {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}
         {:else if activeId === 'carddav'}

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -635,4 +636,20 @@ func TestExtractMboxFromZip_CachedExtractionRejectsSymlinkedFiles(t *testing.T) 
 	b, err := os.ReadFile(files[0])
 	require.NoError(err, "read extracted file")
 	assert.Equal("zipdata", string(b), "extracted contents")
+}
+
+func TestPrintImportResultKeepsFileNameOnOneASCIILine(t *testing.T) {
+	name := "All mail\n\u2028 100% a=b.mbox"
+	var out bytes.Buffer
+	printImportResult(&out, filepath.Join("mail", name), 1240, true)
+	line := strings.TrimSuffix(out.String(), "\n")
+	assert.NotContains(t, line, "\n")
+	for _, r := range line {
+		assert.Less(t, r, rune(0x80), "non-ASCII rune in %q", line)
+	}
+	prefix := "Result: added=1240 with_errors=true file="
+	require.True(t, strings.HasPrefix(line, prefix), line)
+	file, err := url.PathUnescape(strings.TrimPrefix(line, prefix))
+	require.NoError(t, err)
+	assert.Equal(t, name, file)
 }

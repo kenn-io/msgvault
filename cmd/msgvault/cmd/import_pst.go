@@ -153,16 +153,18 @@ Examples:
 }
 
 func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary *importer.PstImportSummary, failed bool) {
+	withErrors := summary.Errors > 0 || summary.HardErrors || len(summary.NotImported) > 0
 	switch {
 	case failed:
 		_, _ = fmt.Fprintln(out, "Import failed.")
 	case ctx.Err() != nil:
 		_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
-	case summary.HardErrors || len(summary.NotImported) > 0:
+	case withErrors:
 		_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 	default:
 		_, _ = fmt.Fprintln(out, "Import complete.")
 	}
+	printImportResult(out, pstPath, summary.MessagesAdded, withErrors)
 
 	if summary.WasResumed {
 		_, _ = fmt.Fprintln(out, "  Resumed from checkpoint.")

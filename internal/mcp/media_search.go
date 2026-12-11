@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -64,6 +65,9 @@ func (h *handlers) searchMedia(ctx context.Context, req toolRequest) (*toolResul
 	}
 	response, err := h.mediaSearcher.SearchMedia(ctx, request)
 	if err != nil {
+		if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
+			return toolErrorResult("operation_in_progress: " + busy.Message), nil
+		}
 		return toolErrorResult(err.Error()), nil
 	}
 	return jsonResult(response)

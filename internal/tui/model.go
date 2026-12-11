@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/update"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 // defaultAggregateLimit is the maximum number of aggregate rows to load for display.
@@ -87,6 +88,10 @@ type Options struct {
 	// SemanticSearch enables the third TUI search mode. Callers should only set
 	// it after the daemon reports that vector search is configured.
 	SemanticSearch query.SemanticMessageSearcher
+
+	// RemoteDaemon marks a TUI attached to a configured remote daemon, whose
+	// configuration commands must run on the daemon host.
+	RemoteDaemon bool
 
 	// AnalyticsNotice, when non-empty, is shown on the info line while
 	// aggregate views load. It explains slow first queries (for example,
@@ -416,6 +421,7 @@ type Model struct {
 	// Notice shown on the info line while aggregate data loads (e.g. the
 	// daemon is running live SQL because no analytics cache is built).
 	analyticsNotice string
+	remoteDaemon    bool
 
 	// Terminal-dependent styles
 	styles        tuiStyles
@@ -501,6 +507,7 @@ type Model struct {
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination
 	searchLoadingMore bool            // True when loading additional results
+	searchFailed      bool            // True when the last search errored, so empty results mean "failed", not "no matches"
 
 	// Navigation restoration state
 	restorePosition bool // When true, don't reset cursor/scroll on data load (used by goBack)
@@ -605,6 +612,7 @@ func New(engine query.Engine, opts Options) Model {
 		version:            opts.Version,
 		distribution:       opts.Distribution,
 		analyticsNotice:    opts.AnalyticsNotice,
+		remoteDaemon:       opts.RemoteDaemon,
 		aggregateLimit:     aggLimit,
 		threadMessageLimit: threadLimit,
 		level:              levelAggregates,
@@ -1127,6 +1135,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 					}
 				}
 			}
+			err = m.withSemanticSetupCommand(err)
 
 			retry := retryIfFailed(err, load)
 			if errors.Is(err, query.ErrSemanticSearchRefused) {
@@ -2078,7 +2087,7 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		if active {
-			m.showListLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.searchLoadingMore = msg.append }, msg.append)
+			m.showSearchError(msg)
 		}
 		return m, nil
 	}
@@ -2099,6 +2108,31 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// withSemanticSetupCommand names the command that turns on search by meaning,
+// and where to run it when the daemon is remote.
+func (m Model) withSemanticSetupCommand(err error) error {
+	if !errors.Is(err, vector.ErrNotEnabled) {
+		return err
+	}
+	if m.remoteDaemon {
+		return fmt.Errorf("%w; on the daemon host:\nmsgvault setup providers", vector.ErrNotEnabled)
+	}
+	return fmt.Errorf("%w:\nmsgvault setup providers", vector.ErrNotEnabled)
+}
+
+// showSearchError reports a failed search. An error box over the open search
+// bar would swallow the next typed key, so live results show it on the bar's
+// line instead; Enter reruns the search and shows the box.
+func (m *Model) showSearchError(msg searchResultsMsg) {
+	err := query.HintRepairEncoding(msg.err)
+	m.searchFailed = true
+	if m.inlineSearchActive {
+		m.inlineSearchError = strings.Join(strings.Fields(err.Error()), " ")
+		return
+	}
+	m.showListLoadError(err, msg.retry, func(m *Model) { m.searchLoadingMore = msg.append }, msg.append)
 }
 
 // appendSearchResults appends paginated search results to existing results.

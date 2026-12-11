@@ -15,8 +15,15 @@ import (
 // retain their fixed URL and authentication behavior.
 func openMCPHTTPStore(ctx context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
 	client, info, err := OpenHTTPStore(ctx)
-	if err != nil || info.Kind != HTTPStoreLocalDaemon {
-		return client, info, err
+	if err != nil {
+		return nil, info, err
+	}
+	// MCP tool calls return daemon busy errors directly to the caller instead
+	// of printing interactive CLI wait notices or blocking until client timeout.
+	client.SetBusyNotifier(nil)
+	client.SetBusyWaitLimit(-1)
+	if info.Kind != HTTPStoreLocalDaemon {
+		return client, info, nil
 	}
 	invocation := invocationFromContext(ctx)
 	// Discovery refreshes credentials. Keep those mutations private to the

@@ -3,7 +3,8 @@
   import { onDestroy, tick, untrack } from 'svelte';
 
   import type { APIClient } from '../../api/client';
-  import { CardDAVPublicationController } from '../../carddav/publication-controller.svelte';
+  import { CardDAVPublicationController, type CardDAVPublicationOutcome } from '../../carddav/publication-controller.svelte';
+  import Dialog from '../common/Dialog.svelte';
 
   interface Props {
     client: APIClient;
@@ -55,6 +56,14 @@
       : publication.state === 'published' && !checked
         ? await controller.unpublish()
         : { kind: 'ignored' as const };
+    await settle(outcome);
+  }
+
+  async function settle(outcome: CardDAVPublicationOutcome): Promise<void> {
+    if (outcome.kind === 'review') {
+      if (controller.announcement) onAnnounce(controller.announcement);
+      return;
+    }
     if (outcome.kind !== 'confirmed' && outcome.kind !== 'reconciled') return;
     if (controller.announcement) onAnnounce(controller.announcement);
     if (outcome.kind !== 'confirmed') return;
@@ -62,6 +71,20 @@
     const target = root?.querySelector<HTMLElement>('input:not(:disabled)') ??
       root?.querySelector<HTMLElement>('h3');
     if (target?.isConnected) target.focus();
+  }
+
+  async function cancelReview(): Promise<void> {
+    controller.cancelReview();
+    await tick();
+    root?.querySelector<HTMLElement>('input:not(:disabled)')?.focus();
+  }
+
+  function workingText(action: Exclude<typeof controller.pendingAction, 'approve' | undefined>): string {
+    switch (action) {
+      case 'publish': return 'Publishing this person to CardDAV…';
+      case 'unpublish': return 'Removing this person from CardDAV…';
+      case 'review': return 'Loading contact card…';
+    }
   }
 </script>
 
@@ -87,7 +110,7 @@
             size="sm"
             label={controller.stateUnknown ? 'Retry CardDAV publication state' : 'Retry CardDAV publication'}
             disabled={controller.loading}
-            onclick={() => void controller.retryState()}
+            onclick={() => void controller.retryState().then((outcome) => outcome && settle(outcome))}
           />
         </div>
       {/if}
@@ -109,10 +132,10 @@
           {/if}
         </div>
 
-        {#if controller.pendingAction}
+        {#if controller.pendingAction && controller.pendingAction !== 'approve'}
           <p class="working" role="status" aria-busy="true">
             <Spinner size={14} label="Updating CardDAV publication" />
-            {controller.pendingAction === 'publish' ? 'Publishing this person to CardDAV…' : 'Removing this person from CardDAV…'}
+            {workingText(controller.pendingAction)}
           </p>
         {/if}
 
@@ -165,6 +188,24 @@
   </Card>
 </section>
 
+{#if controller.review}
+  {@const review = controller.review}
+  <Dialog
+    title="Review changes"
+    primaryLabel="Approve and publish"
+    primaryDisabled={controller.pendingAction !== undefined}
+    busy={controller.pendingAction === 'approve'}
+    onclose={() => void cancelReview()}
+    onprimary={() => void controller.approve().then(settle)}
+  >
+    <div class="review">
+      <p>{review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
+      <p>Publishes to {review.addressBookName}.</p>
+      <pre class="vcard">{#each review.vcard.replace(/\r?\n$/, '').split(/\r?\n/) as line, index (index)}<span>{line}</span>{/each}</pre>
+    </div>
+  </Dialog>
+{/if}
+
 <style>
   .publication, .publication-content, .state-copy { display: grid; gap: var(--space-3); min-width: 0; }
   .heading-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
@@ -174,6 +215,11 @@
   .working { display: flex; align-items: center; gap: var(--space-2); }
   .notice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
   .notice--error { border-color: var(--status-error-ink); background: var(--status-error-bg); color: var(--status-error-ink); }
+  .review { display: grid; gap: var(--space-3); min-width: 0; }
+  .review p { color: var(--text-muted); font-size: var(--font-size-sm); }
+  .vcard { margin: 0; padding: var(--space-3); max-height: 16rem; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A long vCard line wraps with a hanging indent, so its continuation never reads as another line. */
+  .vcard span { display: block; padding-left: 2ch; text-indent: -2ch; }
 
   @media (max-width: 760px) {
     .heading-row, .notice { align-items: stretch; flex-direction: column; }

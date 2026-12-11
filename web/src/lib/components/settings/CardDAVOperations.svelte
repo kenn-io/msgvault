@@ -14,6 +14,7 @@
   } from '@kenn-io/kit-ui';
   import { getContext } from 'svelte';
   import { cardDAVRepairCopy } from '../../carddav/account-settings';
+  import CardDAVBindingConflicts from './CardDAVBindingConflicts.svelte';
   import { scheduleSummary } from '../../settings/cron';
 
   import type { CardDAVBook, CardDAVBookRoles, CardDAVController } from '../../carddav/controller.svelte';
@@ -158,10 +159,13 @@
     {#if controller.syncError}<p class="notice notice--error" role="alert">{controller.syncError}</p>{/if}
     {#if controller.syncStatus}<p class="notice notice--success" role="status">{controller.syncStatus}</p>{/if}
     {#if (controller.bindingConflicts ?? 0) > 0}
-      <p class="notice notice--warning" role="status">
-        <span><span>{controller.bindingConflicts?.toLocaleString()} archive‑wide CardDAV binding {controller.bindingConflicts === 1 ? 'conflict' : 'conflicts'}.</span>
-          <span class="conflict-command">Run <code>msgvault carddav bind-participants --dry-run</code> for details.</span></span>
-      </p>
+      <div class="notice notice--warning">
+        <CardDAVBindingConflicts {controller}>
+          {#snippet sentence()}<span role="status"
+              >{controller.bindingConflicts?.toLocaleString()} CardDAV binding {controller.bindingConflicts === 1 ? 'conflict' : 'conflicts'} archive‑wide as of the last manual sync.</span
+            >{/snippet}
+        </CardDAVBindingConflicts>
+      </div>
     {/if}
     {#if controller.syncUnknown}
       <div class="notice notice--error" role="alert">
@@ -394,13 +398,6 @@
     border-color: var(--status-warning-ink);
     background: var(--status-warning-bg);
     color: var(--status-warning-ink);
-  }
-  .notice--warning code {
-    font-size: 0.85em;
-    overflow-wrap: anywhere;
-  }
-  .conflict-command {
-    display: block;
   }
   .error-copy {
     display: block;

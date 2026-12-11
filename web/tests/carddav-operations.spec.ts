@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
+import { person } from '../src/lib/directory/person-fixtures.test-support';
+import { emptyProfile } from '../src/lib/directory/profile-fixtures.test-support';
 
 import {
   assertCardDAVForbiddenMarkersAbsent,
   CARD_DAV_FORBIDDEN_MARKERS,
   installCardDAV
 } from './e2e/fixtures/carddav';
-import { installMixedArchive } from './e2e/fixtures/mixed-archive';
 
 // Browser boundary: Playwright proves the built Svelte application's request
 // construction, state transitions, keyboard/focus behavior, responsive UI,
@@ -174,7 +175,7 @@ test('keyboard conflict resolution submits once and returns focus to the queue',
 
 test('keyboard publication ambiguity locks mutation, retries GET only, and repeats a keyed handoff', async ({ page }) => {
   test.slow();
-  await installMixedArchive(page);
+  await installDirectoryPerson42(page);
   const fixture = await installCardDAV(page, { configured: true });
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({
     workspace: 'directory', directoryPersonID: 42
@@ -229,6 +230,88 @@ test('keyboard publication ambiguity locks mutation, retries GET only, and repea
   expect(mutationCount(fixture.requests, '/api/v1/carddav/conflicts/42', 'GET')).toBe(2);
   await assertCardDAVForbiddenMarkersAbsent(page);
 });
+
+test('binding conflict list stays with its sentence and separates wrapped items', async ({ page }) => {
+  await installCardDAV(page, { configured: true });
+  await page.route('**/api/v1/carddav/sync', (route) => route.fulfill({ json: {
+    books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: 2
+  } }));
+  await page.route('**/api/v1/carddav/participant-bindings', (route) => route.fulfill({ json: {
+    cards_scanned: 4, participants_bound: 0, participants_unbound: 0, conflicts: 2,
+    conflict_details: [
+      { participant_id: 11, person_ids: [3, 5], reason: 'shared_address' },
+      { participant_id: 14, person_ids: [2, 4], reason: 'existing_person' }
+    ]
+  } }));
+  await openCardDAVSettings(page);
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  const sentence = page.getByText('2 CardDAV binding conflicts archive‑wide as of the last manual sync.', { exact: true });
+  await expect(sentence).toBeVisible();
+  await page.getByRole('button', { name: 'Show conflicts' }).click();
+  const list = page.getByRole('list', { name: 'CardDAV binding conflicts' });
+  await expect(list).toBeVisible();
+  const box = async (locator: ReturnType<Page['locator']>) => (await locator.boundingBox())!;
+  const sentenceBox = await box(sentence);
+  const listBox = await box(list);
+  const nextBox = await box(page.getByText('Manual sync connection:', { exact: false }));
+  // The list reads as part of its sentence: closer to it than to the next row, and in its color.
+  expect(listBox.y - (sentenceBox.y + sentenceBox.height)).toBeLessThan(nextBox.y - (listBox.y + listBox.height));
+  const color = (locator: ReturnType<Page['locator']>) => locator.evaluate((element) => getComputedStyle(element).color);
+  expect(await color(list)).toBe(await color(sentence));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const items = list.getByRole('listitem');
+  const first = await box(items.nth(0));
+  const second = await box(items.nth(1));
+  const metrics = await items.nth(0).evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { lineHeight: parseFloat(style.lineHeight), fontSize: parseFloat(style.fontSize) };
+  });
+  expect(first.height).toBeGreaterThan(metrics.lineHeight * 1.5);
+  // Space between wrapped items exceeds the space between lines inside one item.
+  expect(second.y - (first.y + first.height)).toBeGreaterThanOrEqual(metrics.lineHeight - metrics.fontSize);
+});
+
+test('card review covers the publish pop-up it opens from', async ({ page }) => {
+  await installDirectoryPerson42(page);
+  await installCardDAV(page, { configured: true });
+  await page.route('**/api/v1/carddav/publications/42', (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 409, json: { error: 'carddav_inference_review_required', message: 'Synthetic review required.' } })
+    : route.fallback());
+  await page.route('**/api/v1/carddav/publications/42/preview', (route) => route.fulfill({ json: {
+    person_id: 42, kind: 'pending', approval_token: 'synthetic-token', address_book: { id: 6, name: 'Synthetic contacts' },
+    vcard: 'BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Archive Person\r\nEND:VCARD\r\n'
+  } }));
+
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'directory', directoryPersonID: 42 }))}`);
+    await page.getByRole('button', { name: 'More actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Publish to address book…', exact: true }).click();
+    await page.getByRole('switch', { name: 'Publish person to CardDAV' }).click();
+    const review = await page.getByRole('dialog', { name: 'Review changes' }).boundingBox();
+    const popUp = await page.getByRole('dialog', { name: 'Publish to address book' }).boundingBox();
+    if (!review || !popUp) throw new Error('both dialogs should render');
+    expect(review.y, `${viewport.width}px: review top`).toBeLessThanOrEqual(popUp.y);
+    expect(review.y + review.height, `${viewport.width}px: review bottom`).toBeGreaterThanOrEqual(popUp.y + popUp.height);
+  }
+});
+
+async function installDirectoryPerson42(page: Page): Promise<void> {
+  const record = { ...person(42, 1, [], 'Archive Person'), vcard_uid: 'urn:uuid:archive-person' };
+  await page.route('**/api/v1/people/42', (route) => route.fulfill({ json: record }));
+  await page.route('**/api/v1/people/42/profile', (route) => route.fulfill({ json: emptyProfile(record) }));
+  await page.route('**/api/v1/people/42/*', (route) => {
+    const bodies: Record<string, unknown> = {
+      attributes: { person_id: 42, attributes: [] },
+      'contact-state': { person_id: 42, cadence_status: 'unknown', interaction_count: 0, computed_at: record.updated_at, stale: false },
+      employments: { employments: [] }, relationships: { relationships: [] },
+      network: { root_person_id: 42, depth: 1, nodes: [], edges: [], truncated: false },
+    };
+    const section = new URL(route.request().url()).pathname.split('/')[5];
+    return section in bodies ? route.fulfill({ json: bodies[section] }) : route.fallback();
+  });
+}
 
 async function openCardDAVSettings(page: Page): Promise<void> {
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);
