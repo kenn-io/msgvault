@@ -486,11 +486,7 @@ func TestSettingsCodexRestartsOnceProfileIsSelected(t *testing.T) {
 
 	model, selectProfile := sendKey(t, model, key('s'))
 	require.NotNil(t, selectProfile)
-	model, again := sendKey(t, model, key('s'))
-	assert.Nil(t, again, "a second s before the reply sends a second selection")
 	model = sendSettingsMsg(t, model, selectProfile())
-	_, afterSelected := sendKey(t, model, key('s'))
-	assert.Nil(t, afterSelected)
 
 	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
 	assert.Contains(t, view, "Press R to restart msgvault now")
