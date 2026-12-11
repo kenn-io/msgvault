@@ -48,7 +48,7 @@
       {@const retries = rebuilds || (action?.kind === 'start' && action.id === failedBuild)}
       <span class="row__action">
         {#if failed && !rebuilds}
-          <Button size="sm" surface="soft" label="Retry" ariaLabel={`Retry, ${name}`} disabled={buildFailed && Boolean(working.messages)} onclick={buildFailed ? onRetryBuild : onRetry} />
+          <Button size="sm" surface="soft" tone={buildFailed ? 'info' : 'neutral'} label={buildFailed && working.messages ? 'Working…' : 'Retry'} ariaLabel={`Retry, ${name}`} disabled={buildFailed && Boolean(working.messages)} onclick={buildFailed ? onRetryBuild : onRetry} />
         {/if}
         {#if authority}<Button size="sm" surface="soft" label="Details" ariaLabel={`Details, ${name}`} onclick={() => onDetails(authority)} />{/if}
         {#if action?.kind === 'settings'}
@@ -84,7 +84,7 @@
     {@const local = row.id === 'message_embedding' && localSearch}
     {@const enabled = local && (local.kind === 'on' || local.kind === 'ollama')}
     {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority)}
-    {@const buildRetry = row.id === 'message_embedding' && failedBuild === 'messages'}
+    {@const buildRetry = row.id === 'message_embedding' && (failedBuild === 'messages' || Boolean(working.messages))}
     {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && row.chip.text !== 'On')) ? sentence(localError) : ''}
     <li class="row" data-feature={row.id}>
       {#if local}
