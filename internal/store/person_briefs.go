@@ -458,9 +458,6 @@ func (s *Store) RejectPersonBriefContext(
 	if at.IsZero() {
 		return nil, errors.New("reject person brief: rejection time is required")
 	}
-	if version < 0 {
-		return nil, errors.New("reject person brief: version must not be negative")
-	}
 	var brief *PersonBrief
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		update := `UPDATE person_briefs
