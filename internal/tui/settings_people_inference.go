@@ -700,13 +700,17 @@ func checkRestartedDaemonAndPeopleStatus(
 	return msg
 }
 
+// peopleStatusReloadStep tells the user how to load people inference status
+// again; the controls reload it each time they open.
+const peopleStatusReloadStep = "\nPress i to reload people inference status."
+
 // restartedStatusWithPeople is the status line after a restart. A settings
 // reload failure comes first; otherwise a people inference status that
 // didn't reload is an error, since the line it left out is the one confirming
 // the change.
 func (m Model) restartedStatusWithPeople(msg settingsRestartedMsg) (string, bool) {
 	if msg.reloadErr == nil && msg.peopleStatusErr != nil {
-		return "msgvault restarted, but people inference status didn't reload: " + msg.peopleStatusErr.Error() + settingsRelaunchStep, true
+		return "msgvault restarted, but people inference status didn't reload: " + msg.peopleStatusErr.Error() + peopleStatusReloadStep + settingsRelaunchStep, true
 	}
 	return m.settingsRestartedStatus(msg)
 }
