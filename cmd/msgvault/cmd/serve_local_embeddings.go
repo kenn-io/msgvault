@@ -91,7 +91,19 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		cfg = loaded.Vector
 	}
 	configured := textProviderConfigured(cfg)
+	var running bool
+	var initError string
 	if missingRuntime {
+		if cfg.Enabled {
+			select {
+			case <-c.handle.done:
+				if state, detail := c.server.VectorStatus(); state == api.VectorStatusError {
+					initError = detail
+				}
+			default:
+				running = true
+			}
+		}
 		cfg.Enabled = false
 	}
 	dir, err := localEmbeddingsDir()
@@ -118,8 +130,11 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
+	if provider == "configured" {
+		status.DownloadBytes = 0
+	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
-		DownloadBytes: status.DownloadBytes, Phase: "idle"}, nil
+		DownloadBytes: status.DownloadBytes, Phase: "idle", Running: running, Error: initError}, nil
 }
 
 // embeddingServerLabel names a recorded server by its host and path, so
@@ -194,6 +209,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	c.handle.mu.Lock()
 	live := c.handle.vf
+	followed := c.followed
 	c.handle.mu.Unlock()
 	if startup && live == nil {
 		if status, detail := c.server.VectorStatus(); status == api.VectorStatusError {
@@ -212,6 +228,10 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil {
 		return err
 	}
+	if !startup && named == nil && followed == "" && live != nil && live.Cfg.Enabled && live.Cfg.Embeddings.LocalOnly && !textProviderConfigured(loaded.Vector) {
+		startup = true
+	}
+	retry := !startup && loaded.Vector.Enabled
 	dir, err := localEmbeddingsDir()
 	if err != nil {
 		return err
@@ -220,18 +240,23 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil {
 		return fmt.Errorf("read local search settings: %w", err)
 	}
-	deps := defaultSetupProvidersDeps(ctx)
-	deps.lookupEnv = func(string) (string, bool) { return "", false }
-	deps.localEndpoint = localEmbeddingEndpoint
-	var detection setupDetection
-	if named != nil {
-		detection.server = named
-		detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
+	var lane setupLanePlan
+	if retry {
+		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
 	} else {
-		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+		deps := defaultSetupProvidersDeps(ctx)
+		deps.lookupEnv = func(string) (string, bool) { return "", false }
+		deps.localEndpoint = localEmbeddingEndpoint
+		var detection setupDetection
+		if named != nil {
+			detection.server = named
+			detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
+		} else {
+			detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+		}
+		detection.configKeys = configKeys
+		lane = planTextSearch(loaded, detection)
 	}
-	detection.configKeys = configKeys
-	lane := planTextSearch(loaded, detection)
 	if lane.Action == planActionKeep {
 		if status, err := c.Inspect(ctx); err == nil && status.Enabled && status.Provider != "configured" {
 			return nil
@@ -240,13 +265,16 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if lane.Action != planActionEnable {
 		return errors.New(lane.Reason)
 	}
-	candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
-	if err != nil {
-		return err
-	}
-	nextConfig, err := c.state.cfg.ReloadConfigFile(candidate)
-	if err != nil {
-		return err
+	nextConfig := loaded
+	if len(lane.edits) != 0 {
+		candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
+		if err != nil {
+			return err
+		}
+		nextConfig, err = c.state.cfg.ReloadConfigFile(candidate)
+		if err != nil {
+			return err
+		}
 	}
 	if nextConfig.DatabaseDSN() != c.dbPath || nextConfig.Data.DataDir != c.state.cfg.Data.DataDir ||
 		(live != nil && nextConfig.Vector.DBPath != live.Cfg.DBPath) {
@@ -394,7 +422,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		return fmt.Errorf("read active index: %w", err)
 	}
 	switch {
-	case named != nil:
+	case named != nil || retry:
 		// Resume or top up a matching index, retire an older unfinished one,
 		// and keep one from a newer msgvault, as setup does.
 		args = append(args, "--setup-if-needed")
