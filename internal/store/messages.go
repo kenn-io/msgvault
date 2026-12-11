@@ -2186,24 +2186,38 @@ var rawZlibWriterPool = sync.Pool{
 	New: func() any { return zlib.NewWriter(io.Discard) },
 }
 
-func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
-	// Compress with zlib, reusing the deflate state across messages.
-	var compressed bytes.Buffer
-	w, ok := rawZlibWriterPool.Get().(*zlib.Writer)
-	if !ok {
-		w = zlib.NewWriter(&compressed)
-	} else {
-		w.Reset(&compressed)
+func compressRawPayload(dst *bytes.Buffer, wp **zlib.Writer, rawData []byte) error {
+	w := *wp
+	if w == nil {
+		if pooled, ok := rawZlibWriterPool.Get().(*zlib.Writer); ok {
+			w = pooled
+		} else {
+			w = zlib.NewWriter(dst)
+		}
+		*wp = w
 	}
-	defer func() {
-		w.Reset(io.Discard)
-		rawZlibWriterPool.Put(w)
-	}()
+	dst.Reset()
+	w.Reset(dst)
 	if _, err := w.Write(rawData); err != nil {
 		return fmt.Errorf("compress: %w", err)
 	}
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("close compressor: %w", err)
+	}
+	return nil
+}
+
+func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
+	var compressed bytes.Buffer
+	var w *zlib.Writer
+	defer func() {
+		if w != nil {
+			w.Reset(io.Discard)
+			rawZlibWriterPool.Put(w)
+		}
+	}()
+	if err := compressRawPayload(&compressed, &w, rawData); err != nil {
+		return err
 	}
 
 	_, err := q.Exec(`

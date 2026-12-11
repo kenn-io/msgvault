@@ -380,12 +380,26 @@ func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
 			PreserveLabels: true,
 			FTS:            &store.FTSDoc{Body: "fourth freshword", FromAddr: "Owner"},
 		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv, SourceMessageID: "b-5",
+				MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+				SentAt: sql.NullTime{Time: now.Add(4 * time.Second), Valid: true},
+			},
+			BodyText:       sql.NullString{String: "fifth freshword", Valid: true},
+			RawMIME:        []byte(`{"ts":"5"}`),
+			RawFormat:      "slack_json",
+			Reactions:      &rEmpty,
+			PreserveLabels: true,
+			FTS:            &store.FTSDoc{Body: "fifth freshword", FromAddr: "Other"},
+		},
 	}
 	ids2, err := st.PersistMessagesContext(t.Context(), mixed)
 	require.NoError(t, err)
 	assert.Equal(t, ids[0], ids2[0])
 	assert.Equal(t, ids[1], ids2[1])
 	assert.NotZero(t, ids2[2])
+	assert.NotZero(t, ids2[3])
 	assert.Equal(t, int64(1), mixed[1].ReactionsAdded)
 
 	// b-2 must preserve is_edited=true, bump embedding_revision to 2, clear hidden_text_present, update FTS + reactions + mentions.
@@ -408,9 +422,9 @@ func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
 	_, foundUpdated, err := st.SearchMessages("searchword", 0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), foundUpdated)
-	_, foundFourth, err := st.SearchMessages("freshword", 0, 10)
+	_, foundFresh, err := st.SearchMessages("freshword", 0, 10)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), foundFourth)
+	assert.Equal(t, int64(2), foundFresh)
 
 	// Embedding journal must have captured inserts and body update.
 	changes, err := st.ScanEmbeddingChanges(t.Context(), 0, 50)
