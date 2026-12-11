@@ -264,6 +264,29 @@ describe('CardDAVConflicts', () => {
     controller.destroy();
   });
 
+  it('shows a failed Retry on unavailable contact conflicts and recovers on the next Retry', async () => {
+    let attempt = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(requestOf(input).url).pathname;
+      if (path !== '/api/v1/carddav/conflicts') throw new Error(`Unexpected ${path}`);
+      attempt += 1;
+      if (attempt === 1) return Response.json({ error: 'carddav_unavailable' }, { status: 503 });
+      if (attempt === 2) throw new TypeError('Failed to fetch');
+      return Response.json({ conflicts: [listItem(41)] });
+    });
+    const controller = new CardDAVConflictsController(createAPIClient(fetchFn));
+    await controller.load();
+    render(CardDAVConflicts, { controller });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Unable to load contact conflicts.')).toBeDefined();
+    expect(screen.queryByText('Check your address-book connection in Settings.')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: 'Review conflict 41 in Synthetic contacts' })).toBeDefined();
+    controller.destroy();
+  });
+
   it('moves focus to the unavailable status when an in-queue request replaces the focused surface', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const path = new URL(requestOf(input).url).pathname;

@@ -144,7 +144,7 @@
       >
         <EmptyState
           title="Contact conflicts unavailable."
-          description="Check your address-book connection in Settings."
+          description={controller.listError ?? 'Check your address-book connection in Settings.'}
         >
           <Button size="sm" surface="soft" label="Retry" disabled={controller.listLoading} onclick={() => void controller.retryList()} />
         </EmptyState>
