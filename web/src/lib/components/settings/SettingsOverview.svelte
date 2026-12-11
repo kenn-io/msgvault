@@ -12,7 +12,6 @@
     localSearch,
     localLabels,
     localError = '',
-    followedServer = false,
     onLocalSearch = () => undefined,
     onRetry = () => undefined,
     onRetryBuild = () => undefined,
@@ -27,8 +26,6 @@
     localSearch?: SearchByMeaningState;
     localLabels?: Partial<SearchByMeaningLabels>;
     localError?: string;
-    /** The search provider is a followed server, whose On row shows no setup error. */
-    followedServer?: boolean;
     onLocalSearch?: () => void;
     /** Reloads feature status after a row shows an error. */
     onRetry?: () => void;
@@ -86,9 +83,9 @@
     {@const authority = row.relatedStatus}
     {@const local = row.id === 'message_embedding' && localSearch}
     {@const enabled = local && (local.kind === 'on' || local.kind === 'ollama')}
-    {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && (row.chip.text !== 'On' || !followedServer))) ? sentence(localError) : ''}
-    {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority || Boolean(error))}
+    {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority)}
     {@const buildRetry = row.id === 'message_embedding' && (failedBuild === 'messages' || Boolean(working.messages))}
+    {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && row.chip.text !== 'On')) ? sentence(localError) : ''}
     <li class="row" data-feature={row.id}>
       {#if local}
         <div class="row__local">
