@@ -469,9 +469,19 @@ it('warns when malformed CSV rows could not be read', async () => {
   render(FileViewer, { client: createAPIClient(viewerFetch({ ...file(), content_state: 'local_content', content_available: true, filename: 'malformed.csv', mime_type: 'text/csv' }, new TextEncoder().encode('Name,Amount\nExample,"42\nOther,73'))), file: file({ filename: 'malformed.csv', mime_type: 'text/csv' }) });
   expect(await screen.findByText("Some rows couldn't be read.")).toBeDefined();
 });
-it.each(['audio/wav', 'application/pdf', 'image/png'])('offers Download when %s exceeds the preview bound', async (mime_type) => {
-  render(FileViewer, { client: createAPIClient(viewerFetch({ ...file(), content_state: 'local_content', content_available: true, mime_type, size_bytes: 26 * 1024 * 1024 })), file: file({ mime_type, size_bytes: 26 * 1024 * 1024 }) });
+it.each([
+  ['audio/wav', 'recorded'],
+  ['application/pdf', 'recorded'],
+  ['image/png', 'recorded'],
+  ['application/pdf', 'streamed'],
+])('offers Download without Retry when %s has a %s size over the preview bound', async (mime_type, sizeSource) => {
+  const tooLarge = 25 * 1024 * 1024 + 1;
+  const size_bytes = sizeSource === 'recorded' ? tooLarge : 1024;
+  const content = sizeSource === 'recorded' ? undefined : new Uint8Array(tooLarge);
+  render(FileViewer, { client: createAPIClient(viewerFetch({ ...file(), content_state: 'local_content', content_available: true, mime_type, size_bytes }, content)), file: file({ mime_type, size_bytes }) });
   expect(await screen.findByText('This file is too large to preview.')).toBeDefined();
+  expect(screen.getByText('Download it to open in another app.')).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   expect(screen.getByRole('button', { name: /Download/ }).hasAttribute('disabled')).toBe(false);
 });
 
