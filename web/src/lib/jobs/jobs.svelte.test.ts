@@ -162,9 +162,13 @@ it('tracks the archive upgrade across source refreshes', async () => {
 
 it('shows a running mail-file import and rereads jobs when it ends', async () => {
   const sourceReads: string[] = [];
+  let sources: ReturnType<typeof sourceStatus>[] = [];
+  let release!: () => void;
+  let jobStatus: Promise<void> | undefined;
   const client = createAPIClient(async input => {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-    if (path.includes('/sources')) { sourceReads.push(path); return Response.json({ sources: [] }); }
+    if (path.includes('/sources')) { sourceReads.push(path); return Response.json({ sources }); }
+    await jobStatus;
     return Response.json({ lanes: operationLanes() });
   });
   const operations = new OperationsController(client);
@@ -177,13 +181,16 @@ it('shows a running mail-file import and rereads jobs when it ends', async () =>
     expect(store.items.map(item => item.name)).toEqual(['Importing sample.mbox']);
     await store.refresh();
     const reads = sourceReads.length;
+    jobStatus = new Promise<void>(resolve => { release = resolve; });
+    sources = [sourceStatus({ scheduler_last_error: 'Token expired' })];
     mailFileImport.state = 'done';
     mailFileImport.ended++;
     flushSync();
-    await vi.waitFor(() => expect(sourceReads.length).toBe(reads + 1));
-    expect(store.items).toEqual([]);
-    expect(store.health).toBe('ok');
+    await vi.waitFor(() => expect(store.health).toBe('failed'));
+    expect(sourceReads.length).toBe(reads + 1);
+    expect(store.items.map(item => item.detail)).toEqual(['Token expired']);
   } finally {
+    release?.();
     store.dispose();
     operations.destroy();
     await resetMailFileImport();

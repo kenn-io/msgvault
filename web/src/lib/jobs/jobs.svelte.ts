@@ -61,16 +61,15 @@ export class JobsStore {
     this.#controller?.abort();
     const controller = (this.#controller = new AbortController());
     const options = { ...this.#client, signal: controller.signal };
-    const [sources] = await Promise.all([
-      listSourceStatus(undefined, options).catch(() => undefined),
+    await Promise.all([
+      listSourceStatus(undefined, options).catch(() => undefined).then(sources => {
+        if (controller.signal.aborted) return;
+        if (sources?.data) this.#sources = sources.data.sources;
+        this.#sourceError = !sources?.data;
+        if (sources?.response) this.archiveUpgradePending = sources.response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending';
+      }),
       this.#operations.refreshStatus(supersede),
     ]);
-    if (this.#controller !== controller) return;
-    if (!controller.signal.aborted) {
-      if (sources?.data) this.#sources = sources.data.sources;
-      this.#sourceError = !sources?.data;
-      if (sources?.response) this.archiveUpgradePending = sources.response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending';
-    }
   }
 
   dispose(): void {
