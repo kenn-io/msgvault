@@ -823,7 +823,7 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	model = sendSettingsMsg(t, model, restart())
 
 	assert.Equal(t, 1, backend.restarts)
-	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to apply search changes.", model.settings.status)
+	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to update whether semantic search is offered and refresh results already shown.", model.settings.status)
 	assert.False(t, model.settings.statusIsError)
 	assert.Equal(t, 1, model.settings.groupCursor)
 	assert.Equal(t, 1, model.settings.rowCursor)
@@ -945,7 +945,7 @@ func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
 }
 
 func TestSettingsRestartSaysToRelaunchTUI(t *testing.T) {
-	const relaunch = "Relaunch msgvault tui to apply search changes."
+	const relaunch = "Relaunch msgvault tui to update whether semantic search is offered and refresh results already shown."
 	for _, tt := range []struct {
 		name       string
 		restartErr error

@@ -869,9 +869,10 @@ func settingsCheckError(err error) error {
 // couldn't.
 const settingsReopenStep = "\nPress Esc, then [,] to reload Settings."
 
-// settingsRelaunchStep tells the user to relaunch the TUI, which a restart
-// leaves searching with the settings it launched with.
-const settingsRelaunchStep = "\nRelaunch msgvault tui to apply search changes."
+// settingsRelaunchStep tells the user to relaunch the TUI. The daemon applies
+// ranking changes on its own, but the TUI decides at launch whether to offer
+// semantic search, and keeps results it loaded before the restart.
+const settingsRelaunchStep = "\nRelaunch msgvault tui to update whether semantic search is offered and refresh results already shown."
 
 // settingsRestartedStatus is the status line after a restart: what failed and
 // how to reload, or that the restart worked, each with the relaunch step.

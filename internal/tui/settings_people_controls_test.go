@@ -379,7 +379,7 @@ func TestSettingsRestartHidesPeopleInferenceStatusThatFailsToRefresh(t *testing.
 	assert.NotContains(t, view, "[R] Restart")
 	assert.Contains(t, view, "msgvault restarted, but a reload failed: connection refused")
 	assert.Contains(t, view, "Press i to reload people inference status.")
-	assert.Contains(t, view, "Relaunch msgvault tui to apply search changes.")
+	assert.Contains(t, view, "Relaunch msgvault tui to update whether semantic search is offered and refresh results already shown.")
 	assert.True(t, model.settings.statusIsError)
 
 	backend.status.Running, backend.status.RunningFingerprint, backend.status.PendingRestart = "codex-b", "fp-b", false
@@ -415,7 +415,7 @@ func TestSettingsRestartSaysToReloadBothSettingsAndPeopleInferenceStatus(t *test
 	assert.Contains(t, view, "Another reload failed: load people inference status: API error (503)")
 	assert.NotContains(t, view, "status: load people inference status")
 	assert.Contains(t, view, "Press i to reload people inference status.")
-	assert.Contains(t, view, "Relaunch msgvault tui to apply search changes.")
+	assert.Contains(t, view, "Relaunch msgvault tui to update whether semantic search is offered and refresh results already shown.")
 	assert.True(t, model.settings.statusIsError)
 }
 
@@ -430,5 +430,5 @@ func TestSettingsRestartSkipsPeopleInferenceStatusThatWasNotShown(t *testing.T) 
 
 	assert.Equal(t, 0, backend.loadCalls)
 	assert.NotContains(t, stripANSI(model.renderView()), "People inference:")
-	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to apply search changes.", model.settings.status)
+	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to update whether semantic search is offered and refresh results already shown.", model.settings.status)
 }
