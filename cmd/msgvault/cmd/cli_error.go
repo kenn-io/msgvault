@@ -159,7 +159,7 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 			result.Code = cliUnavailableKind
 			result.ExitCode = 7
 			result.Hint = "check 'msgvault daemon status' before retrying"
-		} else if _, ok := errors.AsType[net.Error](err); ok {
+		} else if isNetworkErr(err) {
 			result.Kind = cliUnavailableKind
 			result.Code = cliUnavailableKind
 			result.ExitCode = 7
@@ -185,6 +185,18 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 		result.Code = result.Kind
 	}
 	return result
+}
+
+// isNetworkErr skips a bare syscall.Errno: it satisfies net.Error, but one
+// reached without a net wrapper such as *net.OpError comes from the
+// filesystem, like ENOENT from opening a missing import file.
+func isNetworkErr(err error) bool {
+	netErr, ok := errors.AsType[net.Error](err)
+	if !ok {
+		return false
+	}
+	_, errno := netErr.(syscall.Errno)
+	return !errno
 }
 
 func explicitExitCode(err error) (int, bool) {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -100,6 +101,14 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 			name:     "network error",
 			cmd:      search,
 			err:      &net.DNSError{Err: "no such host", Name: "archive.example"},
+			wantExit: 7,
+			wantCode: "unavailable",
+			wantHint: "msgvault daemon start",
+		},
+		{
+			name:     "refused connection",
+			cmd:      search,
+			err:      &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
 			wantExit: 7,
 			wantCode: "unavailable",
 			wantHint: "msgvault daemon start",
@@ -338,6 +347,10 @@ func TestInputNotFoundErr(t *testing.T) {
 		got := inputNotFoundErr(missing, cause)
 		assert.Equal(t, `file not found: "missing.mbox": `+cause.Error(), got.Error())
 		assert.ErrorIs(t, got, fs.ErrNotExist)
+		classified := classifyCLIError(nil, got)
+		assert.Equal(t, 1, classified.ExitCode)
+		assert.Equal(t, got.Error(), classified.Message)
+		assert.Empty(t, classified.Hint)
 	})
 
 	t.Run("relative input opened by absolute path", func(t *testing.T) {
