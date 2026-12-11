@@ -122,7 +122,7 @@
           {/if}
         </div>
 
-        {#if controller.pendingAction}
+        {#if controller.pendingAction && controller.pendingAction !== 'approve'}
           <p class="working" role="status" aria-busy="true">
             <Spinner size={14} label="Updating CardDAV publication" />
             {workingText(controller.pendingAction)}
@@ -136,7 +136,7 @@
               <h4 id={`person-${personID}-carddav-review-heading`}>Review changes</h4>
               <p>{review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
             </div>
-            <pre class="vcard">{review.vcard}</pre>
+            <pre class="vcard">{#each review.vcard.replace(/\r?\n$/, '').split(/\r?\n/) as line, index (index)}<span>{line}</span>{/each}</pre>
             <div class="review-actions">
               <Button label="Cancel" disabled={controller.pendingAction !== undefined} onclick={() => controller.cancelReview()} />
               <Button
@@ -211,8 +211,9 @@
   .review-heading { display: grid; gap: var(--space-1); }
   h4 { margin: 0; font-size: var(--font-size-sm); }
   .review p { color: var(--text-muted); font-size: var(--font-size-sm); }
-  /* Each vCard line stays one line; a long one scrolls sideways so a wrapped value never reads as another line. */
-  .vcard { margin: 0; padding: var(--space-3); max-height: 16rem; overflow: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre; }
+  .vcard { margin: 0; padding: var(--space-3); max-height: 16rem; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A long vCard line wraps with a hanging indent, so its continuation never reads as another line. */
+  .vcard span { display: block; padding-left: 2ch; text-indent: -2ch; }
   .review-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
   @media (max-width: 760px) {
