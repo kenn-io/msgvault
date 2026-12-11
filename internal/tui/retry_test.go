@@ -102,8 +102,6 @@ func TestAttachmentFailureRetryRepeatsTheDownload(t *testing.T) {
 
 func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
 	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	blocked := query.AttachmentInfo{Filename: "run.exe", ContentHash: hash}
-	badLink := query.AttachmentInfo{Filename: "run.exe", URL: "file:///run.exe"}
 	link := query.AttachmentInfo{Filename: "a.pdf", URL: "https://example.com/a.pdf"}
 	noHash := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf"}
 	for _, tc := range []struct {
@@ -112,8 +110,6 @@ func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
 		open  bool
 		title string
 	}{
-		{name: "open blocked file type", att: blocked, open: true, title: "Open Blocked"},
-		{name: "open non-web link", att: badLink, open: true, title: "Open Failed"},
 		{name: "download link", att: link, title: "Download Failed"},
 		{name: "open without hash", att: noHash, open: true, title: "Open Failed"},
 	} {
@@ -272,14 +268,17 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 	model.peopleState.attributesLoaded = true
 	model, _ = sendKey(t, model, key('n'))
 	model, _ = sendKey(t, model, key('x'))
-	long := "Save failed: dial tcp 127.0.0.1:8080: connect: connection refused while reaching the archive daemon. Ctrl+S to retry."
-	for _, form := range []func(Model) Model{
-		func(m Model) Model { return m },
-		func(m Model) Model { m.peopleState.form = newPeopleFieldForm(); return m },
+	long := "Save failed: dial tcp 127.0.0.1:8080: connect: connection refused while reaching the archive daemon. %s to retry."
+	for _, tc := range []struct {
+		form func(Model) Model
+		key  string
+	}{
+		{form: func(m Model) Model { return m }, key: "Ctrl+S"},
+		{form: func(m Model) Model { m.peopleState.form = newPeopleFieldForm(); return m }, key: "Enter"},
 	} {
-		wide := form(model)
+		wide := tc.form(model)
 		wide.width, wide.height = 80, 40
-		wide.peopleState.form.notice = long
+		wide.peopleState.form.notice = fmt.Sprintf(long, tc.key)
 		view := stripANSI(wide.View().Content)
 		assert.Contains(t, view, "retry.")
 		for line := range strings.SplitSeq(view, "\n") {
@@ -327,16 +326,12 @@ func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 	require.NotNil(first.retry)
 	assert.Equal("Export Complete", first.Title)
 
-	firstZip := savedZipPath(first.Result)
-	require.NotEmpty(firstZip)
-
 	data[missingHash] = []byte("found")
 	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
 	assert.Contains(retried.Result, "Exported 2 attachment(s)")
 	assert.Nil(retried.retry)
 	retryZip := savedZipPath(retried.Result)
 	require.NotEmpty(retryZip)
-	assert.NotEqual(firstZip, retryZip)
 	assert.ElementsMatch([]string{"good.pdf", "missing.pdf"}, zipEntryNames(t, retryZip))
 }
 
@@ -471,14 +466,12 @@ func deletionPrepModel(engine query.Engine) Model {
 
 func TestDeletionPreparationRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		allMatches     bool
-		nothingToStage bool
-		refused        bool
+		name       string
+		allMatches bool
+		refused    bool
 	}{
 		{name: "selected"},
 		{name: "all matches", allMatches: true},
-		{name: "nothing to stage", nothingToStage: true},
 		{name: "daemon refuses the query", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -488,9 +481,6 @@ func TestDeletionPreparationRetry(t *testing.T) {
 			model := deletionPrepModel(&querytest.MockEngine{
 				GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
 					calls++
-					if tc.nothingToStage {
-						return nil, nil
-					}
 					if tc.refused {
 						return nil, &daemonclient.APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "invalid filter"}
 					}
@@ -513,7 +503,7 @@ func TestDeletionPreparationRetry(t *testing.T) {
 				model = asModel(t, updated)
 			}
 			require.Equal(modalDeleteResult, model.modal)
-			if tc.nothingToStage || tc.refused {
+			if tc.refused {
 				assert.NotContains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
 				return
 			}

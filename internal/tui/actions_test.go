@@ -938,6 +938,7 @@ func TestOpenAttachmentBlocksActiveUnknownAndMismatchedTypes(t *testing.T) {
 			require.True(ok, "expected ExportResultMsg, got %T", msg)
 			require.Error(result.Err)
 			assert.Equal("Open Blocked", result.Title)
+			assert.Nil(result.retry)
 			require.ErrorContains(result.Err, "download-only")
 			assert.False(opened)
 			entries, err := os.ReadDir(outputDir)
@@ -1005,5 +1006,6 @@ func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {
 	result, ok = msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.Error(result.Err)
+	assert.Nil(result.retry)
 	assert.Empty(opened)
 }
