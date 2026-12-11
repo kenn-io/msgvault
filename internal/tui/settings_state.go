@@ -939,13 +939,13 @@ func (m *Model) dropSearchInFlight() {
 	}
 }
 
-// dropFirstSearchPage marks the dropped first page as unavailable and stops the
-// email spinners. In Texts and Meetings those flags belong to that mode's own
-// load, which a restart leaves running.
+// dropFirstSearchPage marks the dropped first page as unavailable, unfreezes
+// the screen, and stops the email spinners. In Texts and Meetings those flags
+// belong to that mode's own load, which a restart leaves running.
 func (m *Model) dropFirstSearchPage() {
 	m.searchTotalCount = searchTotalDropped
 	if m.mode == modeEmail {
-		m.loading, m.inlineSearchLoading = false, false
+		m.loading, m.inlineSearchLoading, m.transitionBuffer = false, false, ""
 	}
 }
 
