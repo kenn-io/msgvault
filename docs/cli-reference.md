@@ -3411,14 +3411,14 @@ Text messages, senders, and replies are archived; media, stickers, calls, and sy
 
 ---
 
-## import-google-chat
+## import google-chat
 
 Import explicitly supplied, extracted Google Chat Takeout parts. **Unreleased
 on main.** Tested variants use English, UTC-suffixed dates from redacted public
 2024 samples; see the coverage limits below.
 
 ```bash
-msgvault import-google-chat --me owner@example.com <part-dir>...
+msgvault import google-chat --me owner@example.com <part-dir>...
 ```
 
 | Flag | Default | Description |
@@ -3433,13 +3433,13 @@ layouts, finite limits, exact media matching and export coverage restrictions.
 
 ---
 
-## import-instagram
+## import instagram
 
 Import retained personal Instagram inbox JSON and available media from an
 extracted Meta account download (unreleased on `main`).
 
 ```bash
-msgvault import-instagram --account <handle> --self-name "<export display name>" <export-dir>
+msgvault import instagram --account <handle> --self-name "<export display name>" <export-dir>
 ```
 
 | Flag | Default | Description |
