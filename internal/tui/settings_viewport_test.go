@@ -403,6 +403,21 @@ func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
 	assert.Empty(t, strings.TrimSpace(lines[footer-1]))
 }
 
+func TestSettingsViewportLongSaveErrorPagedFieldsUseFullPage(t *testing.T) {
+	for _, size := range [][2]int{{40, 12}, {100, 24}} {
+		model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), size[0], size[1])
+		model.settings.status = strings.Repeat("save failed: value rejected\n", 20)
+		model.settings.statusIsError = true
+		model, _ = sendKey(t, model, key('l'))
+		for range 3 {
+			model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+		}
+		screen := uv.NewScreenBuffer(size[0], size[1])
+		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+		assert.GreaterOrEqual(t, settingsListRows(screen.String()), 4, "%dx%d", size[0], size[1])
+	}
+}
+
 func TestSettingsViewportRestartNoticePagedFieldsUseSpace(t *testing.T) {
 	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), 40, 12)
 	model, _ = sendKey(t, model, key('l'))
