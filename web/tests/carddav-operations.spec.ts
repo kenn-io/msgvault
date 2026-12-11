@@ -271,6 +271,31 @@ test('binding conflict list stays with its sentence and separates wrapped items'
   expect(second.y - (first.y + first.height)).toBeGreaterThanOrEqual(metrics.lineHeight - metrics.fontSize);
 });
 
+test('card review covers the publish pop-up it opens from', async ({ page }) => {
+  await installMixedArchive(page);
+  await installCardDAV(page, { configured: true });
+  await page.route('**/api/v1/carddav/publications/42', (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 409, json: { error: 'carddav_inference_review_required', message: 'Synthetic review required.' } })
+    : route.fallback());
+  await page.route('**/api/v1/carddav/publications/42/preview', (route) => route.fulfill({ json: {
+    person_id: 42, kind: 'pending', approval_token: 'synthetic-token', address_book: { id: 6, name: 'Synthetic contacts' },
+    vcard: 'BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Archive Person\r\nEND:VCARD\r\n'
+  } }));
+
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'directory', directoryPersonID: 42 }))}`);
+    await page.getByRole('button', { name: 'More actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Publish to address book…', exact: true }).click();
+    await page.getByRole('switch', { name: 'Publish person to CardDAV' }).click();
+    const review = await page.getByRole('dialog', { name: 'Review changes' }).boundingBox();
+    const popUp = await page.getByRole('dialog', { name: 'Publish to address book' }).boundingBox();
+    if (!review || !popUp) throw new Error('both dialogs should render');
+    expect(review.y, `${viewport.width}px: review top`).toBeLessThanOrEqual(popUp.y);
+    expect(review.y + review.height, `${viewport.width}px: review bottom`).toBeGreaterThanOrEqual(popUp.y + popUp.height);
+  }
+});
+
 async function openCardDAVSettings(page: Page): Promise<void> {
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);
   const category = page.getByRole('button', { name: 'Contacts', exact: true });
