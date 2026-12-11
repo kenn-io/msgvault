@@ -185,8 +185,9 @@ to config.toml:
   [telegram]
   chats = ["user123456", "chat789012"]
 
-exclude_chats skips chats and wins over chats. Broadcast channels (TYPE
-channel) sync only with channels = true.
+exclude_chats skips chats and wins over chats. A broadcast channel (TYPE
+channel) that chats lists always syncs; with an empty chats, broadcast
+channels sync only with channels = true.
 
 Examples:
   msgvault list-telegram-chats

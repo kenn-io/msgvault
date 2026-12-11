@@ -1806,7 +1806,7 @@ enabled = true              # gate for the daemon schedule
 schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
-channels = false    # also sync broadcast channels
+channels = false    # with empty chats, also sync broadcast channels
 ```
 
 | Key | Default | Description |
@@ -1815,7 +1815,7 @@ channels = false    # also sync broadcast channels
 | `schedule` | — | Cron expression used by `msgvault serve` |
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
-| `channels` | `false` | Sync broadcast channels; groups and supergroups sync without it |
+| `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
 
 `msgvault list-telegram-chats` shows the keys. **Settings > Sources >
 Telegram** in the Web UI edits the same keys and lists the chats to choose.

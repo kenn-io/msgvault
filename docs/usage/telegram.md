@@ -77,8 +77,10 @@ ask Telegram. While a sync uses an account, the refresh cannot list its
 chats; try again when the sync ends.
 
 An empty `chats` means every chat. `exclude_chats` skips chats and wins over
-`chats`. A supergroup has a `channel` key but `TYPE` `group`; only `TYPE`
-`channel` (a broadcast channel) needs `channels = true`. See
+`chats`. A broadcast channel (`TYPE` `channel`) that `chats` lists always
+syncs. With an empty `chats`, broadcast channels sync only with
+`channels = true`. A supergroup has a `channel` key but `TYPE` `group`, and
+syncs like other groups. See
 [`[telegram]`](../configuration.md#telegram).
 
 ## Sync messages

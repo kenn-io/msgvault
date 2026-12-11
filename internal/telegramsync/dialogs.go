@@ -197,7 +197,7 @@ func selectDialogs(all []Dialog, chats, exclude []string, channels bool) []Dialo
 		switch {
 		case skip[d.Key]:
 		case len(include) > 0 && !include[d.Key]:
-		case d.Type == DialogChannel && !channels:
+		case d.Type == DialogChannel && !channels && !include[d.Key]:
 		default:
 			out = append(out, d)
 		}
