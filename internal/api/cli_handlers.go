@@ -1751,6 +1751,9 @@ func cliRunCommandAllowed(args []string) bool {
 	if IsCLIRunDraftLifecycle(args) {
 		return len(args) >= 2
 	}
+	if args[0] == "attachment" {
+		return len(args) >= 2 && args[1] == "verify"
+	}
 	if args[0] == "backup" {
 		return len(args) >= 2 && args[1] == "create"
 	}

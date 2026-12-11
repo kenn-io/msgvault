@@ -3163,6 +3163,13 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
+	if len(req.Args) >= 2 && req.Args[0] == "attachment" && req.Args[1] == "verify" {
+		command := a.newDaemonVerifyAttachmentsCmd(req.Args[2:], emit)
+		if err := command.ExecuteContext(ctx); err != nil {
+			return fmt.Errorf("attachment verify: %w", err)
+		}
+		return nil
+	}
 	if api.IsCLIRunEmbeddingsOptimize(req.Args) {
 		return a.runCLIEmbeddingsOptimize(ctx, req, emit)
 	}

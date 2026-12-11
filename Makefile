@@ -122,6 +122,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/api \
 	./internal/apiimport \
 	./internal/attachmentstore \
+	./internal/attachmentverify \
 	./internal/backupapp \
 	./internal/beeper \
 	./internal/bland \
