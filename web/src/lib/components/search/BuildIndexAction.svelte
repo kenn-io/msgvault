@@ -1,11 +1,9 @@
 <script lang="ts">
   import { Button } from '@kenn-io/kit-ui';
 
-  let { onconfirm, label = 'Build index', prompt = 'Start a full rebuild of the semantic index?', size = 'md', surface = 'outline', ariaLabel = 'Build index', disabled = false }: {
+  let { onconfirm, label = 'Build index', size = 'md', surface = 'outline', ariaLabel = 'Build index', disabled = false }: {
     onconfirm: () => void;
     label?: string;
-    /** The question the confirmation asks before rebuilding. */
-    prompt?: string;
     size?: 'sm' | 'md';
     surface?: 'outline' | 'soft';
     ariaLabel?: string;
@@ -16,7 +14,7 @@
 
 <span class="build-index-action">
   {#if confirming}
-    <span>{prompt}</span>
+    <span>Start a full rebuild of the semantic index?</span>
     <Button label="Cancel" {size} {disabled} tone="neutral" surface="outline" onclick={() => (confirming = false)} />
     <Button label="Confirm full rebuild" {size} {disabled} tone="info" surface="solid" onclick={() => { confirming = false; onconfirm(); }} />
   {:else}

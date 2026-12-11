@@ -313,10 +313,7 @@
   }
   function startFeature(action: Extract<OverviewAction, { kind: 'start' }>): void {
     void build(action.id, async () => {
-      if (action.id === 'messages') {
-        await createExploreAPI(client).runCoverageAction('build_index', 'initializing');
-        return clearLocalBuildError();
-      }
+      if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', 'initializing');
       const result = await runOperationAction(action.id, client);
       if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
@@ -327,12 +324,7 @@
       const { data, error, response } = await generatedRunCLI({ args: ['embeddings', 'build', '--backstop', '--yes'] }, client);
       if (!response.ok) throw new Error(apiErrorMessage(error, "Can't build the index."));
       requireCompletedCLIRun(data ?? '');
-      await clearLocalBuildError();
     });
-  }
-  // The daemon keeps a failed setup's error until setup runs again, so rerun setup only when that error is showing.
-  async function clearLocalBuildError(): Promise<void> {
-    if (localStatus?.error) await turnOnLocalSearch();
   }
 
   $effect(() => {

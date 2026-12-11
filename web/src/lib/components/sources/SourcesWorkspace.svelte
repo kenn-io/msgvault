@@ -421,7 +421,7 @@
 {/snippet}
 
 {#snippet syncErrorNotice()}
-  {#if triggerError}<InlineNotice {...triggerError} actionLabel="Refresh status" onaction={refresh} />{/if}
+  {#if triggerError}<InlineNotice {...triggerError} actionLabel="Refresh" onaction={refresh} />{/if}
 {/snippet}
 
 {#snippet statusErrorNotice()}
@@ -455,7 +455,7 @@
         <TableHeaderCell label="Source" />
         <TableHeaderCell label="Status" />
         <TableHeaderCell label="Last good sync" />
-        <TableHeaderCell label="Sync" />
+        <TableHeaderCell label="Sync now" />
       {/snippet}
       {#each sources as source (source.id)}
         {@const key = `source:${source.id}`}

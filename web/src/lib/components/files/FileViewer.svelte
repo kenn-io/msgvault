@@ -5,7 +5,7 @@
   import type { APIClient } from '../../api/client';
   import type { FileMetadata, FileViewerTarget } from '../../explore/models';
   import type { PDFRenderHandle } from './FileViewer.browser.svelte';
-  import { isSupportedImageMIME, PreviewLoadError, PreviewTooLargeError, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
+  import { isSupportedImageMIME, PreviewLoadError, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Minus from '@lucide/svelte/icons/minus';
   import Plus from '@lucide/svelte/icons/plus';
@@ -167,7 +167,7 @@
     contentType: string | null;
     truncated: boolean;
   }> {
-    if (!truncate && value.size_bytes > maxBytes) throw new PreviewTooLargeError();
+    if (!truncate && value.size_bytes > maxBytes) throw new Error('This file is too large to preview.');
     try {
       const { data, response } = await generatedGetFileContent(
         { id: value.id },
@@ -182,7 +182,7 @@
         contentType: response.headers.get('Content-Type'),
       };
     } catch (cause) {
-      if (!signal.aborted) canRetry = !(cause instanceof PreviewTooLargeError);
+      if (!signal.aborted) canRetry = true;
       throw cause;
     }
   }

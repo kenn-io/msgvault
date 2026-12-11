@@ -614,7 +614,7 @@ All three read the same records and see the same revisions.
 ## Sources and sync status
 
 Sources displays a table with **Source**, **Status**, **Last good sync**, and
-**Sync**. **Status** shows Running, Succeeded, Partial, Failed, Paused,
+**Sync now**. **Status** shows Running, Succeeded, Partial, Failed, Paused,
 Queued, Cancelled, or Never synced. Contacts accounts appear in their own
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
@@ -640,7 +640,7 @@ commands for both shells. Mail sync instructions in the source panel give
 Gmail or IMAP source that has never synced successfully.
 
 **Sync now** is available only when the source reports that capability. When it
-is not, the **Sync** column explains why in plain words: "Imported file —
+is not, the **Sync now** column explains why in plain words: "Imported file —
 nothing to sync", "Sync in progress", "Scheduler unavailable", "Sync not set
 up", or "Sync unavailable". Meeting-import and message-import sources both show
 "On demand" instead, because their data arrives through the API rather than a
@@ -651,10 +651,9 @@ work has finished. While the tab is visible, the UI polls source status with
 bounded backoff to show the run and live progress without opening a streaming
 connection; polling pauses when the tab is hidden and resumes when you return.
 Status and **Sync now** requests time out after 20 seconds. If a sync fails to
-start, **Sync now** becomes **Retry**; select **Refresh status** to check source status
-without starting another sync. If
-**Sync now** times out, refresh before trying again; the daemon may have
-accepted the request. A failed first load keeps its error on screen until you
+start, **Sync now** becomes **Retry**; select **Refresh** to check source
+status without starting another sync. If **Sync now** times out, refresh before
+trying again; the daemon may have accepted the request. A failed first load keeps its error on screen until you
 select **Retry**.
 
 When the scheduler holds the sync lock without an active run, the UI makes up

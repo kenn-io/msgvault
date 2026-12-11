@@ -19,7 +19,6 @@
   let loading = $state(false);
   let error = $state('');
   let attempt = $state(0);
-  let canRetry = $state(false);
   let requestGeneration = 0;
   let requestController: AbortController | undefined;
   const sourceID = $derived(singleSourceID(filters));
@@ -55,7 +54,6 @@
     requestController = undefined;
     identities = [];
     error = '';
-    canRetry = false;
     if (requestedSourceID === undefined) {
       loading = false;
       return;
@@ -69,7 +67,6 @@
       error = 'Unable to load confirmed identities.';
       return;
     }
-    canRetry = true;
     const generation = requestGeneration;
     const controller = new AbortController();
     requestController = controller;
@@ -150,7 +147,7 @@
       <span role="status">Loading identities…</span>
     {:else if error}
       <span role="alert">{error}</span>
-      {#if canRetry}<Button label="Retry" size="sm" surface="soft" onclick={() => attempt += 1} />{/if}
+      <Button label="Retry" size="sm" surface="soft" onclick={() => attempt += 1} />
     {:else if identities.length === 0}
       <span role="status">No confirmed identities for this source.</span>
     {/if}

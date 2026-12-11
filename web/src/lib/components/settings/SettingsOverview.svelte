@@ -57,7 +57,7 @@
           {#if working[action.id]}
             <Button size="sm" surface="soft" tone="info" ariaLabel={`Build index, ${name}`} label="Working…" disabled />
           {:else}
-            <BuildIndexAction size="sm" surface="soft" label={retries ? 'Retry' : 'Build index'} ariaLabel={`${retries ? 'Retry' : 'Build index'}, ${name}`} prompt={retries ? 'Retry rebuilds the whole message index, which can take a while.' : undefined} onconfirm={() => onStart(action)} />
+            <BuildIndexAction size="sm" surface="soft" label={retries ? 'Retry' : 'Build index'} ariaLabel={`${retries ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
           {/if}
         {:else if action?.kind === 'start'}
           <Button

@@ -1320,16 +1320,17 @@ it.each([
   { coverage: 'incomplete', actions: [], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--backstop', '--yes'] },
   { coverage: 'unavailable', actions: ['build_index'], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--full-rebuild', '--yes'] },
 ] as const)('retries a failed local search build with a $coverage index', async ({ coverage, actions, retry, args }) => {
-  let failed = true;
+  let built = false;
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: coverage, actions });
-    if (path === '/api/v1/cli/run') return new Response('{"type":"complete"}\n');
-    if (path === '/api/v1/embeddings/local') {
-      if (request.method === 'POST') failed = false;
-      return Response.json(localStatus({ enabled: true, provider: 'builtin', ...(failed ? { error: 'Index build failed.' } : {}) }), { status: request.method === 'POST' ? 202 : 200 });
+    if (path === '/api/v1/search/coverage') return Response.json(built ? { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] } : { eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: coverage, actions });
+    if (path === '/api/v1/cli/run') {
+      built = true;
+      return new Response('{"type":"complete"}\n');
     }
+    // The daemon keeps a failed setup's error after a later build succeeds.
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'builtin', error: 'Index build failed.' }));
   });
   render(SettingsWorkspace, { client, operationsController });
   await screen.findByRole('list', { name: 'Features' });
@@ -1340,7 +1341,7 @@ it.each([
   if (actions.length) await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
   await waitFor(() => expect(within(row()).queryByRole('alert')).toBeNull());
   expect(seen.filter(request => request.path === '/api/v1/cli/run').map(request => request.body)).toEqual([{ args }]);
-  expect(localPosts(seen)).toHaveLength(1);
+  expect(localPosts(seen)).toEqual([]);
 });
 
 it('builds the index after a failed local status read without turning on local search', async () => {
@@ -1374,7 +1375,6 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined());
   expect(screen.getByRole('alert').textContent).toContain('disk full');
   await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
-  expect(within(row()).getByText('Retry rebuilds the whole message index, which can take a while.')).toBeDefined();
   await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
   expect(screen.queryByRole('alert')).toBeNull();
