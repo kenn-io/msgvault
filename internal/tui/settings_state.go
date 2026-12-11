@@ -303,11 +303,12 @@ type settingsSavedMsg struct {
 }
 
 type settingsRestartedMsg struct {
-	err       error
-	requestID uint64
-	snapshot  SettingsSnapshot
-	reloadErr error
-	semantic  query.SemanticMessageSearcher
+	err         error
+	requestID   uint64
+	snapshot    SettingsSnapshot
+	reloadErr   error
+	semantic    query.SemanticMessageSearcher
+	semanticErr error
 }
 
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
@@ -399,7 +400,7 @@ func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 		msg := settingsRestartedMsg{requestID: requestID}
 		msg.snapshot, msg.reloadErr = backend.LoadSettings(ctx)
 		if refreshSemantic != nil {
-			msg.semantic = refreshSemantic(ctx)
+			msg.semantic, msg.semanticErr = refreshSemantic(ctx)
 		}
 		return msg
 	})
@@ -418,10 +419,10 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 		m.settings.statusIsError = true
 		return m, nil
 	}
-	if m.refreshSemantic != nil {
+	if m.refreshSemantic != nil && msg.semanticErr == nil {
 		m.semanticSearch = msg.semantic
 	}
-	m.settings.peopleInferenceStatus = nil
+	m.settings.peopleInferenceStatus, m.settings.pendingRestart = nil, false
 	if msg.reloadErr != nil {
 		m.settings.status = "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error()
 		m.settings.statusIsError = true
