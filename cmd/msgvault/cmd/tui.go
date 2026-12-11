@@ -53,7 +53,7 @@ Navigation:
   m           Cycle Email / Texts / Meetings / People
   ,           Open Settings
   g           Cycle aggregate view (Email and Texts)
-  /           Search; Tab adds active-message-only Semantic mode when enabled
+  /           Search; Tab adds active-message-only Semantic mode
   A           Filter by account or named Email collection
   s           Cycle sort field
   r           Reverse sort direction
@@ -123,6 +123,7 @@ HTTP Mode:
 			ManifestSaver:         backend.client,
 			AttachmentReader:      tuiAttachmentOpener{client: backend.client},
 			SemanticSearch:        semanticSearch,
+			RemoteDaemon:          backend.info.Kind == HTTPStoreConfiguredRemote,
 			AnalyticsNotice:       notice,
 			SettingsBackend:       backend.settings,
 			CollectionScopeLister: collectionScopes,
@@ -215,7 +216,7 @@ func tuiSemanticSearcher(
 	if client == nil || engine == nil {
 		return nil
 	}
-	available, err := client.VectorSearchAvailableForMessageType(ctx, tuiSemanticMessageType)
+	available, err := client.VectorIndexCoversMessageType(ctx, tuiSemanticMessageType)
 	if err != nil || !available {
 		return nil
 	}
