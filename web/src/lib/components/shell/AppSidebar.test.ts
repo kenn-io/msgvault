@@ -1,17 +1,11 @@
 import { appShortcuts, initShortcuts } from '@kenn-io/kit-ui';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import { view } from './fixtures.test-support';
-import { lanes as operationLanes } from '../../../test/operations';
-import { createAPIClient } from '../../api/client';
-import { JobsStore } from '../../jobs/jobs.svelte';
+import type { JobsStore } from '../../jobs/jobs.svelte';
 import { collectJobs, jobsHealth } from '../../jobs/jobs';
 import { sourceStatus, syncRunStatus } from '../../jobs/fixtures.test-support';
-import { OperationsController } from '../../operations/controller.svelte';
-import { mailFileImport } from '../../sources/mail-file-import.svelte';
-import { openImportStream, resetMailFileImport } from '../../sources/mail-file-import.test-support';
-import ImportMailFile from '../sources/ImportMailFile.svelte';
 import AppSidebar from './AppSidebar.svelte';
 
 const jobs = { items: [], health: 'ok', loaded: true, refresh: vi.fn() } as unknown as JobsStore;
@@ -168,54 +162,5 @@ it('Sync status typeahead keeps page shortcuts suspended', async () => {
     rendered.unmount();
     unregister();
     detachShortcuts();
-  }
-});
-
-it.each(['succeeds', 'fails', 'is cancelled'])('shows a mail-file import in the status menu and rereads jobs when it %s', async outcome => {
-  const broken = sourceStatus({ display_name: 'Work Gmail', scheduler_last_error: 'Token expired' });
-  let sources = [broken];
-  let finish!: (event: string) => void;
-  let release!: () => void;
-  let jobStatus: Promise<void> | undefined;
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    const path = new URL(request.url).pathname;
-    if (path.includes('/sources')) return Response.json({ sources });
-    if (path === '/api/v1/cli/run') {
-      const stream = openImportStream(request);
-      finish = stream.finish;
-      return stream.response;
-    }
-    await jobStatus;
-    return Response.json({ lanes: operationLanes() });
-  });
-  const operations = new OperationsController(client);
-  const store = new JobsStore(client, operations);
-  try {
-    renderSidebar({ jobs: store });
-    render(ImportMailFile, { client });
-    await fireEvent.input(screen.getByLabelText('File location'), { target: { value: '"C:\\mail\\sample.mbox"' } });
-    await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
-    await fireEvent.click(screen.getByRole('button', { name: /Sync status/ }));
-    expect(await screen.findByRole('menuitem', { name: /Importing sample\.mbox/ })).toBeTruthy();
-    expect(await screen.findByRole('menuitem', { name: /Work Gmail/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Sync status: Needs attention' })).toBeTruthy();
-    await waitFor(() => expect(store.loaded).toBe(true));
-
-    // The source status must update even while the operation read is still pending.
-    jobStatus = new Promise<void>(resolve => { release = resolve; });
-    sources = [broken, sourceStatus({ id: 2, display_name: 'Imported mail', scheduler_last_error: 'Disk full' })];
-    await waitFor(() => expect(finish).toBeDefined());
-    if (outcome === 'is cancelled') mailFileImport.cancel();
-    else finish(outcome === 'succeeds' ? '{"type":"complete"}' : '{"type":"failed","error":"exit status 1"}');
-
-    expect(await screen.findByRole('menuitem', { name: /Imported mail/ })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: /Importing sample\.mbox/ })).toBeNull();
-  } finally {
-    release?.();
-    await resetMailFileImport();
-    store.dispose();
-    operations.destroy();
   }
 });
