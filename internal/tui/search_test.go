@@ -388,7 +388,7 @@ func TestFailedSearchModeChangeDoesNotMislabelStaleResults(t *testing.T) {
 }
 
 func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
-	for _, size := range []struct{ width, height int }{{30, 12}, {40, 8}} {
+	for _, size := range []struct{ width, height int }{{30, 8}, {40, 8}} {
 		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
 			searcher := &recordingSemanticSearcher{err: fmt.Errorf("daemon said vector_not_enabled: %w", vector.ErrNotEnabled)}
 			model := NewBuilder().WithLevel(levelMessageList).WithSize(size.width, size.height).Build()
@@ -409,7 +409,10 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 			for line := range strings.SplitSeq(model.View().Content, "\n") {
 				visible = append(visible, stripANSI(ansi.Truncate(line, size.width, "")))
 			}
-			assert.Contains(t, strings.Join(visible, "\n"), "msgvault setup providers")
+			screen := strings.Join(visible, "\n")
+			assert.Contains(t, screen, "any key dismisses")
+			assert.Contains(t, screen, "vector search not enabled")
+			assert.Contains(t, screen, "msgvault setup providers")
 		})
 	}
 }

@@ -1114,8 +1114,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				}
 			}
 			if errors.Is(err, vector.ErrNotEnabled) {
-				// The command goes first because short terminals cut off later lines.
-				err = fmt.Errorf("msgvault setup providers\n%w", vector.ErrNotEnabled) //nolint:staticcheck // ST1005: the error box shows this line as the next step.
+				err = fmt.Errorf("%w:\nmsgvault setup providers", vector.ErrNotEnabled)
 			}
 
 			return searchResultsMsg{

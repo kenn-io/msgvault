@@ -1511,9 +1511,8 @@ func (m Model) renderExportAttachmentsModal() string {
 
 // renderErrorModal renders the error modal content.
 func (m Model) renderErrorModal() string {
-	return m.styles.modalTitle.Render("Error") + "\n\n" +
-		m.modalResult + "\n\n" +
-		"Press any key to dismiss"
+	return m.styles.modalTitle.Render("Error (any key dismisses)") + "\n" +
+		m.modalResult
 }
 
 // renderExportResultModal renders the export result modal content.
