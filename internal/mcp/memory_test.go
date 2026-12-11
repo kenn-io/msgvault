@@ -79,6 +79,10 @@ func daemonProxyMemoryOptions() ServeOptions {
 		ChatDiscoveryBackend: struct{ ChatDiscoveryBackend }{},
 		Events:               struct{ EventsBackend }{},
 		DeliveryPolicies:     struct{ DeliveryPolicyBackend }{},
+		Operations:           struct{ OperationBackend }{},
+		OperationCapabilities: []string{
+			toolExploreDeletionSelection, operationPreflightDeletionSelection, operationStageDeletionSelection,
+		},
 	}
 }
 

@@ -42,6 +42,7 @@ const (
 
 type catalogCapabilities struct {
 	collections          bool
+	deletionSelection    bool
 	sqlQuery             bool
 	semanticSearch       bool
 	vectorInMessage      bool
@@ -145,6 +146,7 @@ func capabilitiesFor(opts ServeOptions) catalogCapabilities {
 	_, getter := opts.Engine.(query.CollectionScopeGetter)
 	return catalogCapabilities{
 		collections:          collections && getter && opts.CollectionScopesAvailable && !opts.DelegatedOnly,
+		deletionSelection:    deletionSelectionAvailable(opts),
 		sqlQuery:             opts.ArchiveSQLQuerier != nil,
 		semanticSearch:       opts.HybridEngine != nil || opts.HybridSearcher != nil,
 		vectorInMessage:      opts.HybridEngine != nil && opts.Backend != nil,
@@ -324,7 +326,7 @@ func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 		searchVisualAttachmentsDefinition(),
 		embeddingStatusDefinition(),
 		semanticSearchMessagesDefinition(nil, capabilities.semanticSearch),
-		stageDeletionDefinition(nil),
+		stageDeletionDefinition(capabilities.deletionSelection),
 		promotePersonDefinition(nil),
 		createPersonDefinition(capabilities.personCreateIfExists),
 		acceptIdentityMatchDefinition(),
@@ -966,24 +968,27 @@ func searchByDomainsDefinition(_ *handlers) toolDefinition {
 	)
 }
 
-func stageDeletionDefinition(_ *handlers) toolDefinition {
-	return writeDefinition(
-		ToolStageDeletion,
-		fmt.Sprintf("Stage deletion without deleting immediately. Queries select Gmail, Microsoft Graph, and IMAP mail, report undeletable matches in skipped_count, and refuse above %d matches or when none are deletable. Structured filters select eligible Gmail and Microsoft Graph mail. ", maxStageDeletionResults)+
-			"Use EITHER 'query' (Gmail-style search) OR structured filters (from, domain, label, etc.), not both. To execute, set '[deletion] remote_enabled = true' in the invoking CLI's config.toml for durable consent, then run 'msgvault delete-staged'. One-command alternative: MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged.",
-		closedObject(map[string]*jsonschema.Schema{
-			toolArgAccount:   accountProperty(),
-			toolArgQuery:     stringSchema("Gmail-style search query (e.g. 'from:linkedin subject:job alert'). Cannot be combined with structured filters."),
-			toolArgFrom:      stringSchema("Filter by sender email address"),
-			"domain":         stringSchema("Filter by sender domain (e.g. 'linkedin.com')"),
-			"label":          stringSchema("Filter by Gmail label (e.g. 'CATEGORY_PROMOTIONS')"),
-			toolArgAfter:     afterProperty(),
-			toolArgBefore:    beforeProperty(),
-			"has_attachment": booleanSchema("Only messages with attachments"),
-		}),
-		outputSchemaFor[stageDeletionResponse](),
-		(*handlers).stageDeletion,
-	)
+func stageDeletionDefinition(selection bool) toolDefinition {
+	input := closedObject(map[string]*jsonschema.Schema{
+		toolArgAccount:   accountProperty(),
+		toolArgQuery:     stringSchema("Gmail-style search query (e.g. 'from:linkedin subject:job alert'). Cannot be combined with structured filters."),
+		toolArgFrom:      stringSchema("Filter by sender email address"),
+		"domain":         stringSchema("Filter by sender domain (e.g. 'linkedin.com')"),
+		"label":          stringSchema("Filter by Gmail label (e.g. 'CATEGORY_PROMOTIONS')"),
+		toolArgAfter:     afterProperty(),
+		toolArgBefore:    beforeProperty(),
+		"has_attachment": booleanSchema("Only messages with attachments"),
+	})
+	description := fmt.Sprintf("Stage deletion without deleting immediately. Queries select Gmail, Microsoft Graph, and IMAP mail, report undeletable matches in skipped_count, and refuse above %d matches or when none are deletable. Structured filters select eligible Gmail and Microsoft Graph mail. ", maxStageDeletionResults) +
+		"Use EITHER 'query' (Gmail-style search) OR structured filters (from, domain, label, etc.), not both. "
+	output := outputSchemaFor[stageDeletionResponse]()
+	if selection {
+		input.Properties["selection"] = selectionProperty(input)
+		description += "Alternatively pass only a 'selection' built from explore_deletion_selection; the client must confirm its query, filters, exclusions, counts, and sample message IDs. "
+		output = operationalOutputSchema(output)
+	}
+	description += "To execute, set '[deletion] remote_enabled = true' in the invoking CLI's config.toml for durable consent, then run 'msgvault deletion execute'. One-command alternative: MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute."
+	return writeDefinition(ToolStageDeletion, description, input, output, (*handlers).stageDeletion)
 }
 
 func findSimilarMessagesDefinition(_ *handlers) toolDefinition {
