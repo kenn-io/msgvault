@@ -2036,3 +2036,113 @@ func TestSemanticResultsStopPagingOnceSemanticSearchIsOff(t *testing.T) {
 	assert.NotContains(t, view, "PgDn for more")
 	assert.Contains(t, view, "semantic search is off, / to search again")
 }
+
+// semanticPageAcrossRestart starts loading the next page of semantic results,
+// then restarts msgvault from Settings with semantic search turned off and
+// returns to the results before the page arrives.
+func semanticPageAcrossRestart(t *testing.T, searcher *recordingSemanticSearcher) (Model, tea.Msg) {
+	t.Helper()
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(
+			query.MessageSummary{ID: 2, Subject: "higher-ranked"},
+			query.MessageSummary{ID: 1, Subject: "lower-ranked"},
+		).WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.searchTotalCount = -1
+	model.searchOffset = 2
+	model.semanticSearch = searcher
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil // the restarted daemon has semantic search off
+	}
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+
+	model, page := sendKey(t, model, key('j'))
+	require.NotNil(t, page)
+	require.True(t, model.searchLoadingMore)
+
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.Nil(t, model.semanticSearch)
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+
+	return model, page()
+}
+
+func TestSemanticPageThatFailsDuringRestartIsDropped(t *testing.T) {
+	searcher := &recordingSemanticSearcher{err: errors.New("daemon went away")}
+	model, page := semanticPageAcrossRestart(t, searcher)
+	wantMessages := append([]query.MessageSummary(nil), model.messages...)
+
+	model = sendMsg(t, model, page)
+
+	assert.Equal(t, modalNone, model.modal)
+	assert.NoError(t, model.err)
+	assert.False(t, model.searchLoadingMore)
+	assert.Equal(t, wantMessages, model.messages)
+	assert.Contains(t, model.View().Content, "semantic search is off, / to search again")
+}
+
+func TestSemanticPageThatLandsAfterRestartIsDropped(t *testing.T) {
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{{ID: 3, Subject: "from the old daemon"}},
+		HasMore:  true,
+	}}
+	model, page := semanticPageAcrossRestart(t, searcher)
+	wantMessages := append([]query.MessageSummary(nil), model.messages...)
+
+	model = sendMsg(t, model, page)
+
+	assert.Equal(t, wantMessages, model.messages)
+	assert.Equal(t, 2, model.searchOffset)
+	assert.False(t, model.searchLoadingMore)
+	assert.NotContains(t, model.View().Content, "from the old daemon")
+}
+
+func TestSearchAgainAfterRestartThenEscRestoresTheUnfilteredList(t *testing.T) {
+	unfiltered := []query.MessageSummary{
+		{ID: 1, Subject: "first in the folder"},
+		{ID: 2, Subject: "second in the folder"},
+	}
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{{ID: 2, Subject: "second in the folder"}},
+	}}
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).WithMessages(unfiltered...).Build()
+	model.semanticSearch = searcher
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil // the restarted daemon has semantic search off
+	}
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+
+	model, _ = sendKey(t, model, key('/'))
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	require.Equal(t, searchModeSemantic, model.searchMode)
+	model.searchInput.SetValue("find the invoice")
+	model, search := applyInlineSearchKey(t, model, keyEnter())
+	require.NotNil(t, search)
+	model = sendMsg(t, model, model.loadSearch(model.searchQuery)()) // the search Enter started
+	require.Len(t, model.messages, 1)
+
+	model, load := sendKey(t, model, key(','))
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	model = sendSettingsMsg(t, model, restart())
+	model, _ = sendKey(t, model, keyEsc())
+	require.Nil(t, model.semanticSearch)
+
+	model, _ = sendKey(t, model, key('/'))
+	model, _ = applyInlineSearchKey(t, model, keyEsc())
+
+	assert.Empty(t, model.searchQuery)
+	assert.Equal(t, unfiltered, model.messages)
+}
