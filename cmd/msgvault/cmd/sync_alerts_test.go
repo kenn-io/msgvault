@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -164,7 +165,9 @@ func TestGitHubSyncRecordsFailureBeforeImporterStarts(t *testing.T) {
 }
 
 func TestSyncAttemptsPokeMonitorOnlyOnFailure(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	// Use in-process SQLite inside synctest: pgx creates an internal timer on
+	// pooled connections inside the bubble and resets it from outside on Close.
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 	_, err := st.GetOrCreateSourceContext(t.Context(), "granola", "notes")
 	require.NoError(t, err)
 
