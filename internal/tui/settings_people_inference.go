@@ -706,7 +706,7 @@ func checkRestartedDaemonAndPeopleStatus(
 // the change.
 func (m Model) restartedStatusWithPeople(msg settingsRestartedMsg) (string, bool) {
 	if msg.reloadErr == nil && msg.peopleStatusErr != nil {
-		return "msgvault restarted, but people inference status didn't reload: " + msg.peopleStatusErr.Error(), true
+		return "msgvault restarted, but people inference status didn't reload: " + msg.peopleStatusErr.Error() + settingsRelaunchStep, true
 	}
 	return m.settingsRestartedStatus(msg)
 }

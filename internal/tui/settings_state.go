@@ -438,7 +438,7 @@ func (m *Model) failSettingsRestart(err error) {
 	s.restartFailed, s.status, s.statusIsError = true, err.Error(), true
 	if errors.Is(err, ErrRestartUnconfirmed) {
 		s.peopleInferenceStatus, s.pendingRestart = nil, false
-		s.status += settingsReopenStep
+		s.status += settingsReopenStep + settingsRelaunchStep
 	}
 }
 
@@ -869,29 +869,17 @@ func settingsCheckError(err error) error {
 // couldn't.
 const settingsReopenStep = "\nPress Esc, then , to reload Settings."
 
-// settingsRestartedStatus is the status line after a restart: what failed and
-// how to reload, that the restart worked but semantic search needs a relaunch,
-// or that the restart worked.
-func (m Model) settingsRestartedStatus(msg settingsRestartedMsg) (string, bool) {
-	switch {
-	case msg.reloadErr != nil:
-		return "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error() + settingsReopenStep, true
-	case m.semanticSearchChanged(msg.snapshot):
-		return "msgvault restarted. Relaunch msgvault tui to update semantic search.", false
-	}
-	return "msgvault restarted.", false
-}
+// settingsRelaunchStep tells the user to relaunch the TUI, which a restart
+// leaves searching with the settings it launched with.
+const settingsRelaunchStep = "\nRelaunch msgvault tui to apply search changes."
 
-// semanticSearchChanged reports whether the restarted daemon's vector search
-// setting differs from the semantic search this TUI found at launch, which
-// only a relaunch rechecks.
-func (m Model) semanticSearchChanged(snapshot SettingsSnapshot) bool {
-	for _, field := range snapshot.Fields {
-		if field.Key == "vector.enabled" && field.Value != nil && field.Value.Boolean != nil {
-			return *field.Value.Boolean != (m.semanticSearch != nil)
-		}
+// settingsRestartedStatus is the status line after a restart: what failed and
+// how to reload, or that the restart worked, each with the relaunch step.
+func (m Model) settingsRestartedStatus(msg settingsRestartedMsg) (string, bool) {
+	if msg.reloadErr != nil {
+		return "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error() + settingsReopenStep + settingsRelaunchStep, true
 	}
-	return false
+	return "msgvault restarted." + settingsRelaunchStep, false
 }
 
 // settingsRestartKey handles R when the current Settings screen offers a
