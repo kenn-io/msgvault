@@ -256,6 +256,7 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 			name: "save value",
 			key:  "Ctrl+S",
 			fail: func(t *testing.T, backend *fakePeopleAttributesBackend) Model {
+				t.Helper()
 				model := peopleOverviewNotesModel(backend, true)
 				model.peopleState.attributes = &peoplebrowser.Attributes{
 					PersonID: 51, Groups: []peoplebrowser.AttributeGroup{{Definition: peopleNotesDefinition()}},
@@ -271,6 +272,7 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 			name: "create field",
 			key:  "Enter",
 			fail: func(t *testing.T, backend *fakePeopleAttributesBackend) Model {
+				t.Helper()
 				model := peopleAttributesModel(backend)
 				model, _ = sendKey(t, model, key('n'))
 				model.peopleState.form.nameInput.SetValue("Custom field")
@@ -322,6 +324,7 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 		{
 			name: "calendar failed while a failed brief command owns r",
 			setup: func(t *testing.T) Model {
+				t.Helper()
 				backend := &fakePeopleBriefBackend{
 					fakePeopleBackend: &fakePeopleBackend{}, generateErr: errors.New("connection reset"),
 				}
@@ -338,6 +341,7 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 		{
 			name: "brief reload failed after a failed brief command",
 			setup: func(t *testing.T) Model {
+				t.Helper()
 				backend := &fakePeopleBriefBackend{
 					fakePeopleBackend: &fakePeopleBackend{},
 					generateErr:       errors.New("connection reset"),
@@ -365,6 +369,7 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 		{
 			name: "brief command running over a failed brief load",
 			setup: func(t *testing.T) Model {
+				t.Helper()
 				backend := &fakePeopleBriefBackend{
 					fakePeopleBackend: &fakePeopleBackend{}, briefErr: errors.New("daemon unavailable"),
 				}
