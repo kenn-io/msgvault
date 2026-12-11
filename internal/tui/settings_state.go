@@ -405,10 +405,10 @@ func (m Model) settingsRestartPending() bool {
 }
 
 // settingsRestartOffered reports whether R restarts the daemon from the
-// current Settings screen: it shows a pending restart and nothing there is
-// unfinished.
+// current Settings screen: Settings has loaded, the screen shows a pending
+// restart, and nothing there is unfinished.
 func (m Model) settingsRestartOffered() bool {
-	if m.settingsBackend == nil || m.settings.restarting {
+	if m.settingsBackend == nil || m.settings.restarting || m.settings.loading {
 		return false
 	}
 	s := m.settings
@@ -421,7 +421,7 @@ func (m Model) settingsRestartOffered() bool {
 		return s.codex.stage == "selected" && s.codex.status.PendingRestart && !s.dirty()
 	default:
 		return m.settingsRestartPending() &&
-			!s.loading && !s.saving && !s.editing && !s.confirmDiscard && !s.dirty()
+			!s.saving && !s.editing && !s.confirmDiscard && !s.dirty()
 	}
 }
 
