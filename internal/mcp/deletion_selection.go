@@ -65,7 +65,7 @@ func (h *handlers) stageDeletionSelection(ctx context.Context, req toolRequest) 
 		err = json.Unmarshal(data, &selection, json.RejectUnknownMembers(true))
 	}
 	if err != nil {
-		return toolErrorResult("selection must be an exact selection from explore_deletion_selection"), nil
+		return toolErrorResult("selection must be an exact selection from explore_deletion_selection"), nil //nolint:nilerr // A malformed selection is a tool refusal.
 	}
 	preflight, err := h.deletionSelections.ExecuteOperation(ctx, operationPreflightDeletionSelection, map[string]any{"selection": selection})
 	if err != nil || preflight == nil || preflight.IsError {
