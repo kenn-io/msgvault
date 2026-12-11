@@ -701,48 +701,6 @@ func TestExportAttachments_ErrBehavior(t *testing.T) {
 	}
 }
 
-func TestExportAttachments_PartialSuccess(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	// Partial success: one valid file exports, one missing file fails. The
-	// ZIP stays, and the failure is reported so it can be retried.
-	env := newTestEnv(t)
-	outputDir := filepath.Join(env.Dir, "exports")
-	env.Ctrl.attachmentOutputDir = outputDir
-
-	// Create a valid attachment file (must be valid 64-char hex SHA-256 hash)
-	validHash := "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	missingHash := "def456abc123def456abc123def456abc123def456abc123def456abc123def4"
-	attachmentsDir := filepath.Join(env.Dir, "attachments")
-	hashDir := filepath.Join(attachmentsDir, validHash[:2])
-	require.NoError(os.MkdirAll(hashDir, 0o755), "failed to create hash dir")
-	require.NoError(os.WriteFile(filepath.Join(hashDir, validHash), []byte("test content"), 0o644), "failed to write attachment")
-
-	detail := &query.MessageDetail{
-		ID:      1,
-		Subject: "Test",
-		Attachments: []query.AttachmentInfo{
-			{ID: 1, Filename: "valid.pdf", ContentHash: validHash},
-			{ID: 2, Filename: "missing.pdf", ContentHash: missingHash},
-		},
-	}
-	selection := map[int]bool{0: true, 1: true}
-
-	cmd := env.Ctrl.ExportAttachments(detail, selection)
-	require.NotNil(cmd)
-
-	msg := cmd()
-	result, ok := msg.(ExportResultMsg)
-	require.True(ok, "expected ExportResultMsg, got %T", msg)
-
-	require.Error(result.Err)
-	assert.NotNil(result.retry)
-
-	// Result should contain both success info and error details
-	assert.NotEmpty(result.Result)
-	assert.FileExists(filepath.Join(outputDir, "Test_1.zip"))
-}
-
 func TestExportAttachments_FullSuccess(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -897,7 +855,11 @@ func TestDownloadAttachmentReportsMarkingFailureAndPreservesFile(t *testing.T) {
 			contentHash: []byte("downloaded invoice"),
 		}},
 	})
-	ctrl.markUntrusted = func(string) error { return errors.New("marker unavailable") }
+	var marked []string
+	ctrl.markUntrusted = func(path string) error {
+		marked = append(marked, path)
+		return errors.New("marker unavailable")
+	}
 
 	msg := ctrl.DownloadAttachment(query.AttachmentInfo{
 		Filename: "invoice.pdf", ContentHash: contentHash,
@@ -908,6 +870,13 @@ func TestDownloadAttachmentReportsMarkingFailureAndPreservesFile(t *testing.T) {
 	assert.Equal("Download Failed", result.Title)
 	assert.Contains(result.Result, filepath.Join(outputDir, "invoice.pdf"))
 	assert.FileExists(filepath.Join(outputDir, "invoice.pdf"))
+
+	require.NotNil(result.retry)
+	retried := runPeopleCommandMessage[ExportResultMsg](t, result.retry)
+	require.Error(retried.Err)
+	assert.Equal([]string{
+		filepath.Join(outputDir, "invoice.pdf"), filepath.Join(outputDir, "invoice_1.pdf"),
+	}, marked)
 }
 
 func TestOpenAttachmentDownloadsThenUsesInjectedOSHandler(t *testing.T) {
@@ -1002,7 +971,11 @@ func TestOpenAttachmentDoesNotLaunchWhenQuarantineMarkingFails(t *testing.T) {
 			return nil
 		},
 	})
-	ctrl.markUntrusted = func(string) error { return errors.New("marker unavailable") }
+	var marked []string
+	ctrl.markUntrusted = func(path string) error {
+		marked = append(marked, path)
+		return errors.New("marker unavailable")
+	}
 
 	msg := ctrl.OpenAttachment(query.AttachmentInfo{
 		Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: contentHash,
@@ -1014,6 +987,14 @@ func TestOpenAttachmentDoesNotLaunchWhenQuarantineMarkingFails(t *testing.T) {
 	require.ErrorContains(result.Err, "mark downloaded attachment as untrusted")
 	assert.False(opened)
 	assert.FileExists(filepath.Join(outputDir, "contract.pdf"))
+
+	require.NotNil(result.retry)
+	retried := runPeopleCommandMessage[ExportResultMsg](t, result.retry)
+	require.Error(retried.Err)
+	assert.False(opened)
+	assert.Equal([]string{
+		filepath.Join(outputDir, "contract.pdf"), filepath.Join(outputDir, "contract_1.pdf"),
+	}, marked)
 }
 
 func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {

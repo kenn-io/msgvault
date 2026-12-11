@@ -486,12 +486,24 @@ func TestPersonBriefHTTPRejectsTheCurrentVersionOnce(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	f := newPersonBriefAPIFixture(t)
-	f.seedBrief(t, personBriefAPISeedFor(t, personBriefAPIStructure(),
-		personBriefAPINow, []int64{f.evidence[0].ID}))
+	for _, at := range []time.Time{personBriefAPINow.Add(-time.Hour), personBriefAPINow} {
+		f.seedBrief(t, personBriefAPISeedFor(t, personBriefAPIStructure(), at,
+			[]int64{f.evidence[0].ID}))
+	}
+	reject := func(body string) *httptest.ResponseRecorder {
+		return doRequest(t, f.server.Router(), http.MethodPost,
+			personBriefPath(f.personID, "/reject"), []byte(body), nil)
+	}
 
-	response := doRequest(t, f.server.Router(), http.MethodPost,
-		personBriefPath(f.personID, "/reject"),
-		[]byte(`{"reason":"it described the wrong thread"}`), nil)
+	// Version 2 replaced version 1 before the owner's rejection of 1 landed.
+	changed := reject(`{"version":1}`)
+	assertions.Equal(http.StatusConflict, changed.Code)
+	assertions.Contains(changed.Body.String(), "person_brief_version_changed")
+
+	zero := reject(`{"version":0}`)
+	assertions.Equal(http.StatusBadRequest, zero.Code)
+
+	response := reject(`{"reason":"it described the wrong thread"}`)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	var brief PersonBrief
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &brief))
@@ -515,27 +527,6 @@ func TestPersonBriefHTTPRejectsTheCurrentVersionOnce(t *testing.T) {
 	assertions.Equal(http.StatusBadRequest, malformed.Code)
 }
 
-func TestPersonBriefHTTPRejectsOnlyTheNamedVersion(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	f := newPersonBriefAPIFixture(t)
-	for _, at := range []time.Time{personBriefAPINow.Add(-time.Hour), personBriefAPINow} {
-		f.seedBrief(t, personBriefAPISeedFor(t, personBriefAPIStructure(), at,
-			[]int64{f.evidence[0].ID}))
-	}
-	reject := func(body string) *httptest.ResponseRecorder {
-		return doRequest(t, f.server.Router(), http.MethodPost,
-			personBriefPath(f.personID, "/reject"), []byte(body), nil)
-	}
-
-	// Version 2 replaced version 1 before the owner's rejection of 1 landed.
-	changed := reject(`{"version":1}`)
-	assertions.Equal(http.StatusConflict, changed.Code)
-	assertions.Contains(changed.Body.String(), "person_brief_version_changed")
-
-	zero := reject(`{"version":0}`)
-	assertions.Equal(http.StatusBadRequest, zero.Code)
-}
 func TestPersonBriefEvidenceReportsUnsupportedAfterAStatusEvent(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)

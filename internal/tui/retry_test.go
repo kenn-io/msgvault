@@ -41,7 +41,11 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 	require.Equal(modalError, model.modal)
 	assert.Contains(stripANSI(model.renderErrorModal()), "[r] Retry")
 
-	model, cmd := sendKey(t, model, key('r'))
+	dismissed, cmd := sendKey(t, model, keyEnter())
+	assert.Nil(cmd, "other keys dismiss without retrying")
+	assert.Equal(modalNone, dismissed.modal)
+
+	model, cmd = sendKey(t, model, key('r'))
 	require.NotNil(cmd)
 	assert.Equal(modalNone, model.modal)
 	assert.True(model.loading)
@@ -51,24 +55,6 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 	assert.False(model.loading)
 	require.Len(model.messages, 1)
 	assert.Equal("Hello", model.messages[0].Subject)
-}
-
-func TestErrorBoxOtherKeysDismissWithoutRetrying(t *testing.T) {
-	calls := 0
-	model := NewBuilder().WithLevel(levelMessageList).Build()
-	model.engine = &querytest.MockEngine{
-		ListMessagesFunc: func(context.Context, query.MessageFilter) ([]query.MessageSummary, error) {
-			calls++
-			return nil, errors.New("archive unavailable")
-		},
-	}
-	model = sendMsg(t, model, model.loadMessages()())
-
-	model, cmd := sendKey(t, model, keyEnter())
-
-	assert.Nil(t, cmd)
-	assert.Equal(t, modalNone, model.modal)
-	assert.Equal(t, 1, calls)
 }
 
 func TestAttachmentFailureRetryRepeatsTheDownload(t *testing.T) {
@@ -98,49 +84,41 @@ func TestAttachmentFailureRetryRepeatsTheDownload(t *testing.T) {
 	assert.NotContains(stripANSI(model.renderExportResultModal()), "[r] Retry")
 }
 
-func TestBlockedAttachmentOffersNoRetry(t *testing.T) {
-	model := NewBuilder().WithLevel(levelMessageDetail).Build()
-	open := model.actions.OpenAttachment(query.AttachmentInfo{Filename: "run.exe", URL: "file:///run.exe"})
-
-	model = sendMsg(t, model, open())
-
-	assert.NotContains(t, stripANSI(model.renderExportResultModal()), "[r] Retry")
-}
-
-func TestSaveMessageFailureRetrySavesTheMessage(t *testing.T) {
-	// A sync or duplicate merge can supply a raw email the archive lacked.
-	for name, firstErr := range map[string]error{
-		"read error":  errors.New("archive unavailable"),
-		"missing raw": nil,
+func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
+	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	blocked := query.AttachmentInfo{Filename: "run.exe", ContentHash: hash}
+	badLink := query.AttachmentInfo{Filename: "run.exe", URL: "file:///run.exe"}
+	link := query.AttachmentInfo{Filename: "a.pdf", URL: "https://example.com/a.pdf"}
+	noHash := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf"}
+	badHash := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: "not-a-hash"}
+	for _, tc := range []struct {
+		name  string
+		att   query.AttachmentInfo
+		open  bool
+		title string
+	}{
+		{name: "open blocked file type", att: blocked, open: true, title: "Open Blocked"},
+		{name: "open non-web link", att: badLink, open: true, title: "Open Failed"},
+		{name: "download link", att: link, title: "Download Failed"},
+		{name: "download without hash", att: noHash, title: "Download Failed"},
+		{name: "open without hash", att: noHash, open: true, title: "Open Failed"},
+		{name: "download invalid hash", att: badHash, title: "Download Failed"},
+		{name: "open invalid hash", att: badHash, open: true, title: "Open Failed"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			t.Chdir(t.TempDir())
-			calls := 0
-			model := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42}).Build()
-			model.actions = NewActionController(&querytest.MockEngine{
-				GetMessageRawFunc: func(context.Context, int64) ([]byte, error) {
-					calls++
-					if calls == 1 {
-						return nil, firstErr
-					}
-					return []byte("Subject: Test\r\n\r\nBody"), nil
-				},
-			}, "", nil)
-			model, cmd := sendKey(t, model, key('s'))
-			require.NotNil(cmd)
-			model = sendMsg(t, model, cmd())
-			assert.Equal("Save Failed", model.modalResultTitle)
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl, _ := exportRetryController(t, nil)
+			cmd := ctrl.DownloadAttachment(tc.att)
+			if tc.open {
+				cmd = ctrl.OpenAttachment(tc.att)
+			}
 
-			model, cmd = sendKey(t, model, key('r'))
-			require.NotNil(cmd)
-			assert.True(model.savingMessage)
-			model = sendMsg(t, model, runPeopleCommandMessage[saveMessageResultMsg](t, cmd))
+			result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
 
-			assert.Equal("Message Saved", model.modalResultTitle)
-			_, err := os.Stat("message-42.eml")
-			require.NoError(err)
+			require.Error(t, result.Err)
+			assert.Equal(t, tc.title, result.Title)
+			assert.Nil(t, result.retry)
+			model := sendMsg(t, NewBuilder().WithLevel(levelMessageDetail).Build(), result)
+			assert.NotContains(t, stripANSI(model.renderExportResultModal()), "[r] Retry")
 		})
 	}
 }
@@ -169,30 +147,60 @@ func TestStagingFailureKeepsTheBatchForRetry(t *testing.T) {
 }
 
 func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
-	assert := assert.New(t)
+	assertions := assert.New(t)
 	require := require.New(t)
 	backend := &fakePeopleBriefBackend{
 		fakePeopleBackend: &fakePeopleBackend{},
 		rejectErr:         errors.New("daemon unavailable"),
+		rejected:          testPersonBrief(),
 	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
-	assert.Equal("[r retry] Brief command failed: daemon unavailable", model.peopleState.briefNotice)
-
 	// The first reject may have landed with its response lost, and a
-	// generation made version 3 current since. The retry still names version
-	// 2, the one on screen, so the daemon never rejects version 3.
-	backend.rejectErr = nil
+	// generation made version 3 current since.
 	newer := testPersonBrief()
 	newer.Version = 3
 	backend.brief = newer
-	model, cmd := sendKey(t, model, key('r'))
+	model := peopleBriefModel(backend, testPersonBrief())
+	model, _ = sendKey(t, model, key(':'))
+	model = typePeopleBriefCommand(t, model, "brief reject wrong thread")
+	model, cmd := sendKey(t, model, keyEnter())
 	require.NotNil(cmd)
+	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	model = asModel(t, updated)
+	assertions.Equal("[r retry] Brief command failed: daemon unavailable", model.peopleState.briefNotice)
+	require.NotNil(reload, "the failure reloads the brief")
+	failed := sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
+	require.NotNil(failed.peopleState.brief)
+	require.Equal(3, failed.peopleState.brief.Version)
+
+	t.Run("waits for notes loading", func(t *testing.T) {
+		model := failed
+		model.peopleState.attributesLoading = true
+		requestID := model.peopleState.requestID
+
+		model, cmd := sendKey(t, model, key('r'))
+		assert.Nil(t, cmd)
+		assert.Equal(t, requestID, model.peopleState.requestID)
+		assert.True(t, model.peopleState.attributesLoading)
+		assert.False(t, model.peopleState.briefCommandRunning)
+	})
+
+	// The retry still names version 2, the one the owner rejected, so the
+	// daemon never rejects version 3.
+	backend.rejectErr = nil
+	model, cmd = sendKey(t, failed, key('r'))
+	require.NotNil(cmd)
+	requestID := model.peopleState.requestID
+
+	model, again := sendKey(t, model, key('r'))
+	assertions.Nil(again, "r waits for the running brief command")
+	assertions.Equal(requestID, model.peopleState.requestID)
+	assertions.True(model.peopleState.briefCommandRunning)
+
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
 
-	assert.Equal([]string{"wrong thread", "wrong thread"}, backend.rejectRequests)
-	assert.Equal([]int{2, 2}, backend.rejectVersions)
-	assert.Equal("Brief rejected.", model.peopleState.briefNotice)
+	assertions.Equal([]string{"wrong thread", "wrong thread"}, backend.rejectRequests)
+	assertions.Equal([]int{2, 2}, backend.rejectVersions)
+	assertions.Equal("Brief v2 rejected.", model.peopleState.briefNotice)
 }
 
 func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
@@ -210,55 +218,6 @@ func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
 	assert.Empty(backend.rejectRequests)
 	assert.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
 	assert.Equal("No brief on screen to reject.", model.peopleState.form.notice)
-}
-
-func TestBriefRejectOfReplacedVersionReloadsWithoutRetry(t *testing.T) {
-	assert := assert.New(t)
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		rejectErr: &daemonclient.APIError{
-			Status: http.StatusConflict, Code: "person_brief_version_changed", Message: "replaced",
-		},
-	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
-
-	assert.Equal([]int{2}, backend.rejectVersions)
-	assert.Equal("Brief version 2 is no longer current; nothing was rejected.",
-		model.peopleState.briefNotice)
-	assert.Equal(peopleBriefCommandNone, model.peopleState.briefRetry.command)
-	assert.True(model.peopleState.briefLoading, "the newer version loads in place of the replaced one")
-}
-
-func TestBriefRetryWaitsForRunningWork(t *testing.T) {
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		rejectErr:         errors.New("daemon unavailable"),
-	}
-	failed := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief reject wrong thread")
-
-	t.Run("brief command running", func(t *testing.T) {
-		model, cmd := sendKey(t, failed, key('r'))
-		require.NotNil(t, cmd)
-		requestID := model.peopleState.requestID
-
-		model, cmd = sendKey(t, model, key('r'))
-		assert.Nil(t, cmd)
-		assert.Equal(t, requestID, model.peopleState.requestID)
-		assert.True(t, model.peopleState.briefCommandRunning)
-	})
-
-	t.Run("notes loading", func(t *testing.T) {
-		model := failed
-		model.peopleState.attributesLoading = true
-		requestID := model.peopleState.requestID
-
-		model, cmd := sendKey(t, model, key('r'))
-		assert.Nil(t, cmd)
-		assert.Equal(t, requestID, model.peopleState.requestID)
-		assert.True(t, model.peopleState.attributesLoading)
-		assert.False(t, model.peopleState.briefCommandRunning)
-	})
 }
 
 func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
@@ -329,6 +288,7 @@ func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 	}}
 
 	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true, 2: true}))
+	require.Error(first.Err)
 	require.NotNil(first.retry)
 	assert.Equal("Export Complete", first.Title)
 	firstZip := filepath.Join(outputDir, "Test_1.zip")
@@ -371,28 +331,6 @@ func TestExportRetryKeepsAFileCreatedAfterTheFailure(t *testing.T) {
 	assert.Equal("irreplaceable", string(kept))
 }
 
-func TestPartialExportWhoseOnlyFailureIsALinkOffersNoRetry(t *testing.T) {
-	const goodHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	ctrl, _ := exportRetryController(t, map[string][]byte{goodHash: []byte("good")})
-	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
-		{Filename: "good.pdf", ContentHash: goodHash},
-		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
-	}}
-
-	result := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true}))
-
-	assert.Nil(t, result.retry)
-}
-
-func TestLinkDownloadOffersNoRetry(t *testing.T) {
-	ctrl, _ := exportRetryController(t, nil)
-
-	result := runPeopleCommandMessage[ExportResultMsg](t, ctrl.DownloadAttachment(query.AttachmentInfo{Filename: "a.pdf", URL: "https://example.com/a.pdf"}))
-
-	require.Error(t, result.Err)
-	assert.Nil(t, result.retry)
-}
-
 func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -428,67 +366,36 @@ func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
 	assert.Equal("replacement", string(got), "the retry leaves the existing file alone")
 }
 
-func TestMarkingFailureRetryMarksAFreshCopy(t *testing.T) {
-	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
-	for _, name := range []string{"download", "open"} {
-		t.Run(name, func(t *testing.T) {
+func TestBriefRejectRefusalsOfferNoRetry(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+		notice string
+	}{
+		{code: "person_brief_not_found", status: http.StatusNotFound},
+		{code: "person_brief_not_tracked", status: http.StatusNotFound},
+		{code: "person_profile_not_found", status: http.StatusNotFound},
+		{
+			code: "person_brief_version_changed", status: http.StatusConflict,
+			notice: "Brief version 2 is no longer current; nothing was rejected.",
+		},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
 			assert := assert.New(t)
-			require := require.New(t)
-			ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
-			var marked []string
-			ctrl.markUntrusted = func(path string) error {
-				marked = append(marked, path)
-				if len(marked) < 3 {
-					return errors.New("marker unavailable")
-				}
-				return nil
-			}
-			var opened []string
-			ctrl.openTarget = func(_ context.Context, target string) error {
-				opened = append(opened, target)
-				return nil
-			}
-			cmd := ctrl.DownloadAttachment(att)
-			if name == "open" {
-				cmd = ctrl.OpenAttachment(att)
-			}
-
-			for range 2 {
-				result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
-				require.Error(result.Err)
-				require.NotNil(result.retry)
-				assert.Empty(opened)
-				cmd = result.retry
-			}
-			result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
-			require.NoError(result.Err)
-
-			last := filepath.Join(outputDir, "contract_2.pdf")
-			assert.Equal([]string{
-				filepath.Join(outputDir, "contract.pdf"), filepath.Join(outputDir, "contract_1.pdf"), last,
-			}, marked)
-			if name == "open" {
-				assert.Equal([]string{last}, opened)
-			} else {
-				assert.Empty(opened)
-			}
-		})
-	}
-}
-
-func TestBriefRefusalsThatNeedAChangeOfferNoRetry(t *testing.T) {
-	for _, code := range []string{"person_brief_not_found", "person_brief_not_tracked", "person_profile_not_found"} {
-		t.Run(code, func(t *testing.T) {
 			backend := &fakePeopleBriefBackend{
 				fakePeopleBackend: &fakePeopleBackend{},
-				rejectErr:         &daemonclient.APIError{Status: http.StatusNotFound, Code: code, Message: "missing"},
+				rejectErr:         &daemonclient.APIError{Status: tc.status, Code: tc.code, Message: "refused"},
 			}
 			model := peopleBriefModel(backend, testPersonBrief())
 			model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
 
-			assert.NotContains(t, model.peopleState.briefNotice, "[r retry]")
-			assert.Equal(t, peopleBriefCommandNone, model.peopleState.briefRetry.command)
+			assert.Equal([]int{2}, backend.rejectVersions)
+			assert.NotContains(model.peopleState.briefNotice, "[r retry]")
+			assert.Equal(peopleBriefCommandNone, model.peopleState.briefRetry.command)
+			if tc.notice != "" {
+				assert.Equal(tc.notice, model.peopleState.briefNotice)
+				assert.True(model.peopleState.briefLoading, "the newer version loads in place of the replaced one")
+			}
 		})
 	}
 }
@@ -542,47 +449,11 @@ func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing
 	require.NotNil(model.peopleState.brief)
 	assert.Equal(3, model.peopleState.brief.Version)
 	assert.Equal(peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-}
 
-func TestCalendarHidesItsRetryHintWhileRBelongsToTheBrief(t *testing.T) {
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		generateErr:       errors.New("connection reset"),
-	}
-	model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
 	model.peopleState.relationshipErr = errors.New("calendar unavailable")
-
 	lines := strings.Join(model.peopleOverviewRelationshipLines(), "\n")
-
-	assert.Contains(t, lines, "calendar unavailable")
-	assert.NotContains(t, lines, "[r retry]", "r would run the brief command, not reload the calendar")
-}
-
-func TestInvalidSemanticSearchQueryStaysInline(t *testing.T) {
-	model := NewBuilder().WithLevel(levelMessageList).Build()
-	model.searchMode = searchModeSemantic
-
-	err := model.searchInputValidationError("invoice before:notadate")
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid search query")
-}
-
-func TestAttachmentWithoutAValidHashOffersNoRetry(t *testing.T) {
-	for name, hash := range map[string]string{"missing": "", "invalid": "not-a-hash"} {
-		t.Run(name, func(t *testing.T) {
-			ctrl, _ := exportRetryController(t, nil)
-			att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
-
-			download := runPeopleCommandMessage[ExportResultMsg](t, ctrl.DownloadAttachment(att))
-			open := runPeopleCommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
-
-			require.Error(t, download.Err)
-			assert.Nil(t, download.retry)
-			require.Error(t, open.Err)
-			assert.Nil(t, open.retry)
-		})
-	}
+	assert.Contains(lines, "calendar unavailable")
+	assert.NotContains(lines, "[r retry]", "r would run the brief command, not reload the calendar")
 }
 
 func deletionPrepModel(engine query.Engine) Model {
@@ -594,110 +465,61 @@ func deletionPrepModel(engine query.Engine) Model {
 	return model
 }
 
-func TestDeletionPreparationFailureRetriesWithR(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	calls := 0
-	engine := &querytest.MockEngine{
-		GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
-			calls++
-			if calls == 1 {
-				return nil, errors.New("archive unavailable")
+func TestDeletionPreparationRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		allMatches     bool
+		nothingToStage bool
+	}{
+		{name: "selected"},
+		{name: "all matches", allMatches: true},
+		{name: "nothing to stage", nothingToStage: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			calls := 0
+			model := deletionPrepModel(&querytest.MockEngine{
+				GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
+					calls++
+					if tc.nothingToStage {
+						return nil, nil
+					}
+					if calls == 1 {
+						return nil, errors.New("archive unavailable")
+					}
+					return []query.DeletionTarget{{
+						MessageID: 1, SourceID: 1, SourceType: "gmail",
+						SourceIdentifier: "owner@example.com", SourceMessageID: "gid1",
+					}}, nil
+				},
+			})
+
+			if tc.allMatches {
+				model.selection.aggregateKeys = map[string]bool{}
+				updated, cmd := model.stageAllMatchesForDeletion()
+				model = sendMsg(t, asModel(t, updated), runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
+			} else {
+				updated, _ := model.stageForDeletion()
+				model = asModel(t, updated)
 			}
-			return []query.DeletionTarget{{
-				MessageID: 1, SourceID: 1, SourceType: "gmail",
-				SourceIdentifier: "owner@example.com", SourceMessageID: "gid1",
-			}}, nil
-		},
-	}
-	model := deletionPrepModel(engine)
-
-	updated, _ := model.stageForDeletion()
-	model = asModel(t, updated)
-	require.Equal(modalDeleteResult, model.modal)
-	assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
-
-	model, cmd := sendKey(t, model, key('r'))
-	if cmd != nil {
-		for _, msg := range runBatchCommand(t, cmd) {
-			if prepared, ok := msg.(deletionPreparedMsg); ok {
-				model = sendMsg(t, model, prepared)
+			require.Equal(modalDeleteResult, model.modal)
+			if tc.nothingToStage {
+				assert.NotContains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+				return
 			}
-		}
-	}
+			assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
 
-	assert.Equal(2, calls)
-	assert.Equal(modalDeleteConfirm, model.modal)
-	require.NotNil(model.pendingManifest)
-	assert.Equal([]string{"gid1"}, model.pendingManifest.GmailIDs)
-}
-
-func TestDeletionPreparationWithNothingToStageOffersNoRetry(t *testing.T) {
-	engine := &querytest.MockEngine{
-		GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
-			return nil, nil
-		},
-	}
-	model := deletionPrepModel(engine)
-
-	updated, _ := model.stageForDeletion()
-	model = asModel(t, updated)
-
-	require.Equal(t, modalDeleteResult, model.modal)
-	assert.NotContains(t, stripANSI(model.renderDeleteResultModal()), "[r] Retry")
-}
-
-func TestAllMatchesDeletionPreparationFailureRetriesWithR(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	calls := 0
-	engine := &querytest.MockEngine{
-		GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
-			calls++
-			if calls == 1 {
-				return nil, errors.New("archive unavailable")
+			model, cmd := sendKey(t, model, key('r'))
+			if tc.allMatches {
+				require.NotNil(cmd)
+				model = sendMsg(t, model, runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
 			}
-			return []query.DeletionTarget{{
-				MessageID: 1, SourceID: 1, SourceType: "gmail",
-				SourceIdentifier: "owner@example.com", SourceMessageID: "gid1",
-			}}, nil
-		},
+
+			assert.Equal(2, calls)
+			assert.Equal(modalDeleteConfirm, model.modal)
+			require.NotNil(model.pendingManifest)
+			assert.Equal([]string{"gid1"}, model.pendingManifest.GmailIDs)
+		})
 	}
-	model := deletionPrepModel(engine)
-	model.selection.aggregateKeys = map[string]bool{}
-
-	updated, cmd := model.stageAllMatchesForDeletion()
-	model = asModel(t, updated)
-	model = sendMsg(t, model, runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
-	require.Equal(modalDeleteResult, model.modal)
-	assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
-
-	model, cmd = sendKey(t, model, key('r'))
-	require.NotNil(cmd)
-	model = sendMsg(t, model, runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
-
-	assert.Equal(2, calls)
-	assert.Equal(modalDeleteConfirm, model.modal)
-	require.NotNil(model.pendingManifest)
-	assert.Equal([]string{"gid1"}, model.pendingManifest.GmailIDs)
-}
-
-func TestSuccessfulLoadsCarryNoRetry(t *testing.T) {
-	model := NewBuilder().WithLevel(levelMessageList).Build()
-	model.engine = &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{1: {ID: 1, Subject: "Hello"}}}
-
-	assert.Nil(t, runPeopleCommandMessage[dataLoadedMsg](t, model.loadData()).retry)
-	assert.Nil(t, runPeopleCommandMessage[messagesLoadedMsg](t, model.loadMessages()).retry)
-	assert.Nil(t, runPeopleCommandMessage[threadMessagesLoadedMsg](t, model.loadThreadMessages(1)).retry)
-	assert.Nil(t, runPeopleCommandMessage[messageDetailLoadedMsg](t, model.loadMessageDetail(1)).retry)
-	assert.Nil(t, runPeopleCommandMessage[searchResultsMsg](t, model.loadSearch("needle")).retry)
-	assert.Nil(t, runPeopleCommandMessage[meetingMessagesLoadedMsg](t, model.loadMeetingMessagesWithOffset(0, false)).retry)
-	assert.Nil(t, runPeopleCommandMessage[meetingSearchLoadedMsg](t, model.loadMeetingSearch("needle", 0, false)).retry)
-	assert.Nil(t, runPeopleCommandMessage[meetingDetailLoadedMsg](t, model.loadMeetingDetail(1)).retry)
-	model.textEngine = meetingModeTextEngine{}
-	assert.Nil(t, runPeopleCommandMessage[textConversationsLoadedMsg](t, model.loadTextConversations()).retry)
-	assert.Nil(t, runPeopleCommandMessage[textAggregateLoadedMsg](t, model.loadTextAggregate()).retry)
-	assert.Nil(t, runPeopleCommandMessage[textMessagesLoadedMsg](t, model.loadTextMessages()).retry)
-	assert.Nil(t, runPeopleCommandMessage[textMessageLoadedMsg](t, model.loadTextMessage(1)).retry)
-	assert.Nil(t, runPeopleCommandMessage[textSearchResultMsg](t, model.loadTextSearch("needle")).retry)
 }

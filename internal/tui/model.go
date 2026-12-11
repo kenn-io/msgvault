@@ -2523,8 +2523,7 @@ func retryAllMatchesStage(ctx DeletionContext) func(*Model) tea.Cmd {
 
 // deletionPrepareRetry offers retry only for a failure repeating it can fix.
 func deletionPrepareRetry(err error, retry func(*Model) tea.Cmd) func(*Model) tea.Cmd {
-	var retryable *retryableDeletionError
-	if errors.As(err, &retryable) {
+	if _, ok := errors.AsType[*retryableDeletionError](err); ok {
 		return retry
 	}
 	return nil
