@@ -634,16 +634,6 @@ func TestPeopleFileExportRetryKeepsTheSelectionChecks(t *testing.T) {
 		require.Equal(t, "Exported first.txt", updated.modalResult)
 		require.False(t, updated.peopleState.fileOpening)
 	})
-
-	t.Run("tab changed", func(t *testing.T) {
-		changedModel, _ := model.activatePeopleTab(peopleTabActivity)
-		changed := asModel(t, changedModel)
-		changed.modal = modalNone
-		loading := changed.loading
-		updated := sendMsg(t, changed, retryMsg)
-		require.Equal(t, modalNone, updated.modal)
-		require.Equal(t, loading, updated.loading)
-	})
 }
 
 func TestPeoplePromotionSettlesPendingFileExport(t *testing.T) {

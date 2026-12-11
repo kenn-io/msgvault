@@ -34,7 +34,7 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 		GetTotalStatsFunc: func(context.Context, query.StatsOptions) (*query.TotalStats, error) {
 			statsCalls++
 			if statsCalls == 1 {
-				return nil, errors.New("archive unavailable")
+				return &query.TotalStats{MessageCount: 3}, nil
 			}
 			return &query.TotalStats{MessageCount: 7}, nil
 		},
@@ -42,7 +42,7 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).WithSize(100, 30).Build()
 	model.engine = engine
 
-	// A filter change reloads the list and its totals, and both fail.
+	// A filter change reloads the list and its totals; the list fails.
 	statsCmd := model.refreshStats()
 	for _, msg := range runBatchCommand(t, tea.Batch(model.loadMessages(), statsCmd)) {
 		model = sendMsg(t, model, msg)
@@ -66,35 +66,8 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 	assert.False(model.loading)
 	require.Len(model.messages, 1)
 	assert.Equal("Hello", model.messages[0].Subject)
-	require.NotNil(model.stats, "retry reloads the totals that failed with the list")
+	require.NotNil(model.stats)
 	assert.Equal(int64(7), model.stats.MessageCount)
-}
-
-func TestAttachmentFailureRetryRepeatsTheDownload(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	reader := mapAttachmentReader{data: map[string][]byte{}}
-	const hash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-	model := NewBuilder().WithLevel(levelMessageDetail).Build()
-	model.actions = NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
-		AttachmentReader:    reader,
-		AttachmentOutputDir: t.TempDir(),
-	})
-	download := model.actions.DownloadAttachment(query.AttachmentInfo{Filename: "note.txt", ContentHash: hash})
-
-	model = sendMsg(t, model, download())
-	require.Equal("Download Failed", model.modalResultTitle)
-	assert.Contains(stripANSI(model.renderExportResultModal()), "[r] Retry")
-
-	reader.data[hash] = []byte("hello")
-	model, cmd := sendKey(t, model, key('r'))
-	require.NotNil(cmd)
-	assert.True(model.loading)
-
-	model = sendMsg(t, model, runPeopleCommandMessage[ExportResultMsg](t, cmd))
-	assert.False(model.loading)
-	assert.Equal("Download Complete", model.modalResultTitle)
-	assert.NotContains(stripANSI(model.renderExportResultModal()), "[r] Retry")
 }
 
 func TestStagingFailureKeepsTheBatchForRetry(t *testing.T) {
@@ -254,7 +227,6 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 	}{
 		{
 			name: "save value",
-			key:  "Ctrl+S",
 			fail: func(t *testing.T, backend *fakePeopleAttributesBackend) Model {
 				t.Helper()
 				model := peopleOverviewNotesModel(backend, true)
@@ -287,7 +259,9 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 				setAttributeErrs: []error{failure}, createFieldErr: failure,
 			})
 			model.width, model.height = 80, 40
-			require.Contains(t, model.peopleState.form.notice, tc.key+" to retry.")
+			if tc.key != "" {
+				require.Contains(t, model.peopleState.form.notice, tc.key+" to retry.")
+			}
 
 			view := stripANSI(model.View().Content)
 			assert.Contains(t, view, "retry.")

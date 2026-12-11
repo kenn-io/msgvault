@@ -115,6 +115,7 @@ func TestSaveMessageKeyReportsReadFailureWithoutCreatingFile(t *testing.T) {
 	model = sendMsg(t, model, runPeopleCommandMessage[saveMessageResultMsg](t, cmd))
 
 	assert.Equal("Message Saved", model.modalResultTitle)
+	assert.NotContains(stripANSI(model.renderExportResultModal()), "[r] Retry")
 	assert.FileExists("message-42.eml")
 }
 

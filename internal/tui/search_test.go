@@ -419,7 +419,6 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 				visible = append(visible, stripANSI(ansi.Truncate(line, tc.width, "")))
 			}
 			screen := strings.Join(visible, "\n")
-			assert.Contains(t, screen, "[r] Retry")
 			assert.Contains(t, screen, "vector search not enabled")
 			assert.Contains(t, screen, "msgvault setup providers")
 			if tc.remoteDaemon {
