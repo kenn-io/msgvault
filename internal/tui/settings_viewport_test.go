@@ -268,6 +268,7 @@ func TestSettingsViewportSettingsRestartNotice(t *testing.T) {
 			}
 			assert.Equal(t, 1, strings.Count(view, "Press R to restart msgvault now; running syncs stop."))
 			assert.Contains(t, view, "[R] Restart")
+			assert.NotContains(t, view, "msgvault daemon restart")
 		})
 	}
 }

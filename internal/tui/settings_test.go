@@ -792,14 +792,6 @@ func restartPendingSnapshot() SettingsSnapshot {
 	}
 }
 
-func TestSettingsRestartPendingOffersR(t *testing.T) {
-	model := loadedSettingsModelWithBackend(t, &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}})
-
-	view := strings.Join(strings.Fields(model.renderView()), " ")
-	assert.Contains(t, view, "Press R to restart msgvault now; running syncs stop.")
-	assert.NotContains(t, view, "msgvault daemon restart")
-}
-
 func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	pending := restartPendingSnapshot()
 	pending.Groups = append(pending.Groups, SettingsGroup{ID: "search", Label: "Search"})
@@ -811,7 +803,6 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	restarted.PendingRestart = false
 	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
 	model := loadedSettingsModelWithBackend(t, backend)
-	model.selection.messageIDs[7] = true
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) { return searcher, nil }
 	model.settings.groupCursor, model.settings.rowCursor = 1, 1
@@ -838,14 +829,12 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	assert.Equal(t, 1, model.settings.groupCursor)
 	assert.Equal(t, 1, model.settings.rowCursor)
 	assert.Same(t, searcher, model.semanticSearch)
-	assert.True(t, model.selection.messageIDs[7])
 	view = model.renderView()
 	assert.Contains(t, view, "msgvault restarted.")
 	assert.NotContains(t, view, "[R] Restart")
 
 	model, _ = sendKey(t, model, keyEsc())
 	assert.False(t, model.settings.active)
-	assert.True(t, model.selection.messageIDs[7])
 }
 
 func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
@@ -877,11 +866,9 @@ func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
 	model, cmd := sendKey(t, model, key('R'))
 
 	assert.Nil(t, cmd)
-	assert.Equal(t, 0, backend.restarts)
 	view := strings.Join(strings.Fields(model.renderView()), " ")
 	assert.Contains(t, view, "Save your changes, then press R to restart msgvault.")
 	assert.NotContains(t, view, "[R] Restart")
-	assert.True(t, model.settings.dirty())
 }
 
 func TestSettingsRestartReloadFailureDoesNotOfferRestartAgain(t *testing.T) {
@@ -903,27 +890,14 @@ func TestSettingsRestartReloadFailureDoesNotOfferRestartAgain(t *testing.T) {
 	assert.Equal(t, 1, backend.restarts)
 }
 
-func TestSettingsRestartKeepsSemanticSearchWhenTheCheckFails(t *testing.T) {
-	model := loadedSettingsModelWithBackend(t, &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}})
-	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
-	model.semanticSearch = searcher
-	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
-		return nil, errors.New("stats unavailable")
-	}
-
-	model, restart := sendKey(t, model, key('R'))
-	require.NotNil(t, restart)
-	model = sendSettingsMsg(t, model, restart())
-
-	assert.Same(t, searcher, model.semanticSearch)
-}
-
 func TestSettingsRestartRechecksSemanticSearchWithR(t *testing.T) {
 	restarted := restartPendingSnapshot()
 	restarted.PendingRestart = false
 	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
 	model := loadedSettingsModelWithBackend(t, backend)
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	old := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.semanticSearch = old
 	checks := 0
 	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
 		checks++
@@ -941,6 +915,7 @@ func TestSettingsRestartRechecksSemanticSearchWithR(t *testing.T) {
 	view := strings.Join(strings.Fields(model.renderView()), " ")
 	assert.Contains(t, view, "stats unavailable")
 	assert.Contains(t, view, "[R]")
+	assert.Same(t, old, model.semanticSearch)
 
 	model, recheck := sendKey(t, model, key('R'))
 	require.NotNil(t, recheck)

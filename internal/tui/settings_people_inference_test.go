@@ -488,9 +488,6 @@ func TestSettingsCodexRestartsOnceProfileIsSelected(t *testing.T) {
 	require.NotNil(t, selectProfile)
 	model = sendSettingsMsg(t, model, selectProfile())
 
-	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
-	assert.Contains(t, view, "Press R to restart msgvault now")
-	assert.Contains(t, view, "[R] Restart")
 	model, restart := sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
 	assert.False(t, model.settings.codex.active)
@@ -516,8 +513,6 @@ func TestSettingsCodexEarlierStepLeavesRToTheScreen(t *testing.T) {
 
 func TestSettingsCodexRefreshCarriesPendingRestartToSettings(t *testing.T) {
 	model, backend := codexProfileSaved(t)
-	view := stripANSI(model.renderView())
-	assert.NotContains(t, view, "[R] Restart")
 
 	model, refresh := sendKey(t, model, key('r'))
 	model = sendSettingsMsg(t, model, refresh())

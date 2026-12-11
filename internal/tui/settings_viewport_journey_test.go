@@ -169,7 +169,7 @@ func TestSettingsViewportTinyScreenKeepsPagingAndBack(t *testing.T) {
 			break
 		}
 	}
-	assert.Contains(t, strings.Join(strings.Fields(pages.String()), ""), strings.Join(strings.Fields(settingsRestartNowNotice), ""))
+	assert.Contains(t, strings.Join(strings.Fields(pages.String()), ""), "Restartpending.PressRtorestartmsgvaultnow;runningsyncsstop.")
 	for _, text := range []string{"[p]", "[i]", "[R]"} {
 		assert.Contains(t, pages.String(), text)
 	}
