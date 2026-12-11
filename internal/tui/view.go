@@ -279,11 +279,14 @@ func (m Model) moreSearchResultsHint() string {
 	return "PgDn for more"
 }
 
+// searchTotalDropped is the searchTotalCount of a search that was discarded
+// before it answered. Any later search replaces it with a real count.
+const searchTotalDropped = -2
+
 // searchDropped reports whether a semantic search was discarded before it
 // answered, so an empty list says nothing about what the search would find.
 func (m Model) searchDropped() bool {
-	return m.searchMode == searchModeSemantic && m.semanticSearch == nil &&
-		m.searchQuery != "" && len(m.messages) == 0
+	return m.searchQuery != "" && m.searchTotalCount == searchTotalDropped
 }
 
 // emptyMessagesNotice is the row shown in place of an empty message list.
@@ -297,8 +300,6 @@ func (m Model) emptyMessagesNotice() string {
 // searchCountInfo is the result count shown after the search query.
 func (m Model) searchCountInfo() string {
 	switch {
-	case m.searchDropped():
-		return " (search unavailable, " + m.moreSearchResultsHint() + ")"
 	case m.searchTotalCount > 0:
 		return fmt.Sprintf(" (%d results)", m.searchTotalCount)
 	case m.searchTotalCount == 0:
@@ -307,6 +308,15 @@ func (m Model) searchCountInfo() string {
 		return fmt.Sprintf(" (%d+ results, %s)", len(m.messages), m.moreSearchResultsHint())
 	}
 	return ""
+}
+
+// searchInfo is the query and its outcome shown on the info line. A dropped
+// search leads with its next step so a long query cannot push it off screen.
+func (m Model) searchInfo() string {
+	if m.searchDropped() {
+		return " Search unavailable, " + m.moreSearchResultsHint() + fmt.Sprintf(": %q", m.searchQuery)
+	}
+	return fmt.Sprintf(" Search: %q", m.searchQuery) + m.searchCountInfo()
 }
 
 // buildStatsString builds the stats summary string for the header.
@@ -708,8 +718,7 @@ func (m Model) messageListView() string {
 	} else if m.deletionLoading {
 		infoContent = " Resolving all deletion matches…"
 	} else if m.searchQuery != "" {
-		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
-		infoContent += m.searchCountInfo()
+		infoContent = m.searchInfo()
 		switch m.searchMode {
 		case searchModeFast:
 		case searchModeDeep:

@@ -2170,7 +2170,7 @@ func TestSearchAgainAfterRestartThenEscRestoresTheUnfilteredList(t *testing.T) {
 // semanticSearchAcrossRestart submits a semantic search with Enter, then
 // restarts msgvault from Settings with semantic search turned off and returns
 // to the list before the search answers.
-func semanticSearchAcrossRestart(t *testing.T, searcher *recordingSemanticSearcher) (Model, tea.Msg) {
+func semanticSearchAcrossRestart(t *testing.T, searcher *recordingSemanticSearcher, queryStr string) (Model, tea.Msg) {
 	t.Helper()
 	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
 		WithMessages(query.MessageSummary{ID: 1, Subject: "first in the folder"}).Build()
@@ -2186,7 +2186,7 @@ func semanticSearchAcrossRestart(t *testing.T, searcher *recordingSemanticSearch
 	model, _ = applyInlineSearchKey(t, model, keyTab())
 	model, _ = applyInlineSearchKey(t, model, keyTab())
 	require.Equal(t, searchModeSemantic, model.searchMode)
-	model.searchInput.SetValue("find the invoice")
+	model.searchInput.SetValue(queryStr)
 	model, search := applyInlineSearchKey(t, model, keyEnter())
 	require.NotNil(t, search)
 	pending := model.loadSearch(model.searchQuery) // the search Enter started
@@ -2206,7 +2206,7 @@ func semanticSearchAcrossRestart(t *testing.T, searcher *recordingSemanticSearch
 
 func TestSemanticSearchThatFailsDuringRestartIsDropped(t *testing.T) {
 	searcher := &recordingSemanticSearcher{err: errors.New("daemon went away")}
-	model, results := semanticSearchAcrossRestart(t, searcher)
+	model, results := semanticSearchAcrossRestart(t, searcher, "find the invoice")
 
 	model = sendMsg(t, model, results)
 
@@ -2221,7 +2221,7 @@ func TestSemanticSearchThatLandsAfterRestartIsDropped(t *testing.T) {
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
 		Messages: []query.MessageSummary{{ID: 3, Subject: "from the old daemon"}},
 	}}
-	model, results := semanticSearchAcrossRestart(t, searcher)
+	model, results := semanticSearchAcrossRestart(t, searcher, "find the invoice")
 
 	model = sendMsg(t, model, results)
 
@@ -2239,4 +2239,47 @@ func assertSearchUnavailableShown(t *testing.T, model Model) {
 	assert.NotContains(t, view, "No results found")
 	assert.NotContains(t, view, "0 results")
 	assert.NotContains(t, view, "0+ results")
+}
+
+func TestSemanticSearchThatFoundNothingBeforeRestartKeepsItsResult(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(query.MessageSummary{ID: 1, Subject: "first in the folder"}).Build()
+	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+
+	model, _ = sendKey(t, model, key('/'))
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	require.Equal(t, searchModeSemantic, model.searchMode)
+	model.searchInput.SetValue("find the invoice")
+	model, search := applyInlineSearchKey(t, model, keyEnter())
+	require.NotNil(t, search)
+	model = sendMsg(t, model, model.loadSearch(model.searchQuery)()) // the search Enter started
+	require.Empty(t, model.messages)
+
+	model, load := sendKey(t, model, key(','))
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	model = sendSettingsMsg(t, model, restart())
+	model, _ = sendKey(t, model, keyEsc())
+	require.Nil(t, model.semanticSearch)
+
+	view := model.View().Content
+	assert.Contains(t, view, "No results found")
+	assert.Contains(t, view, "(0 results)")
+	assert.NotContains(t, view, "unavailable")
+}
+
+func TestDroppedSemanticSearchKeepsSearchAgainHintWithLongQueryAt80Columns(t *testing.T) {
+	searcher := &recordingSemanticSearcher{err: errors.New("daemon went away")}
+	model, results := semanticSearchAcrossRestart(t, searcher, "invoices from the accountant about the quarterly tax filing")
+	model = sendMsg(t, model, results)
+	model.width = 80
+
+	assert.Contains(t, model.View().Content, "/ to search again")
 }

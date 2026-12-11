@@ -920,7 +920,19 @@ func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, er
 // would either fail with a modal or show rows from the old daemon.
 func (m *Model) setSemanticSearcher(semantic query.SemanticMessageSearcher) {
 	m.semanticSearch = semantic
-	if semantic == nil && m.searchMode == searchModeSemantic && m.searchQuery != "" && (m.searchLoadingMore || m.loading) {
+	if semantic == nil && m.searchMode == searchModeSemantic && m.searchQuery != "" {
+		m.dropSearchInFlight()
+	}
+}
+
+// dropSearchInFlight discards the request in flight. A dropped first page is
+// marked so its empty list reads as unavailable; a search that already
+// answered keeps its result.
+func (m *Model) dropSearchInFlight() {
+	if m.loading {
+		m.searchTotalCount = searchTotalDropped
+	}
+	if m.searchLoadingMore || m.loading {
 		m.searchLoadingMore, m.loading = false, false
 		m.searchRequestID++
 	}
