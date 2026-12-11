@@ -417,6 +417,33 @@ func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
 	assert.Nil(t, loaded.retry)
 }
 
+func TestFailedBriefGenerationShowsASavedBrief(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	// The daemon saved version 3, then its answer was lost.
+	saved := testPersonBrief()
+	saved.Version = 3
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		brief:             saved,
+		generateErr:       errors.New("connection reset"),
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model, _ = sendKey(t, model, key(':'))
+	model = typePeopleBriefCommand(t, model, "brief generate")
+	model, cmd := sendKey(t, model, keyEnter())
+	require.NotNil(cmd)
+
+	updated, cmd := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	model = asModel(t, updated)
+	require.NotNil(cmd, "the failure reloads the brief")
+	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, cmd))
+
+	require.NotNil(model.peopleState.brief)
+	assert.Equal(3, model.peopleState.brief.Version)
+	assert.Equal(peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+}
+
 func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.T) {
 	assert := assert.New(t)
 	backend := &fakePeopleBriefBackend{
@@ -537,4 +564,5 @@ func TestErrorModalWrapsItsMessageInsideTheTerminal(t *testing.T) {
 	}
 	assert.Contains(t, strings.Join(strings.Fields(text.String()), " "), "narrow the query and retry")
 	assert.Contains(t, box, "╮")
+	assert.Contains(t, box, "[r] Retry")
 }
