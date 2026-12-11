@@ -266,6 +266,7 @@ func TestEngineSemanticSearchRejectsMessageTypeWithoutFreeText(t *testing.T) {
 	})
 
 	require.ErrorContains(t, err, "semantic search requires free text")
+	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
 	assert.Zero(t, requests)
 }
 
