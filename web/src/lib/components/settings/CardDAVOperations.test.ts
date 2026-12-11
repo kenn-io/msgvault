@@ -13,10 +13,10 @@ function warningText(): string | undefined {
 
 const configuredStatus = { configured: true, available: true, credential_configured: true, enabled: true, scheduled: false, schedule: '' };
 
-function conflictRun(id: number, state: string) {
+function conflictRun(id: number, state: string, bindingConflicts: number | undefined = 2) {
   return {
     id, account_id: 1, trigger: 'scheduled', full: false, state,
-    started_at: '2026-08-28T09:00:00Z', books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: 2
+    started_at: '2026-08-28T09:00:00Z', books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: bindingConflicts
   };
 }
 
@@ -277,62 +277,40 @@ describe('CardDAVOperations', () => {
     controller.destroy();
   });
 
-  it('lists binding conflicts from the warning with a dry run, and Sync now closes the list', async () => {
+  it('lists binding conflicts from the warning with a dry run, retries a failed load, and hides the list', async () => {
     const bodies: unknown[] = [];
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input instanceof Request ? input : new Request(input);
+    let response: 'fail' | 'none' | 'conflicts' = 'fail';
+    const controller = new CardDAVController(createAPIClient(async (input) => {
+      const request = input as Request;
       const path = new URL(request.url).pathname;
-      if (path.endsWith('/status')) return Response.json(configuredStatus);
-      if (path.endsWith('/books')) return Response.json({ books: [] });
-      if (path.endsWith('/runs')) return Response.json({ runs: [] });
       if (path.endsWith('/participant-bindings')) {
         bodies.push(await request.json());
+        if (response === 'fail') return Response.json({ error: 'carddav_binding_failed', message: 'failed' }, { status: 500 });
+        if (response === 'none') return Response.json({ ...conflictResult, conflicts: 0, conflict_details: [] });
         return Response.json(conflictResult);
       }
-      if (path.endsWith('/sync')) return new Promise<Response>(() => undefined);
       throw new Error(`Unexpected ${request.method} ${path}`);
-    });
-    const controller = new CardDAVController(createAPIClient(fetchFn));
-    await controller.load();
+    }));
     controller.bindingConflicts = 2;
     render(CardDAVOperations, { controller });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
-
+    expect(await screen.findByText('Unable to load CardDAV binding conflicts.')).toBeDefined();
+    response = 'none';
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry binding conflicts' }));
+    expect(await screen.findByText('No binding conflicts remain.')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide conflicts' }));
+    expect(screen.queryByText('No binding conflicts remain.')).toBeNull();
+    response = 'conflicts';
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
     expect(await screen.findByText('Participant 11: address shared by multiple people, people 3, 7')).toBeDefined();
     expect(screen.getByText('Participant 12: participant already belongs to another person, people 4, 7')).toBeDefined();
-    expect(bodies).toEqual([{ dry_run: true, undo: false }]);
-    await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
-    await waitFor(() => expect(screen.queryByRole('list', { name: 'CardDAV binding conflicts' })).toBeNull());
+    expect(bodies).toEqual([{ dry_run: true, undo: false }, { dry_run: true, undo: false }, { dry_run: true, undo: false }]);
     controller.destroy();
   });
 
-  it('keeps the history conflict list through a retry with the same runs and closes it for a finished run', async () => {
-    let runs = [conflictRun(3, 'running')];
-    const controller = new CardDAVController(createAPIClient(async (input) => {
-      const path = new URL((input as Request).url).pathname;
-      if (path.endsWith('/status')) return Response.json(configuredStatus);
-      if (path.endsWith('/books')) return Response.json({ books: [] });
-      if (path.endsWith('/runs')) return Response.json({ runs });
-      if (path.endsWith('/participant-bindings')) return Response.json(conflictResult);
-      throw new Error(`Unexpected ${path}`);
-    }));
-    await controller.load();
-    render(CardDAVOperations, { controller });
-    const list = () => screen.queryByRole('list', { name: 'CardDAV binding conflicts' });
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
-    await waitFor(() => expect(list()).not.toBeNull());
-    await controller.refreshRuns();
-    expect(list()).not.toBeNull();
-    runs = [conflictRun(3, 'succeeded')];
-    await controller.refreshRuns();
-    await waitFor(() => expect(list()).toBeNull());
-    expect(screen.getByRole('button', { name: 'Show conflicts' })).toBeDefined();
-    controller.destroy();
-  });
-
-  it('closes the history conflict list after a sync even when the history reload fails', async () => {
+  it('offers one Show conflicts and closes its list for a finished or newer run, or a sync whose history reload fails', async () => {
+    let runs = [conflictRun(5, 'running', undefined), conflictRun(3, 'succeeded')];
     let failRuns = false;
     const controller = new CardDAVController(createAPIClient(async (input) => {
       const path = new URL((input as Request).url).pathname;
@@ -340,7 +318,7 @@ describe('CardDAVOperations', () => {
       if (path.endsWith('/books')) return Response.json({ books: [] });
       if (path.endsWith('/runs')) {
         if (failRuns) return Response.json({ error: 'carddav_read_failed', message: 'failed' }, { status: 503 });
-        return Response.json({ runs: [conflictRun(3, 'succeeded')] });
+        return Response.json({ runs });
       }
       if (path.endsWith('/participant-bindings')) return Response.json(conflictResult);
       if (path.endsWith('/sync')) {
@@ -350,62 +328,34 @@ describe('CardDAVOperations', () => {
       throw new Error(`Unexpected ${path}`);
     }));
     await controller.load();
-    render(CardDAVOperations, { controller });
-    const list = () => screen.queryByRole('list', { name: 'CardDAV binding conflicts' });
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
-    await waitFor(() => expect(list()).not.toBeNull());
-    await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
-    await waitFor(() => expect(controller.syncPending).toBe(false));
-    expect(list()).toBeNull();
-    controller.destroy();
-  });
-
-  it('offers one Show conflicts when the last sync and history both report conflicts, and a newer run closes it', async () => {
-    let runs = [conflictRun(3, 'succeeded')];
-    const controller = new CardDAVController(createAPIClient(async (input) => {
-      const path = new URL((input as Request).url).pathname;
-      if (path.endsWith('/status')) return Response.json(configuredStatus);
-      if (path.endsWith('/books')) return Response.json({ books: [] });
-      if (path.endsWith('/runs')) return Response.json({ runs });
-      if (path.endsWith('/participant-bindings')) return Response.json(conflictResult);
-      throw new Error(`Unexpected ${path}`);
-    }));
-    await controller.load();
     controller.bindingConflicts = 2;
     render(CardDAVOperations, { controller });
     const list = () => screen.queryByRole('list', { name: 'CardDAV binding conflicts' });
+    const show = async () => {
+      await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+      await waitFor(() => expect(list()).not.toBeNull());
+    };
 
     expect(screen.getAllByRole('button', { name: 'Show conflicts' })).toHaveLength(1);
     expect(screen.queryByText('Some syncs found binding conflicts.')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
-    await waitFor(() => expect(list()).not.toBeNull());
-    runs = [conflictRun(4, 'succeeded'), conflictRun(3, 'succeeded')];
+    await show();
+    await controller.refreshRuns();
+    expect(list()).not.toBeNull();
+    runs = [conflictRun(5, 'succeeded'), conflictRun(3, 'succeeded')];
     await controller.refreshRuns();
     await waitFor(() => expect(list()).toBeNull());
-    controller.destroy();
-  });
-
-  it('retries a failed conflict load and shows when none remain', async () => {
-    let fail = true;
-    const controller = new CardDAVController(createAPIClient(async (input) => {
-      const path = new URL((input as Request).url).pathname;
-      if (path.endsWith('/participant-bindings')) {
-        if (fail) return Response.json({ error: 'carddav_binding_failed', message: 'failed' }, { status: 500 });
-        return Response.json({ ...conflictResult, conflicts: 0, conflict_details: [] });
-      }
-      throw new Error(`Unexpected ${path}`);
-    }));
-    controller.bindingConflicts = 1;
-    render(CardDAVOperations, { controller });
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
-    expect(await screen.findByText('Unable to load CardDAV binding conflicts.')).toBeDefined();
-    fail = false;
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry binding conflicts' }));
-    expect(await screen.findByText('No binding conflicts remain.')).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Hide conflicts' }));
-    expect(screen.queryByText('No binding conflicts remain.')).toBeNull();
+    await show();
+    runs = [conflictRun(6, 'succeeded'), ...runs];
+    await controller.refreshRuns();
+    await waitFor(() => expect(list()).toBeNull());
+    // Only history reports conflicts now, so the sync itself must close the list.
+    controller.bindingConflicts = undefined;
+    expect(await screen.findByText('Some syncs found binding conflicts.')).toBeDefined();
+    await show();
+    await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+    await waitFor(() => expect(controller.syncPending).toBe(false));
+    expect(list()).toBeNull();
+    expect(screen.getByText('Some syncs found binding conflicts.')).toBeDefined();
     controller.destroy();
   });
 });

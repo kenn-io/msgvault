@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -27,51 +28,50 @@ func (s *cardDAVBindingOptionsStore) ReconcileCardDAVParticipantBindingsContext(
 	return &store.CardDAVParticipantBindingResult{}, nil
 }
 
-func TestCardDAVParticipantBindingHTTPPreviewApplyUndo(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := &cardDAVBindingOptionsStore{stubIdentityCacheStore: newStubIdentityCacheStore(testutil.NewTestStore(t))}
-	home := t.TempDir()
-	srv := NewServer(&config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}, st, nil, testLogger())
-	call := func(body string) {
-		t.Helper()
-		response := personRequest(t, srv, http.MethodPost, "/api/v1/carddav/participant-bindings", []byte(body), "")
-		require.Equal(http.StatusOK, response.Code, response.Body.String())
-	}
-	call(`{"dry_run":true}`)
-	assert.Zero(st.refreshCalls)
-	call(`{}`)
-	assert.Equal(1, st.refreshCalls)
-	call(`{"dry_run":true,"undo":true}`)
-	assert.Equal(1, st.refreshCalls)
-	call(`{"undo":true}`)
-	assert.Equal(2, st.refreshCalls)
-	assert.Equal([]store.CardDAVParticipantBindingOptions{{DryRun: true}, {}, {DryRun: true, Undo: true}, {Undo: true}}, st.options)
-}
-
-func TestCardDAVParticipantBindingPreviewRunsWhileGateHeld(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
+func TestCardDAVParticipantBindingHTTPPreviewApplyUndo(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
 	assert := assert.New(t)
 	require := require.New(t)
 	oldLimit := operationGateWaitLimit
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
 	gate := NewSerialOperationGate()
-	release, ok := gate.BeginLabeledWorkContext(t.Context(), "sync")
-	require.True(ok)
-	defer release()
 	st := &cardDAVBindingOptionsStore{stubIdentityCacheStore: newStubIdentityCacheStore(testutil.NewTestStore(t))}
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger(), OperationGate: gate})
-	preview := personRequest(t, srv, http.MethodPost, "/api/v1/carddav/participant-bindings", []byte(`{"dry_run":true}`), "")
-	require.Equal(http.StatusOK, preview.Code, preview.Body.String())
+	home := t.TempDir()
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}, Store: st, Logger: testLogger(), OperationGate: gate})
+	call := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return personRequest(t, srv, http.MethodPost, "/api/v1/carddav/participant-bindings", []byte(body), "")
+	}
+	ok := func(body string) {
+		t.Helper()
+		response := call(body)
+		require.Equal(http.StatusOK, response.Code, response.Body.String())
+	}
+	ok(`{"dry_run":true}`)
+	assert.Zero(st.refreshCalls)
+	ok(`{}`)
+	assert.Equal(1, st.refreshCalls)
+	ok(`{"dry_run":true,"undo":true}`)
+	assert.Equal(1, st.refreshCalls)
+	ok(`{"undo":true}`)
+	assert.Equal(2, st.refreshCalls)
+	assert.Equal([]store.CardDAVParticipantBindingOptions{{DryRun: true}, {}, {DryRun: true, Undo: true}, {Undo: true}}, st.options)
+
+	// While a sync holds the gate, a preview still runs; apply and undo wait and fail.
+	release, held := gate.BeginLabeledWorkContext(t.Context(), "sync")
+	require.True(held)
+	defer release()
+	ok(`{"dry_run":true}`)
 	for _, body := range []string{`{}`, `{"undo":true}`} {
-		write := personRequest(t, srv, http.MethodPost, "/api/v1/carddav/participant-bindings", []byte(body), "")
+		write := call(body)
 		require.Equal(http.StatusServiceUnavailable, write.Code, write.Body.String())
 		var failure ErrorResponse
 		require.NoError(json.Unmarshal(write.Body.Bytes(), &failure))
 		assert.Equal("operation_in_progress", failure.Error)
 	}
-	assert.Equal([]store.CardDAVParticipantBindingOptions{{DryRun: true}}, st.options, "apply and undo must not reach the store while the gate is held")
-	assert.Zero(st.refreshCalls)
+	assert.Equal(store.CardDAVParticipantBindingOptions{DryRun: true}, st.options[len(st.options)-1])
+	assert.Len(st.options, 5, "apply and undo must not reach the store while the gate is held")
+	assert.Equal(2, st.refreshCalls)
 }
 
 type cardDAVMutationFixture struct {
