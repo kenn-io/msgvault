@@ -85,7 +85,44 @@ func Format(q *Query) string {
 	if q.SmallerThan != nil {
 		parts = append(parts, "smaller:"+strconv.FormatInt(*q.SmallerThan, 10))
 	}
+	parts = appendExcludedParts(parts, q.Exclude)
 	return strings.Join(parts, " ")
+}
+
+func appendExcludedParts(parts []string, excl Exclusions) []string {
+	for _, term := range excl.TextTerms {
+		parts = append(parts, "-"+formatSearchValue(term, true))
+	}
+	parts = appendSearchOperators(parts, "-from", excl.FromAddrs)
+	parts = appendSearchOperators(parts, "-to", excl.ToAddrs)
+	parts = appendSearchOperators(parts, "-cc", excl.CcAddrs)
+	parts = appendSearchOperators(parts, "-bcc", excl.BccAddrs)
+	parts = appendSearchOperators(parts, "-subject", excl.SubjectTerms)
+	parts = appendSearchOperators(parts, "-label", excl.Labels)
+	parts = appendSearchOperators(parts, "-filename", excl.Filenames)
+	parts = appendSearchOperators(parts, "-list", excl.ListIDs)
+	parts = appendSearchOperators(parts, "-account", excl.AccountAddrs)
+	parts = appendSearchOperators(parts, "-received", excl.ReceivedAddrs)
+	parts = appendSearchOperators(parts, "-message_type", excl.MessageTypes)
+	for _, conversationID := range excl.ConversationIDs {
+		parts = append(parts, "-conversation_id:"+strconv.FormatInt(conversationID, 10))
+	}
+	if excl.HasAttachment != nil && *excl.HasAttachment {
+		parts = append(parts, "-has:attachment")
+	}
+	if excl.BeforeDate != nil {
+		parts = append(parts, "-before:"+formatSearchTime(*excl.BeforeDate))
+	}
+	if excl.AfterDate != nil {
+		parts = append(parts, "-after:"+formatSearchTime(*excl.AfterDate))
+	}
+	if excl.LargerThan != nil {
+		parts = append(parts, "-larger:"+strconv.FormatInt(*excl.LargerThan, 10))
+	}
+	if excl.SmallerThan != nil {
+		parts = append(parts, "-smaller:"+strconv.FormatInt(*excl.SmallerThan, 10))
+	}
+	return parts
 }
 
 func formatSearchTime(value time.Time) string {
@@ -121,5 +158,6 @@ func searchValueNeedsQuotes(value string, standalone bool) bool {
 		}
 	}
 	return standalone && (strings.Contains(value, ":") ||
-		strings.HasPrefix(strings.ToLower(value), "message_type="))
+		strings.HasPrefix(strings.ToLower(value), "message_type=") ||
+		strings.HasPrefix(value, "-"))
 }

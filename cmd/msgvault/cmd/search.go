@@ -86,6 +86,11 @@ messages attributed to that address.
 List-Id values are matched as case-insensitive literal substrings. Quote values
 that contain spaces. Repeating list: or list-id: requires every value to match.
 Bare words and "quoted phrases" perform full-text search in the default mode.
+Prefix a word, "quoted phrase", or filter operator with - to exclude matches,
+for example -label:SPAM, -from:alerts@example.com, -draft, or -"weekly digest".
+Quote a query that starts with - or pass -- before it so the shell and CLI do
+not parse it as a flag. Hyphenated words like co-op stay literal, and quoting
+"-word" searches for the leading hyphen literally.
 Use | between alternatives, for example invoice from:alice | receipt from:bob.
 filename: values use case-insensitive literal substring matching, including
 %, _, and backslashes. Repeat filename: to require every value to match.

@@ -58,3 +58,45 @@ func TestEscapeTSQueryTerm(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLiteFTSExpr(t *testing.T) {
+	tests := []struct {
+		name      string
+		terms     []string
+		separator string
+		want      string
+	}{
+		{"and_terms", []string{"security", "alert"}, " ", `"security"* "alert"*`},
+		{"or_terms", []string{"sam", "weekly digest"}, " OR ", `"sam"* OR "weekly digest"*`},
+		{"drops_tokenless_terms", []string{"hello", "-", "!!!", "---", "world"}, " ", `"hello"* "world"*`},
+		{"all_tokenless_returns_empty", []string{"-", "---", "!!!"}, " OR ", ""},
+		{"escapes_quotes_and_strips_stars", []string{`a"b*c`}, " ", `"a""bc"*`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, SQLiteFTSExpr(tc.terms, tc.separator))
+		})
+	}
+}
+
+func TestPostgreSQLSearchExcludeClauses(t *testing.T) {
+	var args []any
+	clauses := PostgreSQLSearchExcludeClauses([]string{"sam", "weekly digest", "---"}, false, func(v any) string {
+		args = append(args, v)
+		return "?"
+	})
+	assert.Len(t, clauses, 2)
+	assert.Equal(t, []any{"sam:*", "weekly & digest:*"}, args)
+	assert.Contains(t, clauses[0], "NOT COALESCE(")
+	assert.Contains(t, clauses[1], "weekly <-> digest:*")
+
+	// Body-only exclusions scope to weight D / search_fts_fields[5].
+	var bodyArgs []any
+	bodyClauses := PostgreSQLSearchExcludeClauses([]string{"sam"}, true, func(v any) string {
+		bodyArgs = append(bodyArgs, v)
+		return "?"
+	})
+	assert.Len(t, bodyClauses, 1)
+	assert.Equal(t, []any{"sam:*"}, bodyArgs)
+	assert.Contains(t, bodyClauses[0], "sam:*D")
+}

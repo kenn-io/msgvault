@@ -653,7 +653,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			plan := s.buildMessageSearchCriteria(branch, ftsAvailable, true)
 			return plan.conditions, plan.args
 		})
-		return messageSearchSQL{conditions: conditions, where: strings.Join(conditions, " AND "), args: args, orderBy: messageSearchDateOrder, fts: ftsAvailable && q.HasTextTerms()}
+		return messageSearchSQL{conditions: conditions, where: strings.Join(conditions, " AND "), args: args, orderBy: messageSearchDateOrder, fts: ftsAvailable && q.HasAnyTextTerms()}
 	}
 	var conditions []string
 	var args []any
@@ -921,6 +921,137 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, arg)
 	}
 
+	// Excluded criteria (-word, -op:value). Placed after positive operators so
+	// preferOperatorLookups still sees positive operators at index 0.
+	ftsUsed := ftsEnabled
+	if len(q.Exclude.TextTerms) > 0 {
+		if ftsAvailable {
+			if where, exclArgs := s.dialect.FTSExcludeClause(q.Exclude.TextTerms); where != "" {
+				conditions = append(conditions, where)
+				args = append(args, exclArgs...)
+				ftsUsed = true
+			}
+		} else {
+			for _, term := range q.Exclude.TextTerms {
+				if !hasFTSToken(term) {
+					continue
+				}
+				like := "%" + escapeLike(strings.ToLower(term)) + "%"
+				conditions = append(conditions,
+					`NOT (LOWER(COALESCE(m.subject, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(m.snippet, '')) LIKE ? ESCAPE '\')`)
+				args = append(args, like, like)
+			}
+		}
+	}
+	for _, term := range q.Exclude.SubjectTerms {
+		if strings.TrimSpace(term) == "" {
+			continue
+		}
+		conditions = append(conditions, `NOT (LOWER(COALESCE(m.subject, '')) LIKE LOWER(?) ESCAPE '\')`)
+		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
+	}
+	for _, listID := range q.Exclude.ListIDs {
+		if strings.TrimSpace(listID) == "" {
+			continue
+		}
+		conditions = append(conditions, fmt.Sprintf(`NOT (%s LIKE %s ESCAPE '\')`,
+			s.dialect.UnicodeLowerExpression("COALESCE(m.list_id, '')"),
+			s.dialect.UnicodeLowerExpression("?")))
+		args = append(args, "%"+escapeLike(strings.ToLower(listID))+"%")
+	}
+	for _, filename := range q.Exclude.Filenames {
+		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s LIKE %s ESCAPE '\')`,
+			s.dialect.UnicodeLowerExpression("COALESCE(fa.filename, '')"), s.dialect.UnicodeLowerExpression("?")))
+		args = append(args, "%"+escapeLike(filename)+"%")
+	}
+	if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "m"); len(exclAccountConds) > 0 {
+		conditions = append(conditions, exclAccountConds...)
+		args = append(args, exclAccountArgs...)
+	}
+	if len(q.Exclude.MessageTypes) > 0 {
+		var parts, exact []string
+		for _, typ := range q.Exclude.MessageTypes {
+			if IsEmailMessageType(typ) {
+				continue
+			}
+			exact = append(exact, typ)
+		}
+		if len(exact) < len(q.Exclude.MessageTypes) {
+			parts = append(parts,
+				"(m.message_type = ? OR m.message_type = '' OR m.message_type IS NULL)")
+			args = append(args, MessageTypeEmail)
+		}
+		if len(exact) > 0 {
+			placeholders := make([]string, len(exact))
+			for i, typ := range exact {
+				placeholders[i] = "?"
+				args = append(args, typ)
+			}
+			parts = append(parts, "COALESCE(m.message_type, '') IN ("+strings.Join(placeholders, ",")+")")
+		}
+		conditions = append(conditions, "NOT ("+strings.Join(parts, " OR ")+")")
+	}
+	if len(q.Exclude.ConversationIDs) > 0 {
+		placeholders := make([]string, len(q.Exclude.ConversationIDs))
+		for i, id := range q.Exclude.ConversationIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		conditions = append(conditions,
+			"(m.conversation_id IS NULL OR m.conversation_id NOT IN ("+strings.Join(placeholders, ",")+"))")
+	}
+	if q.Exclude.HasAttachment != nil && *q.Exclude.HasAttachment {
+		conditions = append(conditions, "NOT COALESCE("+s.dialect.BoolTrueExpr("m.has_attachments")+", FALSE)")
+	}
+	if q.Exclude.LargerThan != nil {
+		conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate <= ?)")
+		args = append(args, *q.Exclude.LargerThan)
+	}
+	if q.Exclude.SmallerThan != nil {
+		conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate >= ?)")
+		args = append(args, *q.Exclude.SmallerThan)
+	}
+	if q.Exclude.AfterDate != nil {
+		conditions = append(conditions, "("+timestampExpr+" IS NULL OR "+timestampExpr+" < "+boundExpr+")")
+		args = append(args, q.Exclude.AfterDate.UTC())
+	}
+	if q.Exclude.BeforeDate != nil {
+		conditions = append(conditions, "("+timestampExpr+" IS NULL OR "+timestampExpr+" >= "+boundExpr+")")
+		args = append(args, q.Exclude.BeforeDate.UTC())
+	}
+	for _, address := range q.Exclude.FromAddrs {
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		conditions = append(conditions, "NOT ("+condition+")")
+		args = append(args, senderArgs...)
+	}
+	for _, group := range []struct {
+		role  string
+		addrs []string
+	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
+		for _, addr := range group.addrs {
+			arg := "%" + escapeLike(strings.ToLower(addr)) + "%"
+			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
+			SELECT 1 FROM message_recipients mr2
+			JOIN participants p2 ON p2.id = mr2.participant_id
+			WHERE mr2.message_id = m.id
+			AND mr2.recipient_type = '%s'
+			AND LOWER(p2.email_address) LIKE ? ESCAPE '\'
+			AND %s
+		)`, group.role, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
+			args = append(args, arg)
+		}
+	}
+	for _, lbl := range q.Exclude.Labels {
+		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
+		conditions = append(conditions, `NOT EXISTS (
+			SELECT 1 FROM message_labels ml2
+			JOIN labels l2 ON l2.id = ml2.label_id
+			WHERE ml2.message_id = m.id
+			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+		)`)
+		args = append(args, arg)
+	}
+
 	orderBy := messageSearchDateOrder
 	var orderArgs []any
 	var rank string
@@ -933,7 +1064,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 	return messageSearchSQL{
 		operators: operators, conditions: conditions, join: ftsJoin, where: strings.Join(conditions, " AND "), orderBy: orderBy,
-		args: args, orderArgs: orderArgs, rank: rank, fts: ftsEnabled,
+		args: args, orderArgs: orderArgs, rank: rank, fts: ftsUsed,
 	}
 }
 

@@ -80,10 +80,17 @@ type Dialect interface {
 	// tsquery support prefix matching via dialect-appropriate syntax.
 	BuildFTSTerm(terms []string) (expr string, arg string)
 
+	// BuildFTSExclude converts excluded text terms into a SQL predicate and
+	// bound arguments that drop messages matching any usable term.
+	BuildFTSExclude(terms []string) (expr string, args []any)
+
 	// BuildFTSBodyTerm is the exact-body counterpart to BuildFTSTerm.
 	// SQLite scopes the FTS5 query to its body column; PostgreSQL restricts
 	// tsquery lexemes to weight D in the versioned search_fts layout.
 	BuildFTSBodyTerm(terms []string) (expr string, arg string)
+
+	// BuildFTSBodyExclude is the exact-body counterpart to BuildFTSExclude.
+	BuildFTSBodyExclude(terms []string) (expr string, args []any)
 
 	// FTSBodySearchReadinessSQL returns a query that yields true when the
 	// backend's body-search layout is ready, or "" when no version probe is
@@ -183,12 +190,28 @@ func (SQLiteQueryDialect) BuildFTSTerm(terms []string) (expr string, arg string)
 	return "messages_fts MATCH ?", strings.Join(ftsTerms, " ")
 }
 
+func (SQLiteQueryDialect) BuildFTSExclude(terms []string) (expr string, args []any) {
+	arg := sqldialect.SQLiteFTSExpr(terms, " OR ")
+	if arg == "" {
+		return "", nil
+	}
+	return "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", []any{arg}
+}
+
 func (d SQLiteQueryDialect) BuildFTSBodyTerm(terms []string) (expr string, arg string) {
 	expr, arg = d.BuildFTSTerm(terms)
 	if arg == "" {
 		return expr, arg
 	}
 	return expr, "body : (" + arg + ")"
+}
+
+func (SQLiteQueryDialect) BuildFTSBodyExclude(terms []string) (expr string, args []any) {
+	arg := sqldialect.SQLiteFTSExpr(terms, " OR ")
+	if arg == "" {
+		return "", nil
+	}
+	return "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", []any{"body : (" + arg + ")"}
 }
 
 func (SQLiteQueryDialect) FTSBodySearchReadinessSQL() string { return "" }
@@ -266,12 +289,34 @@ func (PostgreSQLQueryDialect) BuildFTSTerm(terms []string) (expr string, arg str
 	return sqldialect.PostgreSQLSearchPredicate("?", terms), arg
 }
 
+func (PostgreSQLQueryDialect) BuildFTSExclude(terms []string) (expr string, args []any) {
+	clauses := sqldialect.PostgreSQLSearchExcludeClauses(terms, false, func(v any) string {
+		args = append(args, v)
+		return "?"
+	})
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return strings.Join(clauses, " AND "), args
+}
+
 func (PostgreSQLQueryDialect) BuildFTSBodyTerm(terms []string) (expr string, arg string) {
 	arg = sqldialect.TSQuery(terms, "", " & ")
 	if arg == "" {
 		return "FALSE", ""
 	}
 	return sqldialect.PostgreSQLBodyPredicate("?", terms), arg
+}
+
+func (PostgreSQLQueryDialect) BuildFTSBodyExclude(terms []string) (expr string, args []any) {
+	clauses := sqldialect.PostgreSQLSearchExcludeClauses(terms, true, func(v any) string {
+		args = append(args, v)
+		return "?"
+	})
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return strings.Join(clauses, " AND "), args
 }
 
 func (PostgreSQLQueryDialect) FTSBodySearchReadinessSQL() string {

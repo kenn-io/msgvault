@@ -833,15 +833,24 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 	}
 
 	keyCondition := aggregateSearchKeyCondition(e.dialect, groupBy, "mr", "p", "l")
-	if len(q.TextTerms) > 0 && keyCondition != "" {
+	if (len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) && keyCondition != "" {
 		textTerms := q.TextTerms
+		exclTextTerms := q.Exclude.TextTerms
 		q.TextTerms = nil
+		q.Exclude.TextTerms = nil
 		searchConds, searchArgs, ftsJoin := e.buildSearchCriteria(ctx, q, rowIDs)
 		conditions = append(conditions, searchConds...)
 		args = append(args, searchArgs...)
-		textConds, textArgs := e.buildAggregateTextSearchConditions(ctx, textTerms, keyCondition)
-		conditions = append(conditions, textConds...)
-		args = append(args, textArgs...)
+		if len(textTerms) > 0 {
+			textConds, textArgs := e.buildAggregateTextSearchConditions(ctx, textTerms, keyCondition, false)
+			conditions = append(conditions, textConds...)
+			args = append(args, textArgs...)
+		}
+		if len(exclTextTerms) > 0 {
+			textConds, textArgs := e.buildAggregateTextSearchConditions(ctx, exclTextTerms, keyCondition, true)
+			conditions = append(conditions, textConds...)
+			args = append(args, textArgs...)
+		}
 		return ftsJoin, conditions, args
 	}
 
@@ -898,7 +907,7 @@ func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) st
 }
 
 func (e *SQLiteEngine) buildAggregateTextSearchConditions(
-	ctx context.Context, terms []string, keyCondition string,
+	ctx context.Context, terms []string, keyCondition string, negate bool,
 ) ([]string, []any) {
 	conditions := make([]string, 0, len(terms))
 	var args []any
@@ -908,7 +917,7 @@ func (e *SQLiteEngine) buildAggregateTextSearchConditions(
 		var textArgs []any
 		if hasFTS {
 			expr, arg := e.dialect.BuildFTSTerm([]string{term})
-			if e.dialect.FTSJoin() != "" {
+			if arg != "" && e.dialect.FTSJoin() != "" {
 				expr = store.SQLiteFTSRowIDCondition(expr)
 			}
 			textCondition = expr
@@ -916,12 +925,16 @@ func (e *SQLiteEngine) buildAggregateTextSearchConditions(
 				textArgs = append(textArgs, arg)
 			}
 		} else {
-			textCondition = `(LOWER(m.subject) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\')`
+			textCondition = `(LOWER(COALESCE(m.subject, '')) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(m.snippet, '')) LIKE LOWER(?) ESCAPE '\')`
 			pattern := "%" + escapeSQLiteLike(term) + "%"
 			textArgs = append(textArgs, pattern, pattern)
 		}
 
-		conditions = append(conditions, "("+textCondition+" OR "+keyCondition+")")
+		combined := "(" + textCondition + " OR " + keyCondition + ")"
+		if negate {
+			combined = "NOT COALESCE(" + combined + ", FALSE)"
+		}
+		conditions = append(conditions, combined)
 		args = append(args, textArgs...)
 		args = append(args, "%"+escapeSQLiteLike(term)+"%")
 	}
@@ -941,7 +954,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 	keyCondition := aggregateSearchKeyCondition(e.dialect, groupBy, "mr_key", "p_key", "l_key")
 	var conditions []string
 	var args []any
-	if groupBy == ViewLabels && (len(q.Labels) > 0 || len(q.TextTerms) > 0) {
+	if groupBy == ViewLabels && (len(q.Labels) > 0 || len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) {
 		var labelRowConditions []string
 		var labelRowArgs []any
 		labelParts := make([]string, 0, len(q.Labels))
@@ -956,10 +969,16 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 		q.Labels = nil
 
 		if len(q.TextTerms) > 0 {
-			textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.TextTerms, keyCondition)
+			textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.TextTerms, keyCondition, false)
 			labelRowConditions = append(labelRowConditions, textConditions...)
 			labelRowArgs = append(labelRowArgs, textArgs...)
 			q.TextTerms = nil
+		}
+		if len(q.Exclude.TextTerms) > 0 {
+			textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.Exclude.TextTerms, keyCondition, true)
+			labelRowConditions = append(labelRowConditions, textConditions...)
+			labelRowArgs = append(labelRowArgs, textArgs...)
+			q.Exclude.TextTerms = nil
 		}
 
 		conditions = append(conditions,
@@ -970,7 +989,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 		args = append(args, searchArgs...)
 		return conditions, args, ftsJoin
 	}
-	if len(q.TextTerms) == 0 || keyCondition == "" {
+	if (len(q.TextTerms) == 0 && len(q.Exclude.TextTerms) == 0) || keyCondition == "" {
 		searchConditions, searchArgs, ftsJoin := e.buildSearchCriteria(ctx, q, rowIDs)
 		conditions = append(conditions, searchConditions...)
 		args = append(args, searchArgs...)
@@ -978,14 +997,27 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 	}
 
 	textTerms := q.TextTerms
+	exclTextTerms := q.Exclude.TextTerms
 	q.TextTerms = nil
+	q.Exclude.TextTerms = nil
 	searchConditions, searchArgs, ftsJoin := e.buildSearchCriteria(ctx, q, rowIDs)
 	conditions = append(conditions, searchConditions...)
 	args = append(args, searchArgs...)
-	textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, textTerms, keyCondition)
+	var keyTextConditions []string
+	var keyTextArgs []any
+	if len(textTerms) > 0 {
+		tc, ta := e.buildAggregateTextSearchConditions(ctx, textTerms, keyCondition, false)
+		keyTextConditions = append(keyTextConditions, tc...)
+		keyTextArgs = append(keyTextArgs, ta...)
+	}
+	if len(exclTextTerms) > 0 {
+		tc, ta := e.buildAggregateTextSearchConditions(ctx, exclTextTerms, keyCondition, true)
+		keyTextConditions = append(keyTextConditions, tc...)
+		keyTextArgs = append(keyTextArgs, ta...)
+	}
 	conditions = append(conditions,
-		aggregateStatsSearchKeyCondition(groupBy, strings.Join(textConditions, " AND ")))
-	args = append(args, textArgs...)
+		aggregateStatsSearchKeyCondition(groupBy, strings.Join(keyTextConditions, " AND ")))
+	args = append(args, keyTextArgs...)
 	return conditions, args, ftsJoin
 }
 
@@ -2218,7 +2250,9 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		if e.hasFTSTable(ctx) {
 			ftsJoin = e.dialect.FTSJoin()
 			expr, arg := e.dialect.BuildFTSTerm(q.TextTerms)
-			if rowIDs && ftsJoin != "" {
+			if arg == "" {
+				ftsJoin = ""
+			} else if rowIDs && ftsJoin != "" {
 				expr = store.SQLiteFTSRowIDCondition(expr)
 				ftsJoin = ""
 			}
@@ -2245,7 +2279,151 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		conditions, args, "m.conversation_id", q.ConversationIDs,
 	)
 
+	// Excluded criteria (-word, -op:value).
+	conditions, args = e.appendSQLiteExclusionConditions(ctx, conditions, args, q)
+
 	return conditions, args, ftsJoin
+}
+
+func (e *SQLiteEngine) appendSQLiteExclusionConditions(
+	ctx context.Context, conditions []string, args []any, q *search.Query,
+) ([]string, []any) {
+	excl := q.Exclude
+	if excl.IsEmpty() {
+		return conditions, args
+	}
+
+	conditions, args = e.appendSQLiteExcludeAddressCondition(ctx, conditions, args, excl.FromAddrs, "from")
+	conditions, args = e.appendSQLiteExcludeAddressCondition(ctx, conditions, args, excl.ToAddrs, "to")
+	conditions, args = e.appendSQLiteExcludeAddressCondition(ctx, conditions, args, excl.CcAddrs, "cc")
+	conditions, args = e.appendSQLiteExcludeAddressCondition(ctx, conditions, args, excl.BccAddrs, "bcc")
+
+	for _, label := range excl.Labels {
+		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
+			SELECT 1 FROM message_labels ml_lbl
+			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
+			WHERE ml_lbl.message_id = m.id
+			  AND %s
+		)`, metadataContainsExpression(e.dialect, "l_lbl.name")))
+		args = append(args, "%"+escapeSQLiteLike(label)+"%")
+	}
+	for _, term := range excl.SubjectTerms {
+		conditions = append(conditions, "NOT ("+metadataContainsExpression(e.dialect, "m.subject")+")")
+		args = append(args, "%"+escapeSQLiteLike(term)+"%")
+	}
+	for _, listID := range excl.ListIDs {
+		if strings.TrimSpace(listID) == "" {
+			continue
+		}
+		conditions = append(conditions, "NOT ("+metadataContainsExpression(e.dialect, "m.list_id")+")")
+		args = append(args, "%"+escapeSQLiteLike(listID)+"%")
+	}
+	if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "m"); len(exclAccountConds) > 0 {
+		conditions = append(conditions, exclAccountConds...)
+		args = append(args, exclAccountArgs...)
+	}
+	for _, filename := range excl.Filenames {
+		conditions = append(conditions, "NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+metadataContainsExpression(e.dialect, "fa.filename")+")")
+		args = append(args, "%"+escapeSQLiteLike(filename)+"%")
+	}
+	if len(excl.MessageTypes) > 0 {
+		condition, conditionArgs := sqliteMessageTypeCondition("m", excl.MessageTypes)
+		if condition != "" {
+			conditions = append(conditions, "NOT COALESCE("+condition+", FALSE)")
+			args = append(args, conditionArgs...)
+		}
+	}
+	if excl.HasAttachment != nil && *excl.HasAttachment {
+		conditions = append(conditions, "NOT COALESCE("+e.dialect.BoolTrueExpr("m.has_attachments")+", FALSE)")
+	}
+	if excl.AfterDate != nil {
+		conditions = append(conditions, "(m.sent_at IS NULL OR "+e.dialect.DateComparison("m.sent_at", "<")+")")
+		args = append(args, e.dialect.DateParam(*excl.AfterDate))
+	}
+	if excl.BeforeDate != nil {
+		conditions = append(conditions, "(m.sent_at IS NULL OR "+e.dialect.DateComparison("m.sent_at", ">=")+")")
+		args = append(args, e.dialect.DateParam(*excl.BeforeDate))
+	}
+	if excl.LargerThan != nil {
+		conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate <= ?)")
+		args = append(args, *excl.LargerThan)
+	}
+	if excl.SmallerThan != nil {
+		conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate >= ?)")
+		args = append(args, *excl.SmallerThan)
+	}
+	if len(excl.ConversationIDs) > 0 {
+		placeholders := make([]string, len(excl.ConversationIDs))
+		for i, id := range excl.ConversationIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		conditions = append(conditions, "(m.conversation_id IS NULL OR m.conversation_id NOT IN ("+strings.Join(placeholders, ",")+"))")
+	}
+	if len(excl.TextTerms) > 0 {
+		if e.hasFTSTable(ctx) {
+			if expr, exclArgs := e.dialect.BuildFTSExclude(excl.TextTerms); expr != "" {
+				conditions = append(conditions, expr)
+				args = append(args, exclArgs...)
+			}
+		} else {
+			for _, term := range excl.TextTerms {
+				if term == "" {
+					continue
+				}
+				likeTerm := "%" + escapeSQLiteLike(term) + "%"
+				conditions = append(conditions,
+					"NOT (LOWER(COALESCE(m.subject, '')) LIKE LOWER(?) ESCAPE '\\' OR LOWER(COALESCE(m.snippet, '')) LIKE LOWER(?) ESCAPE '\\')")
+				args = append(args, likeTerm, likeTerm)
+			}
+		}
+	}
+
+	return conditions, args
+}
+
+func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
+	ctx context.Context,
+	conditions []string,
+	args []any,
+	addresses []string,
+	recipientType string,
+) ([]string, []any) {
+	if len(addresses) == 0 {
+		return conditions, args
+	}
+	if recipientType == "from" {
+		for _, address := range addresses {
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
+			conditions = append(conditions, "m.id NOT IN ("+matching+")")
+			args = append(args, senderArgs...)
+		}
+		return conditions, args
+	}
+	parts := make([]string, 0, len(addresses))
+	matchArgs := make([]any, 0, len(addresses)*2)
+	for _, address := range addresses {
+		switch {
+		case strings.HasPrefix(address, "@"):
+			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)
+			matchArgs = append(matchArgs, "%"+escapeSQLiteLike(strings.ToLower(address)))
+		default:
+			lower := strings.ToLower(address)
+			parts = append(parts, `((LOWER(p_addr.email_address) = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+
+				`) OR (p_addr.phone_number = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'phone'", "p_addr.phone_number")+`))`)
+			matchArgs = append(matchArgs, lower, lower)
+		}
+	}
+	conditions = append(conditions, fmt.Sprintf(`m.id NOT IN (
+		SELECT mr_addr.message_id FROM message_recipients mr_addr
+		WHERE mr_addr.recipient_type = ?
+		  AND mr_addr.participant_id IN (
+			SELECT p_addr.id FROM participants p_addr WHERE %s
+		  )
+	)`, strings.Join(parts, " OR ")))
+	args = append(args, recipientType)
+	args = append(args, matchArgs...)
+	return conditions, args
 }
 
 // appendSQLiteAddressCondition resolves matching participants first and looks
@@ -2381,6 +2559,8 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 
 	structured := *q
 	structured.TextTerms = nil
+	structured.Exclude = q.Exclude.Clone()
+	structured.Exclude.TextTerms = nil
 	conditions, args, ftsJoin := e.buildSearchQueryParts(ctx, &structured)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
@@ -2388,6 +2568,12 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	conditions = append(conditions, expr)
 	if arg != "" {
 		args = append(args, arg)
+	}
+	if len(q.Exclude.TextTerms) > 0 {
+		if exclExpr, exclArgs := e.dialect.BuildFTSBodyExclude(q.Exclude.TextTerms); exclExpr != "" {
+			conditions = append(conditions, exclExpr)
+			args = append(args, exclArgs...)
+		}
 	}
 	if ftsJoin == "" {
 		ftsJoin = e.dialect.FTSJoin()
@@ -2427,11 +2613,27 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 	}
 	structured := *q
 	structured.TextTerms = nil
+	structured.Exclude = q.Exclude.Clone()
+	structured.Exclude.TextTerms = nil
 	conditions, args, ftsJoin = e.buildSearchCriteria(ctx, &structured, false)
 
 	for _, term := range q.TextTerms {
-		pattern := "%" + escapeSQLiteLike(term) + "%"
-		conditions = append(conditions, fmt.Sprintf(`(
+		cond, termArgs := e.metadataTextMatchCondition(term)
+		conditions = append(conditions, cond)
+		args = append(args, termArgs...)
+	}
+	for _, term := range q.Exclude.TextTerms {
+		cond, termArgs := e.metadataTextMatchCondition(term)
+		conditions = append(conditions, "NOT "+cond)
+		args = append(args, termArgs...)
+	}
+
+	return conditions, args, ftsJoin
+}
+
+func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
+	pattern := "%" + escapeSQLiteLike(term) + "%"
+	cond := fmt.Sprintf(`(
 			%s OR
 			%s OR
 			EXISTS (
@@ -2458,30 +2660,29 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 				  )
 			)
 		)`,
-			metadataContainsExpression(e.dialect, "m.subject"),
-			metadataContainsExpression(e.dialect, "m.snippet"),
-			metadataContainsExpression(e.dialect, "p_meta.email_address"),
-			store.FullParticipantValueWhere("p_meta.id", "'email'", "p_meta.email_address"),
-			metadataContainsExpression(e.dialect, "p_meta.display_name"),
-			store.FullParticipantNameWhere("p_meta.id", "p_meta.display_name"),
-			metadataContainsExpression(e.dialect, "p_meta.phone_number"),
-			store.FullParticipantValueWhere("p_meta.id", "'phone'", "p_meta.phone_number"),
-			metadataContainsExpression(e.dialect, "mr_meta.display_name"),
-			store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
-			metadataContainsExpression(e.dialect, "mr_meta.email_address"),
-			metadataContainsExpression(e.dialect, "p_direct_meta.email_address"),
-			store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
-			metadataContainsExpression(e.dialect, "p_direct_meta.display_name"),
-			store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
-			metadataContainsExpression(e.dialect, "p_direct_meta.phone_number"),
-			store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
-		))
-		for range 10 {
-			args = append(args, pattern)
-		}
+		metadataContainsExpression(e.dialect, "m.subject"),
+		metadataContainsExpression(e.dialect, "m.snippet"),
+		metadataContainsExpression(e.dialect, "p_meta.email_address"),
+		store.FullParticipantValueWhere("p_meta.id", "'email'", "p_meta.email_address"),
+		metadataContainsExpression(e.dialect, "p_meta.display_name"),
+		store.FullParticipantNameWhere("p_meta.id", "p_meta.display_name"),
+		metadataContainsExpression(e.dialect, "p_meta.phone_number"),
+		store.FullParticipantValueWhere("p_meta.id", "'phone'", "p_meta.phone_number"),
+		metadataContainsExpression(e.dialect, "mr_meta.display_name"),
+		store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
+		metadataContainsExpression(e.dialect, "mr_meta.email_address"),
+		metadataContainsExpression(e.dialect, "p_direct_meta.email_address"),
+		store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
+		metadataContainsExpression(e.dialect, "p_direct_meta.display_name"),
+		store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
+		metadataContainsExpression(e.dialect, "p_direct_meta.phone_number"),
+		store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
+	)
+	args := make([]any, 10)
+	for i := range args {
+		args[i] = pattern
 	}
-
-	return conditions, args, ftsJoin
+	return cond, args
 }
 
 // buildFilteredMetadataSearchQueryParts keeps view filters as exact,
@@ -2712,8 +2913,11 @@ func MergeFilterIntoQuery(q *search.Query, filter MessageFilter) *search.Query {
 	merged.BccAddrs = append([]string(nil), q.BccAddrs...)
 	merged.SubjectTerms = append([]string(nil), q.SubjectTerms...)
 	merged.Labels = append([]string(nil), q.Labels...)
+	merged.Filenames = append([]string(nil), q.Filenames...)
+	merged.ListIDs = append([]string(nil), q.ListIDs...)
 	merged.AccountAddrs = append([]string(nil), q.AccountAddrs...)
 	merged.ReceivedAddrs = append([]string(nil), q.ReceivedAddrs...)
+	merged.Exclude = q.Exclude.Clone()
 	merged.AccountScopes = append(search.CloneAccountScopes(q.AccountScopes), search.CloneAccountScopes(filter.AccountScopes)...)
 	merged.MessageTypes = append([]string(nil), q.MessageTypes...)
 	if q.ConversationIDs != nil {

@@ -74,6 +74,58 @@ func PostgreSQLBodyPredicate(arg string, terms []string) string {
 
 func ftsTokenRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
+// HasFTSToken reports whether s contains at least one rune that SQLite's
+// default unicode61 FTS5 tokenizer emits as part of a token (a Unicode letter
+// or digit). Punctuation-only strings tokenize to nothing.
+func HasFTSToken(s string) bool {
+	for _, r := range s {
+		if ftsTokenRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// SQLiteFTSExpr formats user-supplied terms as an FTS5 MATCH argument joined
+// by separator (" " for implicit AND, " OR " for disjunction). Each term is
+// double-quote-escaped, stripped of stray "*", and suffixed with "*" for
+// prefix matching. Tokenless terms (empty or punctuation-only) are dropped;
+// returns "" when no usable term remains.
+func SQLiteFTSExpr(terms []string, separator string) string {
+	quoted := make([]string, 0, len(terms))
+	for _, t := range terms {
+		if !HasFTSToken(t) {
+			continue
+		}
+		t = strings.ReplaceAll(t, `"`, `""`)
+		t = strings.ReplaceAll(t, "*", "")
+		quoted = append(quoted, `"`+t+`"*`)
+	}
+	return strings.Join(quoted, separator)
+}
+
+// PostgreSQLSearchExcludeClauses returns one NULL-safe NOT predicate per
+// usable excluded term so a message matching any excluded term is dropped.
+// Tokenless terms match nothing and are omitted.
+func PostgreSQLSearchExcludeClauses(terms []string, bodyOnly bool, bind func(any) string) []string {
+	var clauses []string
+	for _, term := range terms {
+		arg := TSQuery([]string{term}, "", " & ")
+		if arg == "" {
+			continue
+		}
+		placeholder := bind(arg)
+		var pred string
+		if bodyOnly {
+			pred = PostgreSQLBodyPredicate(placeholder, []string{term})
+		} else {
+			pred = PostgreSQLSearchPredicate(placeholder, []string{term})
+		}
+		clauses = append(clauses, "NOT COALESCE("+pred+", FALSE)")
+	}
+	return clauses
+}
+
 // EscapeTSQueryTerm tokenizes a single user-supplied search term into
 // PostgreSQL `to_tsquery`-safe lexemes. The input is split on every
 // rune that isn't a Unicode letter or digit, so inputs that previously
