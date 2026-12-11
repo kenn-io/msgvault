@@ -169,7 +169,7 @@
             </CardDAVBindingConflicts>
           </div>
         {:else}
-          <div class="conflict-note">
+          <div class="helper">
             <CardDAVBindingConflicts {controller}>
               {#snippet sentence()}<p class="helper">Some syncs found binding conflicts.</p>{/snippet}
             </CardDAVBindingConflicts>
@@ -376,10 +376,6 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-sm);
-  }
-  /* The conflict list under the note takes the note's muted color. */
-  .conflict-note {
-    color: var(--text-muted);
   }
   .notice {
     display: flex;

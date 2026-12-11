@@ -88,11 +88,6 @@
     padding: 0;
     list-style: none;
   }
-  /* Wrapped lines indent under their item so items stay apart on narrow screens. */
-  li {
-    padding-left: var(--space-5);
-    text-indent: calc(-1 * var(--space-5));
-  }
 
   @media (max-width: 760px) {
     .row {
