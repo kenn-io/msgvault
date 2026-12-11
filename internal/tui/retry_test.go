@@ -2,6 +2,7 @@ package tui
 
 import (
 	"archive/zip"
+	"charm.land/lipgloss/v2"
 	"context"
 	"errors"
 	"fmt"
@@ -241,6 +242,22 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 	model, save := sendKey(t, model, ctrlS)
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
 	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.notice)
+
+	// A long error wraps inside the form, keeping its retry key on screen.
+	long := "Save failed: dial tcp 127.0.0.1:8080: connect: connection refused while reaching the archive daemon. Ctrl+S to retry."
+	for _, form := range []func(Model) Model{
+		func(m Model) Model { return m },
+		func(m Model) Model { m.peopleState.form = newPeopleFieldForm(); return m },
+	} {
+		wide := form(model)
+		wide.width, wide.height = 80, 40
+		wide.peopleState.form.notice = long
+		view := stripANSI(wide.View().Content)
+		assert.Contains(view, "retry.")
+		for _, line := range strings.Split(view, "\n") {
+			assert.LessOrEqual(lipgloss.Width(line), 80)
+		}
+	}
 
 	// Signing in again fixes an expired credential, so the same draft can save.
 	model, save = sendKey(t, model, ctrlS)
