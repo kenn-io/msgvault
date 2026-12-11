@@ -132,8 +132,10 @@
         {#if controller.review}
           {@const review = controller.review}
           <div class="review" role="group" aria-labelledby={`person-${personID}-carddav-review-heading`}>
-            <h4 id={`person-${personID}-carddav-review-heading`}>Review changes</h4>
-            <p>{review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
+            <div class="review-heading">
+              <h4 id={`person-${personID}-carddav-review-heading`}>Review changes</h4>
+              <p>{review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
+            </div>
             <pre class="vcard">{review.vcard}</pre>
             <div class="review-actions">
               <Button label="Cancel" disabled={controller.pendingAction !== undefined} onclick={() => controller.cancelReview()} />
@@ -206,6 +208,7 @@
   .notice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
   .notice--error { border-color: var(--status-error-ink); background: var(--status-error-bg); color: var(--status-error-ink); }
   .review { display: grid; gap: var(--space-3); min-width: 0; }
+  .review-heading { display: grid; gap: var(--space-1); }
   h4 { margin: 0; font-size: var(--font-size-sm); }
   .review p { color: var(--text-muted); font-size: var(--font-size-sm); }
   /* Each vCard line stays one line; a long one scrolls sideways so a wrapped value never reads as another line. */
