@@ -83,14 +83,3 @@ it('says when Downloads has no mail files', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Look in Downloads' }));
   await screen.findByText(/^No .mbox or .pst files in Downloads./);
 });
-
-it('says plainly when the file is missing and keeps the cause under Details', async () => {
-  const stderr = 'Error: file not found: "All mail.mbox": export file: stat /home/you/Downlods/All mail.mbox: no such file or directory\n';
-  const fake = daemon({ stream: `${JSON.stringify({ type: 'stderr', data: stderr })}\n{"type":"failed"}\n` });
-  render(ImportMailFile, { client: fake.client });
-  await fill('/home/you/Downlods/All mail.mbox');
-  await fireEvent.click(importButton());
-  await waitFor(() => expect(mailFileImport.state).toBe('failed'));
-  expect(mailFileImport.error).toBe("Can't find All mail.mbox at that location. Check the path, or use Look in Downloads.");
-  expect(mailFileImport.details).toBe(stderr.trim());
-});

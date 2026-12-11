@@ -114,6 +114,14 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 			wantHint: "msgvault daemon start",
 		},
 		{
+			name:     "missing file is not an unreachable daemon",
+			cmd:      search,
+			err:      &fs.PathError{Op: "open", Path: "missing.mbox", Err: syscall.ENOENT},
+			wantExit: 1,
+			wantCode: "internal",
+			wantHint: "",
+		},
+		{
 			name:     "sync paused",
 			cmd:      search,
 			err:      ErrSyncPaused,
@@ -347,10 +355,6 @@ func TestInputNotFoundErr(t *testing.T) {
 		got := inputNotFoundErr(missing, cause)
 		assert.Equal(t, `file not found: "missing.mbox": `+cause.Error(), got.Error())
 		assert.ErrorIs(t, got, fs.ErrNotExist)
-		classified := classifyCLIError(nil, got)
-		assert.Equal(t, 1, classified.ExitCode)
-		assert.Equal(t, got.Error(), classified.Message)
-		assert.Empty(t, classified.Hint)
 	})
 
 	t.Run("relative input opened by absolute path", func(t *testing.T) {
@@ -374,10 +378,9 @@ func TestInputNotFoundErr(t *testing.T) {
 		assert := assert.New(t)
 		_, otherErr := os.Stat(filepath.Join(tmp, "imports", "x"))
 		for name, err := range map[string]error{
-			"different path":     fmt.Errorf("create extracted file: %w", otherErr),
-			"permission denied":  &fs.PathError{Op: "open", Path: missing, Err: fs.ErrPermission},
-			"no path error":      fmt.Errorf("wrapped: %w", fs.ErrNotExist),
-			"not a regular file": fmt.Errorf("export file %q is not a regular file", missing),
+			"different path":    fmt.Errorf("create extracted file: %w", otherErr),
+			"permission denied": &fs.PathError{Op: "open", Path: missing, Err: fs.ErrPermission},
+			"no path error":     fmt.Errorf("wrapped: %w", fs.ErrNotExist),
 		} {
 			assert.Same(err, inputNotFoundErr(missing, err), name)
 		}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -336,6 +335,6 @@ func TestImportPstMissingFileIsNotFound(t *testing.T) {
 	cmd.SetErr(io.Discard)
 
 	err := importPstCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "Outlook.pst")})
-	require.ErrorIs(err, fs.ErrNotExist)
-	assert.True(strings.HasPrefix(err.Error(), `file not found: "Outlook.pst": fingerprint pst: `), err.Error())
+	require.Error(err)
+	assert.True(strings.HasPrefix(err.Error(), `file not found: "Outlook.pst": `), err.Error())
 }

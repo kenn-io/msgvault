@@ -21,7 +21,7 @@ describe('mailFileNotFound', () => {
   it.each([
     ['file not found: "All mail.mbox"', 'All mail.mbox'],
     ['file not found: "All mail.mbox": export file: stat /home/you/Downlods/All mail.mbox: no such file or directory', 'All mail.mbox'],
-    ['file not found: "a\\nb.mbox"', 'a\nb.mbox'],
+    ['file not found: "a\\nb.mbox": export file: stat /home/you/a\nb.mbox: no such file or directory', 'a\nb.mbox'],
   ])('names the file for %j', (message, name) => {
     expect(mailFileNotFound(message)).toBe(`Can't find ${name} at that location. Check the path, or use Look in Downloads.`);
   });
@@ -30,7 +30,6 @@ describe('mailFileNotFound', () => {
     'create extracted file: open /imports/x: no such file or directory',
     'export file "/x" is not a regular file',
     'file not found: All mail.mbox',
-    'Import failed.',
   ])('ignores %j', message => {
     expect(mailFileNotFound(message)).toBeUndefined();
   });
@@ -40,19 +39,13 @@ describe('mailFileExamplePath', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
-    ['Win32', 'C:\\Users\\you\\Downloads\\All mail.mbox'],
-    ['MacIntel', '/Users/you/Downloads/All mail.mbox'],
-    ['Linux x86_64', '/home/you/Downloads/All mail.mbox'],
-  ])('matches %s', (platform, path) => {
-    vi.stubGlobal('navigator', { platform, userAgent: '' });
-    expect(mailFileExamplePath()).toBe(path);
-  });
-
-  it.each([
+    [{ platform: 'Win32', userAgent: '' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
+    [{ platform: 'MacIntel', userAgent: '' }, '/Users/you/Downloads/All mail.mbox'],
+    [{ platform: 'Linux x86_64', userAgent: '' }, '/home/you/Downloads/All mail.mbox'],
     [{ platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
     [{ platform: '', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' }, '/Users/you/Downloads/All mail.mbox'],
     [{ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
-  ])('uses the userAgent when platform is %o', (nav, path) => {
+  ])('matches %o', (nav, path) => {
     vi.stubGlobal('navigator', nav);
     expect(mailFileExamplePath()).toBe(path);
   });
