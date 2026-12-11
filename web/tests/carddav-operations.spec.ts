@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { person } from '../src/lib/directory/person-fixtures.test-support';
+import { emptyProfile } from '../src/lib/directory/profile-fixtures.test-support';
 
 import {
   assertCardDAVForbiddenMarkersAbsent,
@@ -296,37 +298,19 @@ test('card review covers the publish pop-up it opens from', async ({ page }) => 
 });
 
 async function installDirectoryPerson42(page: Page): Promise<void> {
-  const T = '2026-08-28T12:00:00Z';
-  const person = {
-    id: 42, revision: 1, display_name: 'Archive Person',
-    participant_ids: [12], vcard_uid: 'urn:uuid:archive-person',
-    created_at: T, updated_at: T,
-  };
-  await page.route('**/api/v1/explore*', (route) => route.fulfill({ json: { explore: null } }));
-  await page.route('**/api/v1/sources/status', (route) => route.fulfill({ json: { sources: [] } }));
-  await page.route('**/api/v1/people/directory*', (route) => route.fulfill({ json: { people: [
-    { id: 42, revision: 1, display_name: 'Archive Person', primary_channel: 'email', contact_state: 'active', categories: [], organizations: [] },
-  ] } }));
-  await page.route('**/api/v1/people/42', (route) => route.fulfill({ json: person }));
-  await page.route('**/api/v1/people/42/profile', (route) => route.fulfill({ json: {
-    person, names: [{ person_id: 42, name_kind: 'preferred', original_value: 'Archive Person', formatted: 'Archive Person', is_derived: false, envelope: { id: 1, sensitive: false, source: 'synthetic', created_at: T } }],
-    contact_points: [], addresses: [], dates: [], categories: [], media: [],
-  } }));
-  await page.route('**/api/v1/people/42/tracking', (route) => route.fulfill({ json: { person_id: 42, tracked: false, tracked_at: null } }));
-  await page.route('**/api/v1/people/42/contact-state', (route) => route.fulfill({ json: { person_id: 42, cadence_status: 'ok', computed_at: T, interaction_count: 0, stale: false, last_contact_at: null } }));
-  await page.route('**/api/v1/people/42/attributes*', (route) => route.fulfill({ json: { person_id: 42, attributes: [] } }));
-  await page.route('**/api/v1/people/42/employments', (route) => route.fulfill({ json: { employments: [] } }));
-  await page.route('**/api/v1/people/42/relationships', (route) => route.fulfill({ json: { relationships: [] } }));
-  await page.route('**/api/v1/people/42/merges*', (route) => route.fulfill({ json: { merges: [], limit: 100, offset: 0 } }));
-  await page.route('**/api/v1/people/42/network*', (route) => route.fulfill({ json: { root_person_id: 42, depth: 1, truncated: false, nodes: [], edges: [] } }));
-  await page.route('**/api/v1/people/42/days*', (route) => route.fulfill({ json: { person_id: 42, days: [], total_count: 0 } }));
-  await page.route('**/api/v1/people/42/files/search', (route) => route.fulfill({ json: { files: [], total_count: 0, cache_revision: '', search_provenance: {} } }));
-  await page.route('**/api/v1/participants/12', (route) => route.fulfill({ json: {
-    id: 12, display_label: 'Archive Person', display_name: 'Archive Person', partial_label: false,
-    identifiers: [], activity_count: 0, file_count: 0, source_counts: [],
-    first_at: null, last_at: null, cache_revision: '',
-  } }));
-  await page.route('**/api/v1/relationship-types', (route) => route.fulfill({ json: { relationship_types: [] } }));
+  const record = { ...person(42, 1, [], 'Archive Person'), vcard_uid: 'urn:uuid:archive-person' };
+  await page.route('**/api/v1/people/42', (route) => route.fulfill({ json: record }));
+  await page.route('**/api/v1/people/42/profile', (route) => route.fulfill({ json: emptyProfile(record) }));
+  await page.route('**/api/v1/people/42/*', (route) => {
+    const bodies: Record<string, unknown> = {
+      attributes: { person_id: 42, attributes: [] },
+      'contact-state': { person_id: 42, cadence_status: 'unknown', interaction_count: 0, computed_at: record.updated_at, stale: false },
+      employments: { employments: [] }, relationships: { relationships: [] },
+      network: { root_person_id: 42, depth: 1, nodes: [], edges: [], truncated: false },
+    };
+    const section = new URL(route.request().url()).pathname.split('/')[5];
+    return section in bodies ? route.fulfill({ json: bodies[section] }) : route.fallback();
+  });
 }
 
 async function openCardDAVSettings(page: Page): Promise<void> {
