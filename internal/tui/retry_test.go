@@ -503,10 +503,12 @@ func TestDeletionPreparationRetry(t *testing.T) {
 		name           string
 		allMatches     bool
 		nothingToStage bool
+		refused        bool
 	}{
 		{name: "selected"},
 		{name: "all matches", allMatches: true},
 		{name: "nothing to stage", nothingToStage: true},
+		{name: "daemon refuses the query", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -517,6 +519,9 @@ func TestDeletionPreparationRetry(t *testing.T) {
 					calls++
 					if tc.nothingToStage {
 						return nil, nil
+					}
+					if tc.refused {
+						return nil, &daemonclient.APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "invalid filter"}
 					}
 					if calls == 1 {
 						return nil, errors.New("archive unavailable")
@@ -537,7 +542,7 @@ func TestDeletionPreparationRetry(t *testing.T) {
 				model = asModel(t, updated)
 			}
 			require.Equal(modalDeleteResult, model.modal)
-			if tc.nothingToStage {
+			if tc.nothingToStage || tc.refused {
 				assert.NotContains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
 				return
 			}

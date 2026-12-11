@@ -2521,9 +2521,10 @@ func retryAllMatchesStage(ctx DeletionContext) func(*Model) tea.Cmd {
 	})
 }
 
-// deletionPrepareRetry offers retry only for a failure repeating it can fix.
+// deletionPrepareRetry offers retry only for a failure repeating it can fix,
+// so a query the daemon refused gets none.
 func deletionPrepareRetry(err error, retry func(*Model) tea.Cmd) func(*Model) tea.Cmd {
-	if _, ok := errors.AsType[*retryableDeletionError](err); ok {
+	if _, ok := errors.AsType[*retryableDeletionError](err); ok && retryableAPIError(err) {
 		return retry
 	}
 	return nil
