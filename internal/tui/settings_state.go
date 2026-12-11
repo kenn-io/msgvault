@@ -312,6 +312,10 @@ type settingsRestartedMsg struct {
 	requestID uint64
 	snapshot  SettingsSnapshot
 	reloadErr error
+	// peopleStatus and peopleStatusErr carry the people inference status
+	// reloaded from the restarted daemon; both stay nil when it wasn't shown.
+	peopleStatus    *PeopleInferenceStatus
+	peopleStatusErr error
 }
 
 // settingsRestartCheckTimeout bounds the settings reload after a restart, so a
@@ -396,14 +400,14 @@ func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 	m.settings.scrollOffset = 0
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
-	requestID := m.settingsRequestID
+	requestID, check := m.settingsRequestID, m.restartCheck()
 	backend := m.settingsBackend
 	return m, tea.Batch(closeCmd, func() tea.Msg {
 		ctx := context.Background()
 		if err := backend.RestartDaemon(ctx); err != nil {
 			return settingsRestartedMsg{err: err, requestID: requestID}
 		}
-		return checkRestartedDaemon(ctx, backend, requestID)
+		return check(ctx, backend, requestID)
 	})
 }
 
@@ -418,11 +422,11 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 		m.failSettingsRestart(msg.err)
 		return m, nil
 	}
-	m.settings.peopleInferenceStatus, m.settings.pendingRestart = nil, false
+	m.settings.peopleInferenceStatus, m.settings.pendingRestart = msg.peopleStatus, false
 	if msg.reloadErr == nil {
 		m.applySettingsSnapshot(msg.snapshot, false)
 	}
-	m.settings.status, m.settings.statusIsError = m.settingsRestartedStatus(msg)
+	m.settings.status, m.settings.statusIsError = m.restartedStatusWithPeople(msg)
 	return m, nil
 }
 

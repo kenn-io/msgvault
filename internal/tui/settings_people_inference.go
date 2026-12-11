@@ -660,3 +660,53 @@ func (m Model) codexSettingsParts() (string, string, string, int) {
 	}
 	return m.styles.titleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return" + m.settingsRestartAction(), focus
 }
+
+// restartCheckFunc confirms the restarted daemon answers and reports what it
+// now has.
+type restartCheckFunc func(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg
+
+// peopleInferenceStatusLoader is the part of both people inference backends
+// that reads the daemon's status.
+type peopleInferenceStatusLoader interface {
+	LoadPeopleInferenceStatus(ctx context.Context) (PeopleInferenceStatus, error)
+}
+
+// restartCheck picks the check after a restart. It reloads people inference
+// status only when the screen showed one, so the line still confirms what runs.
+func (m Model) restartCheck() restartCheckFunc {
+	people, _ := m.settingsBackend.(peopleInferenceStatusLoader)
+	if people == nil || m.settings.peopleInferenceStatus == nil {
+		return checkRestartedDaemon
+	}
+	return func(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg {
+		return checkRestartedDaemonAndPeopleStatus(ctx, backend, people, requestID)
+	}
+}
+
+// checkRestartedDaemonAndPeopleStatus runs checkRestartedDaemon, then reloads
+// people inference status, both under one restart check timeout.
+func checkRestartedDaemonAndPeopleStatus(
+	ctx context.Context, backend SettingsBackend, people peopleInferenceStatusLoader, requestID uint64,
+) settingsRestartedMsg {
+	ctx, cancel := context.WithTimeout(ctx, settingsRestartCheckTimeout)
+	defer cancel()
+	msg := checkRestartedDaemon(ctx, backend, requestID)
+	status, err := people.LoadPeopleInferenceStatus(ctx)
+	if err != nil {
+		msg.peopleStatusErr = settingsCheckError(err)
+		return msg
+	}
+	msg.peopleStatus = &status
+	return msg
+}
+
+// restartedStatusWithPeople is the status line after a restart. A settings
+// reload failure comes first; otherwise a people inference status that
+// didn't reload is an error, since the line it left out is the one confirming
+// the change.
+func (m Model) restartedStatusWithPeople(msg settingsRestartedMsg) (string, bool) {
+	if msg.reloadErr == nil && msg.peopleStatusErr != nil {
+		return "msgvault restarted, but people inference status didn't reload: " + msg.peopleStatusErr.Error(), true
+	}
+	return m.settingsRestartedStatus(msg)
+}

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -329,4 +330,67 @@ func TestSettingsPeopleControlsWaitForSettingsToLoadBeforeRestart(t *testing.T) 
 	model, restart = sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
 	assert.True(t, model.settings.restarting)
+}
+
+func TestSettingsRestartRefreshesVisiblePeopleInferenceStatus(t *testing.T) {
+	backend := &fakePeopleInferenceControlBackend{
+		loads: []SettingsSnapshot{settingsFixture()},
+		status: PeopleInferenceStatus{Configured: "codex-b", ConfiguredFingerprint: "fp-b", ConfiguredEnabled: true,
+			Running: "codex-a", RunningFingerprint: "fp-a", RunningEnabled: true, PendingRestart: true},
+	}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model, load := sendKey(t, model, key('i'))
+	model = sendSettingsMsg(t, model, load())
+	model, _ = sendKey(t, model, keyEsc())
+	require.Contains(t, stripANSI(model.renderView()), "People inference: codex-b · Running: codex-a")
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	backend.status.Running, backend.status.RunningFingerprint, backend.status.PendingRestart = "codex-b", "fp-b", false
+	model = sendSettingsMsg(t, model, restart())
+
+	view := stripANSI(model.renderView())
+	assert.Contains(t, view, "msgvault restarted.")
+	assert.Contains(t, view, "People inference: codex-b · Running: codex-b")
+	assert.NotContains(t, view, "[R] Restart")
+	assert.False(t, model.settings.statusIsError)
+}
+
+func TestSettingsRestartHidesPeopleInferenceStatusThatFailsToRefresh(t *testing.T) {
+	backend := &fakePeopleInferenceControlBackend{
+		loads: []SettingsSnapshot{settingsFixture()},
+		status: PeopleInferenceStatus{Configured: "codex-b", ConfiguredFingerprint: "fp-b", ConfiguredEnabled: true,
+			Running: "codex-a", RunningFingerprint: "fp-a", RunningEnabled: true, PendingRestart: true},
+		loadErrors: []error{nil, errors.New("connection refused")},
+	}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model, load := sendKey(t, model, key('i'))
+	model = sendSettingsMsg(t, model, load())
+	model, _ = sendKey(t, model, keyEsc())
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
+	assert.NotContains(t, view, "Running: codex-a")
+	assert.NotContains(t, view, "[R] Restart")
+	assert.Contains(t, view, "msgvault restarted, but people inference status didn't reload: connection refused")
+	assert.True(t, model.settings.statusIsError)
+}
+
+func TestSettingsRestartSkipsPeopleInferenceStatusThatWasNotShown(t *testing.T) {
+	backend := &fakePeopleInferenceControlBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.Equal(t, 0, backend.loadCalls)
+	assert.NotContains(t, stripANSI(model.renderView()), "People inference:")
+	assert.Equal(t, "msgvault restarted.", model.settings.status)
 }
