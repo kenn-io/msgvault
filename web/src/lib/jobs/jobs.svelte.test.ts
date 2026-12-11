@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { flushSync } from 'svelte';
+import { expect, it, vi } from 'vitest';
 import { lanes as operationLanes } from '../../test/operations';
 import { createAPIClient } from '../api/client';
 import { JobsStore } from './jobs.svelte';
@@ -6,6 +7,8 @@ import { jobLane, sourceStatus, syncRunStatus } from './fixtures.test-support';
 import canonical from '../../../tests/e2e/fixtures/operations-public.json';
 import type { OperationRunSummary } from '../api/generated/models';
 import { OperationsController } from '../operations/controller.svelte';
+import { mailFileImport } from '../sources/mail-file-import.svelte';
+import { resetMailFileImport } from '../sources/mail-file-import.test-support';
 
 const active = canonical.runs.find(run => run.kind === 'visual_embedding') as OperationRunSummary;
 const knownJobs = [
@@ -155,4 +158,34 @@ it('tracks the archive upgrade across source refreshes', async () => {
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(false);
   } finally { store.dispose(); operations.destroy(); }
+});
+
+it('shows a running mail-file import and rereads jobs when it ends', async () => {
+  const sourceReads: string[] = [];
+  const client = createAPIClient(async input => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (path.includes('/sources')) { sourceReads.push(path); return Response.json({ sources: [] }); }
+    return Response.json({ lanes: operationLanes() });
+  });
+  const operations = new OperationsController(client);
+  const store = new JobsStore(client, operations);
+  try {
+    mailFileImport.path = '"C:\\mail\\sample.mbox"';
+    mailFileImport.state = 'running';
+    expect(store.loaded).toBe(false);
+    expect(store.health).toBe('running');
+    expect(store.items.map(item => item.name)).toEqual(['Importing sample.mbox']);
+    await store.refresh();
+    const reads = sourceReads.length;
+    mailFileImport.state = 'done';
+    mailFileImport.ended++;
+    flushSync();
+    await vi.waitFor(() => expect(sourceReads.length).toBe(reads + 1));
+    expect(store.items).toEqual([]);
+    expect(store.health).toBe('ok');
+  } finally {
+    store.dispose();
+    operations.destroy();
+    await resetMailFileImport();
+  }
 });

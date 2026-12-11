@@ -3,6 +3,7 @@ import { listSourceStatus } from '../api/generated/api/api';
 import type { OperationLaneStatus, SourceStatus } from '../api/generated/models';
 import type { APIClient } from '../api/client';
 import type { OperationsController } from '../operations/controller.svelte';
+import { mailFileImport } from '../sources/mail-file-import.svelte';
 import { collectJobs, jobsHealth, type JobsHealth } from './jobs';
 
 /**
@@ -11,7 +12,7 @@ import { collectJobs, jobsHealth, type JobsHealth } from './jobs';
  * the popover opens.
  */
 export class JobsStore {
-  items = $derived.by(() => collectJobs(this.#sources ?? [], this.#kinds));
+  items = $derived.by(() => collectJobs(this.#sources ?? [], this.#kinds, mailFileImport.state === 'running' ? mailFileImport.fileName : undefined));
   /** Both source and operation status have answered. */
   loaded = $derived.by(() => this.#sourceError !== undefined && (this.#operations.snapshot.statusReadable || Boolean(this.#operations.snapshot.statusError)));
   error = $derived.by(() => this.loaded && (this.#sourceError || this.#operations.snapshot.statusError ||
@@ -45,6 +46,13 @@ export class JobsStore {
             ? { ...kind, active: previous?.active, latest: previous?.latest }
             : kind;
         }));
+      });
+      // An ended import can add a source and change sync jobs on any page.
+      let importsSeen = mailFileImport.ended;
+      $effect(() => {
+        if (mailFileImport.ended === importsSeen) return;
+        importsSeen = mailFileImport.ended;
+        untrack(() => void this.refresh(true));
       });
     });
   }

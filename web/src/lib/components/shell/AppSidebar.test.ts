@@ -139,9 +139,9 @@ it('shows a saved-view read error above the last rows and offers Retry', async (
   expect(onRetryViews).toHaveBeenCalledOnce();
 });
 
-it('shows neutral Loading before the first job status fetch', () => {
-  renderSidebar({ jobs: { ...jobs, loaded: false, health: 'unavailable' } });
-  expect(screen.getByRole('button', { name: 'Sync status: Loading' })).toBeTruthy();
+it.each([['unavailable', 'Loading'], ['running', 'Running']])('shows %s health before the first job status fetch as %s', (health, label) => {
+  renderSidebar({ jobs: { ...jobs, loaded: false, health } });
+  expect(screen.getByRole('button', { name: `Sync status: ${label}` })).toBeTruthy();
 });
 
 it('Sync status typeahead keeps page shortcuts suspended', async () => {
