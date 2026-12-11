@@ -157,29 +157,101 @@ describe('CardDAVPublicationControl', () => {
     expect(reads).toBe(1);
   });
 
-  it('shows the CLI review and approval steps when inferred changes block publication', async () => {
-    const onAnnounce = vi.fn();
+  function reviewFetch(approve: (body: { approval_token: string }) => Response, previews: Response[] = []) {
+    const approvals: string[] = [];
+    let previewCount = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/preview')) {
+        previewCount += 1;
+        return previews.shift() ?? Response.json(preview(previewCount));
+      }
+      if (path.endsWith('/approve')) {
+        const body = await request.json() as { approval_token: string };
+        approvals.push(body.approval_token);
+        return approve(body);
+      }
       if (request.method === 'POST') return Response.json({
         error: 'carddav_inference_review_required', message: unsafe.private_marker
       }, { status: 409 });
       return Response.json(state('unpublished'));
     });
-    render(CardDAVPublicationControl, {
-      client: createAPIClient(fetchFn), personID: 7, onAnnounce
-    });
+    return { fetchFn, approvals };
+  }
+
+  function preview(n: number) {
+    return {
+      person_id: 7, kind: 'current', review_required: true, approval_token: `token-${n}`,
+      address_book: { id: 5, name: 'Synthetic contacts' },
+      vcard: `BEGIN:VCARD\nFN:Ada Example\nTITLE:Engineer ${n}\nEND:VCARD`
+    };
+  }
+
+  it('opens Review changes when inferred changes block publication and publishes the approved card', async () => {
+    const onAnnounce = vi.fn();
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7, onAnnounce });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Review changes' });
+    expect(dialog.textContent).toContain('TITLE:Engineer 1');
+    expect(dialog.textContent).toContain('Some details were added automatically.');
+    expect(document.body.textContent).not.toContain(unsafe.private_marker);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+
+    expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
+    expect(approvals).toEqual(['token-1']);
+    await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Published this person to CardDAV in Synthetic contacts.'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Remove person from CardDAV' })));
+  });
+
+  it('shows the new card when it changed before approval and approves that one', async () => {
+    const { fetchFn, approvals } = reviewFetch(({ approval_token }) => approval_token === 'token-1'
+      ? Response.json({ error: 'carddav_review_stale', message: 'stale' }, { status: 409 })
+      : Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByText(/TITLE:Engineer 1/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+
+    await screen.findByText(/TITLE:Engineer 2/);
+    expect(screen.getByText('The contact card changed. Check it again before publishing.')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+
+    expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
+    expect(approvals).toEqual(['token-1', 'token-2']);
+  });
+
+  it("shows the server's reason in place of the dialog when the card can't be previewed", async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ error: 'carddav_publication_pending', message: 'A CardDAV write for this person is still pending.' }, { status: 409 })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
 
     await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('Inferred profile changes need review.');
-    expect(alert.textContent).toContain('msgvault person publish 7 --preview');
-    expect(alert.textContent).toContain('msgvault person publish 7 --approve <token>');
-    expect(alert.textContent).not.toContain(unsafe.private_marker);
+    expect(alert.textContent).toContain('A CardDAV write for this person is still pending.');
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
     expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(false);
-    expect(onAnnounce).not.toHaveBeenCalled();
-    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(approvals).toEqual([]);
+  });
+
+  it('closes Review changes on Cancel without approving', async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByRole('dialog', { name: 'Review changes' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull());
+    expect((screen.getByRole('switch', { name: 'Publish person to CardDAV' }) as HTMLInputElement).checked).toBe(false);
+    expect(approvals).toEqual([]);
   });
 
   it('uses a connected heading fallback and truthful status when clean success returns pending', async () => {

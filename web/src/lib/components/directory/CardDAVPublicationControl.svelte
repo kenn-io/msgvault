@@ -3,7 +3,8 @@
   import { onDestroy, tick, untrack } from 'svelte';
 
   import type { APIClient } from '../../api/client';
-  import { CardDAVPublicationController } from '../../carddav/publication-controller.svelte';
+  import { CardDAVPublicationController, type CardDAVPublicationOutcome } from '../../carddav/publication-controller.svelte';
+  import Dialog from '../common/Dialog.svelte';
 
   interface Props {
     client: APIClient;
@@ -55,6 +56,10 @@
       : publication.state === 'published' && !checked
         ? await controller.unpublish()
         : { kind: 'ignored' as const };
+    await settle(outcome);
+  }
+
+  async function settle(outcome: CardDAVPublicationOutcome): Promise<void> {
     if (outcome.kind !== 'confirmed' && outcome.kind !== 'reconciled') return;
     if (controller.announcement) onAnnounce(controller.announcement);
     if (outcome.kind !== 'confirmed') return;
@@ -62,6 +67,15 @@
     const target = root?.querySelector<HTMLElement>('input:not(:disabled)') ??
       root?.querySelector<HTMLElement>('h3');
     if (target?.isConnected) target.focus();
+  }
+
+  function workingText(action: NonNullable<typeof controller.pendingAction>): string {
+    switch (action) {
+      case 'publish': return 'Publishing this person to CardDAV…';
+      case 'unpublish': return 'Removing this person from CardDAV…';
+      case 'approve': return 'Approving contact card…';
+      case 'review': return 'Loading contact card…';
+    }
   }
 </script>
 
@@ -112,7 +126,7 @@
         {#if controller.pendingAction}
           <p class="working" role="status" aria-busy="true">
             <Spinner size={14} label="Updating CardDAV publication" />
-            {controller.pendingAction === 'publish' ? 'Publishing this person to CardDAV…' : 'Removing this person from CardDAV…'}
+            {workingText(controller.pendingAction)}
           </p>
         {/if}
 
@@ -165,6 +179,21 @@
   </Card>
 </section>
 
+{#if controller.review}
+  <Dialog
+    title="Review changes"
+    primaryLabel="Approve and publish"
+    busy={controller.pendingAction !== undefined}
+    onclose={() => controller.cancelReview()}
+    onprimary={() => void controller.approve().then(settle)}
+  >
+    <div class="review">
+      <p>{controller.review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
+      <pre class="vcard">{controller.review.vcard}</pre>
+    </div>
+  </Dialog>
+{/if}
+
 <style>
   .publication, .publication-content, .state-copy { display: grid; gap: var(--space-3); min-width: 0; }
   .heading-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
@@ -174,6 +203,9 @@
   .working { display: flex; align-items: center; gap: var(--space-2); }
   .notice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
   .notice--error { border-color: var(--status-error-ink); background: var(--status-error-bg); color: var(--status-error-ink); }
+  .review { display: grid; gap: var(--space-3); }
+  .review p { color: var(--text-muted); font-size: var(--font-size-sm); }
+  .vcard { margin: 0; padding: var(--space-3); max-height: 16rem; overflow: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 
   @media (max-width: 760px) {
     .heading-row, .notice { align-items: stretch; flex-direction: column; }
