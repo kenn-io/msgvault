@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pdf = vi.hoisted(() => ({
-  getDocument: vi.fn()
+  getDocument: vi.fn(),
+  GlobalWorkerOptions: { workerSrc: '' }
 }));
 
 vi.mock('pdfjs-dist', () => ({
   getDocument: pdf.getDocument,
+  GlobalWorkerOptions: pdf.GlobalWorkerOptions,
   TextLayer: class { render() { return Promise.resolve(); } update() {} cancel() {} },
   PDFWorker: { create: vi.fn(({ port }: { port: unknown }) => ({ port, destroy: vi.fn() })) },
   version: '5.4.296'
@@ -148,6 +150,20 @@ describe('PDF preview resource bounds', () => {
       expect(pdf.getDocument).toHaveBeenLastCalledWith(expect.objectContaining({ worker: expect.objectContaining({ port: workers[1] }) }));
       handle.destroy();
       await vi.waitFor(() => expect(workers[1]!.terminate).toHaveBeenCalled());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves worker setup to PDF.js when the browser refuses to create a worker', async () => {
+    // PDF.js then falls back to running its worker on the main thread.
+    vi.stubGlobal('Worker', class { constructor() { throw new DOMException('Blocked', 'SecurityError'); } });
+    try {
+      pdf.getDocument.mockReturnValue(loadingTask([{ width: 612, height: 792 }]));
+      const handle = await renderPDF(new TextEncoder().encode('%PDF-1.4'), document.createElement('div'), new AbortController().signal);
+      expect(pdf.getDocument).toHaveBeenLastCalledWith(expect.objectContaining({ worker: undefined }));
+      expect(pdf.GlobalWorkerOptions.workerSrc).toBe('/pdf.worker.min.mjs');
+      handle.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

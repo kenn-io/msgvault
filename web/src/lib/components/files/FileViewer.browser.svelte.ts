@@ -1,4 +1,4 @@
-import { PDFWorker, TextLayer, getDocument, version } from 'pdfjs-dist';
+import { GlobalWorkerOptions, PDFWorker, TextLayer, getDocument, version } from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import './pdf-viewer.css';
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -16,10 +16,17 @@ export interface PDFRenderHandle {
   destroy(): void;
 }
 
+GlobalWorkerOptions.workerSrc = workerURL;
+
+// A browser that refuses to create workers gets no port, which leaves worker
+// setup to PDF.js and its main-thread fallback.
+function createWorker(): Worker | undefined {
+  try { return new Worker(workerURL, { type: 'module' }); } catch { return undefined; }
+}
+
 // PDF.js remembers a failed worker load for the rest of the page's life, so
 // each preview starts its own worker. Its first message says it has loaded.
-function startWorker(signal: AbortSignal): Promise<Worker> {
-  const port = new Worker(workerURL, { type: 'module' });
+function startWorker(port: Worker, signal: AbortSignal): Promise<Worker> {
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
   return new Promise<Worker>((resolve, reject) => {
@@ -32,8 +39,8 @@ function startWorker(signal: AbortSignal): Promise<Worker> {
 
 // Destroying the returned task also stops its worker.
 async function openDocument(bytes: Uint8Array, signal: AbortSignal) {
-  const port = await startWorker(signal);
-  const worker = PDFWorker.create({ port });
+  const port = createWorker();
+  const worker = port && PDFWorker.create({ port: await startWorker(port, signal) });
   const task = getDocument({ data: bytes, worker });
   return {
     promise: task.promise,
@@ -41,8 +48,8 @@ async function openDocument(bytes: Uint8Array, signal: AbortSignal) {
       try {
         await task.destroy();
       } finally {
-        worker.destroy();
-        port.terminate();
+        worker?.destroy();
+        port?.terminate();
       }
     }
   };
