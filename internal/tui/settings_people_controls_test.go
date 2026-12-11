@@ -390,6 +390,34 @@ func TestSettingsRestartHidesPeopleInferenceStatusThatFailsToRefresh(t *testing.
 	assert.Contains(t, stripANSI(model.renderView()), "People inference: codex-b · Running: codex-b")
 }
 
+func TestSettingsRestartSaysToReloadBothSettingsAndPeopleInferenceStatus(t *testing.T) {
+	backend := &fakePeopleInferenceControlBackend{
+		loads: []SettingsSnapshot{settingsFixture()},
+		status: PeopleInferenceStatus{Configured: "codex-b", ConfiguredFingerprint: "fp-b", ConfiguredEnabled: true,
+			Running: "codex-a", RunningFingerprint: "fp-a", RunningEnabled: true, PendingRestart: true},
+		loadErrors: []error{nil, errors.New("timed out")},
+	}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model, load := sendKey(t, model, key('i'))
+	model = sendSettingsMsg(t, model, load())
+	model, _ = sendKey(t, model, keyEsc())
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	backend.loadErr = errors.New("connection refused")
+	model = sendSettingsMsg(t, model, restart())
+
+	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
+	assert.NotContains(t, view, "Running: codex-a")
+	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
+	assert.Contains(t, view, "Press Esc, then , to reload Settings.")
+	assert.Contains(t, view, "People inference status didn't reload either: timed out")
+	assert.Contains(t, view, "Press i to reload people inference status.")
+	assert.Contains(t, view, "Relaunch msgvault tui to apply search changes.")
+	assert.True(t, model.settings.statusIsError)
+}
+
 func TestSettingsRestartSkipsPeopleInferenceStatusThatWasNotShown(t *testing.T) {
 	backend := &fakePeopleInferenceControlBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)

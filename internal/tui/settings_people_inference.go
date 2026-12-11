@@ -704,13 +704,24 @@ func checkRestartedDaemonAndPeopleStatus(
 // again; the controls reload it each time they open.
 const peopleStatusReloadStep = "\nPress i to reload people inference status."
 
-// restartedStatusWithPeople is the status line after a restart. A settings
-// reload failure comes first; otherwise a people inference status that
-// didn't reload is an error, since the line it left out is the one confirming
-// the change.
+// restartedStatusWithPeople is the status line after a restart. A people
+// inference status that didn't reload is an error, since the line it left out
+// is the one confirming the change; a settings reload failure is reported
+// alongside it.
 func (m Model) restartedStatusWithPeople(msg settingsRestartedMsg) (string, bool) {
-	if msg.reloadErr == nil && msg.peopleStatusErr != nil {
-		return "msgvault restarted, but people inference status didn't reload: " + msg.peopleStatusErr.Error() + peopleStatusReloadStep + settingsRelaunchStep, true
+	if msg.peopleStatusErr == nil {
+		return m.settingsRestartedStatus(msg)
 	}
-	return m.settingsRestartedStatus(msg)
+	return m.peopleStatusFailedStatus(msg)
+}
+
+// peopleStatusFailedStatus is the restart status when people inference status
+// didn't reload, naming the settings failure first when that failed too.
+func (m Model) peopleStatusFailedStatus(msg settingsRestartedMsg) (string, bool) {
+	people := msg.peopleStatusErr.Error() + peopleStatusReloadStep + settingsRelaunchStep
+	if msg.reloadErr == nil {
+		return "msgvault restarted, but people inference status didn't reload: " + people, true
+	}
+	status, _ := m.settingsRestartedStatus(msg)
+	return strings.TrimSuffix(status, settingsRelaunchStep) + "\nPeople inference status didn't reload either: " + people, true
 }
