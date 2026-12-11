@@ -498,6 +498,7 @@ type Model struct {
 	searchMode        searchModeKind // Fast metadata, deep FTS, or semantic hybrid
 	semanticSearch    query.SemanticMessageSearcher
 	refreshSemantic   func(context.Context) (query.SemanticMessageSearcher, error)
+	semanticRecheck   bool            // A semantic search check after a restart failed; Settings offers R to retry
 	searchInput       textinput.Model // Text input for search query
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination
