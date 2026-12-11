@@ -134,6 +134,14 @@ function readU32(bytes: Uint8Array, offset: number): number {
   );
 }
 
+// The previewer itself, such as the PDF renderer or its worker, failed to
+// load. Loading it again can succeed, unlike a file the previewer rejects.
+export class PreviewLoadError extends Error {
+  constructor() {
+    super('The preview could not be loaded.');
+  }
+}
+
 export class PreviewTooLargeError extends Error {
   constructor() {
     super('This file is too large to preview.');

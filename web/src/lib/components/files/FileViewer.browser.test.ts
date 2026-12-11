@@ -9,11 +9,13 @@ vi.mock('pdfjs-dist', () => ({
   getDocument: pdf.getDocument,
   TextLayer: class { render() { return Promise.resolve(); } update() {} cancel() {} },
   GlobalWorkerOptions: pdf.workerOptions,
+  PDFWorker: { create: vi.fn(({ port }: { port: unknown }) => ({ port, destroy: vi.fn() })) },
   version: '5.4.296'
 }));
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '/pdf.worker.min.mjs' }));
 
 import { MAX_PDF_PAGES, renderPDF } from './FileViewer.browser.svelte';
+import { PreviewLoadError } from './preview-bytes';
 
 function loadingTask(pages: Array<{ width: number; height: number }>) {
   const destroy = vi.fn(async () => undefined);
@@ -110,6 +112,40 @@ describe('PDF preview resource bounds', () => {
     handle.destroy();
     await vi.waitFor(() => expect(task.destroy).toHaveBeenCalledOnce());
     expect(host.childElementCount).toBe(0);
+  });
+
+  it('starts a fresh worker after a worker fails to load', async () => {
+    // PDF.js remembers a failed worker load for the whole page, so each
+    // preview needs its own worker for Retry to recover.
+    const workers: Array<EventTarget & { terminate: ReturnType<typeof vi.fn> }> = [];
+    let failNext = true;
+    vi.stubGlobal('Worker', class extends EventTarget {
+      terminate = vi.fn();
+      postMessage = vi.fn();
+      constructor() {
+        super();
+        workers.push(this);
+        const fail = failNext;
+        failNext = false;
+        queueMicrotask(() => this.dispatchEvent(fail
+          ? new Event('error')
+          : new MessageEvent('message', { data: { sourceName: 'worker', targetName: 'main', action: 'ready', data: null } })));
+      }
+    });
+    try {
+      pdf.getDocument.mockReturnValue(loadingTask([{ width: 612, height: 792 }]));
+      const host = document.createElement('div');
+      await expect(renderPDF(new TextEncoder().encode('%PDF-1.4'), host, new AbortController().signal)).rejects.toBeInstanceOf(PreviewLoadError);
+      expect(workers[0]!.terminate).toHaveBeenCalled();
+
+      const handle = await renderPDF(new TextEncoder().encode('%PDF-1.4'), host, new AbortController().signal);
+      expect(workers).toHaveLength(2);
+      expect(pdf.getDocument).toHaveBeenLastCalledWith(expect.objectContaining({ worker: expect.objectContaining({ port: workers[1] }) }));
+      handle.destroy();
+      await vi.waitFor(() => expect(workers[1]!.terminate).toHaveBeenCalled());
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('cleans a page acquired after aborting an in-flight getPage call', async () => {
