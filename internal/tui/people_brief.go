@@ -304,7 +304,7 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 			return notice, false
 		}
 	}
-	return notice, true
+	return notice, retryableAPIError(err)
 }
 
 // peopleBriefRetryHint names what r does after a retryable failure. A

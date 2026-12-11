@@ -393,6 +393,8 @@ func TestBriefRejectRefusalsOfferNoRetry(t *testing.T) {
 		{code: "person_brief_not_found", status: http.StatusNotFound},
 		{code: "person_brief_not_tracked", status: http.StatusNotFound},
 		{code: "person_profile_not_found", status: http.StatusNotFound},
+		{code: "bad_request", status: http.StatusBadRequest},
+		{code: "forbidden", status: http.StatusForbidden},
 		{
 			code: "person_brief_version_changed", status: http.StatusConflict,
 			notice: "Brief version 2 is no longer current; nothing was rejected.",
