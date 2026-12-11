@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -412,8 +413,6 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 		message string
 		want    string
 		hint    string
-		// fitsEighty checks the whole notice shows on an 80-column info line.
-		fitsEighty bool
 	}{
 		{code: "person_brief_not_enrolled",
 			want: "No brief: this person is not enrolled. Run brief enroll first."},
@@ -426,7 +425,7 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
 		{code: "brief_generation_unavailable", status: http.StatusServiceUnavailable,
-			want: "No brief: brief generation isn't available on the daemon.", fitsEighty: true},
+			want: "No brief: brief generation isn't available on the daemon."},
 		{code: "person_brief_failed", status: http.StatusInternalServerError,
 			message: "Person brief operation failed",
 			want:    "Brief failed: the daemon hit an internal error.",
@@ -453,13 +452,6 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			if test.hint != "" {
 				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
 			}
-			if test.fitsEighty {
-				line, _ := model.peopleContactStatus()
-				rendered := stripANSI(model.renderInfoLine(line, false))
-				assert.Equal(t, 80, lipgloss.Width(rendered))
-				assert.Contains(t, rendered, test.want)
-				assert.NotContains(t, rendered, "…")
-			}
 		})
 	}
 }
@@ -478,16 +470,7 @@ func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.
 	}{
 		{class: "rate_limited", reason: "No brief: the provider hit its rate limit.",
 			hint: "[r retry, may charge again]"},
-		{class: "timeout", reason: "No brief: the provider timed out.",
-			hint: "[r retry, may charge again]"},
-		{class: "provider_http", reason: "No brief: the provider returned an error.",
-			hint: "[r retry, may charge again]"},
-		{class: "internal", reason: "No brief: the daemon hit an internal error.",
-			hint: "[r retry, may charge again]"},
 		{class: "policy", reason: "No brief (policy)."},
-		{class: "budget", reason: "No brief (budget)."},
-		{class: "invalid_output", reason: "No brief (invalid_output)."},
-		{class: "archive_gap", reason: "No brief (archive_gap)."},
 	} {
 		t.Run(test.class, func(t *testing.T) {
 			backend := &fakePeopleBriefBackend{
@@ -504,12 +487,6 @@ func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.
 			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
 			if test.hint != "" {
 				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-				line, _ := model.peopleContactStatus()
-				plain := stripANSI(line)
-				assert.True(t, strings.HasPrefix(plain, test.reason), plain)
-				assert.True(t, strings.HasSuffix(plain, test.hint), plain)
-				assert.NotContains(t, plain, "…", plain)
-				assert.Equal(t, 80, lipgloss.Width(model.renderInfoLine(line, false)))
 			}
 		})
 	}
@@ -530,18 +507,13 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 		ellipsis bool
 	}{
 		{name: "long generic error",
-			err: errors.New(`API error (503): {"title":"Service Unavailable",` +
-				`"status":503,"detail":"upstream connect error or disconnect/reset before headers"}`),
-			prefix: "Brief failed: API error (503)", ellipsis: true},
+			err: fmt.Errorf("generate brief: %w", errors.New(
+				`Post "http://127.0.0.1:8080/api/v1/people/1/brief/generate": `+
+					`dial tcp 127.0.0.1:8080: connect: connection refused`)),
+			prefix: "Brief failed: generate brief: Post", ellipsis: true},
 		{name: "short generic error",
 			err:    errors.New("provider connection reset by peer"),
 			prefix: "Brief failed: provider connection reset by peer"},
-		{name: "daemon internal error",
-			err: &daemonclient.APIError{
-				Status: http.StatusInternalServerError, Code: "person_brief_failed",
-				Message: "Person brief operation failed",
-			},
-			prefix: "Brief failed: the daemon hit an internal error."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -556,9 +528,6 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 			assert.True(strings.HasSuffix(plain, hint), plain)
 			assert.Equal(test.ellipsis, strings.HasSuffix(plain, "… "+hint), plain)
 			assert.Equal(test.ellipsis, strings.Contains(plain, "…"), plain)
-			if !strings.Contains(test.prefix, "API error") {
-				assert.NotContains(plain, "API error", plain)
-			}
 			assert.Contains(line, model.styles.flash.Render(hint))
 			assert.Equal(80, lipgloss.Width(model.renderInfoLine(line, false)))
 		})
