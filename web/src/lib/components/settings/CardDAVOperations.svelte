@@ -158,14 +158,22 @@
     {/if}
     {#if controller.syncError}<p class="notice notice--error" role="alert">{controller.syncError}</p>{/if}
     {#if controller.syncStatus}<p class="notice notice--success" role="status">{controller.syncStatus}</p>{/if}
-    {#if (controller.bindingConflicts ?? 0) > 0}
-      <div class="notice notice--warning">
-        <CardDAVBindingConflicts {controller}>
-          {#snippet sentence()}<span role="status"
-              >{controller.bindingConflicts?.toLocaleString()} CardDAV binding {controller.bindingConflicts === 1 ? 'conflict' : 'conflicts'} archive‑wide as of the last manual sync.</span
-            >{/snippet}
-        </CardDAVBindingConflicts>
-      </div>
+    {#if (controller.bindingConflicts ?? 0) > 0 || controller.runs.some((run) => (run.binding_conflicts ?? 0) > 0)}
+      {#key `${controller.runs[0]?.id}:${controller.runs[0]?.state}:${controller.syncPending}`}
+        {#if (controller.bindingConflicts ?? 0) > 0}
+          <div class="notice notice--warning">
+            <CardDAVBindingConflicts {controller}>
+              {#snippet sentence()}<span role="status"
+                  >{controller.bindingConflicts?.toLocaleString()} CardDAV binding {controller.bindingConflicts === 1 ? 'conflict' : 'conflicts'} archive‑wide as of the last manual sync.</span
+                >{/snippet}
+            </CardDAVBindingConflicts>
+          </div>
+        {:else}
+          <CardDAVBindingConflicts {controller}>
+            {#snippet sentence()}<p class="helper">Some syncs found binding conflicts.</p>{/snippet}
+          </CardDAVBindingConflicts>
+        {/if}
+      {/key}
     {/if}
     {#if controller.syncUnknown}
       <div class="notice notice--error" role="alert">
@@ -276,13 +284,6 @@
     {/if}
     {#if !controller.runsLoading && controller.runs.length === 0}<p>No CardDAV sync history yet.</p>{/if}
     {#if controller.runs.length > 0}
-      {#if controller.runs.some((run) => (run.binding_conflicts ?? 0) > 0)}
-        {#key `${controller.runs[0]?.id}:${controller.runs[0]?.state}:${controller.syncPending}`}
-          <CardDAVBindingConflicts {controller}>
-            {#snippet sentence()}<p class="helper">Some syncs found binding conflicts.</p>{/snippet}
-          </CardDAVBindingConflicts>
-        {/key}
-      {/if}
       <ScrollBox class="history-scroll" axis="x" label="Scrollable CardDAV sync history">
         <Table ariaLabel="CardDAV sync history" zebra={false} class="history-table" unsorted>
           {#snippet header()}

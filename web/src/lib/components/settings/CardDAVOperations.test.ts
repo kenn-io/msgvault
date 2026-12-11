@@ -24,7 +24,7 @@ const conflictResult = {
   cards_scanned: 4, participants_bound: 0, participants_unbound: 0, conflicts: 2,
   conflict_details: [
     { participant_id: 11, person_ids: [3, 7], reason: 'shared_address' },
-    { participant_id: 12, person_ids: [4], reason: 'existing_person' },
+    { participant_id: 12, person_ids: [4, 7], reason: 'existing_person' },
   ],
 };
 
@@ -300,7 +300,7 @@ describe('CardDAVOperations', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
 
     expect(await screen.findByText('Participant 11: address shared by multiple people, people 3, 7')).toBeDefined();
-    expect(screen.getByText('Participant 12: participant already belongs to another person, people 4')).toBeDefined();
+    expect(screen.getByText('Participant 12: participant already belongs to another person, people 4, 7')).toBeDefined();
     expect(bodies).toEqual([{ dry_run: true, undo: false }]);
     await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
     await waitFor(() => expect(screen.queryByRole('list', { name: 'CardDAV binding conflicts' })).toBeNull());
@@ -358,6 +358,31 @@ describe('CardDAVOperations', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
     await waitFor(() => expect(controller.syncPending).toBe(false));
     expect(list()).toBeNull();
+    controller.destroy();
+  });
+
+  it('offers one Show conflicts when the last sync and history both report conflicts, and a newer run closes it', async () => {
+    let runs = [conflictRun(3, 'succeeded')];
+    const controller = new CardDAVController(createAPIClient(async (input) => {
+      const path = new URL((input as Request).url).pathname;
+      if (path.endsWith('/status')) return Response.json(configuredStatus);
+      if (path.endsWith('/books')) return Response.json({ books: [] });
+      if (path.endsWith('/runs')) return Response.json({ runs });
+      if (path.endsWith('/participant-bindings')) return Response.json(conflictResult);
+      throw new Error(`Unexpected ${path}`);
+    }));
+    await controller.load();
+    controller.bindingConflicts = 2;
+    render(CardDAVOperations, { controller });
+    const list = () => screen.queryByRole('list', { name: 'CardDAV binding conflicts' });
+
+    expect(screen.getAllByRole('button', { name: 'Show conflicts' })).toHaveLength(1);
+    expect(screen.queryByText('Some syncs found binding conflicts.')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+    await waitFor(() => expect(list()).not.toBeNull());
+    runs = [conflictRun(4, 'succeeded'), conflictRun(3, 'succeeded')];
+    await controller.refreshRuns();
+    await waitFor(() => expect(list()).toBeNull());
     controller.destroy();
   });
 
