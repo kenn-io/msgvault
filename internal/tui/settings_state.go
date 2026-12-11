@@ -369,23 +369,32 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 	if !m.settings.codex.active && !m.settings.peopleControls.active {
 		m.settings.scrollOffset = 0
 	}
-	return m.settingsLoadResult(msg), nil
+	return m.settingsLoadResult(msg)
 }
 
 // settingsLoadResult shows a failed load as an error, and says so when R's
 // reload of settings that failed to load now succeeds.
-func (m Model) settingsLoadResult(msg settingsLoadedMsg) Model {
+func (m Model) settingsLoadResult(msg settingsLoadedMsg) (tea.Model, tea.Cmd) {
 	retried := m.settings.reloadFailed
 	if m.settings.reloadFailed = msg.err != nil; m.settings.reloadFailed {
-		m.settings.status = "Could not load settings: " + msg.err.Error()
-		m.settings.statusIsError = true
-		return m
+		m.settings.status, m.settings.statusIsError = "Could not load settings: "+msg.err.Error(), true
+		return m, nil
 	}
 	m.applySettingsSnapshot(msg.snapshot, retried)
 	if retried {
-		m.settings.status, m.settings.statusIsError = "Settings reloaded.", false
+		return m.settingsReloaded()
 	}
-	return m
+	return m, nil
+}
+
+// settingsReloaded ends a successful R reload: it says so, then redoes the
+// semantic search check a failed or unconfirmed restart left pending.
+func (m Model) settingsReloaded() (tea.Model, tea.Cmd) {
+	m.settings.status, m.settings.statusIsError = "Settings reloaded.", false
+	if m.settingsRecheckOffered() {
+		return m.recheckSettingsSemantic()
+	}
+	return m, nil
 }
 
 // settingsRestartPending reports whether main Settings says the daemon needs
@@ -464,13 +473,13 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 
 // failSettingsRestart shows a failed restart. When the request went unconfirmed, the
 // daemon's state is unknown, so it stops offering a restart and has R reload
-// settings, which shows whether a restart is still pending.
+// settings and recheck semantic search, which show what the daemon now has.
 func (m *Model) failSettingsRestart(err error) {
 	s := &m.settings
-	s.restartFailed = true
-	s.status, s.statusIsError = err.Error(), true
+	s.restartFailed, s.status, s.statusIsError = true, err.Error(), true
 	if errors.Is(err, ErrRestartUnconfirmed) {
 		s.peopleInferenceStatus, s.pendingRestart, s.reloadFailed = nil, false, true
+		m.applySettingsSemantic(nil, err)
 	}
 }
 

@@ -3,8 +3,11 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -215,4 +218,182 @@ func TestClearingSearchAfterRestartClearedItsErrorShowsNoMessages(t *testing.T) 
 	view := model.View().Content
 	assert.Contains(t, view, "No messages")
 	assert.NotContains(t, view, "No results found")
+}
+
+// unconfirmedRestartDraftSnapshot is a Settings snapshot with a pending restart
+// and fields for an ordinary draft, a config secret draft, and a credential
+// draft.
+func unconfirmedRestartDraftSnapshot() SettingsSnapshot {
+	pending := restartPendingSnapshot()
+	pending.Fields = append(pending.Fields,
+		SettingField{Key: "vector.api_key", Group: "archive", Label: "Config key", Kind: SettingKindSecret, Secret: &SecretSettingState{}},
+		SettingField{
+			Key: "vector.embeddings.api_key", Group: "archive", Label: "Embedding API key",
+			Kind: SettingKindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{},
+		},
+	)
+	return pending
+}
+
+// restartUnconfirmed presses R in Settings, lets the restart go unconfirmed,
+// and then adds an ordinary draft and both kinds of secret draft.
+func restartUnconfirmed(t *testing.T, model Model) Model {
+	t.Helper()
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.True(t, model.settings.statusIsError)
+
+	model.settings.drafts["analytics.engine"] = SettingUpdate{Key: "analytics.engine", Value: stringSettingValue("duckdb")}
+	model.settings.configSecretDrafts["vector.api_key"] = ConfigSecretUpdate{Key: "vector.api_key", Action: "set", Value: "config-secret"}
+	model.settings.credentialDrafts["vector.embeddings.api_key"] = CredentialUpdate{
+		Key: "vector.embeddings.api_key", CredentialID: "vector.embeddings", Action: "set", Value: "credential-secret",
+	}
+	return model
+}
+
+// pressSettingsR presses R and delivers every message its command and the
+// commands that follow from it produce.
+func pressSettingsR(t *testing.T, model Model) Model {
+	t.Helper()
+	model, cmd := sendKey(t, model, key('R'))
+	require.NotNil(t, cmd)
+	for range 5 {
+		if cmd == nil {
+			return model
+		}
+		msg := cmd()
+		_, batch := msg.(tea.BatchMsg)
+		require.False(t, batch)
+		var updated tea.Model
+		updated, cmd = model.Update(msg)
+		model = asModel(t, updated)
+	}
+	require.Nil(t, cmd)
+	return model
+}
+
+func assertUnconfirmedRestartDraftsKept(t *testing.T, model Model) {
+	t.Helper()
+	assert.Contains(t, model.settings.drafts, "analytics.engine")
+	assert.Contains(t, model.settings.configSecretDrafts, "vector.api_key")
+	assert.Contains(t, model.settings.credentialDrafts, "vector.embeddings.api_key")
+	view := model.renderView()
+	assert.NotContains(t, view, "config-secret")
+	assert.NotContains(t, view, "credential-secret")
+}
+
+func unconfirmedRestartErr() error {
+	return fmt.Errorf("%w after 2 minutes. Run msgvault daemon status to check", ErrRestartUnconfirmed)
+}
+
+// A restart that finishes after the wait gave up turned semantic search off:
+// R's reload picks that up and drops the semantic search still loading.
+func TestReloadAfterUnconfirmedRestartTurnsSemanticSearchOff(t *testing.T) {
+	restarted := unconfirmedRestartDraftSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{unconfirmedRestartDraftSnapshot(), restarted},
+		restartErr: unconfirmedRestartErr(),
+	}
+	model := NewBuilder().WithSize(160, 20).
+		WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	model.settingsBackend = backend
+	model, search := sendKey(t, model, key('a'))
+	require.NotNil(t, search)
+	model = restartUnconfirmed(t, model)
+
+	model = pressSettingsR(t, model)
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.Nil(t, model.semanticSearch)
+	assert.False(t, model.settings.statusIsError)
+	assert.NotContains(t, model.renderView(), "[R]")
+	assertUnconfirmedRestartDraftsKept(t, model)
+	model.settings.drafts = map[string]SettingUpdate{}
+	model.settings.configSecretDrafts = map[string]ConfigSecretUpdate{}
+	model.settings.credentialDrafts = map[string]CredentialUpdate{}
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+	assert.Empty(t, model.transitionBuffer)
+	assertSearchUnavailableShown(t, model)
+}
+
+// A restart that finishes after the wait gave up turned semantic search on:
+// R's reload installs it.
+func TestReloadAfterUnconfirmedRestartTurnsSemanticSearchOn(t *testing.T) {
+	restarted := unconfirmedRestartDraftSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{unconfirmedRestartDraftSnapshot(), restarted},
+		restartErr: unconfirmedRestartErr(),
+	}
+	model := NewBuilder().WithSize(160, 20).Build()
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) { return searcher, nil }
+	model.settingsBackend = backend
+	model = restartUnconfirmed(t, model)
+
+	model = pressSettingsR(t, model)
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.Same(t, searcher, model.semanticSearch)
+	assert.False(t, model.settings.statusIsError)
+	assert.NotContains(t, model.renderView(), "[R]")
+	assertUnconfirmedRestartDraftsKept(t, model)
+}
+
+// When R's reload or semantic search check fails after an unconfirmed
+// restart, R tries again until both succeed, and the drafts stay.
+func TestReloadAfterUnconfirmedRestartRetriesFailedChecks(t *testing.T) {
+	restarted := unconfirmedRestartDraftSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{unconfirmedRestartDraftSnapshot(), restarted},
+		restartErr: unconfirmedRestartErr(),
+	}
+	model := NewBuilder().WithSize(160, 20).Build()
+	old := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.semanticSearch = old
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	checks := 0
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		checks++
+		if checks == 1 {
+			return nil, errors.New("stats unavailable")
+		}
+		return searcher, nil
+	}
+	model.settingsBackend = backend
+	model = restartUnconfirmed(t, model)
+
+	backend.loadErr = errors.New("connection refused")
+	model = pressSettingsR(t, model)
+	assert.True(t, model.settings.statusIsError)
+	assert.Contains(t, model.renderView(), "connection refused")
+	assert.Same(t, old, model.semanticSearch)
+
+	backend.loadErr = nil
+	model = pressSettingsR(t, model)
+	assert.True(t, model.settings.statusIsError)
+	assert.Contains(t, strings.Join(strings.Fields(model.renderView()), " "), "stats unavailable")
+	assert.Contains(t, model.renderView(), "[R]")
+	assert.Same(t, old, model.semanticSearch)
+
+	model = pressSettingsR(t, model)
+	assert.Equal(t, 1, backend.restarts)
+	assert.Equal(t, 2, checks)
+	assert.Same(t, searcher, model.semanticSearch)
+	assert.False(t, model.settings.statusIsError)
+	assert.NotContains(t, model.renderView(), "[R]")
+	assertUnconfirmedRestartDraftsKept(t, model)
 }
