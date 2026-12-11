@@ -2053,7 +2053,7 @@ func semanticPageAcrossRestart(t *testing.T, searcher *recordingSemanticSearcher
 	model.searchOffset = 2
 	model.semanticSearch = searcher
 	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
-		return nil, nil // the restarted daemon has semantic search off
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
 	}
 	restarted := restartPendingSnapshot()
 	restarted.PendingRestart = false
@@ -2084,7 +2084,7 @@ func TestSemanticPageThatFailsDuringRestartIsDropped(t *testing.T) {
 	model = sendMsg(t, model, page)
 
 	assert.Equal(t, modalNone, model.modal)
-	assert.NoError(t, model.err)
+	require.NoError(t, model.err)
 	assert.False(t, model.searchLoadingMore)
 	assert.Equal(t, wantMessages, model.messages)
 	assert.Contains(t, model.View().Content, "semantic search is off, / to search again")
@@ -2117,7 +2117,7 @@ func TestSearchAgainAfterRestartThenEscRestoresTheUnfilteredList(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).WithMessages(unfiltered...).Build()
 	model.semanticSearch = searcher
 	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
-		return nil, nil // the restarted daemon has semantic search off
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
 	}
 	restarted := restartPendingSnapshot()
 	restarted.PendingRestart = false
@@ -2145,4 +2145,65 @@ func TestSearchAgainAfterRestartThenEscRestoresTheUnfilteredList(t *testing.T) {
 
 	assert.Empty(t, model.searchQuery)
 	assert.Equal(t, unfiltered, model.messages)
+}
+
+// semanticSearchAcrossRestart submits a semantic search with Enter, then
+// restarts msgvault from Settings with semantic search turned off and returns
+// to the list before the search answers.
+func semanticSearchAcrossRestart(t *testing.T, searcher *recordingSemanticSearcher) (Model, tea.Msg) {
+	t.Helper()
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(query.MessageSummary{ID: 1, Subject: "first in the folder"}).Build()
+	model.semanticSearch = searcher
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+
+	model, _ = sendKey(t, model, key('/'))
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	require.Equal(t, searchModeSemantic, model.searchMode)
+	model.searchInput.SetValue("find the invoice")
+	model, search := applyInlineSearchKey(t, model, keyEnter())
+	require.NotNil(t, search)
+	pending := model.loadSearch(model.searchQuery) // the search Enter started
+
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.Nil(t, model.semanticSearch)
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+
+	return model, pending()
+}
+
+func TestSemanticSearchThatFailsDuringRestartIsDropped(t *testing.T) {
+	searcher := &recordingSemanticSearcher{err: errors.New("daemon went away")}
+	model, results := semanticSearchAcrossRestart(t, searcher)
+
+	model = sendMsg(t, model, results)
+
+	assert.Equal(t, modalNone, model.modal)
+	require.NoError(t, model.err)
+	assert.False(t, model.loading)
+	assert.Empty(t, model.messages)
+}
+
+func TestSemanticSearchThatLandsAfterRestartIsDropped(t *testing.T) {
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{{ID: 3, Subject: "from the old daemon"}},
+	}}
+	model, results := semanticSearchAcrossRestart(t, searcher)
+
+	model = sendMsg(t, model, results)
+
+	assert.False(t, model.loading)
+	assert.Empty(t, model.messages)
 }
