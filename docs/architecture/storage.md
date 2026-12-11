@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-11"
 title: Data Storage
 description: Database schema, Parquet analytics cache, content-addressed attachments, and token storage.
 ---
@@ -292,8 +292,8 @@ whether to fail its operation, count an error, or log a warning.
 
 | Entry and typical production callers | Transaction and error contract |
 |---|---|
-| `PersistMessageContext` with `MessagePersistData.FTS`: Gmail/IMAP Syncer, Discord and message-import writers | Indexes inside the message transaction through `upsertFTSOrUnsearchable`. Recognized PostgreSQL overflow permits a terminal unsearchable entry; other errors roll back the transaction. Omitting `FTS` does not create a search entry. |
-| `UpdateArchivedEmailTextContext`: retained-MIME email repair and Heal through `internal/rederive` | Compares first, then locks and repairs derived text and search together using the same savepoint policy. A comparison overflow can match an existing terminal entry; other comparison errors propagate. |
+| `PersistMessageContext` with `MessagePersistData.FTS` or `IndexStoredFTS`: Gmail/IMAP Syncer, Discord and message-import writers | Indexes inside the message transaction using the backend-specific paths below. Recognized PostgreSQL overflow in the savepoint path permits a terminal unsearchable entry. Other errors roll back the transaction unless SQLite's `OnFTSError` callback returns nil. Without `FTS` or `IndexStoredFTS`, no search entry is created. |
+| `UpdateArchivedEmailTextContext`: retained-MIME email repair and Heal through `internal/rederive` | Compares first, then locks and repairs derived text and search together using `upsertFTSOrUnsearchable`. A comparison overflow can match an existing terminal entry; other comparison errors propagate. |
 | `UpsertFTSContext`: mail-file, Beeper, Slack, Teams, WhatsApp, Facebook Messenger and Synctech SMS importers; calendar sync | Writes the supplied `FTSDoc` directly, without comparing it first. Returns indexing errors, including overflow. It neither saves the message nor records a terminal overflow state. |
 | `IndexStoredMessageContext`: Google Voice, iMessage and LINE imports | Loads the stored body and envelope, calls `FTSMatches`, and writes only a mismatching entry. Load, comparison and upsert errors propagate, including overflow during comparison. It has no terminal overflow policy. |
 | `UpdateMessageDerivedText`: Beeper repair | Updates body, snippet and FTS in one transaction using the direct dialect writer. Every FTS error rolls back that repair, including overflow. Previously committed provider data remains. |
@@ -323,10 +323,27 @@ repair as having the email repair contract.
 
 #### What does recognized overflow mean?
 
-`upsertFTSOrUnsearchable` requires an existing transaction. It creates
-`SAVEPOINT derived_fts` on both backends before attempting the dialect write.
-PostgreSQL's `IsFTSValueTooLargeError` recognizes SQLSTATE `54000`; it does not
-inspect the error message. SQLite's classifier always returns false.
+`PersistMessageContext` indexes only when FTS is available and the caller
+supplies `FTS` or requests `IndexStoredFTS`. On PostgreSQL, a newly inserted
+message with a caller-supplied `FTS` document whose combined subject, body,
+sender, To, Cc and voice text is below 16 KiB uses the dialect writer directly,
+without a savepoint. Errors from that write abort the transaction. Other
+persistence writes use `upsertFTSOrUnsearchable`.
+When `FTS` is nil, `IndexStoredFTS` builds the document from stored rows inside
+the same transaction.
+
+`PersistMessagesContext` can index eligible PostgreSQL batches inline. It
+rechecks each document's size after loading saved voice transcripts and sends
+potentially overflowing documents through `upsertFTSOrUnsearchable`.
+
+`upsertFTSOrUnsearchable` requires an existing transaction. On SQLite it calls
+the dialect writer directly, without a savepoint or terminal overflow state.
+During persistence, `OnFTSError` may accept a SQLite FTS error by returning
+nil, allowing the message transaction to commit; otherwise the error aborts
+the transaction. On PostgreSQL the helper creates `SAVEPOINT derived_fts`
+before the dialect write. PostgreSQL's `IsFTSValueTooLargeError` recognizes
+SQLSTATE `54000`; it does not inspect the error message. SQLite's classifier
+always returns false.
 
 On a recognized error, the helper rolls back to the savepoint so PostgreSQL's
 failed statement does not leave the outer transaction aborted. It then sets
@@ -628,10 +645,10 @@ complete.
     If the database rejects the pending row, the message rolls back with it.
 
     The Store writes the search document when full-text indexing is available,
-    following `upsertFTSOrUnsearchable`. If PostgreSQL reports that the
-    document is too large to index, the transaction can still commit with the
-    message marked unsearchable. Any other indexing error rolls the
-    transaction back. The [full-text index contract](#full-text-index) owns
+    following `PersistMessageContext`'s backend-specific paths. If PostgreSQL
+    reports that the document is too large to index, the transaction can still
+    commit with the message marked unsearchable. Any other indexing error rolls
+    the transaction back. The [full-text index contract](#full-text-index) owns
     the entry-point policies and terminal-state details.
 
 3. **The export package writes the bytes, and the Store records which message
