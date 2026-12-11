@@ -2313,18 +2313,27 @@ People Details, and the MCP loop tools. See [Open loops](usage/open-loops.md)
 for what counts as a loop.
 
 `GET /api/v1/loops` lists loops, oldest first. Optional query parameters are
-`person_id` and `limit` (1 to 200, default 50). The response has these fields:
+`person_id` and `limit` (1 to 200, default 50, per collection). The response has these fields:
 
 | Field | Meaning |
 |---|---|
-| `items` | The loops. Each has `kind` (`reply_owed` or `awaiting_reply`), `anchor_message_id` (the message that started the wait), `question_message_ids` (the questions it covers, oldest first), `conversation_id`, `source_id`, `channel` (`email` or `chat`), `counterparty` (`participant_id`, optional `person_id`, `display_name`, `address`), `summary`, `owed_since_at`, and `last_activity_at`. |
-| `truncated` | More loops are open than `limit` returned. |
+| `items` | The reply loops. Each has `kind` (`reply_owed` or `awaiting_reply`), `anchor_message_id` (the message that started the wait), `question_message_ids` (the questions it covers, oldest first), `conversation_id`, `source_id`, `channel` (`email` or `chat`), `counterparty` (`participant_id`, optional `person_id`, `display_name`, `address`), `summary`, `owed_since_at`, and `last_activity_at`. |
+| `commitments` | Cited promises when available. Each has `id` (`c<n>`), `person_id`, `direction` (`owed_by` or `owed_to`), `summary`, `promise` (`message_id`, `text`, `start`, `end`), `promised_at`, `freshness` (`fresh` or `stale`), `state` (`open`, `done`, or `snoozed`), optional `snoozed_until`, optional `due_on`, and `overdue`. |
+| `truncated` | More reply loops are open than `limit` returned. |
+| `commitments_truncated` | More cited promises are open than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
 
 A list doesn't wait for backups or syncs. While one is running, the list still
 answers, but saves nothing new for the next request. A smaller `limit` doesn't
 shorten the scan. A bad parameter returns 400.
+
+`POST /api/v1/loops/commitments/{commitment_id}/decision` sets an owner decision
+on a cited promise (`c`-prefixed ID such as `c12`). Send
+`{"state": "open" | "done" | "snoozed", "until": "<RFC3339 time>"}` (`until` is
+required and must be in the future only when `state` is `"snoozed"`). Returns
+`id`, `state`, and optional `snoozed_until`. Returns 404 (`commitment_not_found`)
+if the commitment does not exist or is no longer visible.
 
 `POST /api/v1/loops/{message_id}/done` marks a loop done.
 `POST /api/v1/loops/{message_id}/snooze` with `{"until": "<RFC3339 time>"}`

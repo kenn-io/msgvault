@@ -75,6 +75,13 @@ func TestPersonFactSourceCursorsRejectInvalidRanges(t *testing.T) {
 		"reconciliation integers": {{Key: key, Mode: GenerationCursorReconciliation, CursorThrough: 1, ReconcileToKey: "x"}},
 		"reconciliation empty":    {{Key: key, Mode: GenerationCursorReconciliation}},
 		"backstop descending":     {{Key: key, Mode: GenerationCursorBackstop, ReconcileFromKey: "z", ReconcileToKey: "a", BackstopUpperKey: "z"}},
+		"caught up mismatch":      {{Key: key, Mode: GenerationCursorCaughtUp, CursorFrom: 2, CursorThrough: 3}},
+		"caught up negative":      {{Key: key, Mode: GenerationCursorCaughtUp, CursorFrom: -1, CursorThrough: -1}},
+		"caught up keys":          {{Key: key, Mode: GenerationCursorCaughtUp, CursorFrom: 1, CursorThrough: 1, ReconcileToKey: "x"}},
+		"caught up duplicate": {
+			{Key: key, Mode: GenerationCursorCaughtUp, CursorFrom: 2, CursorThrough: 2},
+			{Key: key, Mode: GenerationCursorCaughtUp, CursorFrom: 2, CursorThrough: 2},
+		},
 		"duplicate": {
 			{Key: key, Mode: GenerationCursorOptimistic, CursorThrough: 2},
 			{Key: key, Mode: GenerationCursorOptimistic, CursorThrough: 2},
@@ -122,6 +129,27 @@ func TestValidatePersonFactCursorBindingRejectsGenerationIdentityMismatch(t *tes
 			require.ErrorContains(t, err, "does not match generation identity")
 		})
 	}
+}
+
+func TestPersonFactSourceCursorsEncodeAndValidateCaughtUpRange(t *testing.T) {
+	key := CursorKey{PersonID: 7, SourceLane: SourceConversationText,
+		ProgramFingerprint: "program", CatalogFingerprint: "catalog"}
+	envelope := []GenerationCursor{{Key: key, Mode: GenerationCursorCaughtUp, CursorFrom: 5, CursorThrough: 5}}
+	sources, hash, err := PersonFactSourceCursors(envelope)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	assert.Equal(t, "person-sweep/v1/conversation_text/caught_up", sources[0].Lane)
+	advance := []CursorAdvance{{Key: key, Mode: GenerationCursorCaughtUp,
+		ExpectedSequence: 5, NextSequence: 5, EnvelopeHash: hash}}
+	generation := personfacts.GenerationInput{PersonID: 7, ProgramFingerprint: "program",
+		CatalogFingerprint: "catalog", SourceCursors: sources}
+	gotHash, err := ValidatePersonFactCursorBinding(generation, envelope, advance)
+	require.NoError(t, err)
+	assert.Equal(t, hash, gotHash)
+
+	generation.Claims = []personfacts.ProposedClaim{{}}
+	_, err = ValidatePersonFactCursorBinding(generation, envelope, advance)
+	require.ErrorContains(t, err, "caught-up cursor")
 }
 
 type workerFailureStore struct {

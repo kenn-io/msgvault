@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,11 +39,14 @@ type LoopItem struct {
 
 // LoopListResponse lists open loops oldest first.
 type LoopListResponse struct {
-	Items              []LoopItem `json:"items"`
-	Truncated          bool       `json:"truncated" doc:"True when more loops are open than limit returned"`
-	CoverageIncomplete bool       `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
+	Items                []LoopItem `json:"items"`
+	Truncated            bool       `json:"truncated" doc:"True when more reply loops remain than the limit returned"`
+	CommitmentsTruncated bool       `json:"commitments_truncated,omitempty" doc:"True when more cited promises remain than the limit returned"`
+	CoverageIncomplete   bool       `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
 	// SkippedUnparseable counts stored originals the list could not parse. A reply in one of them may have settled a loop that still lists.
 	SkippedUnparseable int `json:"skipped_unparseable" doc:"Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop"`
+
+	Commitments []LoopCommitment `json:"commitments,omitempty"`
 }
 
 // LoopDecisionResponse is the result of a done, snooze, or reopen action.
@@ -64,6 +68,7 @@ func (s *Server) registerLoopRoutes(api huma.API) {
 	addActivityErrorResponses(api, list.Responses, list.Errors...)
 	list.Parameters = loopListParameters()
 	registerRawHumaRoute(api, list, s.handleListLoops)
+	s.registerCommitmentDecision(api)
 
 	for _, action := range []struct {
 		id, path, summary string
@@ -104,7 +109,7 @@ func loopListParameters() []*huma.Param {
 	}
 	return []*huma.Param{
 		queryIntegerParam("person_id", "Only loops with this person"),
-		bounded("limit", "Maximum loops to return", loops.DefaultLimit, loops.MaxLimit),
+		bounded("limit", "Maximum loops and commitments to return per collection", loops.DefaultLimit, loops.MaxLimit),
 	}
 }
 
@@ -139,13 +144,13 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "person_id and limit must be valid")
 		return
 	}
-	evidence := &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}
-	result, err := loops.List(r.Context(), evidence, opts, s.clockNow().UTC())
+	result, now, err := s.listLoops(r.Context(), loopStore, opts)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list open loops")
 		return
 	}
 	response := loopListResponse(result)
+	response.Commitments = loopCommitments(result.Commitments, now)
 	for _, l := range result.Loops {
 		item := LoopItem{
 			Kind: l.Kind, AnchorMessageID: l.Anchor.ID, QuestionMessageIDs: loopQuestionIDs(l),
@@ -166,6 +171,26 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	if result.CoverageIncomplete {
 		s.startLoopEvidence(loopStore, opts.PersonID)
 	}
+}
+
+func (s *Server) listLoops(ctx context.Context, loopStore loops.Store, opts loops.Options) (loops.Result, time.Time, error) {
+	now := s.clockNow().UTC()
+	if s.cfg != nil {
+		timezone := s.cfg.Activity.Timezone
+		opts.CommitmentWindow = s.cfg.People.Sweep.Commitments.Window
+		if cfg, err := s.currentPersonTierConfig(); err == nil {
+			timezone = cfg.Activity.Timezone
+			opts.CommitmentWindow = cfg.People.Sweep.Commitments.Window
+		}
+		location, err := time.LoadLocation(timezone)
+		if err != nil {
+			return loops.Result{}, now, fmt.Errorf("load activity timezone: %w", err)
+		}
+		now = now.In(location)
+	}
+	evidence := &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}
+	result, err := loops.List(ctx, evidence, opts, now)
+	return result, now, err
 }
 
 // startLoopEvidence continues an incomplete request under the server lifetime.
@@ -221,7 +246,8 @@ func (s *Server) fillLoopEvidence(st loops.Store, personID int64) {
 func loopListResponse(result loops.Result) LoopListResponse {
 	return LoopListResponse{
 		Items: make([]LoopItem, 0, len(result.Loops)), Truncated: result.Truncated,
-		CoverageIncomplete: result.CoverageIncomplete, SkippedUnparseable: result.SkippedUnparseable,
+		CommitmentsTruncated: result.CommitmentsTruncated,
+		CoverageIncomplete:   result.CoverageIncomplete, SkippedUnparseable: result.SkippedUnparseable,
 	}
 }
 

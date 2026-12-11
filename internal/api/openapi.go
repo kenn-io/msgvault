@@ -484,7 +484,8 @@ import (
 // 5.87.0 adds Google Contacts sign-in through the daemon's loopback callback.
 // 5.88.0 adds person_id, cadence and last_contact_channel to relationship rows, and cadence filters to POST /api/v1/relationships.
 // 5.89.0 adds owner-only contact delivery policy read and write routes.
-const APISchemaVersion = "5.89.0"
+// 5.90.0 adds cited commitments and their decisions.
+const APISchemaVersion = "5.90.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1468,6 +1469,8 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		}
 	}
 	for schemaName, properties := range map[string]map[string][]any{
+		"CommitmentDecisionRequest": {"state": qualifiedEnumNames("CommitmentDecisionRequestState", []string{"open", "done", "snoozed"})},
+		"LoopCommitment":            {"state": qualifiedEnumNames("LoopCommitmentState", []string{"open", "done", "snoozed"})},
 		"CreateAttributeDefinitionRequest": {
 			"cardinality": {"Single", "Multi"},
 		},
