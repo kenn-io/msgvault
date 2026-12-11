@@ -32,6 +32,8 @@ type threadState struct {
 	Unfollowed bool `json:"unfollowed,omitempty"`
 	// discovered is the newest activity this run's discovery reported.
 	discovered time.Time
+	// gone marks a discussion GitHub reported deleted or inaccessible.
+	gone bool
 }
 
 // closedFollowWindow is how long a closed issue or pull request keeps being

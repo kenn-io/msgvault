@@ -360,6 +360,59 @@ func TestSyncDiscussionMissingFromDiscovery(t *testing.T) {
 	assert.Equal(t, 2, fetches)
 }
 
+func TestSyncUnfollowsDiscussionMissingFromLookup(t *testing.T) {
+	listed, lookup := true, "unavailable"
+	updatedAt := "2026-01-01T00:00:00Z"
+	var lookups, fetches int
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/graphql": func(w http.ResponseWriter, r *http.Request) {
+			switch query := graphQLQuery(t, r); {
+			case strings.Contains(query, "repositoryDiscussionComments("):
+				nodes := ""
+				if listed {
+					nodes = fmt.Sprintf(`{"discussion":{"id":"D1","updatedAt":%q}}`, updatedAt)
+				}
+				_, _ = fmt.Fprintf(w, `{"data":{"viewer":{"activity":{"nodes":[%s],"pageInfo":{}}}}}`, nodes)
+			case strings.Contains(query, "repositoryDiscussions("):
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{}}}`)
+			case strings.Contains(query, "nodes(ids:"):
+				lookups++
+				if lookup == "unavailable" {
+					http.Error(w, "unavailable", http.StatusBadGateway)
+					return
+				}
+				_, _ = fmt.Fprint(w, `{"data":{"nodes":[null]},"errors":[{"type":"NOT_FOUND","path":["nodes",0],"message":"Could not resolve to a node with the global id of 'D1'"}]}`)
+			default:
+				fetches++
+				_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D1","title":"Hello","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Other"},"comments":{"pageInfo":{}}}}}`)
+			}
+		},
+	})
+	st := testutil.NewTestStore(t)
+	syncer := NewSyncer(st, client)
+	first, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	listed = false
+	_, err = syncer.Sync(t.Context())
+	require.Error(t, err, "a failed lookup is reported and retried")
+	lookup = "missing"
+	second, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, second.Skipped)
+	threads, err := followedThreads(t.Context(), st, first.SourceID)
+	require.NoError(t, err)
+	require.Len(t, threads, 1)
+	assert.True(t, threads[0].Unfollowed)
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 2, lookups, "an unfollowed discussion is not looked up again")
+	assert.Equal(t, 1, fetches)
+	listed, updatedAt = true, "2026-01-02T00:00:00Z"
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 2, fetches, "newer activity follows the discussion again")
+}
+
 func TestSyncStopsFollowingLongClosedThreads(t *testing.T) {
 	requests := map[int]int{}
 	recent := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)

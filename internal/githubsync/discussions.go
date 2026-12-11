@@ -136,7 +136,8 @@ func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error)
 const updatesQuery = `query($ids:[ID!]!) { nodes(ids:$ids) { ... on Discussion { id updatedAt } } }`
 
 // discussionUpdates reads updatedAt for discussions by ID, 100 per request.
-// Deleted or inaccessible discussions are left out.
+// GitHub answers a deleted or inaccessible ID with a null at its position;
+// those come back marked gone.
 func (c *Client) discussionUpdates(ctx context.Context, ids []string) ([]threadState, error) {
 	var result []threadState
 	for batch := range slices.Chunk(ids, 100) {
@@ -144,10 +145,15 @@ func (c *Client) discussionUpdates(ctx context.Context, ids []string) ([]threadS
 		if err != nil && !errors.Is(err, errDiscussionGone) {
 			return result, err
 		}
-		for _, node := range response.Data.Nodes {
-			if node != nil && node.ID != "" {
-				result = append(result, threadState{NodeID: node.ID, Discussion: true, discovered: node.UpdatedAt})
+		if len(response.Data.Nodes) != len(batch) {
+			return result, fmt.Errorf("GitHub returned %d discussions for %d IDs", len(response.Data.Nodes), len(batch))
+		}
+		for i, node := range response.Data.Nodes {
+			if node == nil || node.ID != batch[i] {
+				result = append(result, threadState{NodeID: batch[i], Discussion: true, gone: true})
+				continue
 			}
+			result = append(result, threadState{NodeID: node.ID, Discussion: true, discovered: node.UpdatedAt})
 		}
 	}
 	return result, nil

@@ -163,6 +163,12 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		if (thread.Discussion && graphLimited) || (!thread.Discussion && restLimited) {
 			continue
 		}
+		if thread.gone {
+			if err := skipGone(ctx, st, run, source.ID, thread, &summary, errDiscussionGone); err != nil {
+				return summary, err
+			}
+			continue
+		}
 		switch {
 		case thread.fresh():
 			thread.Unfollowed = false
@@ -200,21 +206,16 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 				collected = errors.Join(collected, err)
 				continue
 			}
-			slog.Warn("unable to fetch GitHub thread", "thread", thread.key(), "error", err)
-			item := store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error", ErrorMessage: err.Error()}
 			if gone(err) {
-				// A deleted or inaccessible thread stays archived but is no longer polled.
-				item.Status = store.SyncRunItemStatusSkipped
-				summary.Skipped++
-				_ = st.RecordSyncRunItemContext(ctx, item)
-				if err := unfollow(ctx, st, source.ID, thread); err != nil {
+				if err := skipGone(ctx, st, run, source.ID, thread, &summary, err); err != nil {
 					return summary, err
 				}
 				continue
 			}
+			slog.Warn("unable to fetch GitHub thread", "thread", thread.key(), "error", err)
 			summary.Failed++
 			collected = errors.Join(collected, fmt.Errorf("fetch %s: %w", thread.key(), err))
-			_ = st.RecordSyncRunItemContext(ctx, item)
+			_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
 			continue
 		}
 		n, err := archiveMessages(ctx, writer, thread, title, messages)
@@ -235,6 +236,15 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		}
 	}
 	return summary, collected
+}
+
+// skipGone records a deleted or inaccessible thread as skipped. It stays
+// archived but is no longer polled.
+func skipGone(ctx context.Context, st *store.Store, run, sourceID int64, thread threadState, summary *Summary, cause error) error {
+	slog.Warn("GitHub thread is gone; no longer following it", "thread", thread.key(), "error", cause)
+	summary.Skipped++
+	_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "fetch_error", ErrorMessage: cause.Error()})
+	return unfollow(ctx, st, sourceID, thread)
 }
 
 // undiscovered lists followed discussions this run's discovery did not report.
@@ -262,6 +272,7 @@ func addThreads(ctx context.Context, st *store.Store, sourceID int64, found []th
 		}
 		if i, ok := known[thread.key()]; ok {
 			(*threads)[i].discovered = later((*threads)[i].discovered, thread.discovered)
+			(*threads)[i].gone = (*threads)[i].gone || thread.gone
 			continue
 		}
 		// Ensure the conversation now so a thread whose first fetch fails stays followed.
