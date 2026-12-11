@@ -26,6 +26,7 @@ type mediaSearchFixture struct {
 
 	documentReport       *docbankmedia.SearchReport
 	documentRequests     []docbankmedia.SearchRequest
+	fenceResolves        int
 	documentStatus       int
 	documentReason       string
 	duringDocumentSearch func()
@@ -90,6 +91,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/processing/source-fences/resolve":
+			f.fenceResolves++
 			assert.Equal(t, http.MethodPost, r.Method)
 			var request map[string]json.RawMessage
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
@@ -116,8 +118,10 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				return
 			}
 			if len(request.MediaSources) == 0 {
-				for _, id := range request.Fence.ContentVersionIDs {
-					assert.Regexp(t, `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, id)
+				if request.Fence != nil {
+					for _, id := range request.Fence.ContentVersionIDs {
+						assert.Regexp(t, `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, id)
+					}
 				}
 				f.documentRequests = append(f.documentRequests, request)
 				if request.Mode == "lexical" {
@@ -135,9 +139,13 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 					return
 				}
 				report := *f.documentReport
-				report.Results = slices.DeleteFunc(slices.Clone(report.Results), func(hit docbankmedia.SearchHit) bool {
-					return !slices.Contains(request.Fence.ContentVersionIDs, hit.ContentVersionID)
-				})
+				if request.Fence != nil {
+					report.Results = slices.DeleteFunc(slices.Clone(report.Results), func(hit docbankmedia.SearchHit) bool {
+						return !slices.Contains(request.Fence.ContentVersionIDs, hit.ContentVersionID)
+					})
+				} else {
+					report.Results = slices.Clone(report.Results)
+				}
 				_ = json.NewEncoder(w).Encode(report)
 				return
 			}
@@ -1584,4 +1592,146 @@ func TestMediaSearchDocumentFallbackAndCoverage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMediaSearchDocumentsFolderScope(t *testing.T) {
+	t.Run("unscoped uses single folder-scoped search and filters visibility", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := newMediaSearchFixture(t)
+		f.match(t, "audio")
+		server := f.server(false)
+		first, second := f.document(t, server)
+		server.docbankAttachments.Folder = "/msgvault"
+		// Add a deleted PDF and an audio file in the same mirror destination, plus
+		// a foreign Docbank hit not in msgvault's delivery table.
+		deletedMsg := f.message(t, "deleted-doc")
+		deletedHash := strings.Repeat("c", 64)
+		deletedVersion := "00000000-0000-4000-8000-000000000003"
+		require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), deletedMsg, store.AttachmentWrite{ContentHash: deletedHash, Filename: "deleted.pdf", StoragePath: "cc/" + deletedHash, State: "stored"}))
+		require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: deletedHash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 9, VersionID: deletedVersion}, ""))
+		require.NoError(f.f.Store.MarkMessagesDeletedBatch(t.Context(), f.f.Source.ID, []string{"deleted-doc"}))
+
+		audioHash := strings.Repeat("d", 64)
+		audioVersion := "00000000-0000-4000-8000-000000000004"
+		require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), first, store.AttachmentWrite{ContentHash: audioHash, Filename: "clip.mp3", StoragePath: "dd/" + audioHash, State: "stored"}))
+		require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: audioHash, MIMEType: "audio/mpeg"}, store.DocbankAttachmentRef{NodeID: 10, VersionID: audioVersion}, ""))
+
+		template := f.documentReport.Results[0]
+		f.documentReport.Results = []docbankmedia.SearchHit{
+			{VaultUID: template.VaultUID, NodeID: 99, ContentVersionID: "00000000-0000-4000-8000-000000000099", Rank: 1, Excerpt: "foreign", Evidence: template.Evidence},
+			{VaultUID: template.VaultUID, NodeID: 9, ContentVersionID: deletedVersion, Rank: 2, Excerpt: "deleted", Evidence: template.Evidence},
+			{VaultUID: template.VaultUID, NodeID: 10, ContentVersionID: audioVersion, Rank: 3, Excerpt: "audio", Evidence: template.Evidence},
+			{VaultUID: template.VaultUID, NodeID: 7, ContentVersionID: template.ContentVersionID, Rank: 4, Excerpt: "quartz in the PDF", Evidence: template.Evidence},
+		}
+
+		status, response, raw := searchMediaFor(t, server, "q=quartz&limit=20")
+		require.Equal(http.StatusOK, status, raw)
+		assert.Zero(f.fenceResolves, "folder-scoped search skips source-fences/resolve")
+		require.Len(f.documentRequests, 1)
+		req := f.documentRequests[0]
+		assert.Nil(req.Fence)
+		require.NotNil(req.Scope)
+		assert.Equal("all_live", req.Scope.Kind)
+		require.NotNil(req.Scope.Filters)
+		assert.Equal("/msgvault", req.Scope.Filters.UnderPath)
+		assert.Equal(docbankmedia.MaxSearchResults, req.Limit)
+
+		require.NotNil(response.Attachments)
+		assert.Nil(response.Attachments.Error)
+		assert.Equal("lexical", response.Attachments.ActualMode)
+		assert.False(response.Attachments.Truncated)
+		require.Len(response.Attachments.Results, 2)
+		assert.ElementsMatch([]int64{first, second}, []int64{response.Attachments.Results[0].MessageID, response.Attachments.Results[1].MessageID})
+	})
+
+	t.Run("empty folder scope makes no Docbank call", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := newMediaSearchFixture(t)
+		f.match(t, "audio")
+		server := f.server(false)
+		server.docbankAttachments = &DocbankAttachmentReader{
+			Store: f.f.Store, Client: f.client, Destination: "attachments", Folder: "/msgvault", SearchProfile: "existing-profile",
+		}
+		status, response, raw := searchMediaFor(t, server, "q=quartz&mode=semantic")
+		require.Equal(http.StatusOK, status, raw)
+		assert.Empty(f.documentRequests)
+		assert.Zero(f.fenceResolves)
+		require.NotNil(response.Attachments)
+		assert.Equal("unavailable", response.Attachments.ActualMode)
+		assert.True(response.Attachments.Partial)
+	})
+
+	t.Run("person scope keeps explicit version fence", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := newMediaSearchFixture(t)
+		server := f.server(false)
+		first, _ := f.document(t, server)
+		server.docbankAttachments.Folder = "/msgvault"
+		participant := f.f.EnsureParticipant("scoped@example.com", "Scoped", "example.com")
+		_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET sender_id=? WHERE id=?`), participant, first)
+		require.NoError(err)
+
+		status, response, raw := searchMediaFor(t, server, "q=quartz&participant_id="+strconv.FormatInt(participant, 10))
+		require.Equal(http.StatusOK, status, raw)
+		assert.Equal(1, f.fenceResolves)
+		require.Len(f.documentRequests, 1)
+		assert.Nil(f.documentRequests[0].Scope)
+		require.NotNil(f.documentRequests[0].Fence)
+		assert.Equal([]string{"00000000-0000-4000-8000-000000000001"}, f.documentRequests[0].Fence.ContentVersionIDs)
+		require.NotNil(response.Attachments)
+		require.Len(response.Attachments.Results, 1)
+		assert.Equal(first, response.Attachments.Results[0].MessageID)
+	})
+}
+
+func TestMediaSearchGuardBypassesOperationGate(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	f := newMediaSearchFixture(t)
+	f.match(t, "audio")
+	server := f.server(false)
+	f.document(t, server)
+	server.docbankAttachments.Folder = "/msgvault"
+
+	// Hold a real SerialOperationGate to prove media search is not blocked by
+	// long-running gated operations such as `msgvault activity build`.
+	gate := NewSerialOperationGate()
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault activity")
+	require.True(ok)
+	t.Cleanup(release)
+	server.operationGate = gate
+
+	status, response, raw := searchMediaFor(t, server, "q=quartz")
+	require.Equal(http.StatusOK, status, raw)
+	require.Len(response.Results, 1)
+	require.NotNil(response.Attachments)
+	require.Len(response.Attachments.Results, 2)
+
+	// Same-origin loopback check remains enforced.
+	keyless := f.server(false)
+	keyless.cfg.Server.APIKey = ""
+	keyless.operationGate = gate
+	crossOrigin := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/media/search?q=quartz", nil)
+	crossOrigin.RemoteAddr = "127.0.0.1:4321"
+	crossOrigin.Header.Set("Origin", "https://evil.example")
+	w := httptest.NewRecorder()
+	keyless.Router().ServeHTTP(w, crossOrigin)
+	assert.Equal(http.StatusForbidden, w.Code, w.Body.String())
+	assert.Contains(w.Body.String(), "cross_origin_loopback")
+
+	// Rate limiter remains enforced.
+	server.mediaSearchRateLimiter.Close()
+	server.mediaSearchRateLimiter = NewRateLimiter(1, 1)
+	t.Cleanup(server.mediaSearchRateLimiter.Close)
+	require.True(server.mediaSearchRateLimiter.Allow("127.0.0.1"))
+	limited := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/media/search?q=quartz", nil)
+	limited.RemoteAddr = "127.0.0.1:4321"
+	limited.Header.Set("X-Api-Key", recordingsTestAPIKey)
+	w = httptest.NewRecorder()
+	server.Router().ServeHTTP(w, limited)
+	assert.Equal(http.StatusTooManyRequests, w.Code, w.Body.String())
 }

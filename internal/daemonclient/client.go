@@ -41,9 +41,13 @@ type Config struct {
 	LocalDaemonToken string
 	AllowInsecure    bool
 	Timeout          time.Duration
-	HTTPClient       *http.Client
-	Context          context.Context
-	RequestMode      RequestMode
+	// BusyWaitLimit bounds retries on daemon operation_in_progress responses for
+	// non-streaming requests. Zero uses the default ceiling; a negative duration
+	// disables retries so callers receive OperationInProgressError immediately.
+	BusyWaitLimit time.Duration
+	HTTPClient    *http.Client
+	Context       context.Context
+	RequestMode   RequestMode
 }
 
 // Client provides HTTP access to a local or configured remote msgvault daemon.
@@ -55,6 +59,7 @@ type Client struct {
 	httpClient       *http.Client
 	typedClient      *apiclient.Client
 	busyNotify       func(message string)
+	busyWaitLimit    time.Duration
 	rootContext      context.Context
 	requestMode      RequestMode
 	localDaemonToken string
@@ -67,8 +72,20 @@ func (c *Client) SetBusyNotifier(f func(message string)) {
 	c.busyNotify = f
 }
 
+// SetBusyWaitLimit sets the maximum time non-streaming requests spend retrying
+// daemon operation_in_progress responses. A negative duration disables busy
+// retries so callers receive OperationInProgressError immediately; zero uses
+// the default ceiling.
+func (c *Client) SetBusyWaitLimit(limit time.Duration) {
+	c.busyWaitLimit = limit
+}
+
 // operationBusyRetryDelay is variable only so tests can shorten it.
 var operationBusyRetryDelay = time.Second
+
+// operationBusyWaitLimit bounds how long non-streaming requests retry when
+// another operation holds the daemon gate. Variable only so tests can shorten it.
+var operationBusyWaitLimit = time.Minute
 
 const operationBusyNotifyEvery = 30 * time.Second
 
@@ -168,6 +185,7 @@ func New(cfg Config) (*Client, error) {
 		agentToken:       cfg.AgentToken,
 		credential:       cfg.Credential,
 		httpClient:       httpClient,
+		busyWaitLimit:    cfg.BusyWaitLimit,
 		rootContext:      rootContext,
 		requestMode:      cfg.RequestMode,
 		localDaemonToken: cfg.LocalDaemonToken,
