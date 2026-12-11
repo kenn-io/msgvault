@@ -716,12 +716,14 @@ func (m Model) restartedStatusWithPeople(msg settingsRestartedMsg) (string, bool
 }
 
 // peopleStatusFailedStatus is the restart status when people inference status
-// didn't reload, naming the settings failure first when that failed too.
+// didn't reload, naming the settings failure first when that failed too. The
+// label leaves naming the subject to the error and the reload step, since
+// backend errors already name it.
 func (m Model) peopleStatusFailedStatus(msg settingsRestartedMsg) (string, bool) {
 	people := msg.peopleStatusErr.Error() + peopleStatusReloadStep + settingsRelaunchStep
 	if msg.reloadErr == nil {
-		return "msgvault restarted, but people inference status didn't reload: " + people, true
+		return "msgvault restarted, but a reload failed: " + people, true
 	}
 	status, _ := m.settingsRestartedStatus(msg)
-	return strings.TrimSuffix(status, settingsRelaunchStep) + "\nPeople inference status didn't reload either: " + people, true
+	return strings.TrimSuffix(status, settingsRelaunchStep) + "\nAnother reload failed: " + people, true
 }

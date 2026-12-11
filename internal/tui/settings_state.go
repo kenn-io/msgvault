@@ -867,7 +867,7 @@ func settingsCheckError(err error) error {
 
 // settingsReopenStep tells the user how to load settings again when the TUI
 // couldn't.
-const settingsReopenStep = "\nPress Esc, then , to reload Settings."
+const settingsReopenStep = "\nPress Esc, then [,] to reload Settings."
 
 // settingsRelaunchStep tells the user to relaunch the TUI, which a restart
 // leaves searching with the settings it launched with.
