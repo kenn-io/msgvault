@@ -19,7 +19,9 @@ function pendingCreate() {
 }
 
 describe('Add to task', () => {
-  it.each([false, true])('opens Kata evidence for email=%s when Kata is ready', async (email) => {
+  it.each([[false, undefined], [true, undefined], [false, 'app://archive/']])('opens Kata evidence for email=%s and host link prefix %s when Kata is ready', async (email, base) => {
+    const host = window as Window & { __KIT_UI_HOST_APP_LINK_BASE__?: string };
+    host.__KIT_UI_HOST_APP_LINK_BASE__ = base;
     const client = createAPIClient(async (input) => {
       const path = new URL((input as Request).url).pathname;
       if (path.endsWith('/status')) return Response.json({ state: 'ready', project: 'example' });
@@ -42,8 +44,8 @@ describe('Add to task', () => {
       expect(screen.getByRole('radiogroup', { name: 'Issue' })).toBeTruthy();
       expect(screen.queryByText('Issue')).toEqual(email ? expect.anything() : null);
       expect(await screen.findByRole('textbox', { name: 'Issue title' })).toHaveProperty('value', 'Follow up');
-      expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', `${location.origin}/messages/42`);
-    } finally { view?.unmount(); readiness.dispose(); }
+      expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', base ? 'app://archive/messages/42' : `${location.origin}/messages/42`);
+    } finally { view?.unmount(); readiness.dispose(); delete host.__KIT_UI_HOST_APP_LINK_BASE__; }
   });
 
   it('guards the outer dialog while Kata saves', async () => {
