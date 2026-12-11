@@ -337,7 +337,7 @@ func TestInputNotFoundErr(t *testing.T) {
 		cause := fmt.Errorf("export file: %w", statErr)
 		got := inputNotFoundErr(missing, cause)
 		assert.Equal(t, `file not found: "missing.mbox": `+cause.Error(), got.Error())
-		assert.ErrorIs(t, got, fs.ErrNotExist)
+		require.ErrorIs(t, got, fs.ErrNotExist)
 		classified, ok := errors.AsType[*cliError](got)
 		require.True(t, ok)
 		assert.Equal(t, 4, classified.ExitCode)
