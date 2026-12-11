@@ -1056,23 +1056,15 @@ func (s *Store) withTxOptionsContext(
 	return s.withTxLockedContext(ctx, opts, nil, fn)
 }
 
+type pgManualTxKey struct{}
+
+func withPGManualTxContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pgManualTxKey{}, true)
+}
+
 // withTxLockedContext runs preFence after BEGIN and before the sync-generation
 // fence, so locks that must precede sync_runs are taken first.
 func (s *Store) withTxLockedContext(
-	ctx context.Context, opts *sql.TxOptions,
-	preFence func(*loggedTx) error, fn func(tx *loggedTx) error,
-) error {
-	// A call joining a batch transaction keeps its own atomicity: its writes
-	// roll back alone when it fails, as when it had its own transaction.
-	if tx := writableSnapshot(ctx, s.db.DB); tx != nil {
-		return tx.inSavepoint(ctx, func() error {
-			return s.runTxLockedContext(ctx, opts, preFence, fn)
-		})
-	}
-	return s.runTxLockedContext(ctx, opts, preFence, fn)
-}
-
-func (s *Store) runTxLockedContext(
 	ctx context.Context, opts *sql.TxOptions,
 	preFence func(*loggedTx) error, fn func(tx *loggedTx) error,
 ) error {
@@ -1083,7 +1075,11 @@ func (s *Store) runTxLockedContext(
 	var err error
 	if !joined {
 		evidenceErasePending := s.evidenceErasurePendingContext(ctx)
-		tx, err = s.db.BeginTx(ctx, opts)
+		if opts == nil && ctx.Value(pgManualTxKey{}) == true && s.dialect != nil && s.IsPostgreSQL() {
+			tx, err = s.db.BeginManualTx(ctx)
+		} else {
+			tx, err = s.db.BeginTx(ctx, opts)
+		}
 		if err == nil {
 			tx.evidenceErasePending = evidenceErasePending
 		}
@@ -1130,14 +1126,6 @@ func (s *Store) runTxLockedContext(
 		}
 		return err
 	}
-	if s.directoryProjectionReady && !s.readOnly && (opts == nil || !opts.ReadOnly) {
-		if err := s.refreshDirectoryProjectionsBeforeCommitTx(ctx, tx); err != nil {
-			if !joined {
-				_ = tx.Rollback()
-			}
-			return err
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		if !joined {
 			_ = tx.Rollback()
@@ -1146,6 +1134,16 @@ func (s *Store) runTxLockedContext(
 	}
 	if joined {
 		return nil
+	}
+	if s.directoryProjectionReady && !s.readOnly && (opts == nil || !opts.ReadOnly) {
+		if err := s.refreshDirectoryProjectionsBeforeCommitTx(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		slog.Warn("sql tx commit failed",

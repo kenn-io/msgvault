@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -58,6 +59,18 @@ func (t *loggedTx) Commit() error {
 			_ = t.Rollback()
 			return fmt.Errorf("bump account catalog revision: %w", err)
 		}
+	}
+	if t.manualConn != nil {
+		if !t.ownsManualConn {
+			return nil
+		}
+		t.ownsManualConn = false
+		_, err := t.manualConn.ExecContext(t.ctx, "COMMIT")
+		if err != nil {
+			_, _ = t.manualConn.ExecContext(context.WithoutCancel(t.ctx), "ROLLBACK")
+		}
+		closeErr := t.manualConn.Close()
+		return errors.Join(err, closeErr)
 	}
 	return t.Tx.Commit()
 }

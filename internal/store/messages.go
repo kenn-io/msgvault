@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
@@ -124,7 +125,12 @@ type MessagePersistData struct {
 	// IndexStoredFTS indexes the persisted message body and stored recipients
 	// inside the same transaction using upsertFTSOrUnsearchable when FTS is nil.
 	IndexStoredFTS bool
-	SyncRunItem    *SyncRunItem
+	// OnFTSError handles a non-overflow FTS write error on backends where a
+	// failed derived-index write does not abort the enclosing transaction
+	// (SQLite). Returning nil keeps the message write; returning an error
+	// aborts the transaction.
+	OnFTSError  func(error) error
+	SyncRunItem *SyncRunItem
 }
 
 // MessageIdentityGuard binds repair persistence to the exact archive row that
@@ -1646,6 +1652,36 @@ func ensureConversation(
 	return id, nil
 }
 
+const messageUpsertConflictCoreSQL = `
+	ON CONFLICT(source_id, source_message_id) DO UPDATE SET
+		last_modified = excluded.last_modified,
+		embed_gen = CASE
+			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
+				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
+				OR messages.conversation_id <> excluded.conversation_id THEN NULL
+			ELSE messages.embed_gen
+		END,
+		embedding_revision = messages.embedding_revision + CASE
+			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
+				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
+				OR messages.conversation_id <> excluded.conversation_id THEN 1
+			ELSE 0
+		END,
+		message_type = excluded.message_type,
+		conversation_id = excluded.conversation_id,
+		rfc822_message_id = COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id),
+		list_id = excluded.list_id,
+		sent_at = excluded.sent_at,
+		received_at = excluded.received_at,
+		internal_date = excluded.internal_date,
+		sender_id = excluded.sender_id,
+		is_from_me = excluded.is_from_me,
+		source_is_from_me = excluded.source_is_from_me,
+		identity_is_from_me = excluded.identity_is_from_me,
+		subject = excluded.subject,
+		snippet = excluded.snippet,
+		size_estimate = excluded.size_estimate,`
+
 // upsertMessageSQL returns the message upsert SQL with dialect-specific timestamp.
 // The attribution CTE runs before this transaction writes any 'from' envelope
 // snapshot, so it uses the no-envelope fallback of
@@ -1675,35 +1711,7 @@ func upsertMessageSQL(now string) string {
 	       source_is_from_me, identity_is_from_me,
 	       ?, ?, ?, ?, ?, %[1]s, %[1]s, COALESCE(CAST(? AS BOOLEAN), TRUE)
 	FROM attribution
-	WHERE TRUE
-	ON CONFLICT(source_id, source_message_id) DO UPDATE SET
-		last_modified = excluded.last_modified,
-		embed_gen = CASE
-			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
-				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
-				OR messages.conversation_id <> excluded.conversation_id THEN NULL
-			ELSE messages.embed_gen
-		END,
-		embedding_revision = messages.embedding_revision + CASE
-			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
-				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
-				OR messages.conversation_id <> excluded.conversation_id THEN 1
-			ELSE 0
-		END,
-		message_type = excluded.message_type,
-		conversation_id = excluded.conversation_id,
-		rfc822_message_id = COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id),
-		list_id = excluded.list_id,
-		sent_at = excluded.sent_at,
-		received_at = excluded.received_at,
-		internal_date = excluded.internal_date,
-		sender_id = excluded.sender_id,
-		is_from_me = excluded.is_from_me,
-		source_is_from_me = excluded.source_is_from_me,
-		identity_is_from_me = excluded.identity_is_from_me,
-		subject = excluded.subject,
-		snippet = excluded.snippet,
-		size_estimate = excluded.size_estimate,
+	WHERE TRUE`+messageUpsertConflictCoreSQL+`
 		has_attachments = CASE WHEN ? THEN messages.has_attachments ELSE excluded.has_attachments END,
 		attachment_count = CASE WHEN ? THEN messages.attachment_count ELSE excluded.attachment_count END,
 		is_sent = COALESCE(CAST(? AS BOOLEAN), messages.is_sent)`, now)
@@ -1733,17 +1741,27 @@ func (s *Store) UpsertMessageContext(ctx context.Context, msg *Message) (int64, 
 			}
 		}
 		var err error
-		id, _, err = upsertMessageWith(q, s.dialect, msg)
+		var inserted bool
+		var priorType string
+		id, inserted, priorType, err = upsertMessageWith(q, s.dialect, msg)
 		if err != nil {
 			return err
 		}
-		if err := s.refreshMeetingProjectionWith(ctx, tx, id); err != nil {
-			return err
+		if (!inserted && IsMeetingMessageType(priorType)) || IsMeetingMessageType(msg.MessageType) {
+			if err := s.refreshMeetingProjectionWith(ctx, tx, id); err != nil {
+				return err
+			}
 		}
-		if err := s.refreshCalendarEventProjectionWith(ctx, tx, id); err != nil {
-			return err
+		if (!inserted && priorType == messageTypeCalendarEvent) || msg.MessageType == messageTypeCalendarEvent {
+			if err := s.refreshCalendarEventProjectionWith(ctx, tx, id); err != nil {
+				return err
+			}
 		}
-		return s.refreshAccountAttributionAfterWriteTx(ctx, tx, id, deliveryInput{})
+		if (!inserted && (IsEmailMessageType(priorType) || priorType == messageTypeCalendarEvent)) ||
+			IsEmailMessageType(msg.MessageType) || msg.MessageType == messageTypeCalendarEvent {
+			return s.refreshAccountAttributionAfterWriteTx(ctx, tx, id, deliveryInput{})
+		}
+		return nil
 	})
 	return id, err
 }
@@ -1768,8 +1786,9 @@ type bodylessMessageJournalState struct {
 	deleted        bool
 }
 
-// upsertMessageWith reports whether the row was newly inserted.
-func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) {
+// upsertMessageWith reports whether the row was newly inserted and, for updates,
+// the prior message_type stored in messages.
+func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string, error) {
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
 	if journalCandidate {
@@ -1788,7 +1807,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 			prior.found = true
 		case errors.Is(err, sql.ErrNoRows):
 		default:
-			return 0, false, fmt.Errorf("read bodyless message journal state: %w", err)
+			return 0, false, "", fmt.Errorf("read bodyless message journal state: %w", err)
 		}
 	}
 	if !journalCandidate {
@@ -1806,7 +1825,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 			prior.found = true
 		case errors.Is(err, sql.ErrNoRows):
 		default:
-			return 0, false, err
+			return 0, false, "", err
 		}
 	}
 	sql := upsertMessageSQL(d.Now())
@@ -1832,26 +1851,28 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 	if err != nil {
 		// SQLite < 3.35 does not support RETURNING. Fall back to an Exec + SELECT.
 		if !d.IsReturningError(err) {
-			return 0, false, err
+			return 0, false, "", err
 		}
 
 		if _, execErr := q.Exec(sql, args...); execErr != nil {
-			return 0, false, execErr
+			return 0, false, "", execErr
 		}
 
 		if err := q.QueryRow(
 			`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`,
 			msg.SourceID, msg.SourceMessageID,
 		).Scan(&id); err != nil {
-			return 0, false, err
+			return 0, false, "", err
 		}
 	}
 	if journalCandidate && needsBodylessMessageJournal(prior, msg) {
 		if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
-			return 0, false, err
+			return 0, false, "", err
 		}
-		if err := coalesceLatestMessageChanges(q, d, id); err != nil {
-			return 0, false, err
+		if prior.found {
+			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
+				return 0, false, "", err
+			}
 		}
 	}
 	// Fresh SQLite message inserts intentionally have no activity INSERT
@@ -1861,29 +1882,73 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 	// (which has already advanced an existing row) and with archives that still
 	// carry the old INSERT trigger during migration.
 	if err := enqueueActivityProjectionMessage(q, d, id); err != nil {
-		return 0, false, err
+		return 0, false, "", err
 	}
 	if err := enqueueChatMembers(q, msg.ConversationID); err != nil {
-		return 0, false, err
+		return 0, false, "", err
 	}
 	if journalCandidate && !prior.found && d.DriverName() != postgresDriverName {
 		if err := appendPersonSweepMessageInsert(q, d, id); err != nil {
-			return 0, false, err
+			return 0, false, "", err
 		}
 	}
 	if !prior.found {
 		if err := markConversationPolicyActivitySinceWith(q, msg.ConversationID, id); err != nil {
-			return 0, false, err
+			return 0, false, "", err
 		}
-	} else if upsertMessageActivityChanged(prior, msg, sourceIsFromMe) {
-		if err := markConversationPolicyActivitiesDirtyWith(q, []int64{prior.conversationID.Int64, msg.ConversationID}); err != nil {
-			return 0, false, err
+		if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
+			return 0, false, "", err
 		}
+	} else {
+		dirtyConvs, err := applyExistingMessagePostEffects(q, d, id, prior, msg, false, false)
+		if err != nil {
+			return 0, false, "", err
+		}
+		if len(dirtyConvs) > 0 {
+			if err := markConversationPolicyActivitiesDirtyWith(q, dirtyConvs); err != nil {
+				return 0, false, "", err
+			}
+		}
+	}
+	return id, !prior.found, prior.messageType.String, nil
+}
+
+// applyExistingMessagePostEffects runs conversation-policy move cleanup,
+// bodyless embedding-change journaling, and activity-dirty detection for an
+// existing message row. Callers accumulate returned conversation IDs and flush
+// them through markConversationPolicyActivitiesDirtyWith.
+func applyExistingMessagePostEffects(
+	q querier,
+	d Dialect,
+	id int64,
+	prior bodylessMessageJournalState,
+	msg *Message,
+	runJournal bool,
+	bodyEmbeddingChanged bool,
+) ([]int64, error) {
+	srcFrom := msg.IsFromMe && !msg.IdentityDerivedIsFromMe
+	var dirtyConvs []int64
+	if upsertMessageActivityChanged(prior, msg, srcFrom) {
+		dirtyConvs = []int64{prior.conversationID.Int64, msg.ConversationID}
 	}
 	if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
-		return 0, false, err
+		return nil, err
 	}
-	return id, !prior.found, nil
+	if runJournal {
+		if needsBodylessMessageJournal(prior, msg) {
+			if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
+				return nil, err
+			}
+			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
+				return nil, err
+			}
+		} else if bodyEmbeddingChanged {
+			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return dirtyConvs, nil
 }
 
 func upsertMessageActivityChanged(prior bodylessMessageJournalState, msg *Message, sourceIsFromMe bool) bool {
@@ -2035,7 +2100,7 @@ func (s *Store) UpsertMessageBodyContext(ctx context.Context, messageID int64, b
 				return err
 			}
 		}
-		return upsertMessageBody(q, s.dialect, s.FTS5Available(), messageID, bodyText, bodyHTML)
+		return upsertMessageBody(q, s.dialect, s.FTS5Available(), messageID, bodyText, bodyHTML, false)
 	})
 }
 
@@ -2045,10 +2110,18 @@ func upsertMessageBody(
 	ftsAvailable bool,
 	messageID int64,
 	bodyText, bodyHTML sql.NullString,
+	inserted bool,
 ) error {
-	embeddingChanged, textChanged, err := messageBodyChanges(q, messageID, bodyText, bodyHTML)
-	if err != nil {
-		return err
+	var embeddingChanged, textChanged bool
+	var err error
+	if inserted {
+		embeddingChanged = embeddingRevisionBodyValue(bodyText, bodyHTML) != embeddingRevisionBodyValue(sql.NullString{}, sql.NullString{})
+		textChanged = nullStringValue(bodyText) != ""
+	} else {
+		embeddingChanged, textChanged, err = messageBodyChanges(q, messageID, bodyText, bodyHTML)
+		if err != nil {
+			return err
+		}
 	}
 	if dialect.DriverName() != postgresDriverName {
 		// The analytics cache projects schema.org records from bodies that
@@ -2065,7 +2138,10 @@ func upsertMessageBody(
 			return fmt.Errorf("journal message records change: %w", err)
 		}
 	}
-	if textChanged && ftsAvailable {
+	// On PostgreSQL, search_fts lives on the messages row itself and starts NULL
+	// for newly inserted rows. On SQLite without AUTOINCREMENT, a deleted
+	// highest rowid could leave an orphan messages_fts entry, so still clear it.
+	if (!inserted || dialect.DriverName() != postgresDriverName) && textChanged && ftsAvailable {
 		// Invalidate before the body write: a missing index entry is
 		// recoverable by backfill, while a stale entry could produce a false hit.
 		if err := dialect.InvalidateFTSForMessage(q, messageID); err != nil {
@@ -2083,9 +2159,11 @@ func upsertMessageBody(
 		return err
 	}
 	hiddenTextPresent := bodyHTML.Valid && mime.HTMLHasHiddenText(bodyHTML.String)
-	if _, err := q.Exec(`UPDATE messages SET hidden_text_present = ? WHERE id = ? AND hidden_text_present <> ?`,
-		hiddenTextPresent, messageID, hiddenTextPresent); err != nil {
-		return fmt.Errorf("update message hidden text flag: %w", err)
+	if !inserted || hiddenTextPresent {
+		if _, err := q.Exec(`UPDATE messages SET hidden_text_present = ? WHERE id = ? AND hidden_text_present <> ?`,
+			hiddenTextPresent, messageID, hiddenTextPresent); err != nil {
+			return fmt.Errorf("update message hidden text flag: %w", err)
+		}
 	}
 	if !embeddingChanged {
 		return nil
@@ -2094,6 +2172,24 @@ func upsertMessageBody(
 		return err
 	}
 	return coalesceLatestMessageChanges(q, dialect, messageID)
+}
+
+// diffMessageBody reports whether a message_bodies row must be written and
+// whether its embedding representation or plain text changed relative to prior.
+func diffMessageBody(
+	hasOld bool,
+	oldText, oldHTML, newText, newHTML sql.NullString,
+) (writeBody, embeddingChanged, textChanged bool) {
+	if !hasOld {
+		// A missing row embeds like an empty body, so compare against the
+		// empty body's encoding rather than an empty string.
+		return true,
+			embeddingRevisionBodyValue(newText, newHTML) != embeddingRevisionBodyValue(sql.NullString{}, sql.NullString{}),
+			nullStringValue(newText) != ""
+	}
+	return newText != oldText || newHTML != oldHTML,
+		embeddingRevisionBodyValue(oldText, oldHTML) != embeddingRevisionBodyValue(newText, newHTML),
+		nullStringValue(oldText) != nullStringValue(newText)
 }
 
 func messageBodyChanges(
@@ -2106,16 +2202,14 @@ func messageBodyChanges(
 		SELECT body_text, body_html FROM message_bodies WHERE message_id = ?
 	`, messageID).Scan(&oldText, &oldHTML)
 	if errors.Is(err, sql.ErrNoRows) {
-		// A missing row embeds like an empty body, so compare against the
-		// empty body's encoding rather than an empty string.
-		return embeddingRevisionBodyValue(bodyText, bodyHTML) != embeddingRevisionBodyValue(sql.NullString{}, sql.NullString{}),
-			nullStringValue(bodyText) != "", nil
+		_, embChanged, txtChanged := diffMessageBody(false, sql.NullString{}, sql.NullString{}, bodyText, bodyHTML)
+		return embChanged, txtChanged, nil
 	}
 	if err != nil {
 		return false, false, err
 	}
-	return embeddingRevisionBodyValue(oldText, oldHTML) != embeddingRevisionBodyValue(bodyText, bodyHTML),
-		nullStringValue(oldText) != nullStringValue(bodyText), nil
+	_, embChanged, txtChanged := diffMessageBody(true, oldText, oldHTML, bodyText, bodyHTML)
+	return embChanged, txtChanged, nil
 }
 
 // embeddingRevisionBodyValue includes both the ordinary body selection and
@@ -2150,15 +2244,42 @@ func (s *Store) UpsertMessageRaw(messageID int64, rawData []byte) error {
 	return s.UpsertMessageRawWithFormat(messageID, rawData, "mime")
 }
 
-func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
-	// Compress with zlib
-	var compressed bytes.Buffer
-	w := zlib.NewWriter(&compressed)
+var rawZlibWriterPool = sync.Pool{
+	New: func() any { return zlib.NewWriter(io.Discard) },
+}
+
+func compressRawPayload(dst *bytes.Buffer, wp **zlib.Writer, rawData []byte) error {
+	w := *wp
+	if w == nil {
+		if pooled, ok := rawZlibWriterPool.Get().(*zlib.Writer); ok {
+			w = pooled
+		} else {
+			w = zlib.NewWriter(dst)
+		}
+		*wp = w
+	}
+	dst.Reset()
+	w.Reset(dst)
 	if _, err := w.Write(rawData); err != nil {
 		return fmt.Errorf("compress: %w", err)
 	}
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("close compressor: %w", err)
+	}
+	return nil
+}
+
+func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
+	var compressed bytes.Buffer
+	var w *zlib.Writer
+	defer func() {
+		if w != nil {
+			w.Reset(io.Discard)
+			rawZlibWriterPool.Put(w)
+		}
+	}()
+	if err := compressRawPayload(&compressed, &w, rawData); err != nil {
+		return err
 	}
 
 	_, err := q.Exec(`
@@ -2541,7 +2662,21 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 	}
 	ids := make([]int64, len(batch))
 	calendarRaws := make([][]byte, len(batch))
-	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {
+	txCtx := ctx
+	if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
+		txCtx = withPGManualTxContext(ctx)
+	}
+	err := s.withAttributionTxContext(txCtx, lock, func(tx *loggedTx) error {
+		if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
+			batchIDs, handled, err := s.persistMessagesBatchPG(ctx, tx, batch)
+			if err != nil {
+				return err
+			}
+			if handled {
+				copy(ids, batchIDs)
+				return nil
+			}
+		}
 		for i, data := range batch {
 			id, err := s.persistMessageWithParticipantsTx(
 				ctx, tx, nil, nil, func([]int64) *MessagePersistData { return data }, nil, s.persistMessageSnapshotAfter,
@@ -2897,7 +3032,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, inserted, err := upsertMessageWith(q, s.dialect, message)
+	messageID, inserted, priorType, err := upsertMessageWith(q, s.dialect, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}
@@ -2913,7 +3048,7 @@ func (s *Store) persistMessageWith(
 	}
 
 	if err := upsertMessageBody(
-		q, s.dialect, s.FTS5Available(), messageID, data.BodyText, data.BodyHTML,
+		q, s.dialect, s.FTS5Available(), messageID, data.BodyText, data.BodyHTML, inserted,
 	); err != nil {
 		return 0, fmt.Errorf("upsert body: %w", err)
 	}
@@ -2952,19 +3087,23 @@ func (s *Store) persistMessageWith(
 		}
 	}
 
-	// Unconditional, not gated on data.Recipients carrying a 'from' set: even
-	// a persist that touches no recipients re-ran the upsert's attribution
-	// CTE, which cannot see the envelope rows already in the table, so the
-	// recompute must settle attribution against them either way.
-	if err := refreshMessageAttributionWith(q, messageID); err != nil {
-		return 0, err
+	// A newly inserted message without a caller-forced identity flag or usable
+	// 'from' envelope already received its final attribution from upsertMessageWith.
+	if !inserted || message.IdentityDerivedIsFromMe || hasUsableFromEnvelope(data.Recipients) {
+		if err := refreshMessageAttributionWith(q, messageID); err != nil {
+			return 0, err
+		}
 	}
 
-	if err := s.refreshMeetingProjectionWith(ctx, tx, messageID); err != nil {
-		return 0, err
+	if (!inserted && IsMeetingMessageType(priorType)) || IsMeetingMessageType(message.MessageType) {
+		if err := s.refreshMeetingProjectionWith(ctx, tx, messageID); err != nil {
+			return 0, err
+		}
 	}
-	if err := s.refreshCalendarEventProjectionWith(ctx, tx, messageID); err != nil {
-		return 0, err
+	if (!inserted && priorType == messageTypeCalendarEvent) || message.MessageType == messageTypeCalendarEvent {
+		if err := s.refreshCalendarEventProjectionWith(ctx, tx, messageID); err != nil {
+			return 0, err
+		}
 	}
 
 	if !data.PreserveLabels {
@@ -2972,23 +3111,29 @@ func (s *Store) persistMessageWith(
 			return 0, fmt.Errorf("store labels: %w", err)
 		}
 	}
-	delivery := deliveryInput{}
-	switch {
-	case len(data.RawMIME) > 0 && (data.RawFormat == "" || data.RawFormat == "mime"):
-		delivery = deliveryFromMIME(data.RawMIME)
-	case len(data.RawMIME) > 0:
-		// A non-MIME payload replaced any stored MIME, so its delivery
-		// evidence is gone.
-		delivery = deliveryInput{parsed: &emailattribution.Headers{}}
-	}
-	if err := s.refreshAccountAttributionAfterWriteTx(ctx, tx, messageID, delivery); err != nil {
-		return 0, err
+	if (!inserted && (IsEmailMessageType(priorType) || priorType == messageTypeCalendarEvent)) ||
+		IsEmailMessageType(message.MessageType) || message.MessageType == messageTypeCalendarEvent {
+		delivery := deliveryInput{}
+		switch {
+		case len(data.RawMIME) > 0 && (data.RawFormat == "" || data.RawFormat == "mime"):
+			delivery = deliveryFromMIME(data.RawMIME)
+		case len(data.RawMIME) > 0:
+			// A non-MIME payload replaced any stored MIME, so its delivery
+			// evidence is gone.
+			delivery = deliveryInput{parsed: &emailattribution.Headers{}}
+		}
+		if err := s.refreshAccountAttributionAfterWriteTx(ctx, tx, messageID, delivery); err != nil {
+			return 0, err
+		}
 	}
 	if s.FTS5Available() {
 		var fts *FTSDoc
 		if data.FTS != nil {
 			doc := *data.FTS
 			doc.MessageID = messageID
+			if inserted {
+				doc.voiceLoaded = true
+			}
 			fts = &doc
 		} else if data.IndexStoredFTS {
 			row, err := s.loadDerivedEmailText(q, messageID)
@@ -2999,8 +3144,20 @@ func (s *Store) persistMessageWith(
 			fts = &row.fts
 		}
 		if fts != nil {
-			if _, err := s.upsertFTSOrUnsearchable(q, *fts); err != nil {
-				return 0, fmt.Errorf("upsert fts: %w", err)
+			var ftsErr error
+			if s.IsPostgreSQL() && data.FTS != nil && inserted && !ftsDocMayOverflowPG(*fts) {
+				ftsErr = s.dialect.FTSUpsert(q, *fts)
+			} else {
+				_, ftsErr = s.upsertFTSOrUnsearchable(q, *fts)
+			}
+			if ftsErr != nil {
+				if !s.IsPostgreSQL() && data.OnFTSError != nil {
+					if ftsErr = data.OnFTSError(ftsErr); ftsErr != nil {
+						return 0, fmt.Errorf("upsert fts: %w", ftsErr)
+					}
+				} else {
+					return 0, fmt.Errorf("upsert fts: %w", ftsErr)
+				}
 			}
 		}
 	}
@@ -3304,8 +3461,10 @@ func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int
 	if len(recipients) == 0 {
 		return change, nil
 	}
-	if err := enqueueChatMembersForMessage(q, messageID); err != nil {
-		return recipientActivityUnchanged, err
+	if !inserted {
+		if err := enqueueChatMembersForMessage(q, messageID); err != nil {
+			return recipientActivityUnchanged, err
+		}
 	}
 
 	err := insertInChunks(q, chunkInsert{
@@ -4110,7 +4269,7 @@ func (s *Store) withConversationPolicySharedTx(
 	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
 		if s.IsPostgreSQL() {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyShared); err != nil {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
 				return err
 			}
 		}
@@ -4365,6 +4524,33 @@ func (s *Store) ClearMessageDeletedFromSourceContext(ctx context.Context, source
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return s.clearMessageDeletedFromSourceTx(ctx, tx, `source_id = ? AND source_message_id = ?`, sourceID, sourceMessageID)
+	})
+}
+
+// ClearMessagesDeletedFromSourceBatchContext clears stale source-deletion marks
+// for multiple messages in one transaction.
+func (s *Store) ClearMessagesDeletedFromSourceBatchContext(ctx context.Context, sourceID int64, sourceMessageIDs []string) error {
+	if len(sourceMessageIDs) == 0 {
+		return nil
+	}
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if s.IsPostgreSQL() {
+			_, err := tx.ExecContext(ctx,
+				`UPDATE messages SET deleted_from_source_at = NULL
+				 WHERE deleted_from_source_at IS NOT NULL AND source_id = ? AND source_message_id = ANY(?::text[])`,
+				sourceID, sourceMessageIDs,
+			)
+			return err
+		}
+		for _, smid := range sourceMessageIDs {
+			if err := s.clearMessageDeletedFromSourceTx(ctx, tx, `source_id = ? AND source_message_id = ?`, sourceID, smid); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -7541,19 +7727,48 @@ func (s *Store) ReplaceReactionsContext(ctx context.Context, messageID int64, re
 	})
 }
 
+type reactionIdentity struct {
+	participant int64
+	kind, value string
+}
+
+const (
+	reactionUpsertSQL = `INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (message_id, participant_id, reaction_type, reaction_value)
+		DO UPDATE SET created_at = excluded.created_at, removed_at = NULL
+		WHERE reactions.created_at IS DISTINCT FROM excluded.created_at OR reactions.removed_at IS NOT NULL`
+	reactionDeleteSQL = `DELETE FROM reactions WHERE message_id = ? AND participant_id = ? AND reaction_type = ? AND reaction_value = ?`
+)
+
+func diffReactions(existing map[reactionIdentity]bool, desired []ReactionRef) (upserts []ReactionRef, deletes []reactionIdentity, added int64) {
+	seen := make(map[reactionIdentity]bool, len(desired))
+	for _, r := range desired {
+		key := reactionIdentity{r.ParticipantID, r.Type, r.Value}
+		if r.ParticipantID == 0 || seen[key] {
+			continue
+		}
+		seen[key] = true
+		upserts = append(upserts, r)
+		if !existing[key] {
+			added++
+		}
+	}
+	for key := range existing {
+		if !seen[key] {
+			deletes = append(deletes, key)
+		}
+	}
+	return upserts, deletes, added
+}
+
 func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageID int64, reactions []ReactionRef) (int64, error) {
 	q := boundQuerier{ctx: ctx, q: tx}
-	type identity struct {
-		participant int64
-		kind, value string
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT participant_id, reaction_type, reaction_value FROM reactions WHERE message_id = ?`, messageID)
 	if err != nil {
 		return 0, err
 	}
-	existing := make(map[identity]bool)
+	existing := make(map[reactionIdentity]bool)
 	for rows.Next() {
-		var key identity
+		var key reactionIdentity
 		if err := rows.Scan(&key.participant, &key.kind, &key.value); err != nil {
 			_ = rows.Close()
 			return 0, err
@@ -7566,28 +7781,14 @@ func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageI
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	seen := make(map[identity]bool)
-	var added int64
-	for _, r := range reactions {
-		key := identity{r.ParticipantID, r.Type, r.Value}
-		if r.ParticipantID == 0 || seen[key] {
-			continue
-		}
-		seen[key] = true
-		if _, err := q.Exec(`INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (message_id, participant_id, reaction_type, reaction_value)
-			DO UPDATE SET created_at = excluded.created_at, removed_at = NULL
-			WHERE reactions.created_at IS DISTINCT FROM excluded.created_at OR reactions.removed_at IS NOT NULL`, messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
+	upserts, deletes, added := diffReactions(existing, reactions)
+	for _, r := range upserts {
+		if _, err := q.Exec(reactionUpsertSQL, messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
 			return 0, err
 		}
-		if !existing[key] {
-			added++
-		}
 	}
-	for key := range existing {
-		if seen[key] {
-			continue
-		}
-		if _, err := q.Exec(`DELETE FROM reactions WHERE message_id = ? AND participant_id = ? AND reaction_type = ? AND reaction_value = ?`, messageID, key.participant, key.kind, key.value); err != nil {
+	for _, key := range deletes {
+		if _, err := q.Exec(reactionDeleteSQL, messageID, key.participant, key.kind, key.value); err != nil {
 			return 0, err
 		}
 	}
@@ -8582,7 +8783,7 @@ func (s *Store) lockArchivedEmailTextContext(ctx context.Context, tx *loggedTx, 
 }
 
 func (s *Store) updateMessageDerivedText(q querier, messageID int64, bodyText, bodyHTML, snippet sql.NullString, fts FTSDoc, upsertFTS func(querier, FTSDoc) error) error {
-	if err := upsertMessageBody(q, s.dialect, s.FTS5Available(), messageID, bodyText, bodyHTML); err != nil {
+	if err := upsertMessageBody(q, s.dialect, s.FTS5Available(), messageID, bodyText, bodyHTML, false); err != nil {
 		return fmt.Errorf("update derived message body: %w", err)
 	}
 	if _, err := q.Exec(`UPDATE messages SET snippet = ? WHERE id = ?`, snippet, messageID); err != nil {
@@ -8596,12 +8797,43 @@ func (s *Store) updateMessageDerivedText(q querier, messageID int64, bodyText, b
 	return nil
 }
 
-// upsertFTSOrUnsearchable requires an existing transaction and isolates the FTS
-// attempt with derived_fts. Only IsFTSValueTooLargeError permits rolling back
-// that attempt and recording a terminal empty vector; other errors propagate
-// for the caller to roll back. It reports false if overflow finds an already
-// terminal row, but still attempts indexing on every call.
+// hasUsableFromEnvelope reports whether any 'from' recipient set carries a
+// non-blank email address matching usableFromEnvelope.
+func hasUsableFromEnvelope(sets []RecipientSet) bool {
+	for _, rs := range sets {
+		if rs.Type != recipientTypeFrom {
+			continue
+		}
+		for _, addr := range rs.EmailAddresses {
+			if strings.TrimSpace(addr) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pgFTSSavepointThresholdBytes is a conservative lower bound below which
+// PostgreSQL's 1 MiB tsvector limit cannot overflow, letting ordinary short
+// messages skip SAVEPOINT / RELEASE SAVEPOINT round-trips.
+const pgFTSSavepointThresholdBytes = 16 * 1024
+
+func ftsDocMayOverflowPG(doc FTSDoc) bool {
+	return len(doc.Subject)+len(doc.Body)+len(doc.FromAddr)+len(doc.ToAddrs)+len(doc.CcAddrs)+len(doc.voice) >= pgFTSSavepointThresholdBytes
+}
+
+// upsertFTSOrUnsearchable requires an existing transaction and isolates a
+// PostgreSQL FTS attempt with derived_fts. Only IsFTSValueTooLargeError permits
+// rolling back that attempt and recording a terminal empty vector; other errors
+// propagate for the caller to roll back. It reports false if overflow finds an
+// already terminal row, but still attempts indexing on every call.
 func (s *Store) upsertFTSOrUnsearchable(q querier, doc FTSDoc) (bool, error) {
+	if !s.IsPostgreSQL() {
+		if err := s.dialect.FTSUpsert(q, doc); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 	if _, err := q.Exec("SAVEPOINT derived_fts"); err != nil {
 		return false, err
 	}
@@ -8839,6 +9071,48 @@ func (s *Store) MessageSlackAttachmentsContext(ctx context.Context, messageID in
 		}
 	}
 	return refs, nil
+}
+
+// MessagesWithSlackAttachmentsContext returns the subset of messageIDs that
+// currently have at least one Slack attachment row.
+func (s *Store) MessagesWithSlackAttachmentsContext(ctx context.Context, messageIDs []int64) (map[int64]bool, error) {
+	if len(messageIDs) == 0 {
+		return map[int64]bool{}, nil
+	}
+	db := ReadDBContext(ctx, s.db.DB)
+	var rows *sql.Rows
+	var err error
+	if s.IsPostgreSQL() {
+		rows, err = db.QueryContext(ctx, s.Rebind(
+			`SELECT message_id FROM attachments WHERE message_id = ANY(?::bigint[]) AND source_attachment_id LIKE 'slack:%' GROUP BY message_id`),
+			messageIDs,
+		)
+	} else {
+		args := make([]any, len(messageIDs))
+		for i, id := range messageIDs {
+			args[i] = id
+		}
+		rows, err = db.QueryContext(ctx,
+			`SELECT message_id FROM attachments WHERE message_id IN (`+sqlPlaceholders(len(messageIDs))+`) AND source_attachment_id LIKE 'slack:%' GROUP BY message_id`,
+			args...,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check Slack attachments batch: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	has := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan Slack attachment message id: %w", err)
+		}
+		has[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate Slack attachment message ids: %w", err)
+	}
+	return has, nil
 }
 
 // ReplaceMessageLinkAttachments replaces URL-backed attachment rows for a message.
