@@ -500,6 +500,7 @@
           {@const controller = contactControllers.get(connection.connection)!}
           {@const state = contactRunState(connection.status)}
           {@const chip = operationStateChip(state ?? 'Never synced')}
+          {@const syncLabel = controller.syncError && !controller.syncUnknown ? 'Retry sync' : 'Sync now'}
           <tr class:selected={selected === key} aria-selected={selected === key} onclick={() => toggle(key)}>
             <td>
               <div class="name">
@@ -526,8 +527,8 @@
                   size="sm"
                   tone="info"
                   surface="soft"
-                  label={controller.syncPending ? 'Syncing…' : 'Sync now'}
-                  ariaLabel={`Sync now ${contactLabel(connection)}`}
+                  label={controller.syncPending ? 'Syncing…' : syncLabel}
+                  ariaLabel={`${syncLabel} ${contactLabel(connection)}`}
                   disabled={!controller.canSync}
                   onclick={(event) => {
                     event.stopPropagation();

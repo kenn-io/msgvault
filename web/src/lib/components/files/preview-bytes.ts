@@ -134,6 +134,12 @@ function readU32(bytes: Uint8Array, offset: number): number {
   );
 }
 
+export class PreviewTooLargeError extends Error {
+  constructor() {
+    super('This file is too large to preview.');
+  }
+}
+
 export async function readBoundedStream(
   stream: ReadableStream<Uint8Array> | null,
   headers: Headers,
@@ -151,7 +157,7 @@ export async function readBoundedStream(
           // The stable size error is authoritative even when transport cleanup fails.
         }
       }
-      throw new Error('This file is too large to preview.');
+      throw new PreviewTooLargeError();
     }
   }
   return (await readStream(stream, signal, maxBytes, false)).bytes;
@@ -184,7 +190,7 @@ async function readStream(stream: ReadableStream<Uint8Array> | null, signal: Abo
       length += value.byteLength;
       if (length > maxBytes) {
         await reader.cancel();
-        throw new Error('This file is too large to preview.');
+        throw new PreviewTooLargeError();
       }
       chunks.push(value);
     }

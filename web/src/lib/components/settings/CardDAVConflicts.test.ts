@@ -600,3 +600,15 @@ describe('CardDAVConflicts', () => {
     expect(document.body.textContent).not.toContain('Contact conflict resolved');
   });
 });
+
+it('retries when contact conflicts are unavailable', async () => {
+  let reads = 0;
+  const controller = new CardDAVConflictsController(createAPIClient(vi.fn<typeof fetch>(async () => ++reads === 1
+    ? Response.json({ error: 'carddav_unavailable' }, { status: 503 })
+    : Response.json({ conflicts: [] }))));
+  await controller.load();
+  render(CardDAVConflicts, { controller });
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText('No contact conflicts.')).toBeDefined();
+  controller.destroy();
+});

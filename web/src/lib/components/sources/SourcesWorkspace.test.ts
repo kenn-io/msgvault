@@ -648,6 +648,24 @@ describe('SourcesWorkspace', () => {
     expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith('sources');
   });
 
+  it('turns Sync now into Retry sync after a contacts sync fails', async () => {
+    let posts = 0;
+    const fetch = api([], (_url, request) => {
+      if (request.method !== 'POST') return;
+      posts += 1;
+      return Response.json({ message: 'rejected' }, { status: 400 });
+    }, [contact]);
+    const view = render(SourcesWorkspace, { client: createCaptureClient(fetch, []) });
+    const syncNow = await screen.findByRole('button', { name: 'Sync now user-a' });
+    await waitFor(() => expect((syncNow as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(syncNow);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Retry sync user-a' }));
+    await waitFor(() => expect(posts).toBe(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for user-a' }));
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Retry sync' })).toBeDefined();
+    view.unmount();
+  });
+
   it('keeps contacts usable when mail status fails', async () => {
     const fetch = api([], url => url.pathname.endsWith('/sources/status') ? Response.json({ message: 'Mail status unavailable' }, { status: 500 }) : undefined, [contact]);
     const view = render(SourcesWorkspace, { client: createCaptureClient(fetch, []) });

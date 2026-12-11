@@ -1250,7 +1250,8 @@ it.each(['http 503', 'network'] as const)('shows status diagnostics and refreshe
   const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   expect((await within(row).findByRole('alert', {}, { timeout: 3000 })).textContent).toBe('toml: line 3: expected value but found "=" instead.');
   expect(within(row).queryByRole('progressbar', { name: 'Search by meaning setup' })).toBeNull();
-  expect(within(row).getByRole('button', { name: 'Turn on' })).toBeDefined();
+  expect(within(row).getByRole('button', { name: 'Retry' })).toBeDefined();
+  expect(within(row).queryByRole('button', { name: 'Turn on' })).toBeNull();
 });
 
 it.each(['http', 'network'] as const)('turns on local search once and keeps unrelated drafts after %s polling failure', async failure => {

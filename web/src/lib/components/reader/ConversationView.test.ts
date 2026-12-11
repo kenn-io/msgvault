@@ -778,3 +778,24 @@ describe('ConversationView', () => {
     expect(screen.getByRole('article', { name: 'Message 3' })).toBeTruthy();
   });
 });
+
+it.each([
+  { failing: '/api/v1/conversations/7', name: 'conversation' },
+  { failing: '/api/v1/messages/1', name: 'message body' }
+])('retries a failed $name load', async ({ failing }) => {
+  let failed = false;
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const path = new URL((input as Request).url).pathname;
+    if (path === failing && !failed) {
+      failed = true;
+      return Response.json({ message: 'Archive is busy' }, { status: 500 });
+    }
+    if (path === '/api/v1/messages/1') return Response.json(message(1));
+    return Response.json({ id: 7, anchor_id: 1, messages: [omittedMessage(1)], has_before: false, has_after: false, total: 1 });
+  });
+  render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+  expect((await screen.findByRole('alert')).textContent).toBe('Archive is busy');
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(await screen.findByRole('article', { name: 'Message 1' })).toBeTruthy();
+});

@@ -307,3 +307,19 @@ describe('IdentityFilter', () => {
     expect(identity.getAttribute('aria-label')).not.toContain('gone@example.test');
   });
 });
+
+it('retries a failed identity load', async () => {
+  let reads = 0;
+  const fetchFn = vi.fn<typeof fetch>(async () => ++reads === 1
+    ? Response.json({ message: 'busy' }, { status: 500 })
+    : Response.json(catalog()));
+  render(IdentityFilter, {
+    client: createAPIClient(fetchFn),
+    filters: [{ dimension: 'source', values: ['14'] }],
+    onChange: vi.fn()
+  });
+  await screen.findByRole('alert');
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(reads).toBe(2);
+});

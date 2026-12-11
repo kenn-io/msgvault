@@ -1,6 +1,6 @@
 <script lang="ts">
   import { listSourceIdentities as generatedListSourceIdentities } from '../../api/generated/api/api';
-  import { SelectDropdown } from '@kenn-io/kit-ui';
+  import { Button, SelectDropdown } from '@kenn-io/kit-ui';
   import { onDestroy } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { ExploreFilter, IdentityDirection, SourceIdentityResponse } from '../../explore/models';
@@ -18,6 +18,8 @@
   let identities = $state<SourceIdentityResponse[]>([]);
   let loading = $state(false);
   let error = $state('');
+  let attempt = $state(0);
+  let canRetry = $state(false);
   let requestGeneration = 0;
   let requestController: AbortController | undefined;
   const sourceID = $derived(singleSourceID(filters));
@@ -46,12 +48,14 @@
     }
   });
   $effect(() => {
+    void attempt;
     const requestedSourceID = sourceID;
     requestGeneration += 1;
     requestController?.abort();
     requestController = undefined;
     identities = [];
     error = '';
+    canRetry = false;
     if (requestedSourceID === undefined) {
       loading = false;
       return;
@@ -65,6 +69,7 @@
       error = 'Unable to load confirmed identities.';
       return;
     }
+    canRetry = true;
     const generation = requestGeneration;
     const controller = new AbortController();
     requestController = controller;
@@ -145,6 +150,7 @@
       <span role="status">Loading identities…</span>
     {:else if error}
       <span role="alert">{error}</span>
+      {#if canRetry}<Button label="Retry" size="sm" surface="soft" onclick={() => attempt += 1} />{/if}
     {:else if identities.length === 0}
       <span role="status">No confirmed identities for this source.</span>
     {/if}

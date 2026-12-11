@@ -43,7 +43,7 @@
             size="sm"
             tone="info"
             surface="soft"
-            label={controller.syncPending ? 'Syncing…' : 'Sync now'}
+            label={controller.syncPending ? 'Syncing…' : controller.syncError && !controller.syncUnknown ? 'Retry sync' : 'Sync now'}
             disabled={!controller.canSync}
             onclick={onSync}
           />

@@ -34,7 +34,7 @@
 
 </script>
 
-{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string)}
+{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean)}
       <span class="row__action">
         {#if authority}<Button size="sm" surface="soft" label="Details" ariaLabel={`Details, ${name}`} onclick={() => onDetails(authority)} />{/if}
         {#if action?.kind === 'settings'}
@@ -43,7 +43,7 @@
           {#if working[action.id]}
             <Button size="sm" surface="soft" tone="info" ariaLabel={`Build index, ${name}`} label="Working…" disabled />
           {:else}
-            <BuildIndexAction size="sm" surface="soft" ariaLabel={`Build index, ${name}`} onconfirm={() => onStart(action)} />
+            <BuildIndexAction size="sm" surface="soft" label={failed ? 'Retry' : 'Build index'} ariaLabel={`${failed ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
           {/if}
         {:else if action?.kind === 'start'}
           <Button
@@ -74,7 +74,7 @@
     <li class="row" data-feature={row.id}>
       {#if local}
         <div class="row__local">
-          <SearchByMeaningRow state={local} itemNoun="messages" labels={localLabels} readonly={local.kind === 'ollama'} onturnon={() => onLocalSearch()} onusebuiltin={() => undefined} />
+          <SearchByMeaningRow state={local} itemNoun="messages" labels={error ? { ...localLabels, turnOn: 'Retry' } : localLabels} readonly={local.kind === 'ollama'} onturnon={() => onLocalSearch()} onusebuiltin={() => undefined} />
           <span class="row__chip-sizer" aria-hidden="true">
             {#each [localLabels?.off ?? 'Off', localLabels?.on ?? 'On', localLabels?.ollama ?? 'On · Ollama', localLabels?.turningOn ?? 'Turning on'] as text}<Chip size="xs" uppercase={false}><span data-label={text}></span></Chip>{/each}
           </span>
@@ -85,7 +85,7 @@
               <span class="row__coverage">Message index <Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
               {#if error}<p class="row__error" role="alert">{error}</p>{/if}
             </div>
-            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name)}
+            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error))}
           </div>
         {/if}
       {:else}
@@ -93,7 +93,7 @@
         {row.name}
       </span>
       <span class="row__chip"><Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
-      {@render rowActions(action, authority, row.name)}
+      {@render rowActions(action, authority, row.name, Boolean(error))}
       {#if action?.kind === 'host'}<span class="row__consent">{action.text}</span>{/if}
       {#if action?.kind === 'start' && action.consent}<span class="row__consent">{action.consent}</span>{/if}
       {/if}

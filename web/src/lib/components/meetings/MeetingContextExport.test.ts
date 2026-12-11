@@ -227,3 +227,12 @@ describe('MeetingContextExport', () => {
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 });
+
+it('names the export button Retry export after a failure', async () => {
+  const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message: 'Export failed' }, { status: 500 }));
+  render(MeetingContextExport, { client: createAPIClient(fetchFn), request: { selection } satisfies MeetingContextRequest });
+  await fireEvent.click(screen.getByRole('button', { name: 'Export meeting context' }));
+  await screen.findByRole('alert');
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry export' }));
+  await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(2));
+});

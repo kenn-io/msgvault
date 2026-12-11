@@ -5,7 +5,7 @@
   import type { APIClient } from '../../api/client';
   import type { FileMetadata, FileViewerTarget } from '../../explore/models';
   import type { PDFRenderHandle } from './FileViewer.browser.svelte';
-  import { isSupportedImageMIME, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
+  import { isSupportedImageMIME, PreviewTooLargeError, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Minus from '@lucide/svelte/icons/minus';
   import Plus from '@lucide/svelte/icons/plus';
@@ -76,6 +76,8 @@
   const email = $derived(metadata ? isEmailMessageType(metadata.message_type) : false);
   let loading = $state(true);
   let error = $state('');
+  // Set when fetching failed, so a file the browser can't show offers no Retry.
+  let canRetry = $state(false);
   let imageURL = $state('');
   let audioURL = $state('');
   let activeObjectURL: string | undefined;
@@ -91,14 +93,18 @@
     const fileID = file.id;
     if (requestedFileID === fileID) return;
     requestedFileID = fileID;
-    untrack(() => cleanupPreview());
+    untrack(() => startLoad());
+  });
+  function startLoad(): void {
+    cleanupPreview();
     const currentGeneration = ++generation;
     controller = new AbortController();
     metadata = undefined;
     loading = true;
     error = '';
+    canRetry = false;
     void loadMetadata(currentGeneration, controller.signal);
-  });
+  }
   $effect(() => {
     if (!metadata || metadata.content_state !== 'local_content' || !pdfHost || !isPDF(metadata)) return;
     const currentGeneration = generation;
@@ -127,6 +133,7 @@
     } catch (cause: unknown) {
       if (!signal.aborted && currentGeneration === generation) {
         error = cause instanceof Error ? cause.message : 'File metadata could not be loaded.';
+        canRetry = true;
         loading = false;
       }
       return;
@@ -138,6 +145,7 @@
         responseError && typeof responseError === 'object' && 'message' in responseError
           ? String(responseError.message)
           : 'File metadata could not be loaded.';
+      canRetry = true;
       loading = false;
       return;
     }
@@ -161,19 +169,24 @@
     contentType: string | null;
     truncated: boolean;
   }> {
-    if (!truncate && value.size_bytes > maxBytes) throw new Error('This file is too large to preview.');
-    const { data, response } = await generatedGetFileContent(
-      { id: value.id },
-      {
-        ...client,
-        signal,
-      },
-    );
-    if (!response.ok || !(data instanceof ReadableStream)) throw new Error('Archived content could not be loaded.');
-    return {
-      ...(truncate ? await readStreamPrefix(data, signal, maxBytes) : { bytes: await readBoundedStream(data, response.headers, signal, maxBytes), truncated: false }),
-      contentType: response.headers.get('Content-Type'),
-    };
+    if (!truncate && value.size_bytes > maxBytes) throw new PreviewTooLargeError();
+    try {
+      const { data, response } = await generatedGetFileContent(
+        { id: value.id },
+        {
+          ...client,
+          signal,
+        },
+      );
+      if (!response.ok || !(data instanceof ReadableStream)) throw new Error('Archived content could not be loaded.');
+      return {
+        ...(truncate ? await readStreamPrefix(data, signal, maxBytes) : { bytes: await readBoundedStream(data, response.headers, signal, maxBytes), truncated: false }),
+        contentType: response.headers.get('Content-Type'),
+      };
+    } catch (cause) {
+      if (!signal.aborted) canRetry = !(cause instanceof PreviewTooLargeError);
+      throw cause;
+    }
   }
   async function loadText(value: FileMetadata, currentGeneration: number, signal: AbortSignal): Promise<void> {
     try {
@@ -280,6 +293,7 @@
   }
   function imageFailed(): void {
     revokePreviewURL();
+    canRetry = false;
     error = 'The browser could not decode this image preview.';
   }
   function isImage(value: FileMetadata): boolean {
@@ -399,6 +413,7 @@
           <div role={error ? 'alert' : undefined}>
             <EmptyState title={error || 'No preview for this file type'} description="Download it to open in another app.">
               {#snippet icon()}<FileIcon size={48} />{/snippet}
+              {#if error && canRetry}<Button label="Retry" size="sm" surface="soft" onclick={startLoad} />{/if}
             </EmptyState>
           </div>
         {:else if isImage(metadata)}
@@ -412,7 +427,7 @@
           {#if audioURL}
             <div class="audio-preview">
               <FileVolume size={48} />
-              <audio controls preload="metadata" src={audioURL} onerror={() => { error = "This browser can't play this audio."; }}></audio>
+              <audio controls preload="metadata" src={audioURL} onerror={() => { canRetry = false; error = "This browser can't play this audio."; }}></audio>
             </div>
           {:else}<p role="status">Loading preview…</p>{/if}
         {:else if text === undefined}
@@ -436,7 +451,10 @@
           <pre>{text}</pre>
           {#if textTruncated}<p class="truncated">Showing the start of this file.</p>{/if}
         {/if}
-      {:else if error}<p class="error" role="alert">{error}</p>{/if}
+      {:else if error}
+        <p class="error" role="alert">{error}</p>
+        <Button label="Retry" size="sm" surface="soft" onclick={startLoad} />
+      {/if}
     </div>
   </div>
   {#snippet footer()}

@@ -518,3 +518,28 @@ it.each([
     }
   } finally { view.unmount(); readiness.dispose(); }
 });
+
+it.each(['metadata', 'content'])('retries a failed %s load', async failing => {
+  let failed = false;
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const path = new URL((input as Request).url).pathname;
+    const isMetadata = path === '/api/v1/files/7';
+    if (!failed && isMetadata === (failing === 'metadata')) {
+      failed = true;
+      return Response.json({ message: 'Archive is busy' }, { status: 500 });
+    }
+    if (isMetadata) return Response.json({ ...file({ filename: 'notes.txt', mime_type: 'text/plain' }), content_state: 'local_content' });
+    return new Response('Synthetic notes', { headers: { 'Content-Type': 'text/plain' } });
+  });
+  render(FileViewer, { client: createAPIClient(fetchFn), file: file({ filename: 'notes.txt', mime_type: 'text/plain' }) });
+  await screen.findByRole('alert');
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText('Synthetic notes')).toBeDefined();
+});
+
+it('offers no Retry for a file type without a preview', async () => {
+  const metadata = { ...file({ filename: 'data.bin', mime_type: 'application/octet-stream' }), content_state: 'local_content' };
+  render(FileViewer, { client: createAPIClient(viewerFetch(metadata)), file: file(metadata as never) });
+  expect(await screen.findByText('No preview for this file type')).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
