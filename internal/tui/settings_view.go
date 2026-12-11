@@ -15,7 +15,7 @@ const (
 	settingsRestartNowNotice = "Restart pending. Press R to restart msgvault now; running syncs stop."
 	settingsRestartRetry     = "Restart pending. Press R to try again once the problem above is fixed. " + settingsRestartSteps
 	settingsRestartSaveFirst = "Restart pending. Save your changes, then press R to restart msgvault."
-	settingsRestartingNotice = "Restarting msgvault once running searches and syncs finish…"
+	settingsRestartingNotice = "Restarting msgvault: stopping running syncs and waiting for open searches…"
 )
 
 func (m Model) renderSettingsView() string {

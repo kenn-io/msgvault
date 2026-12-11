@@ -812,7 +812,7 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	model, restart := sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
 	view := model.renderView()
-	assert.Contains(t, view, "Restarting msgvault once running searches and syncs finish")
+	assert.Contains(t, view, "Restarting msgvault: stopping running syncs and waiting for open searches…")
 	assert.Contains(t, view, "Search B")
 	assert.Contains(t, view, "[Ctrl+C] Quit")
 	for _, k := range []tea.KeyPressMsg{key('p'), key('i'), key('R'), keyEsc()} {
