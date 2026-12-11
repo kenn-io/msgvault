@@ -1,12 +1,13 @@
 import { lane, lanes } from './test/operations';
 import canonical from '../tests/e2e/fixtures/operations-public.json';
 import type { OperationRunsResponse } from './lib/api/generated/models';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it } from 'vitest';
 
 import App from './App.svelte';
 import { createSessionController } from './lib/api/session.svelte';
 import { jobLane, sourceStatus, syncRunStatus } from './lib/jobs/fixtures.test-support';
+import { openImportStream, resetMailFileImport } from './lib/sources/mail-file-import.test-support';
 
 function sessionFor(handle: (request: Request, path: string) => Promise<Response | undefined> | Response | undefined) {
   return createSessionController(async input => {
@@ -24,7 +25,8 @@ function sessionFor(handle: (request: Request, path: string) => Promise<Response
   });
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await resetMailFileImport();
   cleanup();
   window.history.replaceState(null, '', '/');
 });
@@ -79,4 +81,60 @@ it.each([
   await fireEvent.click(trigger);
   if (build) await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
   await screen.findByRole('button', { name: 'Sync status: Needs attention' });
+});
+
+it.each([
+  { outcome: 'succeeds', failing: false }, { outcome: 'fails', failing: false }, { outcome: 'is cancelled', failing: false },
+  { outcome: 'succeeds', failing: true }, { outcome: 'fails', failing: true }, { outcome: 'is cancelled', failing: true },
+])('shows a mail-file import in the sidebar on every page until it $outcome (another source failing: $failing)', async ({ outcome, failing }) => {
+  window.history.replaceState(null, '', '/?workspace=sources');
+  const other = sourceStatus(failing ? { latest_sync: syncRunStatus({ status: 'failed', error_message: 'Source sync failed' }) } : {});
+  const imported = sourceStatus({ id: 2, identifier: 'reader@example.com', display_name: 'Imported mail', source_type: 'mbox', scheduled: false, sync_unavailable_reason: 'source_not_schedulable' });
+  let ended = false, sourceReads = 0;
+  let finish: ((event: string) => void) | undefined;
+  const session = sessionFor((request, path) => {
+    if (path === '/api/v1/sources/status') { sourceReads++; return Response.json({ sources: ended ? [other, imported] : [other] }); }
+    if (request.method === 'POST' && path === '/api/v1/cli/run') {
+      const stream = openImportStream(request);
+      finish = stream.finish;
+      request.signal.addEventListener('abort', () => { ended = true; });
+      return stream.response;
+    }
+  });
+  const idle = failing ? 'Needs attention' : 'Idle';
+  const openMenu = async () => {
+    await fireEvent.click(screen.getByRole('button', { name: /^Sync status: / }));
+    return within(await screen.findByRole('menu', { name: 'Running jobs and failures' }));
+  };
+  render(App, { session });
+  await screen.findByRole('button', { name: `Sync status: ${idle}` });
+
+  await fireEvent.click(await screen.findByRole('button', { name: 'Add source…' }));
+  await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: '/mail/sample.mbox' } });
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+  await screen.findByRole('button', { name: `Sync status: ${failing ? 'Needs attention' : 'Running'}` });
+  let menu = await openMenu();
+  menu.getByRole('menuitem', { name: /Importing sample\.mbox/ });
+  if (failing) menu.getByRole('menuitem', { name: /Example archive/ });
+  await waitFor(() => expect(finish).toBeDefined());
+  const readsBeforeEnd = sourceReads;
+
+  if (outcome === 'is cancelled') {
+    // The import's row leads back to Sources, where its notice cancels it.
+    await fireEvent.click(menu.getByRole('menuitem', { name: /Importing sample\.mbox/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  } else {
+    await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await fireEvent.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Messages' }));
+    await screen.findByRole('main', { name: 'Messages' });
+    ended = true;
+    finish!(outcome === 'succeeds' ? '{"type":"complete"}' : '{"type":"failed","error":"exit status 1"}');
+  }
+  await screen.findByRole('button', { name: `Sync status: ${idle}` });
+  await waitFor(() => expect(sourceReads).toBeGreaterThan(readsBeforeEnd));
+  if (outcome !== 'is cancelled') expect(screen.getByRole('main', { name: 'Messages' })).toBeDefined();
+  menu = await openMenu();
+  await waitFor(() => expect(menu.queryByRole('menuitem', { name: /Importing/ })).toBeNull());
+  expect(menu.queryByRole('menuitem', { name: /Example archive/ }) !== null).toBe(failing);
 });
