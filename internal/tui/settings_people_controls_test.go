@@ -305,3 +305,28 @@ func TestSettingsPeopleControlsOfferRestartOnlyWhenIdle(t *testing.T) {
 	assert.False(t, model.settings.peopleControls.active)
 	assert.True(t, model.settings.restarting)
 }
+
+func TestSettingsPeopleControlsWaitForSettingsToLoadBeforeRestart(t *testing.T) {
+	backend := &fakePeopleInferenceControlBackend{
+		loads:  []SettingsSnapshot{settingsFixture()},
+		status: PeopleInferenceStatus{Configured: "codex-profile", ConfiguredFingerprint: "fp-1", PendingRestart: true},
+	}
+	model := NewBuilder().WithSize(120, 30).Build()
+	model.settingsBackend = backend
+	model, loadSettings := sendKey(t, model, key(','))
+	require.NotNil(t, loadSettings)
+	model, loadControls := sendKey(t, model, key('i'))
+	require.NotNil(t, loadControls)
+	model = sendSettingsMsg(t, model, loadControls())
+
+	model, restart := sendKey(t, model, key('R'))
+	assert.Nil(t, restart, "R restarted before Settings finished loading")
+	assert.False(t, model.settings.restarting)
+	assert.True(t, model.settings.peopleControls.active)
+
+	model = sendSettingsMsg(t, model, loadSettings())
+	assert.False(t, model.settings.loading)
+	model, restart = sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	assert.True(t, model.settings.restarting)
+}
