@@ -359,13 +359,23 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 	if !m.settings.codex.active && !m.settings.peopleControls.active {
 		m.settings.scrollOffset = 0
 	}
+	return m.settingsLoadResult(msg), nil
+}
+
+// settingsLoadResult shows a failed load as an error, and says so when R's
+// reload of settings that failed to load now succeeds.
+func (m Model) settingsLoadResult(msg settingsLoadedMsg) Model {
+	retried := m.settings.reloadFailed
 	if m.settings.reloadFailed = msg.err != nil; m.settings.reloadFailed {
 		m.settings.status = "Could not load settings: " + msg.err.Error()
 		m.settings.statusIsError = true
-		return m, nil
+		return m
 	}
 	m.applySettingsSnapshot(msg.snapshot, false)
-	return m, nil
+	if retried {
+		m.settings.status = "Settings reloaded."
+	}
+	return m
 }
 
 // settingsRestartPending reports whether main Settings says the daemon needs

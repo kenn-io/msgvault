@@ -855,7 +855,7 @@ func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
 	view := strings.Join(strings.Fields(model.renderView()), " ")
 	assert.Contains(t, view, "msgvault couldn't restart: Restart is not available")
 	assert.Contains(t, view, "msgvault daemon restart")
-	assert.Contains(t, view, "Press R to try again.")
+	assert.Contains(t, view, "Press R to try again once the problem above is fixed.")
 
 	_, retry := sendKey(t, model, key('R'))
 	require.NotNil(t, retry)
@@ -901,6 +901,7 @@ func TestSettingsRestartReloadFailureReloadsWithR(t *testing.T) {
 	assert.Equal(t, 1, backend.restarts)
 	assert.False(t, model.settings.statusIsError)
 	view = model.renderView()
+	assert.Contains(t, view, "Settings reloaded.")
 	assert.Contains(t, view, "duckdb")
 	assert.NotContains(t, view, "didn't reload")
 	assert.NotContains(t, view, "[R]")
