@@ -82,109 +82,90 @@ HTTP Mode:
 		if state == nil || state.cfg == nil {
 			return errors.New("configuration is unavailable")
 		}
+		currentCfg := state.cfg
+		currentLogResult := state.logResult
 		local, err := cmd.Flags().GetBool(localValue)
 		if err != nil {
 			return fmt.Errorf("read --local flag: %w", err)
 		}
-		// A restart from Settings quits the TUI; run it again so everything
-		// read at launch comes from the new daemon.
-		started := time.Now()
-		restarted := false
-		for {
-			pass, err := runTUIPass(cmd.Context(), state, local, restarted)
-			if err == nil && pass.restarted {
-				restarted = true
-				continue
-			}
-			if err == nil || errors.Is(err, tea.ErrInterrupted) {
-				reportTUISession(cmd.Context(), state.cfg, pass.info, time.Since(started), pass.gate)
-			}
+		backend, err := openTUIBackendWithLocal(withInvocation(cmd.Context(), state), local)
+		if err != nil {
 			return err
 		}
-	},
-}
-
-type tuiPassResult struct {
-	restarted bool
-	info      HTTPStoreInfo
-	gate      *tuiTelemetryGate
-}
-
-// runTUIPass connects to the daemon and runs the TUI once. restarted opens
-// Settings with a notice that the daemon came back.
-func runTUIPass(ctx context.Context, state *invocation, local, restarted bool) (tuiPassResult, error) {
-	currentCfg := state.cfg
-	backend, err := openTUIBackendWithLocal(withInvocation(ctx, state), local)
-	if err != nil {
-		return tuiPassResult{}, err
-	}
-	defer backend.cleanup()
-	if backend.info.Kind == HTTPStoreConfiguredRemote && !restarted {
-		fmt.Printf("Connected to remote: %s\n", currentCfg.Remote.URL)
-	}
-
-	// The shipped daemon engine provides Texts directly. People uses the
-	// focused wrapper because Engine.Search has a different query contract.
-	var textEngine query.TextEngine = backend.engine
-	peopleBackend := tuiPeopleBackend(backend.client, backend.engine)
-
-	notice := analyticsCacheNotice(ctx, backend.client)
-	if notice != "" && !restarted {
-		fmt.Println(notice)
-	}
-
-	// Create and run TUI
-	semanticSearch := tuiSemanticSearcher(ctx, backend.client, backend.engine)
-	collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
-	gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
-	localTimezone, _ := resolveLocalTimezone()
-	model := tui.New(backend.engine, tui.Options{
-		DataDir:               currentCfg.Data.DataDir,
-		ExportDir:             currentCfg.ExportDir(),
-		Version:               Version,
-		Distribution:          Distribution,
-		TextEngine:            textEngine,
-		PeopleBackend:         peopleBackend,
-		LocalTimezone:         localTimezone,
-		ManifestSaver:         backend.client,
-		AttachmentReader:      tuiAttachmentOpener{client: backend.client},
-		SemanticSearch:        semanticSearch,
-		AnalyticsNotice:       notice,
-		SettingsBackend:       backend.settings,
-		DaemonRestarted:       restarted,
-		CollectionScopeLister: collectionScopes,
-		ReportScreen:          tuiScreenReporter(gate, backend.client),
-		ReportAction:          tuiActionReporter(gate, backend.client),
-	})
-	p := tea.NewProgram(model)
-	noticeCtx, stopNoticeRefresh := context.WithCancel(ctx)
-	defer stopNoticeRefresh()
-	if notice != "" {
-		go refreshAnalyticsCacheNotice(
-			noticeCtx,
-			backend.client,
-			analyticsCacheNoticeRefreshInterval,
-			p.Send,
-		)
-	}
-
-	result := tuiPassResult{info: backend.info, gate: gate}
-	// Swap the slog default to a file-only logger for the
-	// duration of the TUI. Bubble Tea owns the terminal in
-	// alt-screen mode; any stderr write from slog corrupts
-	// the render. The daily log file still receives
-	// everything, so 'msgvault logs -f' in another pane
-	// continues to work for diagnostics.
-	err = withTUIFileLogger(state.logResult, func() error {
-		final, err := p.Run()
-		if err != nil {
-			return fmt.Errorf("run tui: %w", err)
+		defer backend.cleanup()
+		if backend.info.Kind == HTTPStoreConfiguredRemote {
+			fmt.Printf("Connected to remote: %s\n", currentCfg.Remote.URL)
 		}
-		finalModel, _ := final.(tui.Model)
-		result.restarted = finalModel.DaemonRestarted()
+
+		// The shipped daemon engine provides Texts directly. People uses the
+		// focused wrapper because Engine.Search has a different query contract.
+		var textEngine query.TextEngine = backend.engine
+		peopleBackend := tuiPeopleBackend(backend.client, backend.engine)
+
+		notice := analyticsCacheNotice(cmd.Context(), backend.client)
+		if notice != "" {
+			fmt.Println(notice)
+		}
+
+		// Create and run TUI
+		semanticSearch := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
+		collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
+		gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
+		localTimezone, _ := resolveLocalTimezone()
+		model := tui.New(backend.engine, tui.Options{
+			DataDir:          currentCfg.Data.DataDir,
+			ExportDir:        currentCfg.ExportDir(),
+			Version:          Version,
+			Distribution:     Distribution,
+			TextEngine:       textEngine,
+			PeopleBackend:    peopleBackend,
+			LocalTimezone:    localTimezone,
+			ManifestSaver:    backend.client,
+			AttachmentReader: tuiAttachmentOpener{client: backend.client},
+			SemanticSearch:   semanticSearch,
+			RefreshSemanticSearch: func(ctx context.Context) query.SemanticMessageSearcher {
+				return tuiSemanticSearcher(ctx, backend.client, backend.engine)
+			},
+			AnalyticsNotice:       notice,
+			SettingsBackend:       backend.settings,
+			CollectionScopeLister: collectionScopes,
+			ReportScreen:          tuiScreenReporter(gate, backend.client),
+			ReportAction:          tuiActionReporter(gate, backend.client),
+		})
+		p := tea.NewProgram(model)
+		noticeCtx, stopNoticeRefresh := context.WithCancel(cmd.Context())
+		defer stopNoticeRefresh()
+		if notice != "" {
+			go refreshAnalyticsCacheNotice(
+				noticeCtx,
+				backend.client,
+				analyticsCacheNoticeRefreshInterval,
+				p.Send,
+			)
+		}
+
+		// Swap the slog default to a file-only logger for the
+		// duration of the TUI. Bubble Tea owns the terminal in
+		// alt-screen mode; any stderr write from slog corrupts
+		// the render. The daily log file still receives
+		// everything, so 'msgvault logs -f' in another pane
+		// continues to work for diagnostics.
+		if err := withTUIFileLogger(currentLogResult, func() error {
+			started := time.Now()
+			_, err := p.Run()
+			if err == nil || errors.Is(err, tea.ErrInterrupted) {
+				reportTUISession(cmd.Context(), currentCfg, backend.info, time.Since(started), gate)
+			}
+			if err != nil {
+				return fmt.Errorf("run tui: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+
 		return nil
-	})
-	return result, err
+	},
 }
 
 func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInfo, duration time.Duration, gate *tuiTelemetryGate) {

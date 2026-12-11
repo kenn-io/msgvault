@@ -266,9 +266,8 @@ func TestSettingsViewportSettingsRestartNotice(t *testing.T) {
 				assert.NotContains(t, view, "msgvault daemon restart")
 				return
 			}
-			assert.Equal(t, 1, strings.Count(view, "msgvault daemon restart"))
-			assert.Contains(t, view, "On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags")
-			assert.Contains(t, view, "Otherwise, run: msgvault daemon restart with the same --home and --config")
+			assert.Equal(t, 1, strings.Count(view, "Press R to restart msgvault now; running syncs stop."))
+			assert.Contains(t, view, "[R] Restart")
 		})
 	}
 }
@@ -282,7 +281,7 @@ func TestSettingsViewportCodexRestartNotice(t *testing.T) {
 	screen := uv.NewScreenBuffer(80, 24)
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	view := strings.Join(strings.Fields(screen.String()), " ")
-	assert.Equal(t, 1, strings.Count(view, "msgvault daemon restart"))
+	assert.Equal(t, 1, strings.Count(view, "Press R to restart msgvault now; running syncs stop."))
 	assert.Contains(t, view, "[Esc] Cancel and return")
 }
 
@@ -328,4 +327,10 @@ func TestSettingsViewportCodexLoginPollPreservesPage(t *testing.T) {
 	model = sendSettingsMsg(t, model, codexLoginPolledMsg{poll: CodexLoginPoll{Failed: true}, err: errors.New("sign-in expired"), requestID: model.settings.codex.requestID})
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Contains(t, screen.String(), "sign-in expired")
+}
+
+func TestSettingsFooterKeepsEachLabelOnOneLine(t *testing.T) {
+	lines := wrapActions("[j/k] Row  [i] People inference controls  [Esc] Back", 34)
+
+	assert.Contains(t, lines, "[i] People inference controls")
 }

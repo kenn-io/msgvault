@@ -10,10 +10,12 @@ import (
 )
 
 const (
-	settingsRestartSteps     = "On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags. Otherwise, run:\nmsgvault daemon restart\nwith the same --home and --config."
+	settingsRestartSteps     = "On the daemon host, restart its service, stop and rerun your foreground msgvault serve with the same flags, or run:\nmsgvault daemon restart\nwith the same --home and --config."
 	settingsRestartNotice    = "Restart pending. " + settingsRestartSteps
-	settingsRestartNowNotice = "Restart pending. Press R to restart msgvault now; running syncs stop.\nOr restart it yourself. " + settingsRestartSteps
-	settingsRestartingNotice = "Restarting msgvault… Settings reload when it's back."
+	settingsRestartNowNotice = "Restart pending. Press R to restart msgvault now; running syncs stop."
+	settingsRestartRetry     = "Restart pending. Press R to try again. " + settingsRestartSteps
+	settingsRestartSaveFirst = "Restart pending. Save your changes, then press R to restart msgvault."
+	settingsRestartingNotice = "Restarting msgvault…"
 )
 
 func (m Model) renderSettingsView() string {
@@ -56,14 +58,14 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 			lines = append(lines, strings.Join(wrapText("Profile fingerprint: "+textutil.SanitizeTerminal(status.ConfiguredFingerprint), max(m.width, 20)), "\n"))
 		}
 	}
-	if m.settings.restarting {
-		return m.styles.titleBar.Render(title), strings.Join(lines, "\n"), "[Ctrl+C] Quit", 0
-	}
 	if m.settings.loading {
 		return m.styles.titleBar.Render(title), strings.Join(append(lines, m.styles.loading.Render("Loading settings…")), "\n"), "[Esc] Back", 0
 	}
 	titleBar := m.styles.titleBar.Render(title)
 	actions := m.settingsFooter()
+	if m.settings.restarting {
+		actions = "[Ctrl+C] Quit"
+	}
 	_, titleRows, _, footer := m.settingsViewportContent(titleBar, "", actions)
 	statusRows := settingsWrappedRows(lines, max(m.width, 20))
 	availableHeight := min(max(m.height-3-statusRows, 4), max(m.height-titleRows-len(footer)-1, 1))
@@ -270,12 +272,20 @@ func (m Model) settingsFooterKeys() string {
 }
 
 // settingsRestartNoticeText is the pending-restart notice: it offers R when
-// the current screen can restart now, and otherwise only the manual steps.
+// the current screen can restart now, says what to finish first on main
+// Settings, and gives the manual steps otherwise or after R fails.
 func (m Model) settingsRestartNoticeText() string {
-	if m.settingsRestartOffered() {
-		return strings.Join(wrapText(settingsRestartNowNotice, max(m.width, 20)), "\n")
+	s := m.settings
+	notice := settingsRestartNotice
+	switch {
+	case m.settingsRestartOffered() && s.restartFailed:
+		notice = settingsRestartRetry
+	case m.settingsRestartOffered():
+		notice = settingsRestartNowNotice
+	case s.dirty() && !s.peopleControls.active && !s.codex.active:
+		notice = settingsRestartSaveFirst
 	}
-	return settingsRestartNotice
+	return strings.Join(wrapText(notice, max(m.width, 20)), "\n")
 }
 
 func (m Model) settingsRestartAction() string {

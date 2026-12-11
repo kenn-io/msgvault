@@ -11,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/msgvault/internal/query"
 )
 
 // SettingsBackend is the daemon settings boundary used by the TUI. The TUI
@@ -189,7 +190,7 @@ type settingsState struct {
 	loading               bool
 	saving                bool
 	restarting            bool
-	announceRestart       bool
+	restartFailed         bool
 	confirmDiscard        bool
 	narrowFields          bool
 	scrollOffset          int
@@ -304,30 +305,25 @@ type settingsSavedMsg struct {
 type settingsRestartedMsg struct {
 	err       error
 	requestID uint64
+	snapshot  SettingsSnapshot
+	reloadErr error
+	semantic  query.SemanticMessageSearcher
 }
 
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
-	m.beginSettings()
-	return m, m.loadSettingsCmd()
-}
-
-func (m *Model) beginSettings() {
 	m.settings = newSettingsState()
 	m.settings.active = true
 	m.settings.loading = true
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
-}
-
-func (m Model) loadSettingsCmd() tea.Cmd {
-	requestID := m.settings.requestID
+	requestID := m.settingsRequestID
 	backend := m.settingsBackend
 	if backend == nil {
-		return func() tea.Msg {
+		return m, func() tea.Msg {
 			return settingsLoadedMsg{err: errors.New("settings are unavailable"), requestID: requestID}
 		}
 	}
-	return func() tea.Msg {
+	return m, func() tea.Msg {
 		snapshot, err := backend.LoadSettings(context.Background())
 		return settingsLoadedMsg{snapshot: snapshot, err: err, requestID: requestID}
 	}
@@ -338,8 +334,6 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.settings.loading = false
-	announce := m.settings.announceRestart
-	m.settings.announceRestart = false
 	if !m.settings.codex.active && !m.settings.peopleControls.active {
 		m.settings.scrollOffset = 0
 	}
@@ -349,10 +343,6 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	m.applySettingsSnapshot(msg.snapshot, false)
-	if announce {
-		m.settings.status = "msgvault restarted."
-		m.settings.statusIsError = false
-	}
 	return m, nil
 }
 
@@ -364,10 +354,10 @@ func (m Model) settingsRestartPending() bool {
 }
 
 // settingsRestartOffered reports whether R restarts the daemon from the
-// current Settings screen: it shows a pending restart, nothing there is
-// unfinished, and no messages are selected.
+// current Settings screen: it shows a pending restart and nothing there is
+// unfinished.
 func (m Model) settingsRestartOffered() bool {
-	if m.settingsBackend == nil || m.settings.restarting || m.hasSelection() {
+	if m.settingsBackend == nil || m.settings.restarting {
 		return false
 	}
 	s := m.settings
@@ -384,23 +374,6 @@ func (m Model) settingsRestartOffered() bool {
 	}
 }
 
-// settingsRestartBlocked explains why R can't restart from main Settings yet,
-// or returns "" when R should go on to the screen as any other key.
-func (m Model) settingsRestartBlocked() string {
-	s := m.settings
-	if s.peopleControls.active || s.codex.active || s.restarting || s.loading || s.saving || s.editing || s.confirmDiscard ||
-		!m.settingsRestartPending() {
-		return ""
-	}
-	if s.dirty() {
-		return "Save or discard your changes before restarting."
-	}
-	if m.hasSelection() {
-		return "Press Esc, then x to clear your selection before restarting."
-	}
-	return ""
-}
-
 func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 	var closeCmd tea.Cmd
 	if m.settings.peopleControls.active {
@@ -410,38 +383,53 @@ func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 		m, closeCmd = m.closeCodexSettings()
 	}
 	m.settings.restarting = true
+	m.settings.restartFailed = false
 	m.settings.status = ""
 	m.settings.scrollOffset = 0
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
 	requestID := m.settingsRequestID
 	backend := m.settingsBackend
+	refreshSemantic := m.refreshSemantic
 	return m, tea.Batch(closeCmd, func() tea.Msg {
-		return settingsRestartedMsg{err: backend.RestartDaemon(context.Background()), requestID: requestID}
+		ctx := context.Background()
+		if err := backend.RestartDaemon(ctx); err != nil {
+			return settingsRestartedMsg{err: err, requestID: requestID}
+		}
+		msg := settingsRestartedMsg{requestID: requestID}
+		msg.snapshot, msg.reloadErr = backend.LoadSettings(ctx)
+		if refreshSemantic != nil {
+			msg.semantic = refreshSemantic(ctx)
+		}
+		return msg
 	})
 }
 
-// handleSettingsRestarted quits on success so the caller reloads the app
-// against the new daemon.
+// handleSettingsRestarted keeps the user in Settings and shows settings and
+// semantic search as the new daemon reports them.
 func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea.Cmd) {
 	if !m.settings.active || msg.requestID != m.settings.requestID {
 		return m, nil
 	}
 	m.settings.restarting = false
 	if msg.err != nil {
+		m.settings.restartFailed = true
 		m.settings.status = msg.err.Error()
 		m.settings.statusIsError = true
 		return m, nil
 	}
-	m.daemonRestarted = true
-	m.quitting = true
-	return m, tea.Quit
-}
-
-// DaemonRestarted reports whether the TUI quit because Settings restarted
-// the daemon, so the caller should start it again.
-func (m Model) DaemonRestarted() bool {
-	return m.daemonRestarted
+	if m.refreshSemantic != nil {
+		m.semanticSearch = msg.semantic
+	}
+	m.settings.peopleInferenceStatus = nil
+	if msg.reloadErr != nil {
+		m.settings.status = "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error()
+		m.settings.statusIsError = true
+		return m, nil
+	}
+	m.applySettingsSnapshot(msg.snapshot, false)
+	m.settings.status = "msgvault restarted."
+	return m, nil
 }
 
 func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts bool) {

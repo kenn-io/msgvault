@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query"
 )
 
 func TestSettingsShortcutPreservesAndRestoresContentNavigation(t *testing.T) {
@@ -785,23 +786,36 @@ func restartPendingSnapshot() SettingsSnapshot {
 	}
 }
 
-func TestSettingsRestartPendingOffersRWithManualSteps(t *testing.T) {
+func TestSettingsRestartPendingOffersR(t *testing.T) {
 	model := loadedSettingsModelWithBackend(t, &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}})
 
 	view := strings.Join(strings.Fields(model.renderView()), " ")
 	assert.Contains(t, view, "Press R to restart msgvault now; running syncs stop.")
-	assert.Contains(t, view, "msgvault daemon restart")
+	assert.NotContains(t, view, "msgvault daemon restart")
 }
 
-func TestSettingsRestartWithRQuitsForReload(t *testing.T) {
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
+	pending := restartPendingSnapshot()
+	pending.Groups = append(pending.Groups, SettingsGroup{ID: "search", Label: "Search"})
+	pending.Fields = append(pending.Fields,
+		SettingField{Key: "search.a", Group: "search", Label: "Search A", Kind: SettingKindString, Value: stringSettingValue("a")},
+		SettingField{Key: "search.b", Group: "search", Label: "Search B", Kind: SettingKindString, Value: stringSettingValue("b")},
+	)
+	restarted := pending
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
 	model := loadedSettingsModelWithBackend(t, backend)
+	model.selection.messageIDs[7] = true
+	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.refreshSemantic = func(context.Context) query.SemanticMessageSearcher { return searcher }
+	model.settings.groupCursor, model.settings.rowCursor = 1, 1
 
 	assert.Contains(t, model.renderView(), "[R] Restart")
 	model, restart := sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
 	view := model.renderView()
 	assert.Contains(t, view, "Restarting msgvault")
+	assert.Contains(t, view, "Search B")
 	assert.Contains(t, view, "[Ctrl+C] Quit")
 	for _, k := range []tea.KeyPressMsg{key('p'), key('i'), key('R'), keyEsc()} {
 		var cmd tea.Cmd
@@ -810,47 +824,21 @@ func TestSettingsRestartWithRQuitsForReload(t *testing.T) {
 	}
 	assert.True(t, model.settings.active)
 
-	updated, quit := model.Update(restart())
-	model = asModel(t, updated)
+	model = sendSettingsMsg(t, model, restart())
 
 	assert.Equal(t, 1, backend.restarts)
-	assert.True(t, model.DaemonRestarted())
-	require.NotNil(t, quit)
-	assert.IsType(t, tea.QuitMsg{}, quit())
-}
-
-func TestSettingsOpensAfterDaemonRestart(t *testing.T) {
-	restarted := restartPendingSnapshot()
-	restarted.PendingRestart = false
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restarted}}
-	model := New(newMockEngine(MockConfig{}), Options{SettingsBackend: backend, DaemonRestarted: true})
-	model.width, model.height = 120, 30
-	require.True(t, model.settings.active)
-
-	batch, ok := model.Init()().(tea.BatchMsg)
-	require.True(t, ok)
-	model = sendSettingsMsg(t, model, batch[0]())
-
 	assert.Equal(t, "msgvault restarted.", model.settings.status)
 	assert.False(t, model.settings.statusIsError)
-	view := model.renderView()
+	assert.Equal(t, 1, model.settings.groupCursor)
+	assert.Equal(t, 1, model.settings.rowCursor)
+	assert.Same(t, searcher, model.semanticSearch)
+	assert.True(t, model.selection.messageIDs[7])
+	view = model.renderView()
 	assert.Contains(t, view, "msgvault restarted.")
-	assert.Contains(t, view, "Analytics engine")
 	assert.NotContains(t, view, "[R] Restart")
-	assert.False(t, model.DaemonRestarted())
-}
 
-func TestSettingsRestartRefusesWhileMessagesSelected(t *testing.T) {
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
-	model := loadedSettingsModelWithBackend(t, backend)
-	model.selection.messageIDs[7] = true
-
-	assert.NotContains(t, model.renderView(), "[R] Restart")
-	model, cmd := sendKey(t, model, key('R'))
-
-	assert.Nil(t, cmd)
-	assert.Equal(t, 0, backend.restarts)
-	assert.Equal(t, "Press Esc, then x to clear your selection before restarting.", model.settings.status)
+	model, _ = sendKey(t, model, keyEsc())
+	assert.False(t, model.settings.active)
 	assert.True(t, model.selection.messageIDs[7])
 }
 
@@ -869,7 +857,7 @@ func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
 	view := strings.Join(strings.Fields(model.renderView()), " ")
 	assert.Contains(t, view, "msgvault couldn't restart: Restart is not available")
 	assert.Contains(t, view, "msgvault daemon restart")
-	assert.Contains(t, view, "Press R to restart")
+	assert.Contains(t, view, "Press R to try again.")
 
 	_, retry := sendKey(t, model, key('R'))
 	require.NotNil(t, retry)
@@ -884,6 +872,8 @@ func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
 
 	assert.Nil(t, cmd)
 	assert.Equal(t, 0, backend.restarts)
-	assert.Equal(t, "Save or discard your changes before restarting.", model.settings.status)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "Save your changes, then press R to restart msgvault.")
+	assert.NotContains(t, view, "[R] Restart")
 	assert.True(t, model.settings.dirty())
 }
