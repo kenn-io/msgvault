@@ -464,6 +464,37 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	assert.Contains(t, model.modalResult, "msgvault setup providers")
 }
 
+func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		level        viewLevel
+		remoteDaemon bool
+	}{
+		{name: "message list", level: levelMessageList},
+		{name: "message list remote daemon", level: levelMessageList, remoteDaemon: true},
+		{name: "aggregate list", level: levelAggregates},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().WithLevel(tc.level).WithSize(80, 24).Build()
+			model.semanticSearch = &recordingSemanticSearcher{err: vector.ErrNotEnabled}
+			model.remoteDaemon = tc.remoteDaemon
+			model.activateInlineSearch("search")
+			model.searchMode = searchModeSemantic
+			model.searchInput.SetValue("invoice")
+			model.searchRequestID = 1
+
+			updated, _ := model.Update(model.loadSearch("invoice")())
+			model = asModel(t, updated)
+			require.NotEmpty(t, model.inlineSearchError)
+			screen := stripANSI(model.View().Content)
+			assert.Contains(t, screen, "msgvault setup providers")
+			if !tc.remoteDaemon { // the longer remote hint leaves too little room at 80 columns
+				assert.Contains(t, screen, "invoice", "the typed query stays on screen")
+			}
+		})
+	}
+}
+
 func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

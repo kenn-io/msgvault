@@ -472,10 +472,7 @@ func (m Model) aggregateTableView() string {
 	// Info line - show inline search bar when active, search filter when searching, otherwise blank
 	var infoContent string
 	if m.inlineSearchActive {
-		infoContent = "/" + m.searchInput.View()
-		if m.inlineSearchError != "" {
-			infoContent += "  " + m.inlineSearchError
-		}
+		infoContent = m.inlineSearchLine("")
 	} else if m.searchQuery != "" {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 	} else if m.loading && m.analyticsNotice != "" {
@@ -671,10 +668,7 @@ func (m Model) messageListView() string {
 		case searchModeSemantic:
 			modeTag = "[Semantic: active messages only]"
 		}
-		infoContent = modeTag + "/" + m.searchInput.View()
-		if m.inlineSearchError != "" {
-			infoContent += "  " + m.inlineSearchError
-		}
+		infoContent = m.inlineSearchLine(modeTag)
 	} else if m.deletionLoading {
 		infoContent = " Resolving all deletion matches…"
 	} else if m.searchQuery != "" {
@@ -1183,6 +1177,23 @@ func (m Model) spinnerIndicator() string {
 		return spinnerFrames[m.spinnerFrame]
 	}
 	return spinnerFrames[0]
+}
+
+// inlineSearchLine renders the open search bar after modeTag, with any live
+// search error beside it. The input shrinks to make room for the error; when
+// the line still can't hold both, the error and its fix lead the line.
+func (m Model) inlineSearchLine(modeTag string) string {
+	input := m.searchInput
+	if m.inlineSearchError == "" {
+		return modeTag + "/" + input.View()
+	}
+	// The input draws one cell past its width for the cursor.
+	room := max(m.width-2, 1) - lipgloss.Width(modeTag+"/"+input.Prompt+"   "+m.inlineSearchError)
+	if room <= lipgloss.Width(input.Value()) {
+		return m.inlineSearchError + "  /" + input.View()
+	}
+	input.SetWidth(min(room, input.Width()))
+	return modeTag + "/" + input.View() + "  " + m.inlineSearchError
 }
 
 // renderInfoLine renders the info/notification line with optional right-aligned loading spinner.
