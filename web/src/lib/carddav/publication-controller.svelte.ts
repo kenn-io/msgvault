@@ -76,8 +76,8 @@ export class CardDAVPublicationController {
   private generation = 0;
   private readGeneration = 0;
   private mutationGeneration = 0;
-  /** The mutation whose card preview failed; a newer mutation or person makes it stale. */
-  private failedPreview?: number;
+  /** The mutation whose card preview failed, and whether that card had changed; a newer mutation or person makes it stale. */
+  private failedPreview?: { mutation: number; changed: boolean };
   private readAbort?: AbortController;
   private mutationAbort?: AbortController;
   constructor(client: APIClient) {
@@ -108,7 +108,7 @@ export class CardDAVPublicationController {
     await this.readState(this.personID);
   }
   async retryState(): Promise<CardDAVPublicationOutcome | undefined> {
-    if (this.failedPreview === this.mutationGeneration) return await this.publish();
+    if (this.failedPreview?.mutation === this.mutationGeneration) return await this.mutate('publish', this.failedPreview.changed);
     if (this.personID !== undefined && !this.disposed && !this.loading) await this.readState(this.personID);
   }
   async publish(): Promise<CardDAVPublicationOutcome> {
@@ -140,7 +140,7 @@ export class CardDAVPublicationController {
     this.readAbort = undefined;
     this.mutationAbort = undefined;
   }
-  private async mutate(action: CardDAVPublicationAction): Promise<CardDAVPublicationOutcome> {
+  private async mutate(action: CardDAVPublicationAction, retryChanged?: boolean): Promise<CardDAVPublicationOutcome> {
     const personID = this.personID;
     if (personID === undefined || !this.isActionAllowed(action)) return { kind: 'ignored' };
     const context = this.generation;
@@ -152,6 +152,7 @@ export class CardDAVPublicationController {
     this.error = null;
     this.announcement = null;
     try {
+      if (retryChanged !== undefined) return await this.loadReview(personID, action, retryChanged, controller.signal, context, mutation);
       const result =
         action === 'approve'
           ? await generatedApproveCardDAVPublication(
@@ -179,9 +180,8 @@ export class CardDAVPublicationController {
               },
             );
       if (!this.currentMutation(context, mutation, personID, controller.signal)) return { kind: 'ignored' };
-      if (action === 'approve' && result.response.status === 409 && result.error?.error === 'carddav_review_stale') {
+      if (action === 'approve' && result.response.status === 409 && result.error?.error === 'carddav_review_stale')
         return await this.loadReview(personID, action, true, controller.signal, context, mutation);
-      }
       this.review = undefined;
       const confirmed = result.data ? safePublication(result.data) : undefined;
       if (confirmed?.person_id === personID) {
@@ -232,9 +232,8 @@ export class CardDAVPublicationController {
       const result = await generatedPreviewCardDAVPublication({ personId: personID }, { ...this.client, signal });
       if (!this.currentMutation(context, mutation, personID, signal)) return { kind: 'ignored' };
       const preview = result.data;
-      if (preview?.kind === 'conflict') {
-        this.error = 'This contact has a CardDAV conflict. Resolve the conflict before publishing.';
-      } else if (
+      if (preview?.kind === 'conflict') return await this.reconcileMutation(personID, action, context, mutation);
+      if (
         preview?.person_id === personID &&
         typeof preview.vcard === 'string' &&
         preview.approval_token &&
@@ -247,15 +246,14 @@ export class CardDAVPublicationController {
           changed,
         };
         return { kind: 'review', action };
-      } else {
-        this.error = result.error?.message || 'Unable to load the contact card for review.';
       }
+      this.error = result.error?.message || 'Unable to load the contact card for review.';
     } catch {
       if (!this.currentMutation(context, mutation, personID, signal)) return { kind: 'ignored' };
       this.error = 'Unable to load the contact card for review.';
     }
     this.review = undefined;
-    this.failedPreview = mutation;
+    this.failedPreview = { mutation, changed };
     return { kind: 'error', action };
   }
   private async reconcileMutation(
