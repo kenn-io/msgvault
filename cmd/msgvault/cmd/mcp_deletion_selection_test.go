@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,9 +68,7 @@ type exploredSelection struct {
 
 func (e exploredSelection) selection(mode string, extra map[string]any) map[string]any {
 	selection := map[string]any{"mode": mode, "predicate": e.Predicate, "cache_revision": e.CacheRevision, "search_provenance": e.SearchProvenance}
-	for key, value := range extra {
-		selection[key] = value
-	}
+	maps.Copy(selection, extra)
 	return selection
 }
 
