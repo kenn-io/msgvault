@@ -116,7 +116,7 @@
   $effect(() => {
     if (mailFileImport.ended === importsSeen) return;
     importsSeen = mailFileImport.ended;
-    untrack(() => { refresh(); onStatusChange(); });
+    untrack(refresh);
   });
   onDestroy(() => {
     disposed = true;

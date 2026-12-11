@@ -26,8 +26,8 @@
     running: { tone: 'working', label: 'Running' },
     failed: { tone: 'unclean', label: 'Needs attention' },
   } as const;
-  // A running import shows before the first status reads return.
-  const ready = $derived(store.loaded || store.health === 'running');
+  // Any known job shows before both status reads return.
+  const ready = $derived(store.loaded || store.health !== 'unavailable');
   const status = $derived(ready ? STATUS[store.health] : { tone: 'idle', label: 'Loading' } as const);
 </script>
 

@@ -139,7 +139,7 @@ it('shows a saved-view read error above the last rows and offers Retry', async (
   expect(onRetryViews).toHaveBeenCalledOnce();
 });
 
-it.each([['unavailable', 'Loading'], ['running', 'Running']])('shows %s health before the first job status fetch as %s', (health, label) => {
+it.each([['unavailable', 'Loading'], ['running', 'Running'], ['failed', 'Needs attention']])('shows %s health before the first job status fetch as %s', (health, label) => {
   renderSidebar({ jobs: { ...jobs, loaded: false, health } });
   expect(screen.getByRole('button', { name: `Sync status: ${label}` })).toBeTruthy();
 });

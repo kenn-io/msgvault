@@ -87,11 +87,9 @@ describe('SourcesWorkspace', () => {
           return new Response('{"type":"stdout","data":"Import complete (with errors).\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
         }
       });
-      const onStatusChange = vi.fn();
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn), onStatusChange });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await screen.findByRole('button', { name: 'Details for Archive' });
-      expect(onStatusChange).toHaveBeenCalled();
       screen.getByText('bad message');
       screen.getByText(/Added: +3 messages/);
       expect(screen.queryByLabelText('File location')).toBeNull();
