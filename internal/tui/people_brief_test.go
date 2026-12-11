@@ -465,6 +465,43 @@ func TestPeopleBriefGenerationServerErrorWarnsOfASecondCharge(t *testing.T) {
 	assert.Equal(t, "[r retry, may charge again]", model.peopleState.briefRetry.hint)
 }
 
+// TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp covers a
+// generation the daemon finished without a new version. A provider hiccup can
+// clear on a second try, which may charge again; a policy or budget refusal
+// cannot, so it gets no retry.
+func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.T) {
+	for _, test := range []struct {
+		class string
+		hint  string
+	}{
+		{class: "rate_limited", hint: "[r retry, may charge again]"},
+		{class: "timeout", hint: "[r retry, may charge again]"},
+		{class: "provider_http", hint: "[r retry, may charge again]"},
+		{class: "internal", hint: "[r retry, may charge again]"},
+		{class: "policy"},
+		{class: "budget"},
+		{class: "invalid_output"},
+		{class: "archive_gap"},
+	} {
+		t.Run(test.class, func(t *testing.T) {
+			backend := &fakePeopleBriefBackend{
+				fakePeopleBackend: &fakePeopleBackend{},
+				run: &peoplebrowser.PersonBriefRun{
+					RunID: "run-1", AttemptID: "attempt-1", BriefFailureClass: test.class,
+				},
+			}
+			model := peopleBriefModel(backend, testPersonBrief())
+			model = runPeopleBriefCommandForTest(t, model, "brief generate")
+			assert.Equal(t, "Brief attempt attempt-1: no new version ("+test.class+").",
+				model.peopleState.briefNotice)
+			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
+			if test.hint != "" {
+				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+			}
+		})
+	}
+}
+
 // TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible checks the
 // info line at a narrow terminal: the reason leads, gives way with an ellipsis
 // when it is too long, and the retry hint ends the line in the flash style so

@@ -223,6 +223,7 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 		return m, nil
 	}
 	m.peopleState.briefCommandRunning = false
+	var retryable bool
 	switch {
 	case peopleBriefVersionChanged(msg.err):
 		// The reject named a version a newer one replaced, and the daemon
@@ -231,24 +232,23 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 		m.peopleState.briefNotice = "Brief version " + strconv.Itoa(msg.version) +
 			" is no longer current; nothing was rejected."
 	case msg.err != nil:
-		notice, retryable := peopleBriefCommandFailureNotice(msg.err)
-		m.peopleState.briefNotice = notice
-		if retryable {
-			m.peopleState.briefRetry = peopleBriefRetry{
-				command: msg.command, reason: msg.reason, version: msg.version,
-				hint: peopleBriefRetryHint(msg.command, msg.err),
-			}
-		}
+		m.peopleState.briefNotice, retryable = peopleBriefCommandFailureNotice(msg.err)
 	default:
 		switch msg.command {
 		case peopleBriefCommandEnroll:
 			m.peopleState.briefNotice = "Person enrolled for briefs; tracking is on."
 		case peopleBriefCommandGenerate:
-			m.peopleState.briefNotice = peopleBriefRunNotice(msg.run)
+			m.peopleState.briefNotice, retryable = peopleBriefRunNotice(msg.run)
 		case peopleBriefCommandReject:
 			m.peopleState.briefNotice = peopleBriefRejectNotice(msg.brief)
 		case peopleBriefCommandNone:
 			m.peopleState.briefNotice = ""
+		}
+	}
+	if retryable {
+		m.peopleState.briefRetry = peopleBriefRetry{
+			command: msg.command, reason: msg.reason, version: msg.version,
+			hint: peopleBriefRetryHint(msg.command, msg.err),
 		}
 	}
 	if msg.command == peopleBriefCommandNone {
@@ -337,9 +337,11 @@ func peopleBriefVersionChanged(err error) bool {
 	return errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_version_changed"
 }
 
-func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) string {
+// peopleBriefRunNotice words a finished generation. retryable reports a run
+// that ended without a version for a reason a second try can clear.
+func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) (notice string, retryable bool) {
 	if run == nil {
-		return "Brief generation returned no run."
+		return "Brief generation returned no run.", false
 	}
 	attempt := run.AttemptID
 	if attempt == "" {
@@ -347,14 +349,24 @@ func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) string {
 	}
 	if run.BriefVersion > 0 {
 		return "Brief attempt " + textutil.SanitizeTerminal(attempt) +
-			": version " + strconv.Itoa(run.BriefVersion) + "."
+			": version " + strconv.Itoa(run.BriefVersion) + ".", false
 	}
 	failure := run.BriefFailureClass
 	if failure == "" {
 		failure = "no reason reported"
 	}
 	return "Brief attempt " + textutil.SanitizeTerminal(attempt) +
-		": no new version (" + textutil.SanitizeTerminal(failure) + ")."
+		": no new version (" + textutil.SanitizeTerminal(failure) + ").", peopleBriefTransientFailure(failure)
+}
+
+// peopleBriefTransientFailure reports a failure class a provider or daemon
+// hiccup causes, which running the generation again can clear.
+func peopleBriefTransientFailure(class string) bool {
+	switch class {
+	case "rate_limited", "timeout", "provider_http", "internal":
+		return true
+	}
+	return false
 }
 
 func peopleBriefRejectNotice(brief *peoplebrowser.PersonBrief) string {
