@@ -64,12 +64,8 @@ func inputNotFoundErr(path string, err error) error {
 	if abs, absErr := filepath.Abs(path); pathErr.Path != path && (absErr != nil || pathErr.Path != abs) {
 		return err
 	}
-	// Name the file as the web form does, without the quotes Explorer's
-	// "Copy as path" adds; JSON quoting keeps a name with a newline on one line.
+	// JSON quoting keeps a name with a newline on one line.
 	name := filepath.Base(path)
-	if len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
-		name = filepath.Base(path[1 : len(path)-1])
-	}
 	quoted, _ := json.Marshal(name, jsontext.AllowInvalidUTF8(true))
 	return fmt.Errorf("file not found: %s: %w", quoted, err)
 }

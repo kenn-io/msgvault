@@ -388,9 +388,9 @@ func TestInputNotFoundErr(t *testing.T) {
 			t.Skip("backslash, newline, and quotes are not valid in Windows file names")
 		}
 		for path, name := range map[string]string{
-			filepath.Join(tmp, `2026\backup.mbox`):          `2026\backup.mbox`,
-			filepath.Join(tmp, "a\nb.mbox"):                 "a\nb.mbox",
-			`"` + filepath.Join(tmp, "All mail.mbox") + `"`: "All mail.mbox",
+			filepath.Join(tmp, `2026\backup.mbox`): `2026\backup.mbox`,
+			filepath.Join(tmp, "a\nb.mbox"):        "a\nb.mbox",
+			`"mail.mbox"`:                          `"mail.mbox"`,
 		} {
 			_, err := os.Stat(path)
 			first, _, _ := strings.Cut(inputNotFoundErr(path, err).Error(), ": stat ")

@@ -49,8 +49,12 @@ describe('mailFileExamplePath', () => {
     expect(mailFileExamplePath()).toBe(path);
   });
 
-  it('uses the userAgent when platform is empty', () => {
-    vi.stubGlobal('navigator', { platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
-    expect(mailFileExamplePath()).toBe('C:\\Users\\you\\Downloads\\All mail.mbox');
+  it.each([
+    [{ platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
+    [{ platform: '', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' }, '/Users/you/Downloads/All mail.mbox'],
+    [{ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
+  ])('uses the userAgent when platform is %o', (nav, path) => {
+    vi.stubGlobal('navigator', nav);
+    expect(mailFileExamplePath()).toBe(path);
   });
 });

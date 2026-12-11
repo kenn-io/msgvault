@@ -1,4 +1,3 @@
-import { isMacPlatform } from '@kenn-io/kit-ui';
 import { listMailFiles as listMailFilesRequest, runCLI } from '../api/generated/api/api';
 import type { MailFile } from '../api/generated/models/mailFile';
 import type { APIClient } from '../api/client';
@@ -17,8 +16,9 @@ export function unquoteMailPath(path: string): string {
 
 /** An example path in the browser's operating system's style. */
 export function mailFileExamplePath(): string {
-  if (/Win/.test(navigator.platform || navigator.userAgent)) return 'C:\\Users\\you\\Downloads\\All mail.mbox';
-  return isMacPlatform() ? '/Users/you/Downloads/All mail.mbox' : '/home/you/Downloads/All mail.mbox';
+  const platform = navigator.platform || navigator.userAgent;
+  if (/Win/.test(platform)) return 'C:\\Users\\you\\Downloads\\All mail.mbox';
+  return /Mac|iPhone|iPad|iPod/.test(platform) ? '/Users/you/Downloads/All mail.mbox' : '/home/you/Downloads/All mail.mbox';
 }
 
 /** A plain sentence when the CLI's error says the selected file doesn't exist, else undefined. */
