@@ -321,6 +321,11 @@ async function installDirectoryPerson42(page: Page): Promise<void> {
   await page.route('**/api/v1/people/42/network*', (route) => route.fulfill({ json: { root_person_id: 42, depth: 1, truncated: false, nodes: [], edges: [] } }));
   await page.route('**/api/v1/people/42/days*', (route) => route.fulfill({ json: { person_id: 42, days: [], total_count: 0 } }));
   await page.route('**/api/v1/people/42/files/search', (route) => route.fulfill({ json: { files: [], total_count: 0, cache_revision: '', search_provenance: {} } }));
+  await page.route('**/api/v1/participants/12', (route) => route.fulfill({ json: {
+    id: 12, display_label: 'Archive Person', display_name: 'Archive Person', partial_label: false,
+    identifiers: [], activity_count: 0, file_count: 0, source_counts: [],
+    first_at: null, last_at: null, cache_revision: '',
+  } }));
   await page.route('**/api/v1/relationship-types', (route) => route.fulfill({ json: { relationship_types: [] } }));
 }
 
