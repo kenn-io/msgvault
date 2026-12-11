@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
@@ -118,7 +119,7 @@ Examples:
 				return err
 			}
 			if !noDefaultIdentity {
-				confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, src.ID, account.Identifier(), account.Identifier(), "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, src.ID, account.Identifier(), account.Identifier(), "account-identifier", state.logger)
 			}
 			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
 				return err

@@ -200,4 +200,69 @@ func TestDocumentSearchVersionsTextFormatsExcludeRecordings(t *testing.T) {
 	ids, err := f.Store.DocumentSearchVersions(t.Context(), "attachments", nil)
 	require.NoError(err)
 	assert.Equal(want, ids)
+	// DocumentSearchOccurrences also excludes audio and video versions even when
+	// Docbank returns them from a folder-scoped search.
+	occurrences, err := f.Store.DocumentSearchOccurrences(t.Context(), "attachments", nil, []string{
+		"00000000-0000-4000-8000-000000000001",
+		"00000000-0000-4000-8000-00000000000c",
+		"00000000-0000-4000-8000-00000000000d",
+	}, 10)
+	require.NoError(err)
+	require.Len(occurrences, 1)
+	assert.Equal("00000000-0000-4000-8000-000000000001", occurrences[0].VersionID)
+}
+
+func TestHasVisibleDocumentSearchVersion(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := storetest.New(t)
+	seed := func(mid int64, idx int, mimeType, versionID string) {
+		t.Helper()
+		hash := fmt.Sprintf("%064x", idx)
+		require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{
+			ContentHash: hash, Filename: fmt.Sprintf("f-%d.bin", idx), StoragePath: hash[:2] + "/" + hash, State: "stored",
+		}))
+		require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{
+			ContentHash: hash, MIMEType: mimeType,
+		}, store.DocbankAttachmentRef{NodeID: int64(idx), VersionID: versionID}, ""))
+	}
+
+	has, err := f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	require.NoError(err)
+	assert.False(has, "empty destination has no visible versions")
+
+	mid := f.CreateMessage("audio-only")
+	seed(mid, 1, "audio/mpeg", "00000000-0000-4000-8000-000000000001")
+	seed(mid, 2, "video/mp4", "00000000-0000-4000-8000-000000000002")
+	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	require.NoError(err)
+	assert.False(has, "audio and video deliveries do not count as document search versions")
+
+	source, err := f.Store.GetOrCreateSource("slack", "T0HASVISIBLE")
+	require.NoError(err)
+	coldRoom, err := f.Store.EnsureConversation(t.Context(), source.ID, "cold", "cold")
+	require.NoError(err)
+	require.NoError(f.Store.SetConversationPolicyOverride(t.Context(), source.ID, "cold", conversationpolicy.Cold))
+	coldMid, err := f.Store.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: coldRoom, SourceMessageID: "cold-msg", MessageType: "slack"})
+	require.NoError(err)
+	seed(coldMid, 3, "application/pdf", "00000000-0000-4000-8000-000000000003")
+	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	require.NoError(err)
+	assert.False(has, "cold room attachment is not visible")
+
+	liveMid := f.CreateMessage("live-doc")
+	seed(liveMid, 4, "application/pdf", "00000000-0000-4000-8000-000000000004")
+	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	require.NoError(err)
+	assert.True(has, "live document attachment is visible")
+
+	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "other")
+	require.NoError(err)
+	assert.False(has, "other destination has no visible versions")
+
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_from_source_at=? WHERE id=?`), time.Now().UTC(), liveMid)
+	require.NoError(err)
+	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	require.NoError(err)
+	assert.False(has, "deleted message attachment is no longer visible")
 }

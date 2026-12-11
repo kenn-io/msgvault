@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '@kenn-io/kit-ui';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { isEmailMessageType } from '../../explore/models';
   import MessageMenu from './MessageMenu.svelte';
@@ -28,6 +29,7 @@
     bodyPending?: boolean;
     /** The on-demand body fetch failed; shown in place of the body. */
     bodyError?: string;
+    onRetryBody?: (id: number) => void;
     onToggle?: (id: number) => void;
     onViewModeChange?: (id: number, mode: MessageViewMode) => void;
     client?: APIClient;
@@ -47,6 +49,7 @@
     sanitizationFailed = false,
     bodyPending = false,
     bodyError = '',
+    onRetryBody = undefined,
     onToggle,
     onViewModeChange,
     onOpenPerson = undefined,
@@ -104,7 +107,10 @@
     <div class="body-reveal">
       <section class="card-body" aria-label="Message body">
         {#if bodyError}
-          <p class="body-state" role="alert">{bodyError}</p>
+          <div class="body-error">
+            <p class="body-state" role="alert">{bodyError}</p>
+            {#if onRetryBody}<Button label="Retry" size="sm" surface="soft" onclick={() => onRetryBody?.(message.id)} />{/if}
+          </div>
         {:else if bodyPending}
           <p class="body-state" role="status">Loading message…</p>
         {:else if renderAsHTML}
@@ -113,6 +119,7 @@
             messageId={message.id}
             html={message.bodyHtml ?? ''}
             title="Message body"
+            onShowPlainText={onViewModeChange ? () => onViewModeChange?.(message.id, 'text') : undefined}
           />
         {:else}
           <pre>{message.body}</pre>
@@ -312,6 +319,12 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-sm);
+  }
+
+  .body-error {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-2);
   }
 
   .card-body {

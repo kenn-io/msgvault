@@ -1726,6 +1726,8 @@ func cliRunCommandAllowed(args []string) bool {
 		switch args[1] {
 		case "facebook-comments", "instagram-comments", "instagram-mentions", "facebook-messages", "instagram-messages":
 			return args[2] == "add" || args[2] == "sync"
+		case "github":
+			return args[2] == "sync"
 		case "feeds":
 			switch args[2] {
 			case "add", "list", "remove", "sync":
@@ -1750,6 +1752,9 @@ func cliRunCommandAllowed(args []string) bool {
 	}
 	if IsCLIRunDraftLifecycle(args) {
 		return len(args) >= 2
+	}
+	if args[0] == "attachment" {
+		return len(args) >= 2 && args[1] == "verify"
 	}
 	if args[0] == "backup" {
 		return len(args) >= 2 && args[1] == "create"
@@ -1830,7 +1835,6 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-gvoice",
 		"import-imazing-csv",
 		"import-imessage",
-		"import-instagram",
 		"import-mbox",
 		"import-messages",
 		"import-messenger",
@@ -1843,7 +1847,6 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-discord-package",
 		"import-linkedin",
 		"import-line",
-		"import-google-chat",
 		"import-x",
 		"import-synctech-sms",
 		"import-whatsapp",

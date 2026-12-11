@@ -94,7 +94,7 @@ func buildCodexIsolationExecutableFixture(
 	_, err := os.ReadDir(filepath.Join("testdata", "codexfixture"))
 	require.NoError(t, err)
 	command := exec.CommandContext(
-		t.Context(), "go", "build", "-trimpath", "-ldflags", strings.Join(linkerValues, " "), "-o", path, ".",
+		t.Context(), "go", "build", "-race=false", "-trimpath", "-ldflags", strings.Join(linkerValues, " "), "-o", path, ".",
 	)
 	command.Dir = filepath.Join("testdata", "codexfixture")
 	command.Env = append(os.Environ(), "CGO_ENABLED=0")

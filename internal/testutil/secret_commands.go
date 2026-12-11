@@ -40,7 +40,7 @@ func SecretCommand(tb testing.TB, mode string) []string {
 				return
 			}
 		}
-		cmd := exec.CommandContext(tb.Context(), "go", "build", "-p=1", "-o", exe, "go.kenn.io/msgvault/internal/testutil/secretcommand/cmd") //nolint:gosec // Build the fixed fixture package in a private scratch directory.
+		cmd := exec.CommandContext(tb.Context(), "go", "build", "-race=false", "-p=1", "-o", exe, "go.kenn.io/msgvault/internal/testutil/secretcommand/cmd") //nolint:gosec // Build the fixed fixture package in a private scratch directory.
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		output, err := cmd.CombinedOutput()
 		if err != nil {

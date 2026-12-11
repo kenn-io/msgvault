@@ -12,11 +12,12 @@
   import SidePanel from '../common/SidePanel.svelte';
   import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
-  let { client, source, syncing = false, starting = false, notice, onSync, onRestart, onclose, onOpenSettings }: {
+  let { client, source, syncing = false, starting = false, syncLabel = 'Sync now', notice, onSync, onRestart, onclose, onOpenSettings }: {
     client: APIClient;
     source: SourceStatus;
     syncing?: boolean;
     starting?: boolean;
+    syncLabel?: string;
     notice: Snippet;
     onSync: () => void;
     onRestart: () => void;
@@ -139,7 +140,7 @@
       <div class="status">
         <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
         <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
-        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
+        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : syncLabel} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>
     {#if source.sync_unavailable_reason === 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}

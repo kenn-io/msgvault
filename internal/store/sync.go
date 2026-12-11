@@ -228,18 +228,6 @@ func (s *Store) withSyncSourceWriteContext(
 // exclusive identity lock, such as creating a participant, fails inside it;
 // make those writes first.
 func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
-	return s.withSourceWriteTxContext(ctx, sourceID, false, fn)
-}
-
-// WithSourceIdentityWriteTxContext also permits participant identity changes
-// within the source transaction, acquiring the identity lock before the source.
-// Each store call that joins it runs in its own savepoint, so a call that
-// fails, such as a merge refused for conflicting persons, rolls back alone.
-func (s *Store) WithSourceIdentityWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
-	return s.withSourceWriteTxContext(ctx, sourceID, true, fn)
-}
-
-func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, exclusiveIdentity bool, fn func(context.Context) error) error {
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
@@ -250,6 +238,9 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 		}
 		defer release()
 	}
+	if s.IsPostgreSQL() {
+		ctx = withPGManualTxContext(ctx)
+	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
 		// Take the policy fence first, as a policy refresh does, then the
 		// identity row, as BeginExclusive and attribution writes do, then the
@@ -259,22 +250,13 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 		// the gate before the identity row deadlocks with a source removal
 		// that holds the identity row and waits to lock sync_runs.
 		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyShared); err != nil {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
 				return err
 			}
 		}
 		tx.conversationPolicyShared = true
-		if exclusiveIdentity {
-			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
-				return err
-			}
-			if err := s.lockParticipantDirectoryMutationTxContext(ctx, tx); err != nil {
-				return err
-			}
-		} else {
-			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
-				return err
-			}
+		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
+			return err
 		}
 		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 			return err
@@ -288,10 +270,9 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 			}
 		}
 		if tx.attribution == nil {
-			tx.attribution = &attributionLockState{exclusive: exclusiveIdentity, sources: make(map[int64]struct{}, 1)}
+			tx.attribution = &attributionLockState{sources: make(map[int64]struct{}, 1)}
 		}
 		tx.attribution.sources[sourceID] = struct{}{}
-		tx.isolateJoinedCalls = exclusiveIdentity
 		return nil
 	}, func(tx *loggedTx) error {
 		if err := fn(withWritableSnapshot(ctx, s.db.DB, tx)); err != nil {

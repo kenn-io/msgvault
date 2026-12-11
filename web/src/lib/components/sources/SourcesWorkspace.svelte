@@ -19,6 +19,7 @@
   import AddSourceDialog from './AddSourceDialog.svelte';
   import type { CommandSourceKind } from '../../sources/add-source';
   import { mailFileImport } from '../../sources/mail-file-import.svelte';
+  import { importSummary } from '../../sources/mail-file';
   import ContactPanel from './ContactPanel.svelte';
   import SourcePanel from './SourcePanel.svelte';
 
@@ -70,6 +71,7 @@
   let contactsError = $state<RequestError>();
   let triggerError = $state<RequestError>();
   let triggerErrorSourceID = $state<number>();
+  let triggerErrorRunID: number | undefined;
   let triggering = $state<string>();
   $effect(() => {
     if (triggerError) return reportError(() => client, () => 'sync');
@@ -118,6 +120,7 @@
     importsSeen = mailFileImport.ended;
     untrack(refresh);
   });
+  const importDetails = $derived([mailFileImport.output.trimEnd(), mailFileImport.details.trim()].filter(Boolean).join('\n\n'));
   onDestroy(() => {
     disposed = true;
     stopPolling();
@@ -227,6 +230,8 @@
       if (!data) throw new Error(messageFor(responseError, 'Unable to load source status.'));
       const next = data.sources ?? [];
       sources = next;
+      // A newer run for the failed source supersedes its start error.
+      if (triggerError && next.some(source => source.id === triggerErrorSourceID && source.latest_sync?.id !== triggerErrorRunID)) triggerError = undefined;
       if (next.length) loading = false;
       let nextDelay: number | undefined;
       let lockHoldPoll = false;
@@ -327,6 +332,7 @@
     triggering = source.identifier;
     triggerError = undefined;
     triggerErrorSourceID = source.id;
+    triggerErrorRunID = source.latest_sync?.id;
     const signal = AbortSignal.timeout(requestTimeoutMs);
     try {
       const {
@@ -393,6 +399,10 @@
     const next = selected === key ? undefined : key;
     selected = next;
   }
+  // A timeout has no details: the sync may have started, so it keeps "Sync now".
+  function syncFailed(source: Source): boolean {
+    return Boolean(triggerError?.details) && triggerErrorSourceID === source.id;
+  }
   function syncing(source: Source): boolean {
     return (
       triggering === source.identifier ||
@@ -433,7 +443,7 @@
   {#if awaitingState === 'awaiting'}<p role="status">Awaiting accepted sync run…</p>{:else if awaitingState === 'not_observed'}<div class="notice" role="status"><span>The sync was requested, but it hasn't started yet.</span><Button size="sm" label="Refresh" onclick={refresh} /></div>{/if}
   {#if triggerError}{@render syncErrorNotice()}{/if}
   {#if mailFileImport.state === 'running'}<InlineNotice tone="info" message={`Importing ${mailFileImport.fileName}… a large file can take a while`} actionLabel="Cancel" onaction={() => mailFileImport.cancel()} />
-  {:else if mailFileImport.state === 'done'}<InlineNotice tone="info" message="Import finished" details={mailFileImport.details} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
+  {:else if mailFileImport.state === 'done'}<InlineNotice tone="info" message={importSummary(mailFileImport.output)!} details={importDetails} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />
   {:else if mailFileImport.state === 'failed'}<InlineNotice message={mailFileImport.error} details={mailFileImport.details} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
   {:else if mailFileImport.state === 'stopped'}<InlineNotice tone="info" message={`Stopped importing ${mailFileImport.fileName}. Import it again to resume.`} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />{/if}
   {#if initialLoading}<p class="muted" role="status">Loading…</p>
@@ -477,8 +487,8 @@
                 size="sm"
                 tone="info"
                 surface="soft"
-                label={source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncRunning(source) ? 'Syncing…' : syncing(source) ? 'Starting…' : 'Sync now'}
-                ariaLabel={`Sync now ${label(source)}`}
+                label={source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncRunning(source) ? 'Syncing…' : syncing(source) ? 'Starting…' : syncFailed(source) ? 'Retry' : 'Sync now'}
+                ariaLabel={`${syncFailed(source) ? 'Retry sync' : 'Sync now'} ${label(source)}`}
                 disabled={Boolean(triggering) || syncing(source)}
                 onclick={(event) => {
                   event.stopPropagation();
@@ -498,6 +508,7 @@
           {@const controller = contactControllers.get(connection.connection)!}
           {@const state = contactRunState(connection.status)}
           {@const chip = operationStateChip(state ?? 'Never synced')}
+          {@const syncFailed = Boolean(controller.syncError) && !controller.syncUnknown}
           <tr class:selected={selected === key} aria-selected={selected === key} onclick={() => toggle(key)}>
             <td>
               <div class="name">
@@ -524,8 +535,8 @@
                   size="sm"
                   tone="info"
                   surface="soft"
-                  label={controller.syncPending ? 'Syncing…' : 'Sync now'}
-                  ariaLabel={`Sync now ${contactLabel(connection)}`}
+                  label={controller.syncPending ? 'Syncing…' : syncFailed ? 'Retry' : 'Sync now'}
+                  ariaLabel={`${syncFailed ? 'Retry sync' : 'Sync now'} ${contactLabel(connection)}`}
                   disabled={!controller.canSync}
                   onclick={(event) => {
                     event.stopPropagation();
@@ -550,6 +561,7 @@
       source={selectedSource}
       syncing={syncing(selectedSource)}
       starting={Boolean(triggering)}
+      syncLabel={syncFailed(selectedSource) ? 'Retry sync' : 'Sync now'}
       onSync={() => void syncNow(selectedSource)}
       onRestart={refresh}
       onclose={() => (selected = undefined)}

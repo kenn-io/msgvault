@@ -42,6 +42,7 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/granola"
 	"go.kenn.io/msgvault/internal/hex"
+	"go.kenn.io/msgvault/internal/identityops"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
@@ -377,8 +378,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	// Legacy [identity] migration is deferred to the first scheduled sync's
 	// runPostSourceCreateMigrations call, which fires AFTER that sync's
-	// confirmDefaultIdentity. Calling the migration here would race
-	// confirmDefaultIdentity for upgraded DBs with sources + a legacy
+	// ConfirmDefaultIdentity. Calling the migration here would race
+	// ConfirmDefaultIdentity for upgraded DBs with sources + a legacy
 	// [identity] block — same ordering hole the ingest commands already
 	// close by routing the legacy migration exclusively post-source-create.
 
@@ -804,6 +805,17 @@ func runServe(cmd *cobra.Command, args []string) error {
 	for _, provider := range []inboxProvider{facebookInbox, instagramInbox} {
 		for _, err := range provider.scheduleJobs(sched, cfg, s, attachmentMaint, state) {
 			logger.Error("failed to schedule Meta inbox sync", "error", err)
+		}
+	}
+
+	if cfg.GitHub.Enabled && cfg.GitHub.Schedule == "" {
+		logger.Warn("GitHub is enabled but has no schedule; set [github].schedule to sync automatically")
+	}
+	if cfg.GitHub.Enabled && cfg.GitHub.Schedule != "" {
+		if err := sched.AddJob(scheduler.Job{Name: api.GitHubJobName, Schedule: cfg.GitHub.Schedule, Preemptible: true,
+			Run: invocationBoundJobRun(state, func(ctx context.Context) error { return runConfiguredGitHubSync(ctx, s) }),
+		}); err != nil {
+			logger.Error("failed to schedule GitHub sync", "error", err)
 		}
 	}
 
@@ -3163,6 +3175,13 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
+	if len(req.Args) >= 2 && req.Args[0] == "attachment" && req.Args[1] == "verify" {
+		command := a.newDaemonVerifyAttachmentsCmd(req.Args[2:], emit)
+		if err := command.ExecuteContext(ctx); err != nil {
+			return fmt.Errorf("attachment verify: %w", err)
+		}
+		return nil
+	}
 	if api.IsCLIRunEmbeddingsOptimize(req.Args) {
 		return a.runCLIEmbeddingsOptimize(ctx, req, emit)
 	}
@@ -5171,7 +5190,7 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 	// — see comment in account_identity.go. serve is a daemon, so the
 	// confirmation message has no terminal; discard it. Helper logs any
 	// failure path through its own logger.Warn.
-	confirmDefaultIdentity(ctx, io.Discard, s, source.ID, accountEmail, accountEmail, "account-identifier", logger)
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, accountEmail, accountEmail, "account-identifier", logger)
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
@@ -5239,12 +5258,12 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 	// Pass display_name (the IMAP username/email recorded by `add-imap`),
 	// not Identifier (the `imaps://...` URL), so the auto-default-identity
 	// matches what add-imap wrote and won't pollute account_identities
-	// with a URL if the user has cleared identities. confirmDefaultIdentity
+	// with a URL if the user has cleared identities. ConfirmDefaultIdentity
 	// silently no-ops when the identifier arg is empty, so a legacy IMAP
 	// row with NULL display_name skips the write rather than re-injecting
 	// the URL.
 	displayName := src.DisplayName.String
-	confirmDefaultIdentity(ctx, io.Discard, s, src.ID, displayName, displayName, "account-identifier", logger)
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, displayName, displayName, "account-identifier", logger)
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
@@ -5284,7 +5303,7 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 	// "me" identity. Auto-default-identity must run BEFORE the legacy
 	// migration retry (see account_identity.go); serve is a daemon, so
 	// the confirmation message has no terminal and is discarded.
-	confirmDefaultIdentity(ctx, io.Discard, s, src.ID, email, email, "account-identifier", logger)
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, email, email, "account-identifier", logger)
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}

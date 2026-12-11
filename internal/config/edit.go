@@ -909,6 +909,7 @@ func validateEditableCandidate(cfg *Config) error {
 		"telegram.schedule":               cfg.Telegram.Schedule,
 		"inline.schedule":                 cfg.Inline.Schedule,
 		"feeds.schedule":                  cfg.Feeds.Schedule,
+		"github.schedule":                 cfg.GitHub.Schedule,
 		"imessage.schedule":               cfg.IMessage.Schedule,
 	}
 	for index, account := range cfg.Accounts {

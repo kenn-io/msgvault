@@ -16,6 +16,7 @@ import (
 
 // Snapshot is one normalized message as msgvault stores it.
 type Snapshot struct {
+	SenderIdentifierType string
 	SourceIdentifier     string
 	SourceDisplayName    string
 	AccountEmail         string

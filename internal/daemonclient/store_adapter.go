@@ -23,16 +23,15 @@ func (c *Client) GetStats() (*store.Stats, error) {
 	return storeStatsFromGenerated(*resp.JSON200), nil
 }
 
-// VectorSearchAvailableForMessageType reports whether the daemon's text-vector
-// lane can serve searches for messageType. An empty advertised scope means the
-// text index covers every message type.
-func (c *Client) VectorSearchAvailableForMessageType(ctx context.Context, messageType string) (bool, error) {
+// VectorIndexCoversMessageType reports whether the daemon's text-vector index
+// scope includes messageType. An empty advertised scope means the text index
+// covers every message type. A daemon with search by meaning off reports no
+// scope, so callers offer semantic search and its error names the setup
+// command.
+func (c *Client) VectorIndexCoversMessageType(ctx context.Context, messageType string) (bool, error) {
 	stats, err := c.vectorSearchStats(ctx)
 	if err != nil {
 		return false, err
-	}
-	if !vectorSearchAvailable(stats) {
-		return false, nil
 	}
 	if len(stats.VectorTextMessageTypes) == 0 {
 		return true, nil
@@ -55,30 +54,6 @@ func (c *Client) vectorSearchStats(ctx context.Context) (*generated.StatsRespons
 	}
 	return resp.JSON200, nil
 }
-
-func vectorSearchAvailable(stats *generated.StatsResponse) bool {
-	if stats == nil {
-		return false
-	}
-	// Newer daemons report the text lane separately: a multimodal-only
-	// daemon is vector-"ready" without serving semantic message search, so
-	// the shared status must not enable text-vector tools there.
-	if textStatus := stats.VectorTextStatus; textStatus != nil && *textStatus != "" {
-		return *textStatus != vectorStatusDisabled
-	}
-	if status := stats.VectorStatus; status != nil && *status != "" {
-		return *status != vectorStatusDisabled
-	}
-	if stats.VectorSearch == nil {
-		return false
-	}
-	return stats.VectorSearch.Enabled
-}
-
-// vectorStatusDisabled mirrors api.VectorStatusDisabled. It is duplicated here
-// rather than imported because internal/api imports this package, so importing
-// it back would create a cycle.
-const vectorStatusDisabled = "disabled"
 
 // parseTime parses RFC3339 time string.
 func parseTime(s string) time.Time {

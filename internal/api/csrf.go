@@ -36,7 +36,10 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_forwarded_headers", "Invalid forwarded scheme or host")
 			return
 		}
-		auth := s.classifyAPIRequestDirect(r)
+		auth, ok := preclassifiedAuthFromRequest(r)
+		if !ok {
+			auth = s.classifyAPIRequestDirect(r)
+		}
 		if auth.Mode == AuthModeLoopback && !s.keylessLoopbackHostAllowed(r) {
 			writeError(w, http.StatusForbidden, "untrusted_host",
 				"Keyless loopback daemon rejects requests for unrecognized hosts; connect via 127.0.0.1 or localhost")

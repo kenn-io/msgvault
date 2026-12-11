@@ -24,7 +24,7 @@ profile.
 
 ## Build
 
-The macOS and Linux builds require Go 1.27.4+, Bun 1.4.4+, Node.js (22.23.4+ on
+The macOS and Linux builds require Go 1.27.5+, Bun 1.4.4+, Node.js (22.23.4+ on
 22.x, 24.22.1+ on 24.x, or 26.12.1+), and a C/C++ compiler. The Make targets install
 the pinned browser dependencies when `web/package.json` or `web/bun.lock`
 changes, then embed the production UI in the Go binary; Node runs the embed
@@ -378,12 +378,13 @@ CI's explicit `test-unsharded` and package-shard jobs keep their existing layout
 
 Go tests run through [gotestsum](https://github.com/gotestyourself/gotestsum),
 a tool dependency in `go.mod`. `make test`, the PostgreSQL targets, and CI's
-inline test steps rerun each failed test up to twice and list rerun tests in
-`gotestsum/<suite>-reruns.txt`. Every run records its `go test -json` events in
-`gotestsum/<suite>.json`. CI uploads those files as
-`gotestsum-<suite>-attempt-<n>` artifacts when a step fails, when gotestsum
-reruns a test, and on every rerun attempt of the workflow, so a test that failed
-in one attempt can be matched with its result in the next.
+shuffled test steps do not rerun failed tests, because a test that fails only in
+some orders would pass when rerun alone. CI's other inline test steps rerun each
+failed test up to twice and list rerun tests in `gotestsum/<suite>-reruns.txt`.
+Every run records its `go test -json` events in `gotestsum/<suite>.json`. CI
+uploads those files as `gotestsum-<suite>-attempt-<n>` artifacts when a step
+fails, when gotestsum reruns a test, and on every rerun attempt of the workflow,
+so a test that failed in one attempt can be matched with its result in the next.
 
 The shard scripts do not rerun tests. They write every shard's events to
 `gotestsum/<suite>.json`, where the suite defaults to the package's last path
@@ -402,6 +403,16 @@ main run's `test-postgres-sharded (store)` job with:
 ```bash
 gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
+
+Make targets, shard scripts, and CI's whole-package test steps run Go tests in
+random order (`-shuffle=on`), so Go does not cache their results. To repeat a
+failing order, pass the seed from the `-test.shuffle <seed>` output to
+`go test -shuffle=<seed>`. A failed shard also prints its `-test.run=<pattern>`;
+replay it with
+`go test -tags "fts5 sqlite_vec" -run '<pattern>' -shuffle=<seed> <package>`.
+
+The Race detector workflow (`.github/workflows/race.yml`) runs the SQLite
+suite with `-race` every night and on manual dispatch. It does not block merges.
 
 In CI, Vitest and Playwright retry a failed test twice and write JSON reports
 under `web/test-results/vitest/` and `web/test-results/playwright/`. CI uploads

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"go.kenn.io/msgvault/internal/operations"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -145,6 +146,9 @@ func SafeMCPErrorForPerson(err error, personID int64) error {
 func SafeMCPError(err error) error {
 	if local, ok := errors.AsType[*LocalDaemonUnavailableError](err); ok {
 		return local
+	}
+	if _, ok := errors.AsType[*OperationInProgressError](err); ok {
+		return fmt.Errorf("daemon request failed (%d, %s)", http.StatusServiceUnavailable, operationInProgressCode)
 	}
 	if apiErr, ok := errors.AsType[*APIError](err); ok {
 		switch apiErr.Code {

@@ -480,15 +480,21 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('names unavailable conversation states', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      error: 'conversation_unavailable', message: 'Conversation details are unavailable'
-    }, { status: 503 }));
+  it('names unavailable conversation states and retries the load', async () => {
+    let failed = false;
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      if (failed) return Response.json({ id: 7, anchor_id: 2, messages: [message(2)], has_before: false, has_after: false, total: 1 });
+      failed = true;
+      return Response.json({ error: 'conversation_unavailable', message: 'Conversation details are unavailable' }, { status: 503 });
+    });
     render(ConversationView, {
       props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 }
     });
 
     expect((await screen.findByRole('alert')).textContent).toContain('Conversation details are unavailable');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('article', { name: 'Message 2' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('reports each failed body while earlier errors stay expanded', async () => {
@@ -622,14 +628,14 @@ describe('ConversationView', () => {
     visibility.mockRestore();
   });
 
-  it('surfaces a failed body fetch inside the card and retries on re-expand', async () => {
+  it('surfaces a failed body fetch inside the card and retries on re-expand or Retry', async () => {
     let bodyRequests = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       const url = new URL(request.url);
       if (url.pathname === '/api/v1/messages/1') {
         bodyRequests += 1;
-        if (bodyRequests === 1) {
+        if (bodyRequests <= 2) {
           return Response.json({ error: 'internal_error', message: 'Failed to retrieve message' },
             { status: 500 });
         }
@@ -651,6 +657,8 @@ describe('ConversationView', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: /Collapse message 1/ }));
     await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await waitFor(() => expect(bodyRequests).toBe(2));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     const card = await screen.findByRole('article', { name: 'Message 1' });
     await waitFor(() => expect(card.textContent).toContain('Recovered body 1'));
     expect(screen.queryByRole('alert')).toBeNull();
