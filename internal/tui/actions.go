@@ -616,22 +616,13 @@ func (c *ActionController) ExportAttachments(detail *query.MessageDetail, select
 		subject = subject[:50]
 	}
 	zipFilename := fmt.Sprintf("%s_%d.zip", subject, detail.ID)
-	return c.exportAttachmentsZip(zipFilename, attachmentsDir, selectedAttachments)
-}
 
-// exportAttachmentsZip writes attachments into a new ZIP named after
-// zipFilename in the output directory. Each run, retries included, gets an
-// unused name from the exporter, so it never replaces an earlier ZIP or
-// another file.
-func (c *ActionController) exportAttachmentsZip(
-	zipFilename, attachmentsDir string, attachments []query.AttachmentInfo,
-) tea.Cmd {
 	return retryableAction(func() ExportResultMsg {
 		outputDir, err := c.attachmentOutputDirectory()
 		if err != nil {
 			return ExportResultMsg{Title: "Export Failed", Err: err}
 		}
-		stats := c.exportSelectedAttachments(filepath.Join(outputDir, zipFilename), attachmentsDir, attachments)
+		stats := c.exportSelectedAttachments(filepath.Join(outputDir, zipFilename), attachmentsDir, selectedAttachments)
 		msg := ExportResultMsg{Title: "Export Complete", Result: export.FormatExportResult(stats)}
 		// Title a write error or an empty export as failed. A partial export
 		// still reports its ZIP and the error list under "Export Complete".
@@ -643,7 +634,7 @@ func (c *ActionController) exportAttachmentsZip(
 		}
 		// When every exportable attachment made it in, only links or invalid
 		// entries failed, and repeating the export cannot add them.
-		msg.permanent = msg.Err != nil && !stats.WriteError && stats.Count+stats.Skipped == len(attachments)
+		msg.permanent = msg.Err != nil && !stats.WriteError && stats.Count+stats.Skipped == len(selectedAttachments)
 		return msg
 	}, exportResult)
 }
@@ -685,7 +676,6 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			}
 			exported, skipped, err := c.exportOneAttachment(att)
 			if err != nil {
-				// Never open a saved file that could not be marked untrusted.
 				msg := ExportResultMsg{Title: "Open Failed", Err: err, permanent: skipped}
 				if exported.Path != "" {
 					msg.Result = fmt.Sprintf("%v\n\nThe attachment was downloaded to:\n%s", err, exported.Path)
@@ -695,35 +685,30 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			target = exported.Path
 			savedPath = exported.Path
 		}
-		return c.openAttachmentTarget(att, target, savedPath)
-	}, exportResult)
-}
 
-// openAttachmentTarget hands target to the OS default app. savedPath, when
-// set, is the downloaded copy target points at.
-func (c *ActionController) openAttachmentTarget(att query.AttachmentInfo, target, savedPath string) ExportResultMsg {
-	opener := c.openTarget
-	if opener == nil {
-		opener = openSystemTarget
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if err := opener(ctx, target); err != nil {
-		openErr := fmt.Errorf("open attachment: %w", err)
-		if savedPath != "" {
-			return ExportResultMsg{
-				Title:  "Open Failed",
-				Result: fmt.Sprintf("%v\n\nThe attachment was downloaded to:\n%s", openErr, savedPath),
-				Err:    openErr,
-			}
+		opener := c.openTarget
+		if opener == nil {
+			opener = openSystemTarget
 		}
-		return ExportResultMsg{Title: "Open Failed", Err: openErr}
-	}
-	result := "Opened " + attachmentDisplayName(att)
-	if savedPath != "" {
-		result += "\n\nSaved to:\n" + savedPath
-	}
-	return ExportResultMsg{Title: "Attachment Opened", Result: result}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := opener(ctx, target); err != nil {
+			openErr := fmt.Errorf("open attachment: %w", err)
+			if savedPath != "" {
+				return ExportResultMsg{
+					Title:  "Open Failed",
+					Result: fmt.Sprintf("%v\n\nThe attachment was downloaded to:\n%s", openErr, savedPath),
+					Err:    openErr,
+				}
+			}
+			return ExportResultMsg{Title: "Open Failed", Err: openErr}
+		}
+		result := "Opened " + attachmentDisplayName(att)
+		if savedPath != "" {
+			result += "\n\nSaved to:\n" + savedPath
+		}
+		return ExportResultMsg{Title: "Attachment Opened", Result: result}
+	}, exportResult)
 }
 
 // exportOneAttachment saves att to a new, unused filename and marks it

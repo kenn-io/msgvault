@@ -270,20 +270,6 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 	return m, nil
 }
 
-// peopleBriefRefusals maps each gate a manual generation can hit, and which
-// the model never ran for, to the sentence the owner can act on. Running the
-// command again unchanged cannot succeed until the setup changes.
-var peopleBriefRefusals = map[string]string{
-	"person_brief_not_enrolled": "No brief: this person is not enrolled. Run brief enroll first.",
-	"person_brief_lane_disabled": "No brief: brief generation is turned off in the daemon " +
-		"configuration.",
-	"person_brief_policy_refused": "No brief: the people inference profile does not allow " +
-		"sensitive content, which every brief carries.",
-	"person_brief_no_supported_lane": "No brief: the people inference profile does not allow " +
-		"conversation text, the only source a brief reads in this version.",
-	"brief_generation_unavailable": "No brief: brief generation isn't available on the daemon.",
-}
-
 // peopleBriefCommandFailureNotice turns a refused brief command into the
 // sentence the owner can act on. The daemon answers each gate a manual
 // generation can hit with its own stable code, so the palette says what stands
@@ -291,23 +277,28 @@ var peopleBriefRefusals = map[string]string{
 // running the command again unchanged can succeed.
 func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) {
 	var coded interface{ APIErrorCode() string }
-	notice = "Brief failed: " + textutil.SanitizeTerminal(peopleBriefFailureReason(err))
 	if errors.As(err, &coded) {
-		code := coded.APIErrorCode()
-		if refusal, ok := peopleBriefRefusals[code]; ok {
-			return refusal, false
-		}
-		switch code {
+		switch coded.APIErrorCode() {
+		case "person_brief_not_enrolled":
+			return "No brief: this person is not enrolled. Run brief enroll first.", false
+		case "person_brief_lane_disabled":
+			return "No brief: brief generation is turned off in the daemon configuration.", false
+		case "person_brief_policy_refused":
+			return "No brief: the people inference profile does not allow sensitive " +
+				"content, which every brief carries.", false
+		case "person_brief_no_supported_lane":
+			return "No brief: the people inference profile does not allow conversation " +
+				"text, the only source a brief reads in this version.", false
+		case "brief_generation_unavailable":
+			return "No brief: brief generation isn't available on the daemon.", false
 		case "person_brief_busy":
 			return "No brief: another worker is sweeping this person right now. " +
 				"Retry once it finishes.", true
-		case "person_brief_not_found", "person_brief_not_tracked", "person_profile_not_found":
-			return notice, false
 		case "person_brief_failed":
 			return "Brief failed: the daemon hit an internal error.", retryableAPIError(err)
 		}
 	}
-	return notice, retryableAPIError(err)
+	return "Brief failed: " + textutil.SanitizeTerminal(peopleBriefFailureReason(err)), retryableAPIError(err)
 }
 
 // peopleBriefFailureReason gives the daemon's own message for a failure it
