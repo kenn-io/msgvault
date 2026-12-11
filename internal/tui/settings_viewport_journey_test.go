@@ -81,7 +81,7 @@ func TestSettingsViewportSaveShowsNoticeAndSelectedField(t *testing.T) {
 	assert.Contains(t, screen.String(), "[j/k]")
 	assert.Contains(t, screen.String(), "[Esc]")
 	assert.Regexp(t, `\[Ctrl\+S\] +Save`, screen.String())
-	assert.Contains(t, screen.String(), "Press R to restart msgvault now")
+	assert.Contains(t, strings.Join(strings.Fields(screen.String()), " "), "Press R to restart msgvault now")
 	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Regexp(t, `(?m)^msgvault daemon restart\s*$`, screen.String())
@@ -172,8 +172,8 @@ func TestSettingsViewportTinyScreenKeepsPagingAndBack(t *testing.T) {
 			break
 		}
 	}
-	assert.Contains(t, strings.Join(strings.Fields(pages.String()), ""), strings.Join(strings.Fields(settingsRestartNotice), ""))
-	for _, text := range []string{"[p]", "[i]"} {
+	assert.Contains(t, strings.Join(strings.Fields(pages.String()), ""), strings.Join(strings.Fields(settingsRestartNowNotice), ""))
+	for _, text := range []string{"[p]", "[i]", "[R]"} {
 		assert.Contains(t, pages.String(), text)
 	}
 }

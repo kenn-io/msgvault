@@ -803,14 +803,19 @@ func TestSettingsRestartWithRReloadsSettings(t *testing.T) {
 	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}, restart: restarted}
 	model := loadedSettingsModelWithBackend(t, backend)
 
+	assert.Contains(t, model.renderView(), "[R] Restart")
 	model, restart := sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
-	assert.Contains(t, model.renderView(), "Restarting msgvault")
-	for _, r := range []rune{'p', 'i', 'R'} {
+	view := model.renderView()
+	assert.Contains(t, view, "Restarting msgvault")
+	assert.Contains(t, view, "[Ctrl+C] Quit")
+	assert.NotContains(t, view, "Loading settings")
+	for _, k := range []tea.KeyPressMsg{key('p'), key('i'), key('R'), keyEsc()} {
 		var cmd tea.Cmd
-		model, cmd = sendKey(t, model, key(r))
+		model, cmd = sendKey(t, model, k)
 		assert.Nil(t, cmd)
 	}
+	assert.True(t, model.settings.active)
 	assert.False(t, model.settings.codex.active)
 	assert.False(t, model.settings.peopleControls.active)
 
@@ -820,8 +825,9 @@ func TestSettingsRestartWithRReloadsSettings(t *testing.T) {
 	assert.Equal(t, "etag-2", model.settings.etag)
 	assert.Equal(t, "msgvault restarted.", model.settings.status)
 	assert.False(t, model.settings.statusIsError)
-	view := model.renderView()
+	view = model.renderView()
 	assert.NotContains(t, view, "Press R to restart")
+	assert.NotContains(t, view, "[R] Restart")
 	assert.NotContains(t, view, "Restarting msgvault")
 }
 

@@ -131,9 +131,6 @@ func (b *tuiDaemonSettingsBackend) LoadSettings(ctx context.Context) (tui.Settin
 // RestartDaemon asks the daemon to restart, then returns settings once a new
 // daemon process answers.
 func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) (tui.SettingsSnapshot, error) {
-	if b == nil || b.client == nil {
-		return tui.SettingsSnapshot{}, errors.New("daemon settings client unavailable")
-	}
 	ctx, cancel := context.WithTimeout(ctx, tuiRestartTimeout)
 	defer cancel()
 	current, err := b.loadSettingsWithin(ctx)

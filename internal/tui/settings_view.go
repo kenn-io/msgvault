@@ -10,11 +10,11 @@ import (
 )
 
 const (
-	settingsRestartNowNotice = "Press R to restart msgvault now; running syncs stop."
+	settingsRestartSteps     = "On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags. Otherwise, run:\nmsgvault daemon restart\nwith the same --home and --config."
+	settingsRestartNotice    = "Restart pending. " + settingsRestartSteps
+	settingsRestartNowNotice = "Restart pending. Press R to restart msgvault now; running syncs stop.\nOr restart it yourself. " + settingsRestartSteps
 	settingsRestartingNotice = "Restarting msgvault… Settings reload when it's back."
 )
-
-const settingsRestartNotice = "Restart pending. On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags. Otherwise, run:\nmsgvault daemon restart\nwith the same --home and --config."
 
 func (m Model) renderSettingsView() string {
 	title, body, actions, _ := m.settingsScreen()
@@ -40,7 +40,7 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 	if m.settings.restarting {
 		lines = append(lines, m.styles.flash.Render(settingsRestartingNotice))
 	} else if m.settingsRestartPending() {
-		lines = append(lines, m.styles.flash.Render(settingsRestartNowNotice+"\n"+settingsRestartNotice))
+		lines = append(lines, m.styles.flash.Render(strings.Join(wrapText(settingsRestartNowNotice, max(m.width, 20)), "\n")))
 	}
 	if status := m.settings.peopleInferenceStatus; status != nil {
 		configured := textutil.SanitizeTerminal(status.Configured)
@@ -55,6 +55,9 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 		if status.ConfiguredFingerprint != "" {
 			lines = append(lines, strings.Join(wrapText("Profile fingerprint: "+textutil.SanitizeTerminal(status.ConfiguredFingerprint), max(m.width, 20)), "\n"))
 		}
+	}
+	if m.settings.restarting {
+		return m.styles.titleBar.Render(title), strings.Join(lines, "\n"), "[Ctrl+C] Quit", 0
 	}
 	if m.settings.loading {
 		return m.styles.titleBar.Render(title), strings.Join(append(lines, m.styles.loading.Render("Loading settings…")), "\n"), "[Esc] Back", 0
@@ -242,6 +245,9 @@ func (m Model) settingsFooter() string {
 	}
 	if m.peopleInferenceControlBackend() != nil {
 		peopleEntry += "  [i] People inference controls"
+	}
+	if m.settingsRestartPending() {
+		peopleEntry += "  [R] Restart"
 	}
 	if m.settings.saving {
 		return "Saving settings…"
