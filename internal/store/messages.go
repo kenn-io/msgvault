@@ -1652,6 +1652,36 @@ func ensureConversation(
 	return id, nil
 }
 
+const messageUpsertConflictCoreSQL = `
+	ON CONFLICT(source_id, source_message_id) DO UPDATE SET
+		last_modified = excluded.last_modified,
+		embed_gen = CASE
+			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
+				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
+				OR messages.conversation_id <> excluded.conversation_id THEN NULL
+			ELSE messages.embed_gen
+		END,
+		embedding_revision = messages.embedding_revision + CASE
+			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
+				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
+				OR messages.conversation_id <> excluded.conversation_id THEN 1
+			ELSE 0
+		END,
+		message_type = excluded.message_type,
+		conversation_id = excluded.conversation_id,
+		rfc822_message_id = COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id),
+		list_id = excluded.list_id,
+		sent_at = excluded.sent_at,
+		received_at = excluded.received_at,
+		internal_date = excluded.internal_date,
+		sender_id = excluded.sender_id,
+		is_from_me = excluded.is_from_me,
+		source_is_from_me = excluded.source_is_from_me,
+		identity_is_from_me = excluded.identity_is_from_me,
+		subject = excluded.subject,
+		snippet = excluded.snippet,
+		size_estimate = excluded.size_estimate,`
+
 // upsertMessageSQL returns the message upsert SQL with dialect-specific timestamp.
 // The attribution CTE runs before this transaction writes any 'from' envelope
 // snapshot, so it uses the no-envelope fallback of
@@ -1681,35 +1711,7 @@ func upsertMessageSQL(now string) string {
 	       source_is_from_me, identity_is_from_me,
 	       ?, ?, ?, ?, ?, %[1]s, %[1]s, COALESCE(CAST(? AS BOOLEAN), TRUE)
 	FROM attribution
-	WHERE TRUE
-	ON CONFLICT(source_id, source_message_id) DO UPDATE SET
-		last_modified = excluded.last_modified,
-		embed_gen = CASE
-			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
-				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
-				OR messages.conversation_id <> excluded.conversation_id THEN NULL
-			ELSE messages.embed_gen
-		END,
-		embedding_revision = messages.embedding_revision + CASE
-			WHEN COALESCE(messages.subject, '') <> COALESCE(excluded.subject, '')
-				OR COALESCE(messages.message_type, '') <> COALESCE(excluded.message_type, '')
-				OR messages.conversation_id <> excluded.conversation_id THEN 1
-			ELSE 0
-		END,
-		message_type = excluded.message_type,
-		conversation_id = excluded.conversation_id,
-		rfc822_message_id = COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id),
-		list_id = excluded.list_id,
-		sent_at = excluded.sent_at,
-		received_at = excluded.received_at,
-		internal_date = excluded.internal_date,
-		sender_id = excluded.sender_id,
-		is_from_me = excluded.is_from_me,
-		source_is_from_me = excluded.source_is_from_me,
-		identity_is_from_me = excluded.identity_is_from_me,
-		subject = excluded.subject,
-		snippet = excluded.snippet,
-		size_estimate = excluded.size_estimate,
+	WHERE TRUE`+messageUpsertConflictCoreSQL+`
 		has_attachments = CASE WHEN ? THEN messages.has_attachments ELSE excluded.has_attachments END,
 		attachment_count = CASE WHEN ? THEN messages.attachment_count ELSE excluded.attachment_count END,
 		is_sent = COALESCE(CAST(? AS BOOLEAN), messages.is_sent)`, now)
@@ -1894,15 +1896,59 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 		if err := markConversationPolicyActivitySinceWith(q, msg.ConversationID, id); err != nil {
 			return 0, false, "", err
 		}
-	} else if upsertMessageActivityChanged(prior, msg, sourceIsFromMe) {
-		if err := markConversationPolicyActivitiesDirtyWith(q, []int64{prior.conversationID.Int64, msg.ConversationID}); err != nil {
+		if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
 			return 0, false, "", err
 		}
-	}
-	if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
-		return 0, false, "", err
+	} else {
+		dirtyConvs, err := applyExistingMessagePostEffects(q, d, id, prior, msg, false, false)
+		if err != nil {
+			return 0, false, "", err
+		}
+		if len(dirtyConvs) > 0 {
+			if err := markConversationPolicyActivitiesDirtyWith(q, dirtyConvs); err != nil {
+				return 0, false, "", err
+			}
+		}
 	}
 	return id, !prior.found, prior.messageType.String, nil
+}
+
+// applyExistingMessagePostEffects runs conversation-policy move cleanup,
+// bodyless embedding-change journaling, and activity-dirty detection for an
+// existing message row. Callers accumulate returned conversation IDs and flush
+// them through markConversationPolicyActivitiesDirtyWith.
+func applyExistingMessagePostEffects(
+	q querier,
+	d Dialect,
+	id int64,
+	prior bodylessMessageJournalState,
+	msg *Message,
+	runJournal bool,
+	bodyEmbeddingChanged bool,
+) ([]int64, error) {
+	srcFrom := msg.IsFromMe && !msg.IdentityDerivedIsFromMe
+	var dirtyConvs []int64
+	if upsertMessageActivityChanged(prior, msg, srcFrom) {
+		dirtyConvs = []int64{prior.conversationID.Int64, msg.ConversationID}
+	}
+	if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
+		return nil, err
+	}
+	if runJournal {
+		if needsBodylessMessageJournal(prior, msg) {
+			if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
+				return nil, err
+			}
+			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
+				return nil, err
+			}
+		} else if bodyEmbeddingChanged {
+			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return dirtyConvs, nil
 }
 
 func upsertMessageActivityChanged(prior bodylessMessageJournalState, msg *Message, sourceIsFromMe bool) bool {
@@ -2128,6 +2174,24 @@ func upsertMessageBody(
 	return coalesceLatestMessageChanges(q, dialect, messageID)
 }
 
+// diffMessageBody reports whether a message_bodies row must be written and
+// whether its embedding representation or plain text changed relative to prior.
+func diffMessageBody(
+	hasOld bool,
+	oldText, oldHTML, newText, newHTML sql.NullString,
+) (writeBody, embeddingChanged, textChanged bool) {
+	if !hasOld {
+		// A missing row embeds like an empty body, so compare against the
+		// empty body's encoding rather than an empty string.
+		return true,
+			embeddingRevisionBodyValue(newText, newHTML) != embeddingRevisionBodyValue(sql.NullString{}, sql.NullString{}),
+			nullStringValue(newText) != ""
+	}
+	return newText != oldText || newHTML != oldHTML,
+		embeddingRevisionBodyValue(oldText, oldHTML) != embeddingRevisionBodyValue(newText, newHTML),
+		nullStringValue(oldText) != nullStringValue(newText)
+}
+
 func messageBodyChanges(
 	q querier,
 	messageID int64,
@@ -2138,16 +2202,14 @@ func messageBodyChanges(
 		SELECT body_text, body_html FROM message_bodies WHERE message_id = ?
 	`, messageID).Scan(&oldText, &oldHTML)
 	if errors.Is(err, sql.ErrNoRows) {
-		// A missing row embeds like an empty body, so compare against the
-		// empty body's encoding rather than an empty string.
-		return embeddingRevisionBodyValue(bodyText, bodyHTML) != embeddingRevisionBodyValue(sql.NullString{}, sql.NullString{}),
-			nullStringValue(bodyText) != "", nil
+		_, embChanged, txtChanged := diffMessageBody(false, sql.NullString{}, sql.NullString{}, bodyText, bodyHTML)
+		return embChanged, txtChanged, nil
 	}
 	if err != nil {
 		return false, false, err
 	}
-	return embeddingRevisionBodyValue(oldText, oldHTML) != embeddingRevisionBodyValue(bodyText, bodyHTML),
-		nullStringValue(oldText) != nullStringValue(bodyText), nil
+	_, embChanged, txtChanged := diffMessageBody(true, oldText, oldHTML, bodyText, bodyHTML)
+	return embChanged, txtChanged, nil
 }
 
 // embeddingRevisionBodyValue includes both the ordinary body selection and
@@ -7665,19 +7727,48 @@ func (s *Store) ReplaceReactionsContext(ctx context.Context, messageID int64, re
 	})
 }
 
+type reactionIdentity struct {
+	participant int64
+	kind, value string
+}
+
+const (
+	reactionUpsertSQL = `INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (message_id, participant_id, reaction_type, reaction_value)
+		DO UPDATE SET created_at = excluded.created_at, removed_at = NULL
+		WHERE reactions.created_at IS DISTINCT FROM excluded.created_at OR reactions.removed_at IS NOT NULL`
+	reactionDeleteSQL = `DELETE FROM reactions WHERE message_id = ? AND participant_id = ? AND reaction_type = ? AND reaction_value = ?`
+)
+
+func diffReactions(existing map[reactionIdentity]bool, desired []ReactionRef) (upserts []ReactionRef, deletes []reactionIdentity, added int64) {
+	seen := make(map[reactionIdentity]bool, len(desired))
+	for _, r := range desired {
+		key := reactionIdentity{r.ParticipantID, r.Type, r.Value}
+		if r.ParticipantID == 0 || seen[key] {
+			continue
+		}
+		seen[key] = true
+		upserts = append(upserts, r)
+		if !existing[key] {
+			added++
+		}
+	}
+	for key := range existing {
+		if !seen[key] {
+			deletes = append(deletes, key)
+		}
+	}
+	return upserts, deletes, added
+}
+
 func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageID int64, reactions []ReactionRef) (int64, error) {
 	q := boundQuerier{ctx: ctx, q: tx}
-	type identity struct {
-		participant int64
-		kind, value string
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT participant_id, reaction_type, reaction_value FROM reactions WHERE message_id = ?`, messageID)
 	if err != nil {
 		return 0, err
 	}
-	existing := make(map[identity]bool)
+	existing := make(map[reactionIdentity]bool)
 	for rows.Next() {
-		var key identity
+		var key reactionIdentity
 		if err := rows.Scan(&key.participant, &key.kind, &key.value); err != nil {
 			_ = rows.Close()
 			return 0, err
@@ -7690,28 +7781,14 @@ func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageI
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	seen := make(map[identity]bool)
-	var added int64
-	for _, r := range reactions {
-		key := identity{r.ParticipantID, r.Type, r.Value}
-		if r.ParticipantID == 0 || seen[key] {
-			continue
-		}
-		seen[key] = true
-		if _, err := q.Exec(`INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (message_id, participant_id, reaction_type, reaction_value)
-			DO UPDATE SET created_at = excluded.created_at, removed_at = NULL
-			WHERE reactions.created_at IS DISTINCT FROM excluded.created_at OR reactions.removed_at IS NOT NULL`, messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
+	upserts, deletes, added := diffReactions(existing, reactions)
+	for _, r := range upserts {
+		if _, err := q.Exec(reactionUpsertSQL, messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
 			return 0, err
 		}
-		if !existing[key] {
-			added++
-		}
 	}
-	for key := range existing {
-		if seen[key] {
-			continue
-		}
-		if _, err := q.Exec(`DELETE FROM reactions WHERE message_id = ? AND participant_id = ? AND reaction_type = ? AND reaction_value = ?`, messageID, key.participant, key.kind, key.value); err != nil {
+	for _, key := range deletes {
+		if _, err := q.Exec(reactionDeleteSQL, messageID, key.participant, key.kind, key.value); err != nil {
 			return 0, err
 		}
 	}

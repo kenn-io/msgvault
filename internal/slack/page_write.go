@@ -93,26 +93,6 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSu
 // Participants are resolved once for the page and re-resolved before a later
 // batch only when IdentityRevision advances (such as from a concurrent
 // participant merge during post-commit media downloads).
-func shouldBatchInsertPG(channelID string, chunk []Message, existing map[string]int64) bool {
-	if len(chunk) < 2 {
-		return false
-	}
-	var newCount, existCount int
-	for i := range chunk {
-		if chunk[i].Subtype == "tombstone" {
-			return false
-		}
-		if existing[sourceMessageID(channelID, chunk[i].TS)] != 0 {
-			existCount++
-		} else {
-			newCount++
-		}
-	}
-	// Only take the unchunked batch call when most rows are new inserts so
-	// overlap-heavy pages stay bounded by the per-message elapsed-time budget.
-	return newCount >= 2 && existCount <= 10
-}
-
 func (imp *Importer) writePageBatches(
 	ctx context.Context,
 	cc *convScope,
@@ -172,7 +152,7 @@ func (imp *Importer) writePageBatches(
 		imp.res.page = resolvedPage
 		err := imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 			next = idx
-			if !imp.store.IsPostgreSQL() || !shouldBatchInsertPG(cc.channelID, msgs[idx:end], existing) {
+			if !imp.store.IsPostgreSQL() {
 				for next < end {
 					if err := imp.processBatchMessage(ctx, cc, &msgs[next], existing, sum, beforeMsg, afterMsg); err != nil {
 						return err
