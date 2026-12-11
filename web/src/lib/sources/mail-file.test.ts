@@ -20,7 +20,7 @@ describe('importMailFile', () => {
 describe('mailFileNotFound', () => {
   it.each([
     ['file not found: "All mail.mbox"', 'All mail.mbox'],
-    ['file not found: "All mail.mbox"\r\nhint: export file: stat /home/you/Downlods/All mail.mbox: no such file or directory', 'All mail.mbox'],
+    ['file not found: "All mail.mbox": export file: stat /home/you/Downlods/All mail.mbox: no such file or directory', 'All mail.mbox'],
     ['file not found: "a\\nb.mbox"', 'a\nb.mbox'],
   ])('names the file for %j', (message, name) => {
     expect(mailFileNotFound(message)).toBe(`Can't find ${name} at that location. Check the path, or use Look in Downloads.`);

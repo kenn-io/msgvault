@@ -3,10 +3,11 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -335,8 +336,6 @@ func TestImportPstMissingFileIsNotFound(t *testing.T) {
 	cmd.SetErr(io.Discard)
 
 	err := importPstCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "Outlook.pst")})
-	got, ok := errors.AsType[*cliError](err)
-	require.True(ok, "error: %v", err)
-	assert.Equal(`file not found: "Outlook.pst"`, got.Message)
-	assert.Contains(got.Hint, "fingerprint pst: ")
+	require.ErrorIs(err, fs.ErrNotExist)
+	assert.True(strings.HasPrefix(err.Error(), `file not found: "Outlook.pst": fingerprint pst: `), err.Error())
 }

@@ -84,11 +84,8 @@ it('says when Downloads has no mail files', async () => {
   await screen.findByText(/^No .mbox or .pst files in Downloads./);
 });
 
-it.each([
-  'export file: stat /home/you/Downlods/All mail.mbox: no such file or directory',
-  'fingerprint pst: open /home/you/Downlods/All mail.mbox: no such file or directory',
-])('says plainly when the file is missing and keeps %s under Details', async cause => {
-  const stderr = `Error: file not found: "All mail.mbox"\nhint: ${cause}\n`;
+it('says plainly when the file is missing and keeps the cause under Details', async () => {
+  const stderr = 'Error: file not found: "All mail.mbox": export file: stat /home/you/Downlods/All mail.mbox: no such file or directory\n';
   const fake = daemon({ stream: `${JSON.stringify({ type: 'stderr', data: stderr })}\n{"type":"failed"}\n` });
   render(ImportMailFile, { client: fake.client });
   await fill('/home/you/Downlods/All mail.mbox');

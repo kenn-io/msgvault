@@ -334,26 +334,19 @@ func TestInputNotFoundErr(t *testing.T) {
 	_, statErr := os.Stat(missing)
 
 	t.Run("missing input", func(t *testing.T) {
-		assert, require := assert.New(t), require.New(t)
 		cause := fmt.Errorf("export file: %w", statErr)
-		got, ok := errors.AsType[*cliError](inputNotFoundErr(missing, cause))
-		require.True(ok)
-		assert.Equal("file_not_found", got.Code)
-		assert.Equal(`file not found: "missing.mbox"`, got.Message)
-		assert.Equal(4, got.ExitCode)
-		assert.Equal(cause.Error(), got.Hint)
-		assert.ErrorIs(got, fs.ErrNotExist)
+		got := inputNotFoundErr(missing, cause)
+		assert.Equal(t, `file not found: "missing.mbox": `+cause.Error(), got.Error())
+		assert.ErrorIs(t, got, fs.ErrNotExist)
 	})
 
 	t.Run("relative input opened by absolute path", func(t *testing.T) {
-		assert, require := assert.New(t), require.New(t)
 		t.Chdir(tmp)
 		abs, err := filepath.Abs("gone.pst")
-		require.NoError(err)
+		require.NoError(t, err)
 		_, openErr := os.Open(abs)
-		got, ok := errors.AsType[*cliError](inputNotFoundErr("gone.pst", fmt.Errorf("fingerprint pst: %w", openErr)))
-		require.True(ok)
-		assert.Equal(`file not found: "gone.pst"`, got.Message)
+		got := inputNotFoundErr("gone.pst", fmt.Errorf("fingerprint pst: %w", openErr))
+		assert.True(t, strings.HasPrefix(got.Error(), `file not found: "gone.pst": fingerprint pst: open `), got.Error())
 	})
 
 	t.Run("path through a regular file", func(t *testing.T) {
@@ -361,8 +354,7 @@ func TestInputNotFoundErr(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, nil, 0o600))
 		under := filepath.Join(file, "x.mbox")
 		_, err := os.Stat(under)
-		_, ok := errors.AsType[*cliError](inputNotFoundErr(under, err))
-		assert.True(t, ok)
+		assert.True(t, strings.HasPrefix(inputNotFoundErr(under, err).Error(), `file not found: "x.mbox": `))
 	})
 
 	t.Run("other failures pass through", func(t *testing.T) {
@@ -380,18 +372,21 @@ func TestInputNotFoundErr(t *testing.T) {
 
 	t.Run("unix file names", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
-			t.Skip("backslash and newline are not valid in Windows file names")
+			t.Skip("backslash, newline, and quotes are not valid in Windows file names")
 		}
-		assert, require := assert.New(t), require.New(t)
-		for _, name := range []string{`2026\backup.mbox`, "a\nb.mbox"} {
-			path := filepath.Join(tmp, name)
+		for path, name := range map[string]string{
+			filepath.Join(tmp, `2026\backup.mbox`):          `2026\backup.mbox`,
+			filepath.Join(tmp, "a\nb.mbox"):                 "a\nb.mbox",
+			`"` + filepath.Join(tmp, "All mail.mbox") + `"`: "All mail.mbox",
+		} {
 			_, err := os.Stat(path)
-			got, ok := errors.AsType[*cliError](inputNotFoundErr(path, err))
-			require.True(ok)
-			require.NotContains(got.Message, "\n")
+			first, _, _ := strings.Cut(inputNotFoundErr(path, err).Error(), ": stat ")
+			quoted, ok := strings.CutPrefix(first, "file not found: ")
+			require.True(t, ok, first)
+			require.NotContains(t, quoted, "\n")
 			var decoded string
-			require.NoError(json.Unmarshal([]byte(strings.TrimPrefix(got.Message, "file not found: ")), &decoded))
-			assert.Equal(name, decoded)
+			require.NoError(t, json.Unmarshal([]byte(quoted), &decoded))
+			assert.Equal(t, name, decoded)
 		}
 	})
 }
