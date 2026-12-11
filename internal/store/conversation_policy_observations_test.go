@@ -653,6 +653,7 @@ func TestImportedNativePhoneIdentifiersRemainEligibleAfterColdChatRoom(t *testin
 		{name: "imazing-csv", sourceType: "imazing_csv", identifierType: "imazing_csv", messageType: "sms", phone: "+12025550158"},
 		{name: "synctech-sms", sourceType: "synctech_sms", identifierType: "synctech_sms", messageType: "sms", phone: "+12025550159"},
 		{name: "apple-messages", sourceType: "apple_messages", identifierType: "imessage", messageType: "imessage", phone: "+12025550160"},
+		{name: "signal-export", sourceType: "signal_export", identifierType: "signal", messageType: "signal", phone: "+12025550161"},
 	}
 	for i := range fixtures {
 		fixture := &fixtures[i]
@@ -669,6 +670,10 @@ func TestImportedNativePhoneIdentifiersRemainEligibleAfterColdChatRoom(t *testin
 		})
 		requirements.NoError(err)
 		requirements.NoError(s.EnsureConversationParticipantContext(ctx, full, participantID, "member"))
+		if fixture.sourceType == "signal_export" {
+			requirements.NoError(s.SetParticipantIdentifierContext(ctx, participantID, "signal_aci", "00000000-0000-4000-8000-000000000161"))
+			requirements.NoError(s.SetParticipantIdentifierContext(ctx, participantID, "signal_pni", "00000000-0000-4000-8000-000000000261"))
+		}
 	}
 
 	phoneWhere := store.FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
@@ -697,6 +702,15 @@ func TestImportedNativePhoneIdentifiersRemainEligibleAfterColdChatRoom(t *testin
 		requirements.NoError(err)
 		assertions.Equal(int64(1), phoneCount, fixture.name+" native phone remains supported after chat demotion")
 		assertions.Equal(int64(1), identifierCount, fixture.name+" native identifier remains supported after chat demotion")
+		if fixture.sourceType == "signal_export" {
+			for _, idType := range []string{"signal_aci", "signal_pni"} {
+				var sigCount int64
+				err := s.DB().QueryRowContext(ctx, s.Rebind(`SELECT COUNT(*) FROM participant_identifiers pi
+					WHERE pi.participant_id=? AND pi.identifier_type=? AND `+identifierWhere), fixture.participantID, idType).Scan(&sigCount)
+				requirements.NoError(err)
+				assertions.Equal(int64(1), sigCount, "signal_export retains "+idType+" support after chat demotion")
+			}
+		}
 	}
 }
 

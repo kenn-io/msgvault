@@ -882,6 +882,45 @@ func (s *Store) ListSourceConversationIDsContext(ctx context.Context, sourceID i
 	return ids, nil
 }
 
+// ListSharedSourceConversationIDsContext lists all archived provider
+// conversation IDs under sourceID that both participants belong to, regardless
+// of conversation visibility tier (including Cold/hidden chats), so importers
+// do not fork hidden conversations on replay.
+func (s *Store) ListSharedSourceConversationIDsContext(ctx context.Context, sourceID, a, b int64) ([]string, error) {
+	if sourceID <= 0 || a == b || a <= 0 || b <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
+		SELECT c.source_conversation_id FROM conversations c
+		WHERE c.source_id = ? AND c.source_conversation_id <> ''
+		  AND EXISTS (
+			SELECT 1 FROM conversation_participants cp
+			WHERE cp.conversation_id = c.id AND cp.participant_id = ?
+		  )
+		  AND EXISTS (
+			SELECT 1 FROM conversation_participants cp
+			WHERE cp.conversation_id = c.id AND cp.participant_id = ?
+		  )
+		ORDER BY c.id
+	`), sourceID, a, b)
+	if err != nil {
+		return nil, fmt.Errorf("list shared provider conversations for source %d: %w", sourceID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan shared provider conversation id for source %d: %w", sourceID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate shared provider conversations for source %d: %w", sourceID, err)
+	}
+	return ids, nil
+}
+
 // ConversationMetadataBatch returns provider metadata keyed by source
 // conversation ID for the requested conversations that exist under sourceID.
 // Existing conversations with SQL NULL metadata remain present with an invalid

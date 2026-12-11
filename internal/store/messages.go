@@ -768,6 +768,9 @@ func (s *Store) messageContentMatches(
 	q := boundQuerier{ctx: ctx, q: s.db}
 	doc.MessageID = messageID
 	matches, err := s.dialect.FTSMatches(q, doc)
+	if s.dialect.IsFTSValueTooLargeError(err) {
+		return ftsMessageUnsearchable(q, messageID)
+	}
 	if err != nil {
 		return false, fmt.Errorf("compare search document: %w", err)
 	}
@@ -779,7 +782,11 @@ func (s *Store) messageContentMatches(
 		return false, err
 	}
 	derived.fts.Body = bodyText.String
-	return s.dialect.FTSMatches(q, derived.fts)
+	matches, err = s.dialect.FTSMatches(q, derived.fts)
+	if s.dialect.IsFTSValueTooLargeError(err) {
+		return ftsMessageUnsearchable(q, messageID)
+	}
+	return matches, err
 }
 
 // MessageSourceIDsInSnowflakeInterval returns canonical decimal source IDs in
@@ -6258,6 +6265,22 @@ func (s *Store) ParticipantByIdentifierContext(ctx context.Context, identifierTy
 	return id, hasPhone, err
 }
 
+// ParticipantByPhoneContext returns the participant ID currently owning phone,
+// or 0 when no participant has that phone_number.
+func (s *Store) ParticipantByPhoneContext(ctx context.Context, phone string) (int64, error) {
+	if phone == "" {
+		return 0, nil
+	}
+	var id int64
+	err := s.db.QueryRowContext(ctx, s.dialect.Rebind(`
+		SELECT id FROM participants WHERE phone_number = ?
+	`), phone).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
 // AdoptLegacyParticipantIdentifier atomically upgrades one legacy identifier
 // to a scoped value. The legacy value is consumed on success, so another
 // account cannot claim the same unscoped identifier after the first account
@@ -8542,6 +8565,35 @@ func (s *Store) UpdateMessageDerivedText(
 	fts.MessageID = messageID
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return s.updateMessageDerivedText(boundQuerier{ctx: ctx, q: tx}, messageID, bodyText, bodyHTML, snippet, fts, s.dialect.FTSUpsert)
+	})
+}
+
+// RepairMessageBodyContext atomically updates a message's body, snippet, and
+// canonical stored-envelope search index (falling back to unsearchable on FTS
+// value overflow), used when repairing a previously missing long-text payload.
+func (s *Store) RepairMessageBodyContext(
+	ctx context.Context,
+	messageID int64, bodyText, snippet sql.NullString,
+) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		var fts FTSDoc
+		if s.FTS5Available() {
+			row, err := s.loadDerivedEmailText(q, messageID)
+			if err != nil {
+				return fmt.Errorf("load stored message for search: %w", err)
+			}
+			row.fts.Body = bodyText.String
+			fts = row.fts
+		}
+		upsert := func(q querier, doc FTSDoc) error {
+			_, err := s.upsertFTSOrUnsearchable(q, doc)
+			return err
+		}
+		return s.updateMessageDerivedText(q, messageID, bodyText, sql.NullString{}, snippet, fts, upsert)
 	})
 }
 
