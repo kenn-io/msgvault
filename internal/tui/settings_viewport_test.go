@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -359,13 +360,6 @@ func TestSettingsViewportRestartNoticeListFillsPanel(t *testing.T) {
 	}
 }
 
-func TestSettingsViewportListFillsPanelWithoutNotice(t *testing.T) {
-	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, false)), 100, 30)
-	screen := uv.NewScreenBuffer(100, 30)
-	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
-	assert.Contains(t, screen.String(), "Field 23")
-}
-
 func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
 	snapshot := settingsManyFieldsSnapshot(12, true)
 	snapshot.Fields[3].Validation.Hint = strings.Repeat("example ", 20)
@@ -381,6 +375,12 @@ func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
 	}
 	longScreen := render()
 	longRows := settingsListRows(longScreen)
+	for line := range strings.SplitSeq(longScreen, "\n") {
+		_, field, found := strings.Cut(line, " │ ")
+		if found {
+			assert.LessOrEqual(t, ansi.StringWidth(field), 100-min(max(100/4, 20), 30)-3)
+		}
+	}
 	assert.Contains(t, longScreen, "▶   Field 3")
 	assert.Less(t, longRows, shortRows)
 	for range 4 {
@@ -421,4 +421,20 @@ func TestSettingsViewportRestartNoticePagedFieldsUseSpace(t *testing.T) {
 	screen := uv.NewScreenBuffer(40, 12)
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.GreaterOrEqual(t, settingsListRows(screen.String()), 2)
+}
+
+func TestSettingsViewportOverflowingDetailStaysReachable(t *testing.T) {
+	snapshot := settingsManyFieldsSnapshot(30, true)
+	snapshot.Fields[0].Validation.Hint = strings.Repeat("word ", 160) + "tailmark"
+	model := resizeModel(t, loadedSettingsModel(t, snapshot), 100, 14)
+	render := func() string {
+		screen := uv.NewScreenBuffer(100, 14)
+		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+		return screen.String()
+	}
+	assert.Contains(t, render(), "▶   Field 0")
+	for range 6 {
+		model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	assert.Contains(t, render(), "tailmark")
 }

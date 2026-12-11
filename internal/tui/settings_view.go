@@ -56,7 +56,8 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 	actions := m.settingsFooter()
 	_, titleRows, _, footer := m.settingsViewportContent(titleBar, "", actions)
 	statusRows := settingsWrappedRows(lines, max(m.width, 20))
-	availableHeight := min(max(m.height-3-statusRows, 4), max(m.height-titleRows-len(footer)-1-max(statusRows-m.settings.scrollOffset, 0), 1))
+	bodyRows := max(m.height-titleRows-len(footer)-1, 1)
+	availableHeight := min(max(bodyRows-statusRows, 4), bodyRows)
 	categoryRow := min(m.settings.groupCursor, max(availableHeight-1, 1)-1) + 1
 	narrow := m.settingsIsNarrow()
 	categoryWidth := min(max(m.width/4, 20), 30)
