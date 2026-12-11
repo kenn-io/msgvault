@@ -806,7 +806,7 @@ func (m Model) loadData() tea.Cmd {
 			}
 
 			return dataLoadedMsg{
-				retry: load,
+				retry: retryIfFailed(err, load),
 				rows:  rows, filteredStats: filteredStats, searchQuery: searchTerm, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
@@ -950,6 +950,7 @@ type deletionPreparedMsg struct {
 	manifest  *deletion.Manifest
 	err       error
 	requestID uint64
+	retry     func(*Model) tea.Cmd
 }
 
 // threadMessagesLoadedMsg is sent when thread messages are loaded.
@@ -1126,7 +1127,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				}
 			}
 
-			retry := load
+			retry := retryIfFailed(err, load)
 			if errors.Is(err, query.ErrSemanticSearchRefused) {
 				retry = nil
 			}
@@ -1249,7 +1250,7 @@ func (m Model) loadMessagesWithOffset(offset int, appendMode bool) tea.Cmd {
 				)
 			}
 			return messagesLoadedMsg{
-				retry:    load,
+				retry:    retryIfFailed(err, load),
 				messages: messages, err: err, requestID: requestID, append: appendMode,
 				presentationGeneration: presentationGeneration,
 			}
@@ -1331,7 +1332,7 @@ func (m Model) loadThreadMessages(conversationID int64) tea.Cmd {
 			}
 
 			return threadMessagesLoadedMsg{
-				retry:                  load,
+				retry:                  retryIfFailed(err, load),
 				messages:               messages,
 				conversationID:         conversationID,
 				truncated:              truncated,
@@ -1381,7 +1382,7 @@ func (m Model) loadMessageDetail(id int64) tea.Cmd {
 		func() tea.Msg {
 			detail, err := m.engine.GetMessage(context.Background(), id)
 			return messageDetailLoadedMsg{
-				retry:  load,
+				retry:  retryIfFailed(err, load),
 				detail: detail, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
@@ -1597,6 +1598,15 @@ func (m *Model) finishModePresentation(mode tuiMode, generation uint64) bool {
 	m.transitionBuffer = ""
 	m.loading = false
 	return true
+}
+
+// retryIfFailed is the command a load's result repeats: load when it failed,
+// and none when it succeeded.
+func retryIfFailed(err error, load tea.Cmd) tea.Cmd {
+	if err == nil {
+		return nil
+	}
+	return load
 }
 
 // showLoadError opens the error box for a failed load. retry is the command
@@ -2415,7 +2425,7 @@ func (m Model) stageAllMatchesForDeletionContext(ctx DeletionContext) (tea.Model
 	resolveCmd := safeCmdWithPanic(
 		func() tea.Msg {
 			manifest, err := m.actions.StageForDeletionContext(resolveContext, ctx)
-			return deletionPreparedMsg{manifest: manifest, err: err, requestID: requestID}
+			return deletionPreparedMsg{manifest: manifest, err: err, requestID: requestID, retry: retryAllMatchesStage(ctx)}
 		},
 		func(r any) tea.Msg {
 			return deletionPreparedMsg{
@@ -2428,7 +2438,7 @@ func (m Model) stageAllMatchesForDeletionContext(ctx DeletionContext) (tea.Model
 
 func (m Model) stageForDeletionContext(allMatches bool) (tea.Model, tea.Cmd) {
 	manifest, err := m.actions.StageForDeletion(m.deletionContext(allMatches))
-	return m.applyPreparedDeletion(manifest, err)
+	return m.applyPreparedDeletion(manifest, err, retryStage(allMatches))
 }
 
 func (m Model) deletionContext(allMatches bool) DeletionContext {
@@ -2467,7 +2477,7 @@ func (m Model) handleDeletionPrepared(msg deletionPreparedMsg) (tea.Model, tea.C
 		return m, nil
 	}
 	m.finishDeletionResolution()
-	return m.applyPreparedDeletion(msg.manifest, msg.err)
+	return m.applyPreparedDeletion(msg.manifest, msg.err, msg.retry)
 }
 
 func (m *Model) finishDeletionResolution() {
@@ -2486,10 +2496,45 @@ func (m *Model) cancelDeletionResolution() {
 	m.finishDeletionResolution()
 }
 
-func (m Model) applyPreparedDeletion(manifest *deletion.Manifest, err error) (tea.Model, tea.Cmd) {
+// retryDeletionStage turns a staging step into the repeat r offers after a
+// failed preparation.
+func retryDeletionStage(stage func(Model) (tea.Model, tea.Cmd)) func(*Model) tea.Cmd {
+	return func(m *Model) tea.Cmd {
+		updated, cmd := stage(*m)
+		if next, ok := updated.(Model); ok {
+			*m = next
+		}
+		return cmd
+	}
+}
+
+func retryStage(allMatches bool) func(*Model) tea.Cmd {
+	return retryDeletionStage(func(m Model) (tea.Model, tea.Cmd) {
+		return m.stageForDeletionContext(allMatches)
+	})
+}
+
+func retryAllMatchesStage(ctx DeletionContext) func(*Model) tea.Cmd {
+	return retryDeletionStage(func(m Model) (tea.Model, tea.Cmd) {
+		return m.stageAllMatchesForDeletionContext(ctx)
+	})
+}
+
+// deletionPrepareRetry offers retry only for a failure repeating it can fix.
+func deletionPrepareRetry(err error, retry func(*Model) tea.Cmd) func(*Model) tea.Cmd {
+	var retryable *retryableDeletionError
+	if errors.As(err, &retryable) {
+		return retry
+	}
+	return nil
+}
+
+func (m Model) applyPreparedDeletion(
+	manifest *deletion.Manifest, err error, retry func(*Model) tea.Cmd,
+) (tea.Model, tea.Cmd) {
 	if err != nil {
 		m.modal = modalDeleteResult
-		m.modalRetry = nil
+		m.modalRetry = deletionPrepareRetry(err, retry)
 		m.modalResult = err.Error()
 		return m, nil
 	}

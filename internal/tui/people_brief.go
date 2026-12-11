@@ -11,7 +11,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -48,20 +47,17 @@ type peopleBriefLoadedMsg struct {
 
 // peopleBriefRetry is the failed command r repeats; the zero value means none.
 // version is the brief a reject named, so a retry never rejects a version
-// generated after the owner looked. runID names a generation's run, so a retry
-// after a lost answer gets that run's result instead of a second generation.
+// generated after the owner looked.
 type peopleBriefRetry struct {
 	command peopleBriefCommand
 	reason  string
 	version int
-	runID   string
 }
 
 type peopleBriefCommandMsg struct {
 	command                peopleBriefCommand
 	reason                 string
 	version                int
-	runID                  string
 	enrollment             *peoplebrowser.PersonBriefEnrollment
 	run                    *peoplebrowser.PersonBriefRun
 	brief                  *peoplebrowser.PersonBrief
@@ -173,7 +169,7 @@ func (m Model) handlePeopleBriefLoaded(msg peopleBriefLoadedMsg) (tea.Model, tea
 }
 
 func (m Model) runPeopleBriefCommand(
-	command peopleBriefCommand, personID int64, reason string, version int, runID string,
+	command peopleBriefCommand, personID int64, reason string, version int,
 ) tea.Cmd {
 	writer, ok := m.peopleBriefWriter()
 	if !ok {
@@ -184,7 +180,7 @@ func (m Model) runPeopleBriefCommand(
 	presentationGeneration := m.presentationGeneration
 	result := func() peopleBriefCommandMsg {
 		msg := peopleBriefCommandMsg{
-			command: command, reason: reason, version: version, runID: runID, requestID: requestID,
+			command: command, reason: reason, version: version, requestID: requestID,
 			participantID: participantID, personID: personID,
 			presentationGeneration: presentationGeneration,
 		}
@@ -195,7 +191,7 @@ func (m Model) runPeopleBriefCommand(
 			msg.enrollment, msg.err = writer.SetPersonBriefEnrollment(
 				context.Background(), personID, true, true)
 		case peopleBriefCommandGenerate:
-			msg.run, msg.err = writer.GeneratePersonBrief(context.Background(), personID, runID)
+			msg.run, msg.err = writer.GeneratePersonBrief(context.Background(), personID)
 		case peopleBriefCommandReject:
 			msg.brief, msg.err = writer.RejectPersonBrief(context.Background(), personID, version, reason)
 		case peopleBriefCommandNone:
@@ -207,7 +203,7 @@ func (m Model) runPeopleBriefCommand(
 		func() tea.Msg { return result() },
 		func(r any) tea.Msg {
 			return peopleBriefCommandMsg{
-				command: command, reason: reason, version: version, runID: runID,
+				command: command, reason: reason, version: version,
 				err:       fmt.Errorf("people brief command panic: %v", r),
 				requestID: requestID, participantID: participantID, personID: personID,
 				presentationGeneration: presentationGeneration,
@@ -236,14 +232,11 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 		m.peopleState.briefNotice = notice
 		if retryable {
 			// Lead with the key so a long error cannot push it off the line.
-			m.peopleState.briefNotice = "[r retry] " + notice
+			m.peopleState.briefNotice = peopleBriefRetryHint(msg.command, msg.err) + notice
 			m.peopleState.briefRetry = peopleBriefRetry{
 				command: msg.command, reason: msg.reason, version: msg.version,
-				runID: peopleBriefRetryRunID(msg.command, msg.runID, msg.err),
 			}
 		}
-		m.updatePeopleLoading()
-		return m, nil
 	default:
 		switch msg.command {
 		case peopleBriefCommandEnroll:
@@ -260,10 +253,11 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 		m.updatePeopleLoading()
 		return m, nil
 	}
-	// Every mutation can change the current version, so re-read it rather than
-	// projecting the daemon's answer onto the cached brief. The re-read takes a
-	// fresh request ID, which supersedes a notes load still in flight, so
-	// bumpRequestID settles that one instead of stranding the spinner on it.
+	// Every mutation, even one whose answer failed, can change the current
+	// version, so re-read it rather than projecting the daemon's answer onto
+	// the cached brief. The re-read takes a fresh request ID, which supersedes
+	// a notes load still in flight, so bumpRequestID settles that one instead
+	// of stranding the spinner on it.
 	m.peopleState.bumpRequestID()
 	if cmd := m.beginPeopleBriefLoad(); cmd != nil {
 		m.loading = true
@@ -292,11 +286,6 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 		case "person_brief_no_supported_lane":
 			return "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version.", false
-		case "person_brief_run_running":
-			return "Brief generation is still running. Retry to check on it.", true
-		case "person_brief_run_failed":
-			return "No brief: the earlier generation finished without a result. " +
-				"Retry to start a new one.", true
 		case "person_brief_busy":
 			return "No brief: another worker is sweeping this person right now. " +
 				"Retry once it finishes.", true
@@ -307,20 +296,16 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error()), true
 }
 
-// peopleBriefRetryRunID keeps a generation's run ID for a retry when the
-// daemon's answer was lost, so the retry reads that run's result. Once the
-// daemon has answered with an error, the run is settled and a retry starts a
-// new one. A still-running answer keeps the ID to check on the same run.
-func peopleBriefRetryRunID(command peopleBriefCommand, runID string, err error) string {
-	if command != peopleBriefCommandGenerate {
-		return ""
-	}
+// peopleBriefRetryHint leads a retryable failure's notice with the r hint. A
+// generation that failed without a refusal the daemon explained may have
+// already run the model, so its hint warns that r can charge a second time.
+func peopleBriefRetryHint(command peopleBriefCommand, err error) string {
 	var coded interface{ APIErrorCode() string }
-	if !errors.As(err, &coded) || coded.APIErrorCode() == "" ||
-		coded.APIErrorCode() == "person_brief_run_running" {
-		return runID
+	refused := errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_busy"
+	if command == peopleBriefCommandGenerate && !refused {
+		return "[r generate again, may charge twice] "
 	}
-	return uuid.NewString()
+	return "[r retry] "
 }
 
 // peopleBriefVersionChanged reports the daemon's answer to a reject whose
@@ -479,23 +464,19 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 		}
 		version = m.peopleState.brief.Version
 	}
-	runID := ""
-	if command == peopleBriefCommandGenerate {
-		runID = uuid.NewString()
-	}
 	form.close()
-	return m.startPeopleBriefCommand(command, personID, reason, version, runID)
+	return m.startPeopleBriefCommand(command, personID, reason, version)
 }
 
 func (m Model) startPeopleBriefCommand(
-	command peopleBriefCommand, personID int64, reason string, version int, runID string,
+	command peopleBriefCommand, personID int64, reason string, version int,
 ) (tea.Model, tea.Cmd) {
 	// The command captures the request ID its answer is matched against, so
 	// bump it first: an answer that arrives after the contact moved on is
 	// dropped by peopleAsyncContextMatches. The same bump supersedes a notes
 	// load still in flight, which bumpRequestID settles rather than strands.
 	m.peopleState.bumpRequestID()
-	cmd := m.runPeopleBriefCommand(command, personID, reason, version, runID)
+	cmd := m.runPeopleBriefCommand(command, personID, reason, version)
 	m.peopleState.briefCommandRunning = true
 	m.peopleState.briefRetry = peopleBriefRetry{}
 	m.peopleState.briefNotice = peopleBriefRunningNotice(command)

@@ -1276,11 +1276,8 @@ never rejects a newer version.
 
 **Endpoint:** `POST /api/v1/people/{id}/brief/generate`
 
-Runs one forced sweep attempt for that person and waits for it to finish. The
-request body is optional. To make retries safe, send a client-chosen UUID as
-`run_id`, such as `{"run_id": "0b6e3c1e-5a47-4c0c-9f0e-2d7c1c5f3a11"}`, and send
-the same body again after a lost response: the daemon then returns that run's
-result rather than generating and paying again.
+Runs one forced sweep attempt for that person and waits for it to finish. Send
+no request body.
 
 ```json
 {"run_id": "9d1c...", "attempt_id": "5f20...", "brief_version": 3, "brief_failure_class": ""}
@@ -1305,8 +1302,6 @@ Before running, generation checks for these conditions:
 | `409` | `person_brief_policy_refused` | The provider profile does not allow sensitive content |
 | `409` | `person_brief_no_supported_lane` | The provider profile does not allow `conversation_text` |
 | `409` | `person_brief_busy` | Another worker holds the person's sweep lease; retry after it finishes |
-| `409` | `person_brief_run_running` | The named `run_id` is still running; ask again with the same ID |
-| `409` | `person_brief_run_failed` | The named `run_id` finished without a result; use a new ID to try again |
 | `503` | `brief_generation_unavailable` | The daemon started without the people sweep worker, for example with `[people.sweep] enabled = false` |
 
 Briefs use only supported chat and text-message sources within

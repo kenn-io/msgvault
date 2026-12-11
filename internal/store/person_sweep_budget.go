@@ -43,40 +43,6 @@ func (s *Store) StartPersonSweepRun(
 	return peoplesweep.Run{StartRun: input, Status: peoplesweep.RunRunning}, nil
 }
 
-// PersonSweepManualRunOutcome reads what run runID recorded for one person, so
-// a repeated manual brief request answers from the run instead of starting
-// another. The brief version is the newest one built from the attempt's fact
-// generation; generations can be replayed, so it names that generation's
-// latest brief.
-func (s *Store) PersonSweepManualRunOutcome(
-	ctx context.Context, runID string, personID int64,
-) (peoplesweep.ManualRunOutcome, error) {
-	var outcome peoplesweep.ManualRunOutcome
-	err := s.db.QueryRowContext(ctx,
-		`SELECT kind, status FROM person_sweep_runs WHERE id = ?`, runID).
-		Scan(&outcome.Kind, &outcome.Status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return outcome, nil
-	}
-	if err != nil {
-		return outcome, fmt.Errorf("load person sweep run outcome: %w", err)
-	}
-	outcome.Found = true
-	err = s.db.QueryRowContext(ctx, `SELECT a.id, a.brief_failure_class,
-			COALESCE((SELECT MAX(b.version) FROM person_briefs b
-				WHERE b.person_id = a.person_id AND b.generation_id = a.generation_id), 0)
-		FROM person_sweep_attempts a
-		WHERE a.run_id = ? AND a.person_id = ? AND a.status = 'succeeded'`,
-		runID, personID).Scan(&outcome.AttemptID, &outcome.BriefFailureClass, &outcome.BriefVersion)
-	if errors.Is(err, sql.ErrNoRows) {
-		return outcome, nil
-	}
-	if err != nil {
-		return outcome, fmt.Errorf("load person sweep attempt outcome: %w", err)
-	}
-	return outcome, nil
-}
-
 func validatePersonSweepStartRun(input peoplesweep.StartRun) error {
 	if strings.TrimSpace(input.ID) == "" || strings.TrimSpace(input.ProgramFingerprint) == "" ||
 		strings.TrimSpace(input.CatalogFingerprint) == "" ||

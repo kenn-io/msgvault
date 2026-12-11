@@ -526,9 +526,9 @@ func (m Model) peopleOverviewRelationshipLines() []string {
 	case m.peopleState.relationshipLoading && m.peopleState.relationshipCalendar == nil:
 		return []string{"", heading, m.spinnerIndicator() + " Loading relationship activity..."}
 	case m.peopleState.relationshipErr != nil:
-		return []string{"", heading, m.peopleState.relationshipErr.Error() + " [r retry]"}
+		return []string{"", heading, m.peopleState.relationshipErr.Error() + m.relationshipRetryHint(" [r retry]")}
 	case m.peopleState.relationshipCalendar == nil:
-		return []string{"", heading, "Relationship activity has not loaded. Press r to retry."}
+		return []string{"", heading, "Relationship activity has not loaded." + m.relationshipRetryHint(" Press r to retry.")}
 	default:
 		return append([]string{""}, relationshipHeatmapLines(
 			m.peopleState.relationshipCalendar,
@@ -537,6 +537,15 @@ func (m Model) peopleOverviewRelationshipLines() []string {
 			noColorRequested(),
 		)...)
 	}
+}
+
+// relationshipRetryHint returns hint unless r belongs to the brief retry,
+// which can spend money and does not reload the calendar.
+func (m Model) relationshipRetryHint(hint string) string {
+	if m.peopleBriefRetryOwnsR() {
+		return ""
+	}
+	return hint
 }
 
 func (m Model) peopleOverviewNotesLines() []string {

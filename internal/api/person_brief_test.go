@@ -673,7 +673,7 @@ func TestPersonBriefGenerateHTTPRunsTheDaemonWorker(t *testing.T) {
 
 	var requested int64
 	f.server.SetPersonBriefGenerator(
-		func(_ context.Context, personID int64, _ string) (PersonBriefRun, error) {
+		func(_ context.Context, personID int64) (PersonBriefRun, error) {
 			requested = personID
 			return PersonBriefRun{
 				RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3,
@@ -690,7 +690,7 @@ func TestPersonBriefGenerateHTTPRunsTheDaemonWorker(t *testing.T) {
 	assertions.Empty(run.BriefFailureClass)
 
 	f.server.SetPersonBriefGenerator(
-		func(context.Context, int64, string) (PersonBriefRun, error) {
+		func(context.Context, int64) (PersonBriefRun, error) {
 			return PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2",
 				BriefFailureClass: string(peoplesweep.FailureBudget)}, nil
 		})
@@ -701,54 +701,12 @@ func TestPersonBriefGenerateHTTPRunsTheDaemonWorker(t *testing.T) {
 	assertions.Equal(string(peoplesweep.FailureBudget), run.BriefFailureClass)
 }
 
-func TestPersonBriefGenerateHTTPPassesTheNamedRun(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	f := newPersonBriefAPIFixture(t)
-	path := personBriefPath(f.personID, "/generate")
-	var named string
-	var answer error
-	f.server.SetPersonBriefGenerator(
-		func(_ context.Context, _ int64, runID string) (PersonBriefRun, error) {
-			named = runID
-			return PersonBriefRun{RunID: runID}, answer
-		})
-
-	runID := "0b6e3c1e-5a47-4c0c-9f0e-2d7c1c5f3a11"
-	response := doRequest(t, f.server.Router(), http.MethodPost, path,
-		[]byte(`{"run_id":"`+runID+`"}`), nil)
-	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
-	assertions.Equal(runID, named)
-
-	unnamed := doRequest(t, f.server.Router(), http.MethodPost, path, []byte(`null`), nil)
-	requirements.Equal(http.StatusOK, unnamed.Code, unnamed.Body.String())
-	assertions.Empty(named, "a null body names no run")
-
-	invalid := doRequest(t, f.server.Router(), http.MethodPost, path, []byte(`{"run_id":"run-1"}`), nil)
-	assertions.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
-
-	for _, test := range []struct {
-		err  error
-		code string
-	}{
-		{err: peoplesweep.ErrPersonBriefRunRunning, code: "person_brief_run_running"},
-		{err: peoplesweep.ErrPersonBriefRunFailed, code: "person_brief_run_failed"},
-	} {
-		answer = test.err
-		repeated := doRequest(t, f.server.Router(), http.MethodPost, path,
-			[]byte(`{"run_id":"`+runID+`"}`), nil)
-		assertions.Equal(http.StatusConflict, repeated.Code, repeated.Body.String())
-		assertions.Contains(repeated.Body.String(), test.code)
-	}
-}
-
 func TestPersonBriefGenerateHTTPRefusesAnUnenrolledPerson(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	f := newPersonBriefAPIFixture(t)
 	f.server.SetPersonBriefGenerator(
-		func(context.Context, int64, string) (PersonBriefRun, error) {
+		func(context.Context, int64) (PersonBriefRun, error) {
 			return PersonBriefRun{}, fmt.Errorf("person %d: %w", f.personID,
 				peoplesweep.ErrPersonBriefNotEnrolled)
 		})
@@ -759,7 +717,7 @@ func TestPersonBriefGenerateHTTPRefusesAnUnenrolledPerson(t *testing.T) {
 	assertions.Contains(response.Body.String(), "person_brief_not_enrolled")
 
 	f.server.SetPersonBriefGenerator(
-		func(context.Context, int64, string) (PersonBriefRun, error) {
+		func(context.Context, int64) (PersonBriefRun, error) {
 			return PersonBriefRun{}, errors.New("provider exploded")
 		})
 	failed := doRequest(t, f.server.Router(), http.MethodPost,
@@ -793,7 +751,7 @@ func TestPersonBriefGenerateHTTPRefusesADisabledLaneAndARefusingProfile(t *testi
 			assertions := assert.New(t)
 			f := newPersonBriefAPIFixture(t)
 			f.server.SetPersonBriefGenerator(
-				func(context.Context, int64, string) (PersonBriefRun, error) {
+				func(context.Context, int64) (PersonBriefRun, error) {
 					return PersonBriefRun{}, fmt.Errorf("person %d: %w", f.personID, test.err)
 				})
 

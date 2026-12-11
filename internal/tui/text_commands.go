@@ -92,7 +92,6 @@ func (m *Model) loadTextConversations() tea.Cmd {
 				SourceID: filter.SourceID,
 			})
 			return textConversationsLoadedMsg{
-				retry:         load,
 				conversations: convs, stats: stats,
 				requestID: requestID, presentationGeneration: presentationGeneration,
 			}
@@ -140,8 +139,7 @@ func (m *Model) loadTextAggregate() tea.Cmd {
 				SourceID: filter.SourceID,
 			})
 			return textAggregateLoadedMsg{
-				retry: load,
-				rows:  rows, stats: stats, requestID: requestID,
+				rows: rows, stats: stats, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
@@ -172,7 +170,7 @@ func (m *Model) loadTextMessages() tea.Cmd {
 				context.Background(), convID, filter,
 			)
 			return textMessagesLoadedMsg{
-				retry:    load,
+				retry:    retryIfFailed(err, load),
 				messages: msgs, query: filter.SearchQuery, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
@@ -202,7 +200,7 @@ func (m *Model) loadTextMessage(messageID int64) tea.Cmd {
 				err = errors.New("message detail is empty")
 			}
 			return textMessageLoadedMsg{
-				retry:  load,
+				retry:  retryIfFailed(err, load),
 				detail: detail, err: err, requestID: requestID,
 				conversationID: conversationID, messageID: messageID,
 				presentationGeneration: presentationGeneration,
@@ -255,7 +253,7 @@ func (m *Model) loadTextSearch(searchQuery string) tea.Cmd {
 				context.Background(), searchQuery, sourceID, 100, 0,
 			)
 			return textSearchResultMsg{
-				retry:    load,
+				retry:    retryIfFailed(err, load),
 				messages: msgs, query: searchQuery, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}

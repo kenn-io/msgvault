@@ -216,8 +216,6 @@ type SetPersonAttributeBody = SetPersonAttributeRequest
 
 type SetPersonBriefEnrollmentBody = PutPersonBriefEnrollmentRequest
 
-type GeneratePersonBriefBody = GeneratePersonBriefRequest
-
 type RejectPersonBriefBody = RejectPersonBriefRequest
 
 type SetPersonFactPinBody = SetPersonFactPinRequest

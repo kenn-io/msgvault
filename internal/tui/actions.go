@@ -296,7 +296,7 @@ func (c *ActionController) resolveDeletionTargets(ctx context.Context, dctx Dele
 				targets, err = c.queries.GetDeletionTargetsByFilter(ctx, filter)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("error loading messages: %w", err)
+				return nil, archiveQueryError(err)
 			}
 			for _, target := range targets {
 				targetsByMessageID[target.MessageID] = target
@@ -341,7 +341,7 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 	if dctx.SearchQuery == "" {
 		targets, err := c.queries.GetDeletionTargetsByFilter(ctx, filter)
 		if err != nil {
-			return nil, fmt.Errorf("error loading messages: %w", err)
+			return nil, archiveQueryError(err)
 		}
 		return targets, nil
 	}
@@ -354,7 +354,7 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 			ctx, dctx.SearchQuery, filter, dctx.AggregateViewType, *dctx.AggregateMatchKey,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("error loading messages: %w", err)
+			return nil, archiveQueryError(err)
 		}
 		return targets, nil
 	}
@@ -375,9 +375,21 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 	}
 	targets, err := resolver.GetDeletionTargetsBySearch(ctx, parsed, filter, mode)
 	if err != nil {
-		return nil, fmt.Errorf("error loading messages: %w", err)
+		return nil, archiveQueryError(err)
 	}
 	return targets, nil
+}
+
+// retryableDeletionError marks a preparation failure that running the same
+// preparation again can fix, such as the archive query failing. Errors the
+// preparation builds itself repeat on every attempt and carry no mark.
+type retryableDeletionError struct{ err error }
+
+func (e *retryableDeletionError) Error() string { return e.err.Error() }
+func (e *retryableDeletionError) Unwrap() error { return e.err }
+
+func archiveQueryError(err error) error {
+	return &retryableDeletionError{err: fmt.Errorf("error loading messages: %w", err)}
 }
 
 func deletionSearchModeName(mode searchModeKind) string {
@@ -642,8 +654,8 @@ func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd 
 	return retryableAction(func() ExportResultMsg {
 		exported, err := c.exportOneAttachment(att)
 		if err != nil {
-			// A link can never be downloaded.
-			msg := ExportResultMsg{Title: "Download Failed", Err: err, permanent: att.URL != ""}
+			// A link, or a file the archive never stored, can never be downloaded.
+			msg := ExportResultMsg{Title: "Download Failed", Err: err, permanent: att.URL != "" || export.ValidateContentHash(att.ContentHash) != nil}
 			if exported.Path != "" {
 				msg.Result = fmt.Sprintf("%v\n\nThe attachment was downloaded to:\n%s", err, exported.Path)
 			}
@@ -675,7 +687,7 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			exported, err := c.exportOneAttachment(att)
 			if err != nil {
 				// Never open a saved file that could not be marked untrusted.
-				msg := ExportResultMsg{Title: "Open Failed", Err: err}
+				msg := ExportResultMsg{Title: "Open Failed", Err: err, permanent: export.ValidateContentHash(att.ContentHash) != nil}
 				if exported.Path != "" {
 					msg.Result = fmt.Sprintf("%v\n\nThe attachment was downloaded to:\n%s", err, exported.Path)
 				}

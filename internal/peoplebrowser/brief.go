@@ -20,10 +20,7 @@ type PersonBriefWriter interface {
 	SetPersonBriefEnrollment(
 		ctx context.Context, personID int64, enrolled, track bool,
 	) (*PersonBriefEnrollment, error)
-	// GeneratePersonBrief names the run runID, a UUID, when it is non-empty;
-	// repeating the call with the same ID returns that run's result rather
-	// than generating again.
-	GeneratePersonBrief(ctx context.Context, personID int64, runID string) (*PersonBriefRun, error)
+	GeneratePersonBrief(ctx context.Context, personID int64) (*PersonBriefRun, error)
 	// RejectPersonBrief rejects version, or the current version when version
 	// is zero. A named version a newer one replaced rejects nothing.
 	RejectPersonBrief(ctx context.Context, personID int64, version int, reason string) (*PersonBrief, error)

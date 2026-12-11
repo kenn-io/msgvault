@@ -378,7 +378,6 @@ export * from "./gCalPerson";
 export * from "./gCalReminder";
 export * from "./gCalReminders";
 export * from "./generatePersonBriefPathParameters";
-export * from "./generatePersonBriefRequest";
 export * from "./generationSummary";
 export * from "./getActivityDayParams";
 export * from "./getActivityDayPathParameters";

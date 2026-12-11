@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -192,43 +193,6 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	assert.Equal([]string{"wrong thread", "wrong thread"}, backend.rejectRequests)
 	assert.Equal([]int{2, 2}, backend.rejectVersions)
 	assert.Equal("Brief rejected.", model.peopleState.briefNotice)
-}
-
-func TestBriefGenerateRetryReusesTheRunOnlyWhenTheAnswerWasLost(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		generateErr:       errors.New("connection reset"),
-		run:               &peoplebrowser.PersonBriefRun{RunID: "run", BriefVersion: 3},
-	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-	require.Len(backend.generateRunIDs, 1)
-	assert.NotEmpty(backend.generateRunIDs[0])
-
-	// The daemon may have finished with its answer lost, so the retry names
-	// the same run and gets its result instead of generating again.
-	backend.generateErr = &daemonclient.APIError{
-		Status: http.StatusConflict, Code: "person_brief_run_running", Message: "running",
-	}
-	model, cmd := sendKey(t, model, key('r'))
-	require.NotNil(cmd)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
-	require.Len(backend.generateRunIDs, 2)
-	assert.Equal(backend.generateRunIDs[0], backend.generateRunIDs[1])
-	assert.Equal(backend.generateRunIDs[0], model.peopleState.briefRetry.runID,
-		"a still-running answer checks on the same run")
-
-	// Once the daemon answers with an error, the run is settled and a retry
-	// starts a new one.
-	backend.generateErr = &daemonclient.APIError{
-		Status: http.StatusConflict, Code: "person_brief_run_failed", Message: "failed",
-	}
-	model, cmd = sendKey(t, model, key('r'))
-	require.NotNil(cmd)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
-	assert.NotEqual(backend.generateRunIDs[0], model.peopleState.briefRetry.runID)
 }
 
 func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
@@ -599,4 +563,204 @@ func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
 
 	require.Error(t, loaded.err)
 	assert.Nil(t, loaded.retry)
+}
+
+func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	// The daemon saved version 3, then its answer was lost.
+	saved := testPersonBrief()
+	saved.Version = 3
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		brief:             saved,
+		generateErr:       errors.New("connection reset"),
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model, _ = sendKey(t, model, key(':'))
+	model = typePeopleBriefCommand(t, model, "brief generate")
+	model, cmd := sendKey(t, model, keyEnter())
+	require.NotNil(cmd)
+
+	updated, cmd := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	model = asModel(t, updated)
+	assert.Equal("[r generate again, may charge twice] Brief command failed: connection reset",
+		model.peopleState.briefNotice)
+	require.NotNil(cmd, "the failure reloads the brief")
+	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, cmd))
+
+	require.NotNil(model.peopleState.brief)
+	assert.Equal(3, model.peopleState.brief.Version)
+	assert.Equal(peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+}
+
+func TestBriefGenerationRefusalKeepsThePlainRetryHint(t *testing.T) {
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		generateErr: &daemonclient.APIError{
+			Status: http.StatusConflict, Code: "person_brief_busy", Message: "busy",
+		},
+	}
+	model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
+
+	assert.Equal(t, "[r retry] No brief: another worker is sweeping this person right now. "+
+		"Retry once it finishes.", model.peopleState.briefNotice)
+}
+
+func TestCalendarHidesItsRetryHintWhileRBelongsToTheBrief(t *testing.T) {
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		generateErr:       errors.New("connection reset"),
+	}
+	model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
+	model.peopleState.relationshipErr = errors.New("calendar unavailable")
+
+	lines := strings.Join(model.peopleOverviewRelationshipLines(), "\n")
+
+	assert.Contains(t, lines, "calendar unavailable")
+	assert.NotContains(t, lines, "[r retry]", "r would run the brief command, not reload the calendar")
+}
+
+func TestInvalidSemanticSearchQueryStaysInline(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).Build()
+	model.searchMode = searchModeSemantic
+
+	err := model.searchInputValidationError("invoice before:notadate")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid search query")
+}
+
+func TestAttachmentWithoutAValidHashOffersNoRetry(t *testing.T) {
+	for name, hash := range map[string]string{"missing": "", "invalid": "not-a-hash"} {
+		t.Run(name, func(t *testing.T) {
+			ctrl, _ := exportRetryController(t, nil)
+			att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
+
+			download := runPeopleCommandMessage[ExportResultMsg](t, ctrl.DownloadAttachment(att))
+			open := runPeopleCommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
+
+			require.Error(t, download.Err)
+			assert.Nil(t, download.retry)
+			require.Error(t, open.Err)
+			assert.Nil(t, open.retry)
+		})
+	}
+}
+
+func deletionPrepModel(engine query.Engine) Model {
+	model := NewBuilder().WithLevel(levelAggregates).WithViewType(query.ViewSenders).Build()
+	model.actions = NewActionControllerWithOptions(engine, ActionControllerOptions{})
+	model.accounts = []query.AccountInfo{{ID: 1, SourceType: "gmail", Identifier: "owner@example.com"}}
+	model.selection.aggregateKeys = map[string]bool{"alice@example.com": true}
+	model.selection.aggregateViewType = query.ViewSenders
+	return model
+}
+
+func TestDeletionPreparationFailureRetriesWithR(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	calls := 0
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("archive unavailable")
+			}
+			return []query.DeletionTarget{{
+				MessageID: 1, SourceID: 1, SourceType: "gmail",
+				SourceIdentifier: "owner@example.com", SourceMessageID: "gid1",
+			}}, nil
+		},
+	}
+	model := deletionPrepModel(engine)
+
+	updated, _ := model.stageForDeletion()
+	model = asModel(t, updated)
+	require.Equal(modalDeleteResult, model.modal)
+	assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+
+	model, cmd := sendKey(t, model, key('r'))
+	if cmd != nil {
+		for _, msg := range runBatchCommand(t, cmd) {
+			if prepared, ok := msg.(deletionPreparedMsg); ok {
+				model = sendMsg(t, model, prepared)
+			}
+		}
+	}
+
+	assert.Equal(2, calls)
+	assert.Equal(modalDeleteConfirm, model.modal)
+	require.NotNil(model.pendingManifest)
+	assert.Equal([]string{"gid1"}, model.pendingManifest.GmailIDs)
+}
+
+func TestDeletionPreparationWithNothingToStageOffersNoRetry(t *testing.T) {
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
+			return nil, nil
+		},
+	}
+	model := deletionPrepModel(engine)
+
+	updated, _ := model.stageForDeletion()
+	model = asModel(t, updated)
+
+	require.Equal(t, modalDeleteResult, model.modal)
+	assert.NotContains(t, stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+}
+
+func TestAllMatchesDeletionPreparationFailureRetriesWithR(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	calls := 0
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsByFilterFunc: func(context.Context, query.MessageFilter) ([]query.DeletionTarget, error) {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("archive unavailable")
+			}
+			return []query.DeletionTarget{{
+				MessageID: 1, SourceID: 1, SourceType: "gmail",
+				SourceIdentifier: "owner@example.com", SourceMessageID: "gid1",
+			}}, nil
+		},
+	}
+	model := deletionPrepModel(engine)
+	model.selection.aggregateKeys = map[string]bool{}
+
+	updated, cmd := model.stageAllMatchesForDeletion()
+	model = asModel(t, updated)
+	model = sendMsg(t, model, runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
+	require.Equal(modalDeleteResult, model.modal)
+	assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+
+	model, cmd = sendKey(t, model, key('r'))
+	require.NotNil(cmd)
+	model = sendMsg(t, model, runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
+
+	assert.Equal(2, calls)
+	assert.Equal(modalDeleteConfirm, model.modal)
+	require.NotNil(model.pendingManifest)
+	assert.Equal([]string{"gid1"}, model.pendingManifest.GmailIDs)
+}
+
+func TestSuccessfulLoadsCarryNoRetry(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).Build()
+	model.engine = &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{1: {ID: 1, Subject: "Hello"}}}
+
+	assert.Nil(t, runPeopleCommandMessage[dataLoadedMsg](t, model.loadData()).retry)
+	assert.Nil(t, runPeopleCommandMessage[messagesLoadedMsg](t, model.loadMessages()).retry)
+	assert.Nil(t, runPeopleCommandMessage[threadMessagesLoadedMsg](t, model.loadThreadMessages(1)).retry)
+	assert.Nil(t, runPeopleCommandMessage[messageDetailLoadedMsg](t, model.loadMessageDetail(1)).retry)
+	assert.Nil(t, runPeopleCommandMessage[searchResultsMsg](t, model.loadSearch("needle")).retry)
+	assert.Nil(t, runPeopleCommandMessage[meetingMessagesLoadedMsg](t, model.loadMeetingMessagesWithOffset(0, false)).retry)
+	assert.Nil(t, runPeopleCommandMessage[meetingSearchLoadedMsg](t, model.loadMeetingSearch("needle", 0, false)).retry)
+	assert.Nil(t, runPeopleCommandMessage[meetingDetailLoadedMsg](t, model.loadMeetingDetail(1)).retry)
+	model.textEngine = meetingModeTextEngine{}
+	assert.Nil(t, runPeopleCommandMessage[textConversationsLoadedMsg](t, model.loadTextConversations()).retry)
+	assert.Nil(t, runPeopleCommandMessage[textAggregateLoadedMsg](t, model.loadTextAggregate()).retry)
+	assert.Nil(t, runPeopleCommandMessage[textMessagesLoadedMsg](t, model.loadTextMessages()).retry)
+	assert.Nil(t, runPeopleCommandMessage[textMessageLoadedMsg](t, model.loadTextMessage(1)).retry)
+	assert.Nil(t, runPeopleCommandMessage[textSearchResultMsg](t, model.loadTextSearch("needle")).retry)
 }

@@ -6,14 +6,12 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -65,18 +63,9 @@ type PersonBriefRun struct {
 }
 
 // PersonBriefGenerator runs one manual, forced brief attempt for a single
-// person through the daemon's people sweep worker. A non-empty runID names the
-// run, and a repeat with the same ID answers from that run rather than
-// generating again. The daemon installs it; a process without the worker leaves
-// it nil and the route reports unavailable.
-type PersonBriefGenerator func(ctx context.Context, personID int64, runID string) (PersonBriefRun, error)
-
-// GeneratePersonBriefRequest optionally names the run. A client that keeps the
-// same run ID across retries gets the first run's result, or a 409 while it is
-// still running, instead of a second generation.
-type GeneratePersonBriefRequest struct {
-	RunID string `json:"run_id,omitempty" required:"false" format:"uuid" doc:"Client-chosen run ID; a repeat answers from that run instead of generating again"`
-}
+// person through the daemon's people sweep worker. The daemon installs it; a
+// process without the worker leaves it nil and the route reports unavailable.
+type PersonBriefGenerator func(ctx context.Context, personID int64) (PersonBriefRun, error)
 
 // PersonBriefSentence is one rendered sentence and the structured item it came
 // from. EvidenceOrdinals names the entries of the version's own evidence list
@@ -173,8 +162,6 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	generate := rawAPIV1Operation("generatePersonBrief", http.MethodPost,
 		"/people/{id}/brief/generate", "Generate a person's brief now")
 	addPersonIDParameter(&generate)
-	generate.RequestBody = jsonRequestBodyFor[GeneratePersonBriefRequest](api)
-	generate.RequestBody.Required = false
 	generate.Responses = jsonResponsesFor[PersonBriefRun](api)
 	addErrorResponses(api, generate.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
@@ -303,24 +290,7 @@ func (s *Server) handleGeneratePersonBrief(w http.ResponseWriter, r *http.Reques
 			"Brief generation requires the daemon's people sweep worker")
 		return
 	}
-	// The body is optional, and generated clients send null when they have none.
-	var request GeneratePersonBriefRequest
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid person request")
-		return
-	}
-	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		if _, ok := decodePersonRequestFields(w, r, &request); !ok {
-			return
-		}
-		if request.RunID != "" && uuid.Validate(request.RunID) != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "run_id must be a UUID")
-			return
-		}
-	}
-	run, err := generate(r.Context(), personID, request.RunID)
+	run, err := generate(r.Context(), personID)
 	if err != nil {
 		s.writePersonBriefError(w, err)
 		return
@@ -620,13 +590,6 @@ func (s *Server) writePersonBriefError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "person_brief_busy",
 			"Another worker is sweeping this person right now; nothing was generated. "+
 				"Retry once it finishes")
-	case errors.Is(err, peoplesweep.ErrPersonBriefRunRunning):
-		writeError(w, http.StatusConflict, "person_brief_run_running",
-			"That brief generation is still running; ask again with the same run ID")
-	case errors.Is(err, peoplesweep.ErrPersonBriefRunFailed):
-		writeError(w, http.StatusConflict, "person_brief_run_failed",
-			"That brief generation finished without a result; nothing more was generated. "+
-				"Use a new run ID to try again")
 	case errors.Is(err, store.ErrPersonNotFound):
 		writeError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
 	default:

@@ -6778,14 +6778,6 @@ components:
         - useDefault
         - overrides
       type: object
-    GeneratePersonBriefRequest:
-      additionalProperties: false
-      properties:
-        run_id:
-          description: Client-chosen run ID; a repeat answers from that run instead of generating again
-          format: uuid
-          type: string
-      type: object
     GenerationSummary:
       properties:
         activated_at:
@@ -31210,11 +31202,6 @@ paths:
           schema:
             format: int64
             type: integer
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/GeneratePersonBriefRequest"
       responses:
         "200":
           content:

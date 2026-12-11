@@ -310,38 +310,3 @@ func TestPersonBriefManualRunResultReportsThePersonsAttempt(t *testing.T) {
 		})
 	}
 }
-
-// A repeated manual brief request names a run that already exists, so it must
-// answer from that run and never reach the worker. The nil config makes any
-// call that does reach the worker fail with a different error.
-func TestPersonBriefManualRunAnswersARepeatFromTheNamedRun(t *testing.T) {
-	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
-	generate := newPersonBriefManualRun(nil, st)
-	start := func(id string, kind peoplesweep.RunKind) {
-		_, err := st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
-			ID: id, Kind: kind, Mode: peoplesweep.RunIncremental,
-			ProgramFingerprint: "program", CatalogFingerprint: "catalog",
-			ProviderFingerprint: "provider", StartedAt: time.Now(),
-		})
-		requirements.NoError(err)
-	}
-
-	start("11111111-1111-4111-8111-111111111111", peoplesweep.RunManual)
-	_, err := generate(t.Context(), 7, "11111111-1111-4111-8111-111111111111")
-	requirements.ErrorIs(err, peoplesweep.ErrPersonBriefRunRunning)
-
-	requirements.NoError(st.FinishPersonSweepRun(t.Context(),
-		"11111111-1111-4111-8111-111111111111", peoplesweep.RunFailed, time.Now()))
-	_, err = generate(t.Context(), 7, "11111111-1111-4111-8111-111111111111")
-	requirements.ErrorIs(err, peoplesweep.ErrPersonBriefRunFailed)
-
-	start("22222222-2222-4222-8222-222222222222", peoplesweep.RunScheduled)
-	_, err = generate(t.Context(), 7, "22222222-2222-4222-8222-222222222222")
-	requirements.ErrorIs(err, peoplesweep.ErrPersonBriefRunFailed,
-		"a scheduled run's ID never stands in for a manual one")
-
-	_, err = generate(t.Context(), 7, "33333333-3333-4333-8333-333333333333")
-	requirements.ErrorContains(err, "production config is unavailable",
-		"an unknown run ID starts a new generation")
-}

@@ -326,20 +326,26 @@ func (m Model) handlePeopleOverviewKey(
 		if m.peopleState.briefCommandRunning {
 			return m, nil, true
 		}
-		// r answers whichever failure the info line shows; an Overview notes
-		// error or notice takes that line ahead of the brief's.
-		notesErrShown := m.peopleState.attributesLoadErr != nil &&
-			m.peopleState.attributesLoadErrTab == peopleTabOverview
-		if retry := m.peopleState.briefRetry; retry.command != peopleBriefCommandNone &&
-			!notesErrShown && m.peopleState.attributesNotice == "" && !m.peopleState.attributesLoading {
+		if m.peopleBriefRetryOwnsR() {
+			retry := m.peopleState.briefRetry
 			updated, cmd := m.startPeopleBriefCommand(
-				retry.command, m.peopleBriefPersonID(), retry.reason, retry.version, retry.runID)
+				retry.command, m.peopleBriefPersonID(), retry.reason, retry.version)
 			return updated, cmd, true
 		}
 		return m.retryPeopleOverviewLoads(*contact)
 	default:
 		return m, nil, false
 	}
+}
+
+// peopleBriefRetryOwnsR reports whether r on the Overview reruns the failed
+// brief command. r answers whichever failure the info line shows; an Overview
+// notes error or notice takes that line ahead of the brief's.
+func (m Model) peopleBriefRetryOwnsR() bool {
+	notesErrShown := m.peopleState.attributesLoadErr != nil &&
+		m.peopleState.attributesLoadErrTab == peopleTabOverview
+	return m.peopleState.briefRetry.command != peopleBriefCommandNone &&
+		!notesErrShown && m.peopleState.attributesNotice == "" && !m.peopleState.attributesLoading
 }
 
 // retryPeopleOverviewLoads restarts whatever the Overview still owes the

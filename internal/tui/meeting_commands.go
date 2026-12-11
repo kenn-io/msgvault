@@ -51,7 +51,7 @@ func (m Model) loadMeetingMessagesWithOffset(offset int, appendResults bool) tea
 		func() tea.Msg {
 			messages, err := engine.ListMessages(context.Background(), filter)
 			return meetingMessagesLoadedMsg{
-				retry:    load,
+				retry:    retryIfFailed(err, load),
 				messages: messages, err: err, requestID: requestID, append: appendResults,
 				presentationGeneration: presentationGeneration,
 			}
@@ -120,7 +120,7 @@ func (m Model) loadMeetingSearch(queryString string, offset int, _ bool) tea.Cmd
 			merged := query.MergeFilterIntoQuery(parsed, filter)
 			messages, err := engine.Search(context.Background(), merged, searchPageSize, offset)
 			return meetingSearchLoadedMsg{
-				retry:    load,
+				retry:    retryIfFailed(err, load),
 				messages: messages, query: queryString,
 				err: err, requestID: requestID, offset: offset,
 				presentationGeneration: presentationGeneration,
@@ -181,7 +181,7 @@ func (m Model) loadMeetingDetail(id int64) tea.Cmd {
 		func() tea.Msg {
 			detail, err := engine.GetMessage(context.Background(), id)
 			return meetingDetailLoadedMsg{
-				retry:  load,
+				retry:  retryIfFailed(err, load),
 				detail: detail, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
