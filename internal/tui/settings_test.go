@@ -980,6 +980,26 @@ func TestSettingsReloadAfterRestartKeepsDrafts(t *testing.T) {
 	assert.Equal(t, "Settings reloaded.", model.settings.status)
 }
 
+func TestSettingsReloadStopsWaitingOnStalledLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+		model := loadedSettingsModelWithBackend(t, backend)
+		backend.loadStalls = true
+		model, restart := sendKey(t, model, key('R'))
+		require.NotNil(t, restart)
+		model = sendSettingsMsg(t, model, restart())
+		require.True(t, model.settings.reloadFailed)
+
+		model, reload := sendKey(t, model, key('R'))
+		require.NotNil(t, reload)
+		model = sendSettingsMsg(t, model, reload())
+
+		assert.False(t, model.settings.loading)
+		assert.True(t, model.settings.reloadFailed)
+		assert.True(t, model.settingsRecheckOffered())
+	})
+}
+
 func TestSettingsSemanticRecheckSurvivesLeavingSettings(t *testing.T) {
 	restarted := restartPendingSnapshot()
 	restarted.PendingRestart = false
