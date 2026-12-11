@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -442,5 +443,8 @@ func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
 	err := backend.RestartDaemon(t.Context())
 
 	require.ErrorIs(t, err, tui.ErrRestartUnconfirmed)
-	assert.Equal(t, "msgvault restart not confirmed after 2 minutes. To check, run on the daemon host:\nmsgvault daemon status", err.Error())
+	assert.Equal(t, "msgvault restart not confirmed after 2 minutes. On the daemon host, run:\nmsgvault daemon status", err.Error())
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		assert.LessOrEqual(t, len(line), 78, line)
+	}
 }

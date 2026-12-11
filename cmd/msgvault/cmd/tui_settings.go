@@ -158,7 +158,7 @@ func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w after 2 minutes. To check, run on the daemon host:\nmsgvault daemon status", tui.ErrRestartUnconfirmed)
+			return fmt.Errorf("%w after 2 minutes. On the daemon host, run:\nmsgvault daemon status", tui.ErrRestartUnconfirmed)
 		case <-ticker.C:
 		}
 		if id, err := b.instanceID(ctx); err == nil && id != current {
