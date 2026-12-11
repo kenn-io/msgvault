@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -395,15 +397,19 @@ func TestPeopleBriefCommandOverlayRefusesUnknownAndFailedCommands(t *testing.T) 
 	assert.Contains(stripANSI(model.renderView()), "provider budget exhausted")
 }
 
-// TestPeopleBriefCommandReportsARefusedGenerationInPlainWords covers the four
-// gates a manual generation can hit. Each one used to reach the owner as an
-// HTTP status line, or, before the daemon refused them at all, as a run that
+// TestPeopleBriefCommandReportsARefusedGenerationInPlainWords covers the gates
+// a manual generation can hit. Each one used to reach the owner as an HTTP
+// status line, or, before the daemon refused them at all, as a run that
 // silently stored nothing. The failures are real daemonclient.APIError values,
-// which is what the daemon client hands the palette for a 409.
+// which is what the daemon client hands the palette. A refusal the daemon
+// explains never ran the model, so only the busy one, which can succeed later,
+// offers r, and none warns of a second charge.
 func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 	for _, test := range []struct {
-		code string
-		want string
+		code   string
+		status int
+		want   string
+		hint   string
 	}{
 		{code: "person_brief_not_enrolled",
 			want: "No brief: this person is not enrolled. Run brief enroll first."},
@@ -415,23 +421,72 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 		{code: "person_brief_no_supported_lane",
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
+		{code: "brief_generation_unavailable", status: http.StatusServiceUnavailable,
+			want: "No brief: brief generation needs the daemon's people sweep worker, " +
+				"which is not running."},
 		{code: "person_brief_busy",
-			want: "[r retry] No brief: another worker is sweeping this person right now. " +
-				"Retry once it finishes."},
+			want: "No brief: another worker is sweeping this person right now. " +
+				"Retry once it finishes.",
+			hint: "[r retry]"},
 	} {
 		t.Run(test.code, func(t *testing.T) {
+			status := cmp.Or(test.status, http.StatusConflict)
 			backend := &fakePeopleBriefBackend{
 				fakePeopleBackend: &fakePeopleBackend{},
 				generateErr: &daemonclient.APIError{
-					Status: http.StatusConflict, Code: test.code, Message: "refused",
+					Status: status, Code: test.code, Message: "refused",
 				},
 			}
 			model := peopleBriefModel(backend, testPersonBrief())
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 			assert.Equal(t, test.want, model.peopleState.briefNotice)
 			assert.NotContains(t, model.peopleState.briefNotice, "API error")
+			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
+			line, _ := model.peopleContactStatus()
+			assert.NotContains(t, line, "charge")
 		})
 	}
+}
+
+// TestPeopleBriefGenerationServerErrorWarnsOfASecondCharge pins the warning
+// for a daemon failure that may come after the model ran: the daemon's own
+// code does not say the attempt never started.
+func TestPeopleBriefGenerationServerErrorWarnsOfASecondCharge(t *testing.T) {
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		generateErr: &daemonclient.APIError{
+			Status: http.StatusInternalServerError, Code: "person_brief_failed",
+			Message: "Person brief operation failed",
+		},
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model = runPeopleBriefCommandForTest(t, model, "brief generate")
+	assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+	assert.Equal(t, "[r generate again, may charge twice]", model.peopleState.briefRetry.hint)
+}
+
+// TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible checks the
+// info line at a narrow terminal: the reason leads, gives way with an ellipsis
+// when it is too long, and the retry hint ends the line in the flash style so
+// it stands apart from the Overview text above it.
+func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T) {
+	assert := assert.New(t)
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		generateErr: errors.New(`API error (503): {"title":"Service Unavailable",` +
+			`"status":503,"detail":"upstream connect error or disconnect/reset before headers"}`),
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model.width = 80
+	model = runPeopleBriefCommandForTest(t, model, "brief generate")
+
+	hint := "[r generate again, may charge twice]"
+	line, _ := model.peopleContactStatus()
+	plain := stripANSI(line)
+	assert.True(strings.HasPrefix(plain, "Brief command failed: API error (503)"), plain)
+	assert.True(strings.HasSuffix(plain, "… "+hint), plain)
+	assert.Contains(line, model.styles.flash.Render(hint))
+	assert.Equal(80, lipgloss.Width(model.renderInfoLine(line, false)))
 }
 
 // briefAndAttributesBackend serves both Overview lanes so one lane's failure

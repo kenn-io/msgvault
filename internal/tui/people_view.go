@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -350,6 +351,18 @@ func (m Model) peopleContactView() string {
 	return sb.String()
 }
 
+// peopleBriefNoticeLine ends a retryable brief failure with its r hint in the
+// flash style, cutting the reason short so the hint always fits on the line.
+func (m Model) peopleBriefNoticeLine() string {
+	hint := m.peopleState.briefRetry.hint
+	if hint == "" {
+		return m.peopleState.briefNotice
+	}
+	// The info line pads its content by one cell on each side.
+	room := max(m.width-3-lipgloss.Width(hint), 1)
+	return ansi.Truncate(m.peopleState.briefNotice, room, "…") + " " + m.styles.flash.Render(hint)
+}
+
 func (m Model) peopleContactStatus() (string, bool) {
 	if m.peopleState.err != nil {
 		return m.peopleState.err.Error() + " [r retry]", false
@@ -376,7 +389,7 @@ func (m Model) peopleContactStatus() (string, bool) {
 			return m.peopleState.briefNotice, true
 		}
 		if m.peopleState.briefNotice != "" {
-			return m.peopleState.briefNotice, false
+			return m.peopleBriefNoticeLine(), false
 		}
 		if m.peopleState.briefLoading {
 			return "Loading brief...", true

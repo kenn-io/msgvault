@@ -166,7 +166,8 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	require.NotNil(cmd)
 	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
 	model = asModel(t, updated)
-	assertions.Equal("[r retry] Brief command failed: daemon unavailable", model.peopleState.briefNotice)
+	assertions.Equal("Brief command failed: daemon unavailable", model.peopleState.briefNotice)
+	assertions.Equal("[r retry]", model.peopleState.briefRetry.hint)
 	require.NotNil(reload, "the failure reloads the brief")
 	failed := sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
 	require.NotNil(failed.peopleState.brief)
@@ -441,8 +442,8 @@ func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing
 
 	updated, cmd := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
 	model = asModel(t, updated)
-	assert.Equal("[r generate again, may charge twice] Brief command failed: connection reset",
-		model.peopleState.briefNotice)
+	assert.Equal("Brief command failed: connection reset", model.peopleState.briefNotice)
+	assert.Equal("[r generate again, may charge twice]", model.peopleState.briefRetry.hint)
 	require.NotNil(cmd, "the failure reloads the brief")
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, cmd))
 

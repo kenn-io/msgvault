@@ -52,6 +52,8 @@ type peopleBriefRetry struct {
 	command peopleBriefCommand
 	reason  string
 	version int
+	// hint names what r does, shown after the failure's reason.
+	hint string
 }
 
 type peopleBriefCommandMsg struct {
@@ -231,10 +233,9 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 		notice, retryable := peopleBriefCommandFailureNotice(msg.err)
 		m.peopleState.briefNotice = notice
 		if retryable {
-			// Lead with the key so a long error cannot push it off the line.
-			m.peopleState.briefNotice = peopleBriefRetryHint(msg.command, msg.err) + notice
 			m.peopleState.briefRetry = peopleBriefRetry{
 				command: msg.command, reason: msg.reason, version: msg.version,
+				hint: peopleBriefRetryHint(msg.command, msg.err),
 			}
 		}
 	default:
@@ -267,6 +268,21 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 	return m, nil
 }
 
+// peopleBriefRefusals maps each gate a manual generation can hit, and which
+// the model never ran for, to the sentence the owner can act on. Running the
+// command again unchanged cannot succeed until the setup changes.
+var peopleBriefRefusals = map[string]string{
+	"person_brief_not_enrolled": "No brief: this person is not enrolled. Run brief enroll first.",
+	"person_brief_lane_disabled": "No brief: brief generation is turned off in the daemon " +
+		"configuration.",
+	"person_brief_policy_refused": "No brief: the people inference profile does not allow " +
+		"sensitive content, which every brief carries.",
+	"person_brief_no_supported_lane": "No brief: the people inference profile does not allow " +
+		"conversation text, the only source a brief reads in this version.",
+	"brief_generation_unavailable": "No brief: brief generation needs the daemon's people " +
+		"sweep worker, which is not running.",
+}
+
 // peopleBriefCommandFailureNotice turns a refused brief command into the
 // sentence the owner can act on. The daemon answers each gate a manual
 // generation can hit with its own stable code, so the palette says what stands
@@ -274,38 +290,33 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 // running the command again unchanged can succeed.
 func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) {
 	var coded interface{ APIErrorCode() string }
+	notice = "Brief command failed: " + textutil.SanitizeTerminal(err.Error())
 	if errors.As(err, &coded) {
-		switch coded.APIErrorCode() {
-		case "person_brief_not_enrolled":
-			return "No brief: this person is not enrolled. Run brief enroll first.", false
-		case "person_brief_lane_disabled":
-			return "No brief: brief generation is turned off in the daemon configuration.", false
-		case "person_brief_policy_refused":
-			return "No brief: the people inference profile does not allow sensitive " +
-				"content, which every brief carries.", false
-		case "person_brief_no_supported_lane":
-			return "No brief: the people inference profile does not allow conversation " +
-				"text, the only source a brief reads in this version.", false
+		code := coded.APIErrorCode()
+		if refusal, ok := peopleBriefRefusals[code]; ok {
+			return refusal, false
+		}
+		switch code {
 		case "person_brief_busy":
 			return "No brief: another worker is sweeping this person right now. " +
 				"Retry once it finishes.", true
 		case "person_brief_not_found", "person_brief_not_tracked", "person_profile_not_found":
-			return "Brief command failed: " + textutil.SanitizeTerminal(err.Error()), false
+			return notice, false
 		}
 	}
-	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error()), true
+	return notice, true
 }
 
-// peopleBriefRetryHint leads a retryable failure's notice with the r hint. A
+// peopleBriefRetryHint names what r does after a retryable failure. A
 // generation that failed without a refusal the daemon explained may have
 // already run the model, so its hint warns that r can charge a second time.
 func peopleBriefRetryHint(command peopleBriefCommand, err error) string {
 	var coded interface{ APIErrorCode() string }
 	refused := errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_busy"
 	if command == peopleBriefCommandGenerate && !refused {
-		return "[r generate again, may charge twice] "
+		return "[r generate again, may charge twice]"
 	}
-	return "[r retry] "
+	return "[r retry]"
 }
 
 // peopleBriefVersionChanged reports the daemon's answer to a reject whose
