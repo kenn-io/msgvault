@@ -12,7 +12,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"go.kenn.io/msgvault/internal/query"
 )
 
 // SettingsBackend is the daemon settings boundary used by the TUI. The TUI
@@ -197,7 +196,6 @@ type settingsState struct {
 	saving                bool
 	restarting            bool
 	restartFailed         bool
-	reloadFailed          bool
 	confirmDiscard        bool
 	narrowFields          bool
 	scrollOffset          int
@@ -310,36 +308,20 @@ type settingsSavedMsg struct {
 }
 
 type settingsRestartedMsg struct {
-	err         error
-	requestID   uint64
-	snapshot    SettingsSnapshot
-	reloadErr   error
-	semantic    query.SemanticMessageSearcher
-	semanticErr error
-}
-
-// settingsSemanticCheckedMsg carries the result of rechecking semantic search
-// after a restart left it unchecked.
-type settingsSemanticCheckedMsg struct {
-	requestID uint64
-	semantic  query.SemanticMessageSearcher
 	err       error
+	requestID uint64
+	snapshot  SettingsSnapshot
+	reloadErr error
 }
 
-// settingsRestartCheckTimeout bounds settings loads and the semantic search
-// check, so a stalled request can't leave Settings waiting.
+// settingsRestartCheckTimeout bounds the settings reload after a restart, so a
+// stalled daemon can't leave Settings waiting.
 const settingsRestartCheckTimeout = 15 * time.Second
 
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settings = newSettingsState()
 	m.settings.active = true
-	return m.reloadSettings()
-}
-
-// reloadSettings loads settings again, keeping the rest of the Settings state.
-func (m Model) reloadSettings() (tea.Model, tea.Cmd) {
 	m.settings.loading = true
-	m.settings.status, m.settings.statusIsError = "", false
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
 	requestID := m.settingsRequestID
@@ -349,16 +331,10 @@ func (m Model) reloadSettings() (tea.Model, tea.Cmd) {
 			return settingsLoadedMsg{err: errors.New("settings are unavailable"), requestID: requestID}
 		}
 	}
-	return m, func() tea.Msg { return loadSettingsWithin(backend, requestID) }
-}
-
-// loadSettingsWithin loads settings, giving up when the daemon takes too long
-// to answer.
-func loadSettingsWithin(backend SettingsBackend, requestID uint64) settingsLoadedMsg {
-	ctx, cancel := context.WithTimeout(context.Background(), settingsRestartCheckTimeout)
-	defer cancel()
-	snapshot, err := backend.LoadSettings(ctx)
-	return settingsLoadedMsg{snapshot: snapshot, err: settingsCheckError(err), requestID: requestID}
+	return m, func() tea.Msg {
+		snapshot, err := backend.LoadSettings(context.Background())
+		return settingsLoadedMsg{snapshot: snapshot, err: err, requestID: requestID}
+	}
 }
 
 func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) {
@@ -369,31 +345,12 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 	if !m.settings.codex.active && !m.settings.peopleControls.active {
 		m.settings.scrollOffset = 0
 	}
-	return m.settingsLoadResult(msg)
-}
-
-// settingsLoadResult shows a failed load as an error, and says so when R's
-// reload of settings that failed to load now succeeds.
-func (m Model) settingsLoadResult(msg settingsLoadedMsg) (tea.Model, tea.Cmd) {
-	retried := m.settings.reloadFailed
-	if m.settings.reloadFailed = msg.err != nil; m.settings.reloadFailed {
-		m.settings.status, m.settings.statusIsError = "Could not load settings: "+msg.err.Error(), true
+	if msg.err != nil {
+		m.settings.status = "Could not load settings: " + msg.err.Error()
+		m.settings.statusIsError = true
 		return m, nil
 	}
-	m.applySettingsSnapshot(msg.snapshot, retried)
-	if retried {
-		return m.settingsReloaded()
-	}
-	return m, nil
-}
-
-// settingsReloaded ends a successful R reload: it says so, then redoes the
-// semantic search check a failed or unconfirmed restart left pending.
-func (m Model) settingsReloaded() (tea.Model, tea.Cmd) {
-	m.settings.status, m.settings.statusIsError = "Settings reloaded.", false
-	if m.settingsRecheckOffered() {
-		return m.recheckSettingsSemantic()
-	}
+	m.applySettingsSnapshot(msg.snapshot, false)
 	return m, nil
 }
 
@@ -441,18 +398,17 @@ func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 	m.settings.requestID = m.settingsRequestID
 	requestID := m.settingsRequestID
 	backend := m.settingsBackend
-	refreshSemantic := m.refreshSemantic
 	return m, tea.Batch(closeCmd, func() tea.Msg {
 		ctx := context.Background()
 		if err := backend.RestartDaemon(ctx); err != nil {
 			return settingsRestartedMsg{err: err, requestID: requestID}
 		}
-		return checkRestartedDaemon(ctx, backend, refreshSemantic, requestID)
+		return checkRestartedDaemon(ctx, backend, requestID)
 	})
 }
 
-// handleSettingsRestarted keeps the user in Settings and shows settings and
-// semantic search as the new daemon reports them.
+// handleSettingsRestarted keeps the user in Settings and shows settings as the
+// new daemon reports them.
 func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea.Cmd) {
 	if !m.settings.active || msg.requestID != m.settings.requestID {
 		return m, nil
@@ -462,24 +418,23 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 		m.failSettingsRestart(msg.err)
 		return m, nil
 	}
-	m.applySettingsSemantic(msg.semantic, msg.semanticErr)
 	m.settings.peopleInferenceStatus, m.settings.pendingRestart = nil, false
-	if m.settings.reloadFailed = msg.reloadErr != nil; !m.settings.reloadFailed {
+	if msg.reloadErr == nil {
 		m.applySettingsSnapshot(msg.snapshot, false)
 	}
-	m.settings.status, m.settings.statusIsError = settingsRestartedStatus(msg)
+	m.settings.status, m.settings.statusIsError = m.settingsRestartedStatus(msg)
 	return m, nil
 }
 
-// failSettingsRestart shows a failed restart. When the request went unconfirmed, the
-// daemon's state is unknown, so it stops offering a restart and has R reload
-// settings and recheck semantic search, which show what the daemon now has.
+// failSettingsRestart shows a failed restart. When the request went
+// unconfirmed, the daemon's state is unknown, so it stops offering a restart
+// and says to reopen Settings, which shows what the daemon now has.
 func (m *Model) failSettingsRestart(err error) {
 	s := &m.settings
 	s.restartFailed, s.status, s.statusIsError = true, err.Error(), true
 	if errors.Is(err, ErrRestartUnconfirmed) {
-		s.peopleInferenceStatus, s.pendingRestart, s.reloadFailed = nil, false, true
-		m.applySettingsSemantic(nil, err)
+		s.peopleInferenceStatus, s.pendingRestart = nil, false
+		s.status += settingsReopenStep
 	}
 }
 
@@ -588,7 +543,7 @@ func (m *Model) clampSettingsRow() {
 }
 
 func (m Model) saveSettings() (tea.Model, tea.Cmd) {
-	if m.settings.saving || m.settings.loading || !m.settings.dirty() {
+	if m.settings.saving || !m.settings.dirty() {
 		if !m.settings.dirty() {
 			m.settings.status, m.settings.scrollOffset = "No unsaved changes.", 0
 			m.settings.statusIsError = false
@@ -623,10 +578,10 @@ func (m Model) saveSettings() (tea.Model, tea.Cmd) {
 		if !errors.As(err, &conflict) && !errors.As(err, &partial) {
 			return settingsSavedMsg{snapshot: snapshot, err: err, requestID: requestID}
 		}
-		latest := loadSettingsWithin(backend, requestID)
+		latest, reloadErr := backend.LoadSettings(context.Background())
 		msg := settingsSavedMsg{
 			err: err, requestID: requestID, conflict: true,
-			snapshot: latest.snapshot, reloadErr: latest.err,
+			snapshot: latest, reloadErr: reloadErr,
 		}
 		if partial != nil {
 			msg.conflict = false
@@ -887,23 +842,14 @@ func validateSettingNumber(validation SettingValidation, value float64) error {
 	return nil
 }
 
-// checkRestartedDaemon reloads settings and rechecks semantic search from the
-// restarted daemon, giving up when it takes too long to answer.
-func checkRestartedDaemon(
-	ctx context.Context,
-	backend SettingsBackend,
-	refreshSemantic func(context.Context) (query.SemanticMessageSearcher, error),
-	requestID uint64,
-) settingsRestartedMsg {
+// checkRestartedDaemon reloads settings from the restarted daemon, giving up
+// when it takes too long to answer.
+func checkRestartedDaemon(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg {
 	ctx, cancel := context.WithTimeout(ctx, settingsRestartCheckTimeout)
 	defer cancel()
 	msg := settingsRestartedMsg{requestID: requestID}
 	msg.snapshot, msg.reloadErr = backend.LoadSettings(ctx)
 	msg.reloadErr = settingsCheckError(msg.reloadErr)
-	if refreshSemantic != nil {
-		msg.semantic, msg.semanticErr = refreshSemantic(ctx)
-		msg.semanticErr = settingsCheckError(msg.semanticErr)
-	}
 	return msg
 }
 
@@ -915,155 +861,41 @@ func settingsCheckError(err error) error {
 	return err
 }
 
-// settingsRestartedStatus is the status line after a restart: what failed
-// first, or that the restart worked.
-func settingsRestartedStatus(msg settingsRestartedMsg) (string, bool) {
+// settingsReopenStep tells the user how to load settings again when the TUI
+// couldn't.
+const settingsReopenStep = "\nPress Esc, then , to reload Settings."
+
+// settingsRestartedStatus is the status line after a restart: what failed and
+// how to reload, that the restart worked but semantic search needs a relaunch,
+// or that the restart worked.
+func (m Model) settingsRestartedStatus(msg settingsRestartedMsg) (string, bool) {
 	switch {
 	case msg.reloadErr != nil:
-		return "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error(), true
-	case msg.semanticErr != nil:
-		return "msgvault restarted, but semantic search couldn't be checked: " + msg.semanticErr.Error(), true
+		return "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error() + settingsReopenStep, true
+	case m.semanticSearchChanged(msg.snapshot):
+		return "msgvault restarted. Relaunch msgvault tui to update semantic search.", false
 	}
 	return "msgvault restarted.", false
 }
 
-// applySettingsSemantic installs the searcher a check returned and remembers
-// whether the check still needs another try.
-func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, err error) {
-	if m.refreshSemantic == nil {
-		return
+// semanticSearchChanged reports whether the restarted daemon's vector search
+// setting differs from the semantic search this TUI found at launch, which
+// only a relaunch rechecks.
+func (m Model) semanticSearchChanged(snapshot SettingsSnapshot) bool {
+	for _, field := range snapshot.Fields {
+		if field.Key == "vector.enabled" && field.Value != nil && field.Value.Boolean != nil {
+			return *field.Value.Boolean != (m.semanticSearch != nil)
+		}
 	}
-	m.semanticRecheck = err != nil
-	if err == nil {
-		m.setSemanticSearcher(semantic)
-	}
+	return false
 }
 
-// setSemanticSearcher installs the searcher. A semantic search shown across a
-// restart drops the request in flight and stops paging: a late answer would
-// fail with a modal or show rows from the old daemon, and the new daemon's
-// ranking may differ from the offset already shown.
-func (m *Model) setSemanticSearcher(semantic query.SemanticMessageSearcher) {
-	m.semanticSearch = semantic
-	if m.searchMode == searchModeSemantic && m.searchQuery != "" {
-		m.dropSearchInFlight()
-	}
-}
-
-// dropSearchInFlight discards the request in flight and stops paging the
-// search until a new one runs. A dropped first page, whether still loading or
-// failed, is marked so its empty list reads as unavailable; a search that
-// already answered keeps its result.
-func (m *Model) dropSearchInFlight() {
-	m.searchStale = true
-	if m.initialSearchInFlight() {
-		m.dropFirstSearchPage()
-		m.searchRequestID++
-	}
-	m.dropSearchPageInFlight()
-}
-
-// dropSearchPageInFlight discards the next page of results still loading, so
-// it cannot land on results the user left. The results already shown stay, and
-// scrolling fetches the page again.
-func (m *Model) dropSearchPageInFlight() {
-	if m.searchLoadingMore {
-		m.searchLoadingMore = false
-		m.searchRequestID++
-	}
-}
-
-// dropFirstSearchPage marks the dropped first page as unavailable, unfreezes
-// the screen, stops the email spinners, and clears the failed search's own
-// error popup with its error and message. In Texts and Meetings those flags
-// belong to that mode's own load, which a restart leaves running.
-func (m *Model) dropFirstSearchPage() {
-	m.searchTotalCount = searchTotalDropped
-	if m.mode == modeEmail {
-		m.modal, m.loading, m.inlineSearchLoading, m.transitionBuffer = m.dropFailedSearchPopup(), false, false, ""
-	}
-}
-
-// dropFailedSearchPopup removes the dropped first page's own error popup along
-// with its error and message, and returns the modal that stays. Any other error
-// and its popup stay.
-func (m *Model) dropFailedSearchPopup() modalType {
-	if _, failed := errors.AsType[searchError](m.err); m.modal == modalError && failed {
-		m.err, m.modalResult, m.modal = nil, "", modalNone
-	}
-	return m.modal
-}
-
-// initialSearchInFlight reports whether a first search page is still awaiting
-// its answer or failed with it. A successful answer or any later request
-// supersedes it, so a finished search or a load for another mode never
-// matches.
-func (m Model) initialSearchInFlight() bool {
-	return m.searchFirstPageID != 0 && m.searchFirstPageID == m.searchRequestID
-}
-
-// settingsRecheckOffered reports whether R reloads settings that failed to
-// load or reruns the semantic search check that failed after a restart.
-func (m Model) settingsRecheckOffered() bool {
-	s := m.settings
-	return m.settingsBackend != nil && (s.reloadFailed || m.semanticRecheck && m.refreshSemantic != nil) &&
-		!s.restarting && !s.peopleControls.active && !s.codex.active &&
-		!s.loading && !s.saving && !s.editing && !s.confirmDiscard
-}
-
-// settingsRestartKey handles R: restart the daemon when Settings offers it,
-// otherwise redo whichever check failed.
+// settingsRestartKey handles R when the current Settings screen offers a
+// restart.
 func (m Model) settingsRestartKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	switch {
-	case msg.String() != "R":
-	case m.settingsRestartOffered():
-		next, cmd := m.restartSettingsDaemon()
-		return next, cmd, true
-	case m.settingsRecheckOffered():
-		next, cmd := m.settingsRecheck()
-		return next, cmd, true
+	if msg.String() != "R" || !m.settingsRestartOffered() {
+		return m, nil, false
 	}
-	return m, nil, false
-}
-
-// settingsRecheck redoes the failed check: the settings load first, then the
-// semantic search check.
-func (m Model) settingsRecheck() (tea.Model, tea.Cmd) {
-	if m.settings.reloadFailed {
-		return m.reloadSettings()
-	}
-	return m.recheckSettingsSemantic()
-}
-
-func (m Model) recheckSettingsSemantic() (tea.Model, tea.Cmd) {
-	m.settingsRequestID++
-	m.settings.requestID = m.settingsRequestID
-	requestID, refresh := m.settingsRequestID, m.refreshSemantic
-	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), settingsRestartCheckTimeout)
-		defer cancel()
-		semantic, err := refresh(ctx)
-		return settingsSemanticCheckedMsg{requestID: requestID, semantic: semantic, err: settingsCheckError(err)}
-	}
-}
-
-func (m Model) handleSettingsSemanticChecked(msg settingsSemanticCheckedMsg) (tea.Model, tea.Cmd) {
-	if !m.settings.active || msg.requestID != m.settings.requestID {
-		return m, nil
-	}
-	m.applySettingsSemantic(msg.semantic, msg.err)
-	m.settings.status, m.settings.statusIsError = settingsSemanticStatus(msg.semantic), false
-	if msg.err != nil {
-		m.settings.status, m.settings.statusIsError = "Semantic search still couldn't be checked: "+msg.err.Error(), true
-	}
-	return m, nil
-}
-
-// settingsSemanticStatus says what a successful check found: semantic search
-// ready, or not set up on the daemon.
-func settingsSemanticStatus(semantic query.SemanticMessageSearcher) string {
-	if semantic == nil {
-		return "Semantic search isn't set up."
-	}
-	return "Semantic search is ready."
+	next, cmd := m.restartSettingsDaemon()
+	return next, cmd, true
 }

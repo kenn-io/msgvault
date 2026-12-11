@@ -92,9 +92,6 @@ type Options struct {
 	// RemoteDaemon marks a TUI attached to a configured remote daemon, whose
 	// configuration commands must run on the daemon host.
 	RemoteDaemon bool
-	// RefreshSemanticSearch rechecks semantic search after Settings restarts
-	// the daemon, since a restart can turn it on or off.
-	RefreshSemanticSearch func(context.Context) (query.SemanticMessageSearcher, error)
 
 	// AnalyticsNotice, when non-empty, is shown on the info line while
 	// aggregate views load. It explains slow first queries (for example,
@@ -499,7 +496,6 @@ type Model struct {
 	loadRequestID          uint64 // Current request ID for message list
 	detailRequestID        uint64 // Current request ID for message detail
 	searchRequestID        uint64 // Current request ID for search results
-	searchFirstPageID      uint64 // searchRequestID of the first search page awaiting its answer or that failed; 0 once one succeeds
 	deletionRequestID      uint64 // Current request ID for bulk deletion target resolution
 	presentationGeneration uint64 // Mode activation owning shared presentation
 	textRequestID          uint64 // Latest Text navigation/data request
@@ -507,12 +503,9 @@ type Model struct {
 	// Search state
 	searchMode        searchModeKind // Fast metadata, deep FTS, or semantic hybrid
 	semanticSearch    query.SemanticMessageSearcher
-	refreshSemantic   func(context.Context) (query.SemanticMessageSearcher, error)
-	semanticRecheck   bool            // A semantic search check after a restart failed; Settings offers R to retry
 	searchInput       textinput.Model // Text input for search query
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination
-	searchStale       bool            // A restart left the search behind: its next page could repeat or skip rows
 	searchLoadingMore bool            // True when loading additional results
 	searchFailed      bool            // True when the last search errored, so empty results mean "failed", not "no matches"
 
@@ -616,7 +609,6 @@ func New(engine query.Engine, opts Options) Model {
 			AttachmentReader:    opts.AttachmentReader,
 		}),
 		semanticSearch:     opts.SemanticSearch,
-		refreshSemantic:    opts.RefreshSemanticSearch,
 		version:            opts.Version,
 		distribution:       opts.Distribution,
 		analyticsNotice:    opts.AnalyticsNotice,
@@ -1511,8 +1503,6 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 		return m.handleSettingsSaved(msg)
 	case settingsRestartedMsg:
 		return m.handleSettingsRestarted(msg)
-	case settingsSemanticCheckedMsg:
-		return m.handleSettingsSemanticChecked(msg)
 	case peopleControlsLoadedMsg, peopleControlsActionMsg:
 		return m.handlePeopleInferenceControlMsg(msg)
 	case codexLoginStartedMsg, codexLoginPolledMsg, codexModelsLoadedMsg,
@@ -2103,9 +2093,6 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if !msg.append {
-		m.searchFirstPageID = 0
-	}
 
 	if active {
 		m.err = nil
@@ -2124,12 +2111,6 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
-
-// searchError marks the error popup as a failed search's own, so dropping
-// that search clears it and leaves any other popup.
-type searchError struct{ error }
-
-func (f searchError) Unwrap() error { return f.error }
 
 // withSemanticSetupCommand names the command that turns on search by meaning,
 // and where to run it when the daemon is remote.
@@ -2153,7 +2134,7 @@ func (m *Model) showSearchError(msg searchResultsMsg) {
 		m.inlineSearchError = strings.Join(strings.Fields(err.Error()), " ")
 		return
 	}
-	m.showListLoadError(searchError{err}, msg.retry, func(m *Model) { m.searchLoadingMore = msg.append }, msg.append)
+	m.showListLoadError(err, msg.retry, func(m *Model) { m.searchLoadingMore = msg.append }, msg.append)
 }
 
 // appendSearchResults appends paginated search results to existing results.
@@ -2172,7 +2153,7 @@ func (m *Model) appendSearchResults(msg searchResultsMsg) {
 // replaceSearchResults replaces the current results with new search results.
 func (m *Model) replaceSearchResults(msg searchResultsMsg) {
 	m.messages = msg.messages
-	m.searchOffset, m.searchStale = len(msg.messages), false
+	m.searchOffset = len(msg.messages)
 	m.searchTotalCount = msg.totalCount
 	m.cursor = 0
 	m.scrollOffset = 0
