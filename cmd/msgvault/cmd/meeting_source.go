@@ -13,7 +13,7 @@ import (
 
 // registerMeetingSource registers a stable source label and confirms its
 // configured primary email even when the source already has aliases. Meeting
-// providers require a primary identity, so unlike confirmDefaultIdentity this
+// providers require a primary identity, so unlike ConfirmDefaultIdentity this
 // path is neither best-effort nor suppressed by existing identity rows.
 func registerMeetingSource(
 	out io.Writer,

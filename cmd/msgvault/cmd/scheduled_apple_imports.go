@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
@@ -47,7 +48,7 @@ func runScheduledWhatsAppApple(ctx context.Context, s *store.Store, src config.W
 	// The import committed; record its owner and finish the migration even
 	// when a stop request arrives now.
 	post := context.WithoutCancel(ctx)
-	confirmDefaultIdentity(post, io.Discard, s, summary.SourceID, src.Phone, src.Phone, "phone-e164", state.logger)
+	identityops.ConfirmDefaultIdentity(post, io.Discard, s, summary.SourceID, src.Phone, src.Phone, "phone-e164", state.logger)
 	if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}

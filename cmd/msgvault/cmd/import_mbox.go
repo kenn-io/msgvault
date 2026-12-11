@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 )
@@ -205,7 +206,7 @@ Examples:
 
 		// Auto-default-identity must run BEFORE the legacy migration
 		// retry — see comment in account_identity.go. Earlier shape
-		// ran the migration first and confirmDefaultIdentity later,
+		// ran the migration first and ConfirmDefaultIdentity later,
 		// which suppressed the source's own account identifier
 		// whenever the legacy [identity] block had populated rows.
 		// That applies to interrupted imports too: the migration below
@@ -213,7 +214,7 @@ Examples:
 		// A Google Groups identifier names a shared archive, not its owner.
 		if !hadHardErrors && !noDefaultIdentityImportMbox && importMboxSourceType != "google-groups" {
 			if sourceID != 0 {
-				confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
 			}
 		}
 

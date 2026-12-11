@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -223,7 +224,7 @@ func runPstPostImportMigrations(
 	// imports, so migrated legacy [identity] rows cannot suppress the
 	// source's own account identifier on a later resume.
 	if store.SourceTypeUsesEmailIdentity(sourceType) {
-		confirmDefaultIdentity(ctx, out, st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
+		identityops.ConfirmDefaultIdentity(ctx, out, st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)

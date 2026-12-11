@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -660,7 +661,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		assert.Empty(ids, "expected 0 identity rows with --no-default-identity")
 
 		// The daemon's shared helper must honor the choice after the store reopens.
-		confirmDefaultIdentity(t.Context(), io.Discard, s, src.ID, "user@example.com", "user@example.com", "account-identifier", logger)
+		identityops.ConfirmDefaultIdentity(t.Context(), io.Discard, s, src.ID, "user@example.com", "user@example.com", "account-identifier", logger)
 		ids, err = s.ListAccountIdentities(src.ID)
 		require.NoError(err)
 		assert.Empty(ids, "the shared identity helper must preserve the opt-out")
