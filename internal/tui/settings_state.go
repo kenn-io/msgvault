@@ -935,9 +935,18 @@ func (m Model) handleSettingsSemanticChecked(msg settingsSemanticCheckedMsg) (te
 		return m, nil
 	}
 	m.applySettingsSemantic(msg.semantic, msg.err)
-	m.settings.status, m.settings.statusIsError = "Semantic search is ready.", false
+	m.settings.status, m.settings.statusIsError = settingsSemanticStatus(msg.semantic), false
 	if msg.err != nil {
 		m.settings.status, m.settings.statusIsError = "Semantic search still couldn't be checked: "+msg.err.Error(), true
 	}
 	return m, nil
+}
+
+// settingsSemanticStatus says what a successful check found: semantic search
+// ready, or not set up on the daemon.
+func settingsSemanticStatus(semantic query.SemanticMessageSearcher) string {
+	if semantic == nil {
+		return "Semantic search isn't set up."
+	}
+	return "Semantic search is ready."
 }
