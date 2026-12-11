@@ -204,22 +204,49 @@ func TestProcessPageCommitsEarlyOnBatchBudget(t *testing.T) {
 	imp := NewImporter(st, nil, "T01")
 	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "ua@example.com", DisplayName: "Alice"}}
 
-	clock := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	sum := &ImportSummary{}
+	// Advance virtual time strictly with completed messages rather than clock reads.
 	imp.now = func() time.Time {
-		now := clock
-		clock = clock.Add(60 * time.Millisecond)
-		return now
+		return base.Add(time.Duration(sum.MessagesAdded) * 60 * time.Millisecond)
 	}
 
 	releaseFailure := installAttachmentInsertFailure(t, st)
 	defer releaseFailure()
+	if st.IsPostgreSQL() {
+		// On PostgreSQL, eligible small messages run as one bulk batch and halve
+		// batchSize once a batch exceeds the budget: 4 msgs (240ms >= 150ms)
+		// halves 4 -> 2; 2 msgs (120ms < 150ms) stays at 2, so batch 3 rolls back.
+		pageWriteBatchSize = 4
+		pageWriteBatchBudget = 150 * time.Millisecond
+		msgs := []Message{
+			{Type: "message", TS: "300.000001", User: "UA", Text: "b1-a", Raw: []byte(`{"type":"message","ts":"300.000001"}`)},
+			{Type: "message", TS: "301.000001", User: "UA", Text: "b1-b", Raw: []byte(`{"type":"message","ts":"301.000001"}`)},
+			{Type: "message", TS: "302.000001", User: "UA", Text: "b1-c", Raw: []byte(`{"type":"message","ts":"302.000001"}`)},
+			{Type: "message", TS: "303.000001", User: "UA", Text: "b1-d", Raw: []byte(`{"type":"message","ts":"303.000001"}`)},
+			{Type: "message", TS: "304.000001", User: "UA", Text: "b2-a", Raw: []byte(`{"type":"message","ts":"304.000001"}`)},
+			{Type: "message", TS: "305.000001", User: "UA", Text: "b2-b", Raw: []byte(`{"type":"message","ts":"305.000001"}`)},
+			{Type: "message", TS: "306.000001", User: "UA", Text: "b3-a", Raw: []byte(`{"type":"message","ts":"306.000001"}`)},
+			{Type: "message", TS: "307.000001", User: "UA", Text: "b3-bad", Raw: []byte(`{"type":"message","ts":"307.000001"}`), Files: []File{{ID: "F03", URLPrivate: "https://files.slack.com/files-pri/F03"}}},
+		}
+		require.Error(t, imp.processPage(t.Context(), cc, msgs, sum))
+		assert.Equal(t, 6, sum.MessagesAdded)
+		ids, err := st.MessageExistsBatch(source.ID, []string{
+			"C01:304.000001", "C01:305.000001", "C01:306.000001", "C01:307.000001",
+		})
+		require.NoError(t, err)
+		assert.Contains(t, ids, "C01:304.000001")
+		assert.Contains(t, ids, "C01:305.000001")
+		assert.NotContains(t, ids, "C01:306.000001")
+		assert.NotContains(t, ids, "C01:307.000001")
+		return
+	}
 	msgs := []Message{
 		{Type: "message", TS: "300.000001", User: "UA", Text: "batch1-a", Raw: []byte(`{"type":"message","ts":"300.000001"}`)},
 		{Type: "message", TS: "301.000001", User: "UA", Text: "batch1-b", Raw: []byte(`{"type":"message","ts":"301.000001"}`)},
 		{Type: "message", TS: "302.000001", User: "UA", Text: "batch2-a", Raw: []byte(`{"type":"message","ts":"302.000001"}`)},
 		{Type: "message", TS: "303.000001", User: "UA", Text: "batch2-bad", Raw: []byte(`{"type":"message","ts":"303.000001"}`), Files: []File{{ID: "F03", URLPrivate: "https://files.slack.com/files-pri/F03"}}},
 	}
-	sum := &ImportSummary{}
 	require.Error(t, imp.processPage(t.Context(), cc, msgs, sum))
 	assert.Equal(t, 2, sum.MessagesAdded)
 	ids, err := st.MessageExistsBatch(source.ID, []string{
@@ -559,44 +586,72 @@ func TestResolvePagePreservesCommittedMergeOnPartialConflict(t *testing.T) {
 }
 
 func TestProcessPageSequentialFallbackHonorsBatchBudget(t *testing.T) {
-	prevSize := pageWriteBatchSize
-	prevBudget := pageWriteBatchBudget
-	pageWriteBatchSize = 10
-	pageWriteBatchBudget = 100 * time.Millisecond
-	t.Cleanup(func() {
-		pageWriteBatchSize = prevSize
-		pageWriteBatchBudget = prevBudget
-	})
-
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("slack", "T01:UME")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
-	require.NoError(t, err)
-	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
-	imp := NewImporter(st, nil, "T01")
-	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "ua@example.com", DisplayName: "Alice"}}
-
-	clock := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	imp.now = func() time.Time {
-		now := clock
-		clock = clock.Add(60 * time.Millisecond)
-		return now
+	cases := []struct {
+		name  string
+		first Message
+	}{
+		{
+			name: "tombstone",
+			first: Message{
+				Type: "message", Subtype: "tombstone", TS: "800.000001", User: "UA",
+				Text: "tombstone triggers sequential", Raw: []byte(`{"type":"message","ts":"800.000001"}`),
+			},
+		},
+		{
+			name: "oversized_rendered_attachment",
+			first: Message{
+				Type: "message", TS: "800.000001", BotID: "B01", Username: "Bot",
+				Text:        "",
+				Attachments: []LegacyAttachment{{Text: strings.Repeat("a", 17000)}},
+				Raw:         []byte(`{"type":"message","ts":"800.000001","bot_id":"B01"}`),
+			},
+		},
 	}
-	releaseFailure := installAttachmentInsertFailure(t, st)
-	defer releaseFailure()
 
-	msgs := []Message{
-		{Type: "message", Subtype: "tombstone", TS: "800.000001", User: "UA", Text: "tombstone triggers sequential", Raw: []byte(`{"type":"message","ts":"800.000001"}`)},
-		{Type: "message", TS: "801.000001", User: "UA", Text: "second in chunk 1", Raw: []byte(`{"type":"message","ts":"801.000001"}`)},
-		{Type: "message", TS: "802.000001", User: "UA", Text: "chunk 2 ok", Raw: []byte(`{"type":"message","ts":"802.000001"}`)},
-		{Type: "message", TS: "803.000001", User: "UA", Text: "chunk 2 bad", Raw: []byte(`{"type":"message","ts":"803.000001"}`), Files: []File{{ID: "F80", URLPrivate: "https://files.slack.com/files-pri/F80"}}},
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prevSize := pageWriteBatchSize
+			prevBudget := pageWriteBatchBudget
+			pageWriteBatchSize = 10
+			pageWriteBatchBudget = 100 * time.Millisecond
+			t.Cleanup(func() {
+				pageWriteBatchSize = prevSize
+				pageWriteBatchBudget = prevBudget
+			})
+
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource("slack", "T01:UME")
+			require.NoError(t, err)
+			conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+			require.NoError(t, err)
+			cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+			imp := NewImporter(st, nil, "T01")
+			imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "ua@example.com", DisplayName: "Alice"}}
+
+			base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+			sum := &ImportSummary{}
+			// Advance virtual time strictly per completed message so pre-write clock
+			// reads cannot satisfy the budget assertion.
+			imp.now = func() time.Time {
+				return base.Add(time.Duration(sum.MessagesAdded) * 60 * time.Millisecond)
+			}
+			releaseFailure := installAttachmentInsertFailure(t, st)
+			defer releaseFailure()
+
+			msgs := []Message{
+				tc.first,
+				{Type: "message", TS: "801.000001", User: "UA", Text: "second in chunk 1", Raw: []byte(`{"type":"message","ts":"801.000001"}`)},
+				{Type: "message", TS: "802.000001", User: "UA", Text: "chunk 2 ok", Raw: []byte(`{"type":"message","ts":"802.000001"}`)},
+				{Type: "message", TS: "803.000001", User: "UA", Text: "chunk 2 bad", Raw: []byte(`{"type":"message","ts":"803.000001"}`), Files: []File{{ID: "F80", URLPrivate: "https://files.slack.com/files-pri/F80"}}},
+			}
+			require.Error(t, imp.processPage(t.Context(), cc, msgs, sum))
+			assert.Equal(t, 2, sum.MessagesAdded)
+			ids, err := st.MessageExistsBatch(source.ID, []string{"C01:800.000001", "C01:801.000001", "C01:802.000001", "C01:803.000001"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "C01:800.000001")
+			assert.Contains(t, ids, "C01:801.000001")
+			assert.NotContains(t, ids, "C01:802.000001")
+			assert.NotContains(t, ids, "C01:803.000001")
+		})
 	}
-	require.Error(t, imp.processPage(t.Context(), cc, msgs, &ImportSummary{}))
-	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:800.000001", "C01:801.000001", "C01:802.000001", "C01:803.000001"})
-	require.NoError(t, err)
-	assert.Contains(t, ids, "C01:800.000001")
-	assert.Contains(t, ids, "C01:801.000001")
-	assert.NotContains(t, ids, "C01:802.000001")
-	assert.NotContains(t, ids, "C01:803.000001")
 }

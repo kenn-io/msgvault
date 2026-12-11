@@ -75,6 +75,12 @@ type batchPriorMessageState struct {
 	hasStoredFromEnvelope bool
 }
 
+// CanBatchPersistMessages reports whether batch can use the pipelined
+// PostgreSQL UNNEST path inside PersistMessagesContext.
+func (s *Store) CanBatchPersistMessages(batch []*MessagePersistData) bool {
+	return s.IsPostgreSQL() && canBatchPersistMessagesPG(batch)
+}
+
 // canBatchPersistMessagesPG reports whether batch can use the pipelined
 // PostgreSQL UNNEST path with identical semantics to per-message persistence.
 func canBatchPersistMessagesPG(batch []*MessagePersistData) bool {

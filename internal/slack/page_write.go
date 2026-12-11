@@ -89,19 +89,13 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSu
 	return nil
 }
 
-// canBulkWriteChunkPG reports whether chunk can run through the batched
-// PersistMessagesContext path on PostgreSQL rather than the per-message
-// budget-checked loop (tombstones and large FTS texts fall back per-message).
-func canBulkWriteChunkPG(chunk []Message) bool {
-	if len(chunk) < 2 {
-		return false
-	}
+func hasTombstone(chunk []Message) bool {
 	for i := range chunk {
-		if chunk[i].Subtype == "tombstone" || len(chunk[i].Text) >= 16384 {
-			return false
+		if chunk[i].Subtype == "tombstone" {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // writePageBatches persists msgs in bounded source write transactions.
@@ -167,36 +161,29 @@ func (imp *Importer) writePageBatches(
 		imp.res.page = resolvedPage
 		err := imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 			next = idx
-			if !imp.store.IsPostgreSQL() || !canBulkWriteChunkPG(msgs[idx:end]) {
-				for next < end {
-					if err := imp.processBatchMessage(ctx, cc, &msgs[next], existing, sum, beforeMsg, afterMsg); err != nil {
+			chunk := msgs[idx:end]
+			if imp.store.IsPostgreSQL() && len(chunk) >= 2 && !hasTombstone(chunk) {
+				prepared, batchData, err := imp.prepareMessageBatch(ctx, cc, chunk, existing, sum)
+				if err != nil {
+					return err
+				}
+				if imp.store.CanBatchPersistMessages(batchData) {
+					if err := imp.persistPreparedBatch(ctx, cc, chunk, prepared, batchData, existing, sum, beforeMsg, afterMsg); err != nil {
 						return err
 					}
-					next++
-					if next < end && imp.batchBudgetExceeded(batchStart) {
-						break
-					}
+					next = end
+					return nil
 				}
-				return nil
 			}
-			chunkEnd := idx
-			for chunkEnd < end {
-				chunkEnd++
-				if chunkEnd < end && imp.batchBudgetExceeded(batchStart) {
+			for next < end {
+				if err := imp.processBatchMessage(ctx, cc, &msgs[next], existing, sum, beforeMsg, afterMsg); err != nil {
+					return err
+				}
+				next++
+				if next < end && imp.batchBudgetExceeded(batchStart) {
 					break
 				}
 			}
-			if chunkEnd-idx < 2 {
-				if err := imp.processBatchMessage(ctx, cc, &msgs[idx], existing, sum, beforeMsg, afterMsg); err != nil {
-					return err
-				}
-				next = idx + 1
-				return nil
-			}
-			if err := imp.persistMessageBatch(ctx, cc, msgs[idx:chunkEnd], existing, sum, beforeMsg, afterMsg); err != nil {
-				return err
-			}
-			next = chunkEnd
 			return nil
 		})
 		imp.res.page = nil
@@ -235,19 +222,39 @@ func (imp *Importer) processBatchMessage(
 	return nil
 }
 
-// persistMessageBatch writes a batch of eligible Slack messages inside an open
-// PostgreSQL source write transaction via PersistMessagesContext.
-func (imp *Importer) persistMessageBatch(
+func (imp *Importer) prepareMessageBatch(
 	ctx context.Context,
 	cc *convScope,
 	chunk []Message,
 	existing map[string]int64,
 	sum *ImportSummary,
+) ([]preparedSlackMessage, []*store.MessagePersistData, error) {
+	prepared := make([]preparedSlackMessage, len(chunk))
+	batchData := make([]*store.MessagePersistData, len(chunk))
+	for i := range chunk {
+		p, err := imp.prepareSlackMessage(ctx, cc, &chunk[i], existing, sum)
+		if err != nil {
+			return nil, nil, err
+		}
+		prepared[i] = p
+		batchData[i] = p.data
+	}
+	return prepared, batchData, nil
+}
+
+// persistPreparedBatch writes a batch of eligible prepared Slack messages
+// inside an open PostgreSQL source write transaction via PersistMessagesContext.
+func (imp *Importer) persistPreparedBatch(
+	ctx context.Context,
+	cc *convScope,
+	chunk []Message,
+	prepared []preparedSlackMessage,
+	batchData []*store.MessagePersistData,
+	existing map[string]int64,
+	sum *ImportSummary,
 	beforeMsg func(*Message),
 	afterMsg func(*Message),
 ) error {
-	prepared := make([]preparedSlackMessage, len(chunk))
-	batchData := make([]*store.MessagePersistData, len(chunk))
 	var existingLiveSMIDs []string
 	var existingNoFileIDs []int64
 	for i := range chunk {
@@ -255,12 +262,7 @@ func (imp *Importer) persistMessageBatch(
 		if beforeMsg != nil {
 			beforeMsg(m)
 		}
-		p, err := imp.prepareSlackMessage(ctx, cc, m, existing, sum)
-		if err != nil {
-			return err
-		}
-		prepared[i] = p
-		batchData[i] = p.data
+		p := prepared[i]
 		if p.wasExisting {
 			existingLiveSMIDs = append(existingLiveSMIDs, p.data.Message.SourceMessageID)
 			if !cc.filesHandledExternally && len(m.Files) == 0 {
