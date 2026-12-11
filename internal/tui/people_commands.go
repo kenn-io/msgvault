@@ -1111,9 +1111,7 @@ func (m Model) handlePeopleFileExported(msg peopleFileExportedMsg) (tea.Model, t
 	result := msg.result
 	if result.retry != nil {
 		// A retry result must pass the same selection checks as the first one.
-		context := msg
-		context.result = ExportResultMsg{}
-		result.retry = tagPeopleFileExport(result.retry, context)
+		result.retry = tagPeopleFileExport(result.retry, msg)
 	}
 	return m.showExportResult(result, func(m *Model) tea.Cmd {
 		m.peopleState.fileOpening = true
