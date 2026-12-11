@@ -874,8 +874,11 @@ func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
 	assert.NotContains(t, view, "[R] Restart")
 }
 
-func TestSettingsRestartReloadFailureDoesNotOfferRestartAgain(t *testing.T) {
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+func TestSettingsRestartReloadFailureReloadsWithR(t *testing.T) {
+	reloaded := restartPendingSnapshot()
+	reloaded.PendingRestart = false
+	reloaded.Fields[0].Value = stringSettingValue("duckdb")
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), reloaded}}
 	model := loadedSettingsModelWithBackend(t, backend)
 	backend.loadErr = errors.New("connection refused")
 
@@ -888,9 +891,19 @@ func TestSettingsRestartReloadFailureDoesNotOfferRestartAgain(t *testing.T) {
 	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
 	assert.NotContains(t, view, "Restart pending")
 	assert.NotContains(t, view, "[R] Restart")
-	_, again := sendKey(t, model, key('R'))
-	assert.Nil(t, again)
+	assert.Contains(t, view, "[R]")
+
+	backend.loadErr = nil
+	model, reload := sendKey(t, model, key('R'))
+	require.NotNil(t, reload)
+	model = sendSettingsMsg(t, model, reload())
+
 	assert.Equal(t, 1, backend.restarts)
+	assert.False(t, model.settings.statusIsError)
+	view = model.renderView()
+	assert.Contains(t, view, "duckdb")
+	assert.NotContains(t, view, "didn't reload")
+	assert.NotContains(t, view, "[R]")
 }
 
 func TestSettingsRestartRechecksSemanticSearchWithR(t *testing.T) {

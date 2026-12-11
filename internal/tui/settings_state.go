@@ -192,6 +192,7 @@ type settingsState struct {
 	saving                bool
 	restarting            bool
 	restartFailed         bool
+	reloadFailed          bool
 	semanticRecheck       bool
 	confirmDiscard        bool
 	narrowFields          bool
@@ -328,7 +329,13 @@ const settingsRestartCheckTimeout = 15 * time.Second
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settings = newSettingsState()
 	m.settings.active = true
+	return m.reloadSettings()
+}
+
+// reloadSettings loads settings again, keeping the rest of the Settings state.
+func (m Model) reloadSettings() (tea.Model, tea.Cmd) {
 	m.settings.loading = true
+	m.settings.status, m.settings.statusIsError = "", false
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
 	requestID := m.settingsRequestID
@@ -352,7 +359,7 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 	if !m.settings.codex.active && !m.settings.peopleControls.active {
 		m.settings.scrollOffset = 0
 	}
-	if msg.err != nil {
+	if m.settings.reloadFailed = msg.err != nil; m.settings.reloadFailed {
 		m.settings.status = "Could not load settings: " + msg.err.Error()
 		m.settings.statusIsError = true
 		return m, nil
@@ -430,7 +437,7 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 	}
 	m.applySettingsSemantic(msg.semantic, msg.semanticErr)
 	m.settings.peopleInferenceStatus, m.settings.pendingRestart = nil, false
-	if msg.reloadErr == nil {
+	if m.settings.reloadFailed = msg.reloadErr != nil; !m.settings.reloadFailed {
 		m.applySettingsSnapshot(msg.snapshot, false)
 	}
 	m.settings.status, m.settings.statusIsError = settingsRestartedStatus(msg)
@@ -893,17 +900,17 @@ func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, er
 	}
 }
 
-// settingsRecheckOffered reports whether R reruns the semantic search check
-// that failed after a restart.
+// settingsRecheckOffered reports whether R reloads settings that failed to
+// load or reruns the semantic search check that failed after a restart.
 func (m Model) settingsRecheckOffered() bool {
 	s := m.settings
-	return s.semanticRecheck && m.refreshSemantic != nil && !s.restarting &&
-		!s.peopleControls.active && !s.codex.active &&
+	return m.settingsBackend != nil && (s.reloadFailed || s.semanticRecheck && m.refreshSemantic != nil) &&
+		!s.restarting && !s.peopleControls.active && !s.codex.active &&
 		!s.loading && !s.saving && !s.editing && !s.confirmDiscard
 }
 
 // settingsRestartKey handles R: restart the daemon when Settings offers it,
-// otherwise rerun the failed semantic search check.
+// otherwise redo whichever check failed.
 func (m Model) settingsRestartKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	switch {
 	case msg.String() != "R":
@@ -911,10 +918,19 @@ func (m Model) settingsRestartKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool
 		next, cmd := m.restartSettingsDaemon()
 		return next, cmd, true
 	case m.settingsRecheckOffered():
-		next, cmd := m.recheckSettingsSemantic()
+		next, cmd := m.settingsRecheck()
 		return next, cmd, true
 	}
 	return m, nil, false
+}
+
+// settingsRecheck redoes the failed check: the settings load first, then the
+// semantic search check.
+func (m Model) settingsRecheck() (tea.Model, tea.Cmd) {
+	if m.settings.reloadFailed {
+		return m.reloadSettings()
+	}
+	return m.recheckSettingsSemantic()
 }
 
 func (m Model) recheckSettingsSemantic() (tea.Model, tea.Cmd) {
