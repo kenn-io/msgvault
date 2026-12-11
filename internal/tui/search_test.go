@@ -414,6 +414,32 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 	}
 }
 
+func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
+	searcher := &recordingSemanticSearcher{err: vector.ErrNotEnabled}
+	model := NewBuilder().WithLevel(levelMessageList).Build()
+	model.semanticSearch = searcher
+	model.activateInlineSearch("search")
+	model.searchMode = searchModeSemantic
+	model.searchInput.SetValue("inv")
+	model.searchRequestID = 1
+
+	updated, _ := model.Update(model.loadSearch("inv")())
+	model = asModel(t, updated)
+	assert.Equal(t, modalNone, model.modal, "an error box would swallow the next typed key")
+
+	updated, _ = model.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	model = asModel(t, updated)
+	assert.Equal(t, "invo", model.searchInput.Value())
+
+	updated, _ = model.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	model = asModel(t, updated)
+	require.False(t, model.inlineSearchActive)
+	updated, _ = model.Update(model.loadSearch("invo")())
+	model = asModel(t, updated)
+	assert.Equal(t, modalError, model.modal)
+	assert.Contains(t, model.modalResult, "msgvault setup providers")
+}
+
 func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

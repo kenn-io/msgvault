@@ -1122,7 +1122,7 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		message accountsLoadedMsg
 		want    []string
 	}{
-		{name: "no sources", want: []string{"msgvault add-account", "<email>", "web UI"}},
+		{name: "no sources", want: []string{"Gmail:", "msgvault add-account", "<email>", "web UI"}},
 		{name: "existing source", message: accountsLoadedMsg{accounts: []query.AccountInfo{{ID: 1, SourceType: "gmail", Identifier: "archive@example.com"}}}, want: []string{"No data"}},
 		{name: "failed source read", message: accountsLoadedMsg{err: errors.New("source read failed")}, want: []string{"No data"}},
 	}
@@ -1153,6 +1153,9 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 			model = asModel(t, updated)
 			view := stripANSI(model.aggregateTableView())
 			assert.Contains(t, strings.Join(strings.Fields(view), " "), "msgvault add-account <email>")
+			if size.width == 40 && size.height == 7 {
+				assert.Contains(t, view, "web UI")
+			}
 			assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))
 		})
 	}

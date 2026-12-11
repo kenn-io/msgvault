@@ -1114,9 +1114,8 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				}
 			}
 			if errors.Is(err, vector.ErrNotEnabled) {
-				// Name the command that turns search by meaning on, first and on its own line,
-				// because the error box neither wraps nor scrolls on short terminals.
-				err = fmt.Errorf("msgvault setup providers\nturns on search by meaning.\n%w", vector.ErrNotEnabled) //nolint:staticcheck // ST1005: the error box shows this line as the next step.
+				// The command goes first because short terminals cut off later lines.
+				err = fmt.Errorf("msgvault setup providers\n%w", vector.ErrNotEnabled) //nolint:staticcheck // ST1005: the error box shows this line as the next step.
 			}
 
 			return searchResultsMsg{
@@ -2019,7 +2018,9 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 		m.searchLoadingMore = false
 	}
 	if msg.err != nil {
-		if active {
+		// An error box over the open search bar would swallow the next typed key;
+		// Enter reruns the search and shows it.
+		if active && !m.inlineSearchActive {
 			m.err = query.HintRepairEncoding(msg.err)
 			m.modal = modalError
 			m.modalResult = m.err.Error()

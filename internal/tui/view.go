@@ -327,23 +327,26 @@ func (m Model) aggregateTableView() string {
 		sb.WriteString("\n")
 		emptyText := "No data"
 		if m.accountsLoaded && len(m.accounts) == 0 {
-			emptyText = "Run msgvault add-account <email> or use the web UI."
+			emptyText = "Gmail: msgvault add-account <email>\nOther sources: web UI."
 		}
 		// Wrap under the three-column indent and keep the footer on short terminals.
 		emptyLines := strings.Split(ansi.Wrap(emptyText, max(m.width-3, 1), ""), "\n")
-		emptyLines = emptyLines[:min(len(emptyLines), max(m.pageSize-1, 1))]
+		emptyLines = emptyLines[:min(len(emptyLines), max(m.pageSize, 1))]
 		for _, line := range emptyLines {
 			sb.WriteString(m.styles.normalRow.Render(padRight("   "+line, m.width)))
 			sb.WriteString("\n")
 		}
 		// Text rows + blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
-		for i := len(emptyLines); i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
-			sb.WriteString("\n")
+		// Text that needs every body row takes the blank info line's place.
+		if len(emptyLines) < m.pageSize {
+			for i := len(emptyLines); i < m.pageSize-1; i++ {
+				sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+				sb.WriteString("\n")
+			}
+			sb.WriteString(m.renderInfoLine("", m.loading))
 		}
-		sb.WriteString(m.renderInfoLine("", m.loading))
-		s := sb.String()
+		s := strings.TrimSuffix(sb.String(), "\n")
 		if m.modal != modalNone {
 			return m.overlayModal(s)
 		}
