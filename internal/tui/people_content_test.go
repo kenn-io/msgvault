@@ -554,6 +554,37 @@ func TestPeopleFileExportCompletionRequiresCurrentPeopleSelection(t *testing.T) 
 		updated := sendMsg(t, changed, result)
 		assert.Equal(t, modalNone, updated.modal)
 	})
+
+	t.Run("tab changed", func(t *testing.T) {
+		changedModel, _ := base.activatePeopleTab(peopleTabActivity)
+		changed := asModel(t, changedModel)
+		updated := sendMsg(t, changed, result)
+		assert.Equal(t, modalNone, updated.modal)
+	})
+
+	t.Run("contact changed", func(t *testing.T) {
+		changed := base
+		other := testPerson(9, "Other Contact")
+		changed.peopleState.participantID = other.ID
+		changed.peopleState.contact = &other
+		updated := sendMsg(t, changed, result)
+		assert.Equal(t, modalNone, updated.modal)
+	})
+
+	t.Run("selection changed", func(t *testing.T) {
+		changed, _ := sendKey(t, base, keyDown())
+		assert.False(t, changed.peopleState.fileOpening)
+		updated := sendMsg(t, changed, result)
+		assert.Equal(t, modalNone, updated.modal)
+	})
+
+	t.Run("valid error", func(t *testing.T) {
+		failed := result
+		failed.result = ExportResultMsg{Err: errors.New("disk full")}
+		updated := sendMsg(t, base, failed)
+		assert.Equal(t, modalExportResult, updated.modal)
+		assert.Contains(t, updated.modalResult, "disk full")
+	})
 }
 
 func TestPeopleFileExportRetryKeepsTheSelectionChecks(t *testing.T) {

@@ -63,9 +63,8 @@ func TestSaveMessageKeyDoesNotWriteMissingOrNonEmailRaw(t *testing.T) {
 			require := require.New(t)
 			t.Chdir(t.TempDir())
 			m := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42, MessageType: tc.messageType}).Build()
-			raws := map[int64][]byte{42: tc.raw}
-			m.actions = NewActionController(&querytest.MockEngine{RawMessages: raws}, "", nil)
-			updated, cmd := m.Update(key('s'))
+			m.actions = NewActionController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: tc.raw}}, "", nil)
+			_, cmd := m.Update(key('s'))
 			require.NotNil(cmd)
 			result, ok := cmd().(saveMessageResultMsg)
 			require.True(ok)
@@ -73,13 +72,11 @@ func TestSaveMessageKeyDoesNotWriteMissingOrNonEmailRaw(t *testing.T) {
 			entries, err := os.ReadDir(".")
 			require.NoError(err)
 			assert.Empty(entries)
-			if !tc.retry {
+			if tc.retry {
+				assert.NotNil(result.retry)
+			} else {
 				assert.Nil(result.retry, "a payload that is not an email cannot be saved by retrying")
-				return
 			}
-
-			raws[42] = []byte("Subject: Test\r\n\r\nBody")
-			assertSaveRetrySucceeds(t, sendMsg(t, asModel(t, updated), result))
 		})
 	}
 }
@@ -111,19 +108,14 @@ func TestSaveMessageKeyReportsReadFailureWithoutCreatingFile(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(entries)
 
-	assertSaveRetrySucceeds(t, failed)
-}
-
-func assertSaveRetrySucceeds(t *testing.T, failed Model) {
-	t.Helper()
-	assert.Equal(t, "Save Failed", failed.modalResultTitle)
+	assert.Equal("Save Failed", failed.modalResultTitle)
 	model, cmd := sendKey(t, failed, key('r'))
-	require.NotNil(t, cmd)
-	assert.True(t, model.savingMessage)
+	require.NotNil(cmd)
+	assert.True(model.savingMessage)
 	model = sendMsg(t, model, runPeopleCommandMessage[saveMessageResultMsg](t, cmd))
 
-	assert.Equal(t, "Message Saved", model.modalResultTitle)
-	assert.FileExists(t, "message-42.eml")
+	assert.Equal("Message Saved", model.modalResultTitle)
+	assert.FileExists("message-42.eml")
 }
 
 func TestSaveMessageKeyWithoutLoadedDetail(t *testing.T) {

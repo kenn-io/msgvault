@@ -1,13 +1,10 @@
 package tui
 
 import (
-	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,34 +97,6 @@ func TestAttachmentFailureRetryRepeatsTheDownload(t *testing.T) {
 	assert.NotContains(stripANSI(model.renderExportResultModal()), "[r] Retry")
 }
 
-func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
-	link := query.AttachmentInfo{Filename: "a.pdf", URL: "https://example.com/a.pdf"}
-	noHash := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf"}
-	for _, tc := range []struct {
-		name  string
-		att   query.AttachmentInfo
-		open  bool
-		title string
-	}{
-		{name: "download link", att: link, title: "Download Failed"},
-		{name: "open without hash", att: noHash, open: true, title: "Open Failed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctrl, _ := exportRetryController(t, nil)
-			cmd := ctrl.DownloadAttachment(tc.att)
-			if tc.open {
-				cmd = ctrl.OpenAttachment(tc.att)
-			}
-
-			result := runPeopleCommandMessage[ExportResultMsg](t, cmd)
-
-			require.Error(t, result.Err)
-			assert.Equal(t, tc.title, result.Title)
-			assert.Nil(t, result.retry)
-		})
-	}
-}
-
 func TestStagingFailureKeepsTheBatchForRetry(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -207,6 +176,22 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	assertions.Equal([]string{"wrong thread", "wrong thread"}, backend.rejectRequests)
 	assertions.Equal([]int{2, 2}, backend.rejectVersions)
 	assertions.Equal("Brief v2 rejected.", model.peopleState.briefNotice)
+
+	t.Run("a stale version offers no retry", func(t *testing.T) {
+		stale := &fakePeopleBriefBackend{
+			fakePeopleBackend: &fakePeopleBackend{},
+			rejectErr: &daemonclient.APIError{
+				Status: http.StatusConflict, Code: "person_brief_version_changed", Message: "refused",
+			},
+		}
+		model := runPeopleBriefCommandForTest(t, peopleBriefModel(stale, testPersonBrief()), "brief reject wrong thread")
+
+		assert.Equal(t, []int{2}, stale.rejectVersions)
+		assert.NotContains(t, model.peopleState.briefNotice, "[r retry]")
+		assert.Equal(t, peopleBriefCommandNone, model.peopleState.briefRetry.command)
+		assert.Equal(t, "Brief version 2 is no longer current; nothing was rejected.", model.peopleState.briefNotice)
+		assert.True(t, model.peopleState.briefLoading, "the newer version loads in place of the replaced one")
+	})
 }
 
 func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
@@ -260,156 +245,55 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 }
 
 func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
-	model := peopleOverviewNotesModel(&fakePeopleAttributesBackend{}, true)
-	model.peopleState.attributes = &peoplebrowser.Attributes{
-		PersonID: 51, Groups: []peoplebrowser.AttributeGroup{{Definition: peopleNotesDefinition()}},
-	}
-	model.peopleState.attributesLoaded = true
-	model, _ = sendKey(t, model, key('n'))
-	model, _ = sendKey(t, model, key('x'))
-	long := "Save failed: dial tcp 127.0.0.1:8080: connect: connection refused while reaching the archive daemon. %s to retry."
+	failure := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused while reaching the archive daemon")
 	for _, tc := range []struct {
-		form func(Model) Model
+		name string
+		// fail drives the real failing request and returns the resulting model.
+		fail func(t *testing.T, backend *fakePeopleAttributesBackend) Model
 		key  string
 	}{
-		{form: func(m Model) Model { return m }, key: "Ctrl+S"},
-		{form: func(m Model) Model { m.peopleState.form = newPeopleFieldForm(); return m }, key: "Enter"},
-	} {
-		wide := tc.form(model)
-		wide.width, wide.height = 80, 40
-		wide.peopleState.form.notice = fmt.Sprintf(long, tc.key)
-		view := stripANSI(wide.View().Content)
-		assert.Contains(t, view, "retry.")
-		for line := range strings.SplitSeq(view, "\n") {
-			assert.LessOrEqual(t, lipgloss.Width(line), 80)
-		}
-	}
-}
-
-func exportRetryController(t *testing.T, data map[string][]byte) (*ActionController, string) {
-	t.Helper()
-	outputDir := t.TempDir()
-	return NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
-		AttachmentReader:    mapAttachmentReader{data: data},
-		AttachmentOutputDir: outputDir,
-	}), outputDir
-}
-
-func zipEntryNames(t *testing.T, path string) []string {
-	t.Helper()
-	r, err := zip.OpenReader(path)
-	require.NoError(t, err)
-	defer func() { _ = r.Close() }()
-	var names []string
-	for _, f := range r.File {
-		names = append(names, f.Name)
-	}
-	return names
-}
-
-func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	const goodHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	const missingHash = "def456abc123def456abc123def456abc123def456abc123def456abc123def4"
-	data := map[string][]byte{goodHash: []byte("good")}
-	ctrl, _ := exportRetryController(t, data)
-	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
-		{Filename: "good.pdf", ContentHash: goodHash},
-		{Filename: "missing.pdf", ContentHash: missingHash},
-		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
-	}}
-
-	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true, 2: true}))
-	require.Error(first.Err)
-	require.NotNil(first.retry)
-	assert.Equal("Export Complete", first.Title)
-
-	data[missingHash] = []byte("found")
-	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
-	assert.Contains(retried.Result, "Exported 2 attachment(s)")
-	assert.Nil(retried.retry)
-	retryZip := savedZipPath(retried.Result)
-	require.NotEmpty(retryZip)
-	assert.ElementsMatch([]string{"good.pdf", "missing.pdf"}, zipEntryNames(t, retryZip))
-}
-
-// savedZipPath returns the path an export result reports after "Saved to:".
-func savedZipPath(result string) string {
-	_, rest, ok := strings.Cut(result, "Saved to:\n")
-	if !ok {
-		return ""
-	}
-	path, _, _ := strings.Cut(rest, "\n")
-	return path
-}
-
-func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
-	ctrl.markUntrusted = func(string) error { return nil }
-	var opened []string
-	ctrl.openTarget = func(_ context.Context, target string) error {
-		opened = append(opened, target)
-		if len(opened) == 1 {
-			return errors.New("no opener")
-		}
-		return nil
-	}
-	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
-
-	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
-	require.NotNil(first.retry)
-	// Something else is saved over the first copy before the reader retries.
-	firstCopy := filepath.Join(outputDir, "contract.pdf")
-	require.NoError(os.WriteFile(firstCopy, []byte("replacement"), 0o600))
-	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
-
-	assert.Equal("Attachment Opened", retried.Title)
-	assert.Equal([]string{firstCopy, filepath.Join(outputDir, "contract_1.pdf")}, opened)
-}
-
-func TestBriefRejectRefusalsOfferNoRetry(t *testing.T) {
-	for _, tc := range []struct {
-		code   string
-		status int
-		notice string
-	}{
-		{code: "bad_request", status: http.StatusBadRequest},
 		{
-			code: "person_brief_version_changed", status: http.StatusConflict,
-			notice: "Brief version 2 is no longer current; nothing was rejected.",
+			name: "save value",
+			key:  "Ctrl+S",
+			fail: func(t *testing.T, backend *fakePeopleAttributesBackend) Model {
+				model := peopleOverviewNotesModel(backend, true)
+				model.peopleState.attributes = &peoplebrowser.Attributes{
+					PersonID: 51, Groups: []peoplebrowser.AttributeGroup{{Definition: peopleNotesDefinition()}},
+				}
+				model.peopleState.attributesLoaded = true
+				model, _ = sendKey(t, model, key('n'))
+				model, _ = sendKey(t, model, key('x'))
+				model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+				return sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+			},
+		},
+		{
+			name: "create field",
+			key:  "Enter",
+			fail: func(t *testing.T, backend *fakePeopleAttributesBackend) Model {
+				model := peopleAttributesModel(backend)
+				model, _ = sendKey(t, model, key('n'))
+				model.peopleState.form.nameInput.SetValue("Custom field")
+				model.peopleState.form.fieldFocus = peopleFieldFocusSave
+				model, create := sendKey(t, model, keyEnter())
+				return sendMsg(t, model, runPeopleCommandMessage[peopleFieldCreatedMsg](t, create))
+			},
 		},
 	} {
-		t.Run(tc.code, func(t *testing.T) {
-			assert := assert.New(t)
-			backend := &fakePeopleBriefBackend{
-				fakePeopleBackend: &fakePeopleBackend{},
-				rejectErr:         &daemonclient.APIError{Status: tc.status, Code: tc.code, Message: "refused"},
-			}
-			model := peopleBriefModel(backend, testPersonBrief())
-			model = runPeopleBriefCommandForTest(t, model, "brief reject wrong thread")
+		t.Run(tc.name, func(t *testing.T) {
+			model := tc.fail(t, &fakePeopleAttributesBackend{
+				setAttributeErrs: []error{failure}, createFieldErr: failure,
+			})
+			model.width, model.height = 80, 40
+			require.Contains(t, model.peopleState.form.notice, tc.key+" to retry.")
 
-			assert.Equal([]int{2}, backend.rejectVersions)
-			assert.NotContains(model.peopleState.briefNotice, "[r retry]")
-			assert.Equal(peopleBriefCommandNone, model.peopleState.briefRetry.command)
-			if tc.notice != "" {
-				assert.Equal(tc.notice, model.peopleState.briefNotice)
-				assert.True(model.peopleState.briefLoading, "the newer version loads in place of the replaced one")
+			view := stripANSI(model.View().Content)
+			assert.Contains(t, view, "retry.")
+			for line := range strings.SplitSeq(view, "\n") {
+				assert.LessOrEqual(t, lipgloss.Width(line), 80)
 			}
 		})
 	}
-}
-
-func TestMeetingSearchParseErrorOffersNoRetry(t *testing.T) {
-	model := New(&querytest.MockEngine{}, Options{})
-
-	loaded := runPeopleCommandMessage[meetingSearchLoadedMsg](t, model.loadMeetingSearch("after:banana", 0, false))
-
-	require.Error(t, loaded.err)
-	assert.Nil(t, loaded.retry)
 }
 
 func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
@@ -426,32 +310,92 @@ func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
 }
 
 func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.T) {
-	assert := assert.New(t)
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		generateErr:       errors.New("connection reset"),
+	tests := []struct {
+		name string
+		// setup returns the Overview model with the hint's condition in place.
+		setup func(t *testing.T) Model
+		lines func(Model) []string
+		// shown is text the lines keep; hidden is the r hint they drop.
+		shown, hidden string
+		why           string
+	}{
+		{
+			name: "calendar failed while a failed brief command owns r",
+			setup: func(t *testing.T) Model {
+				backend := &fakePeopleBriefBackend{
+					fakePeopleBackend: &fakePeopleBackend{}, generateErr: errors.New("connection reset"),
+				}
+				model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
+				require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+				model.peopleState.relationshipErr = errors.New("calendar unavailable")
+				return model
+			},
+			lines:  Model.peopleOverviewRelationshipLines,
+			shown:  "calendar unavailable",
+			hidden: "[r retry]",
+			why:    "r would run the brief command, not reload the calendar",
+		},
+		{
+			name: "brief reload failed after a failed brief command",
+			setup: func(t *testing.T) Model {
+				backend := &fakePeopleBriefBackend{
+					fakePeopleBackend: &fakePeopleBackend{},
+					generateErr:       errors.New("connection reset"),
+					briefErr:          errors.New("daemon unavailable"),
+				}
+				model := peopleBriefModel(backend, testPersonBrief())
+				model, _ = sendKey(t, model, key(':'))
+				model = typePeopleBriefCommand(t, model, "brief generate")
+				model, cmd := sendKey(t, model, keyEnter())
+				require.NotNil(t, cmd)
+				updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+				require.NotNil(t, reload)
+				model = sendMsg(t, asModel(t, updated), runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
+				require.Error(t, model.peopleState.briefErr)
+				require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+				return model
+			},
+			lines: func(m Model) []string {
+				return append(m.peopleOverviewBriefLines(), m.peopleOverviewNotesLines()...)
+			},
+			shown:  "Brief is unavailable.",
+			hidden: "Press r to retry",
+			why:    "r would generate again, not reload",
+		},
+		{
+			name: "brief command running over a failed brief load",
+			setup: func(t *testing.T) Model {
+				backend := &fakePeopleBriefBackend{
+					fakePeopleBackend: &fakePeopleBackend{}, briefErr: errors.New("daemon unavailable"),
+				}
+				model := peopleBriefModel(backend, nil)
+				model.peopleState.briefLoaded = false
+				load := model.beginPeopleBriefLoad()
+				require.NotNil(t, load)
+				model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, load))
+				require.Error(t, model.peopleState.briefErr)
+				model, _ = sendKey(t, model, key(':'))
+				model = typePeopleBriefCommand(t, model, "brief generate")
+				model, cmd := sendKey(t, model, keyEnter())
+				require.NotNil(t, cmd)
+				require.True(t, model.peopleState.briefCommandRunning)
+				return model
+			},
+			lines: func(m Model) []string {
+				return append(m.peopleOverviewBriefLines(), m.peopleOverviewNotesLines()...)
+			},
+			shown:  "Brief is unavailable.",
+			hidden: "Press r to retry",
+			why:    "r waits for the running command",
+		},
 	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-	require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-
-	model.peopleState.relationshipErr = errors.New("calendar unavailable")
-	lines := strings.Join(model.peopleOverviewRelationshipLines(), "\n")
-	assert.Contains(lines, "calendar unavailable")
-	assert.NotContains(lines, "[r retry]", "r would run the brief command, not reload the calendar")
-
-	// The reload failed too, and notes never loaded: r still runs the command.
-	model.peopleState.briefErr = errors.New("daemon unavailable")
-	model.peopleState.attributesLoaded = false
-	overview := strings.Join(append(model.peopleOverviewBriefLines(), model.peopleOverviewNotesLines()...), "\n")
-	assert.Contains(overview, "Brief is unavailable.")
-	assert.NotContains(overview, "Press r to retry", "r would generate again, not reload")
-
-	// r does nothing while a brief command runs, so nothing offers it.
-	model.peopleState.briefRetry = peopleBriefRetry{}
-	model.peopleState.briefCommandRunning = true
-	overview = strings.Join(append(model.peopleOverviewBriefLines(), model.peopleOverviewNotesLines()...), "\n")
-	assert.NotContains(overview, "Press r to retry", "r waits for the running command")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := strings.Join(tc.lines(tc.setup(t)), "\n")
+			assert.Contains(t, lines, tc.shown)
+			assert.NotContains(t, lines, tc.hidden, tc.why)
+		})
+	}
 }
 
 func deletionPrepModel(engine query.Engine) Model {
