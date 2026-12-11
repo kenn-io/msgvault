@@ -149,7 +149,7 @@ func (f messageSendFixture) run(t *testing.T, req api.CLIRunRequest, flags ...st
 func TestMessageSendDeliversAdmittedText(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := newMessageSendFixture(t, "direct_chat")
-	output, events, err := f.run(t, api.CLIRunRequest{}, "--body", "On my way")
+	output, events, err := f.run(t, api.CLIRunRequest{}, "--body", "On my way", "--log-level=debug", "--verbose", "--log-sql", "--log-sql-slow-ms=5")
 	require.NoError(err)
 	require.Len(events, 1)
 	assert.Equal(cliStreamStdout, events[0].Type)
@@ -192,6 +192,8 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 		conversationType   string
 		setup              func(t *testing.T, f messageSendFixture) api.CLIRunRequest
 		flags              []string
+		// reply names an archived --reply-to target outside the sent chat.
+		reply string
 	}{
 		{name: "person not approved", code: "draft_required", reason: "draft_required",
 			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
@@ -226,7 +228,9 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 				return api.CLIRunRequest{Grant: &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}}}
 			}},
 		{name: "relative file without working directory", code: "invalid_args", flags: []string{"--file", "photo.jpg"}},
-		{name: "reply outside chat", code: "invalid_reply_target", flags: []string{"--body", "hi", "--reply-to", "999999"}},
+		{name: "reply in another chat", code: "invalid_reply_target", reply: "other_chat"},
+		{name: "reply from another source", code: "invalid_reply_target", reply: "other_source"},
+		{name: "missing reply", code: "invalid_reply_target", reply: "missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -243,6 +247,9 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 			if flags == nil {
 				flags = []string{"--body", "On my way"}
 			}
+			if tc.reply != "" {
+				flags = append(flags, "--reply-to", strconv.FormatInt(messageSendReplyOutsideChat(t, f, tc.reply), 10))
+			}
 			output, _, err := f.run(t, req, flags...)
 			assertBeeperDraftCode(t, err, tc.code)
 			if tc.reason != "" {
@@ -255,6 +262,30 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 			require.Empty(f.beeper.requests)
 		})
 	}
+}
+
+// messageSendReplyOutsideChat returns the ID of an archived message that the
+// sent chat cannot reply to: one in another chat of the same source, one in
+// the same chat ID under another source, or an ID that was never archived.
+func messageSendReplyOutsideChat(t *testing.T, f messageSendFixture, where string) int64 {
+	t.Helper()
+	sourceID, chat := f.source.ID, "!other:beeper.local"
+	switch where {
+	case "missing":
+		return 999999
+	case "other_source":
+		other, err := f.store.GetOrCreateSource("beeper", "other-account")
+		require.NoError(t, err)
+		sourceID, chat = other.ID, messageSendTestChat
+	}
+	conversationID, err := f.store.EnsureConversationWithType(sourceID, chat, "direct_chat", "Other chat")
+	require.NoError(t, err)
+	id, err := f.store.UpsertMessage(&store.Message{
+		ConversationID: conversationID, SourceID: sourceID, SourceMessageID: messageSendTestReply,
+		MessageType: "beeper", SentAt: sql.NullTime{Time: messageSendTestSentAt, Valid: true},
+	})
+	require.NoError(t, err)
+	return id
 }
 
 func TestMessageSendProviderOutcomes(t *testing.T) {
@@ -310,4 +341,20 @@ func TestParseMessageSendArgs(t *testing.T) {
 	intent, err := parseMessageSendArgs([]string{"message", "send", "--source-id=7", "--to= chat ", "--file=/tmp/x", "--json"})
 	require.NoError(t, err)
 	assert.Equal(t, messageSendIntent{SourceID: 7, SourceIDSet: true, To: "chat", File: "/tmp/x", JSON: true}, intent)
+	// The client forwards root logging flags; boolean ones never take a value.
+	for _, logging := range [][]string{
+		{"--log-level", "debug"},
+		{"--log-level=warn"},
+		{"--verbose", "--log-sql"},
+		{"--verbose=false"},
+		{"--log-sql-slow-ms", "5"},
+		{"--log-sql-slow-ms=250"},
+	} {
+		args := append([]string{"message", "send"}, logging...)
+		intent, err := parseMessageSendArgs(append(args, "--source-id", "7", "--to", "chat", "--body", "hi"))
+		require.NoError(t, err, "flags: %v", logging)
+		assert.Equal(t, messageSendIntent{SourceID: 7, SourceIDSet: true, To: "chat", Body: "hi"}, intent)
+	}
+	_, err = parseMessageSendArgs([]string{"message", "send", "--source-id", "7", "--to", "chat", "--body", "hi", "--verbose=maybe"})
+	assertBeeperDraftCode(t, err, "invalid_args")
 }

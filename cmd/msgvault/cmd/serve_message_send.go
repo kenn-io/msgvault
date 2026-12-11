@@ -64,13 +64,17 @@ func parseMessageSendArgs(args []string) (messageSendIntent, error) {
 			return invalidMessageSendArgs("--%s given more than once", name)
 		}
 		seen[name] = true
-		if name == "json" {
-			intent.JSON = true
+		// Boolean flags never take the next argument as their value.
+		switch name {
+		case "json", "verbose", "log-sql":
+			enabled := true
 			if hasValue {
-				enabled, err := strconv.ParseBool(value)
-				if err != nil {
-					return invalidMessageSendArgs("--json accepts one boolean value")
+				var err error
+				if enabled, err = strconv.ParseBool(value); err != nil {
+					return invalidMessageSendArgs("--%s accepts one boolean value", name)
 				}
+			}
+			if name == "json" {
 				intent.JSON = enabled
 			}
 			continue
@@ -100,6 +104,8 @@ func parseMessageSendArgs(args []string) (messageSendIntent, error) {
 			intent.Body = value
 		case "file":
 			intent.File = value
+		case "log-level", "log-sql-slow-ms":
+			// The client forwards root logging flags; the daemon's own logging applies.
 		default:
 			return invalidMessageSendArgs("unknown flag --%s", name)
 		}
