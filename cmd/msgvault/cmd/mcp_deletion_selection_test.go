@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -150,6 +151,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	assert.Contains(t, staged.NextStep, "msgvault deletion cancel "+staged.BatchID)
 	listed := manifests()
 	require.Len(t, listed, 1)
+	assert.Equal(t, staged.BatchID, listed[0].ID)
 	assert.Equal(t, []string{"second"}, listed[0].GmailIDs)
 	assert.Equal(t, "selection: all_matching", listed[0].Description)
 
@@ -164,12 +166,12 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	}](t, call(session, "stage_deletion", map[string]any{"selection": explicit}))
 	assert.Contains(t, disclosure, fmt.Sprintf("Query: %q (full_text)", subject))
 	assert.Contains(t, disclosure, "Selected rows: "+searched.Rows[0].Key)
-	for _, manifest := range manifests() {
-		if manifest.ID == staged.BatchID {
-			assert.Equal(t, "query: "+strings.Repeat("a", 42), manifest.Description)
-			assert.Equal(t, []string{strings.TrimPrefix(searched.Rows[0].Key, fmt.Sprintf("source:%d:message:", source.ID))}, manifest.GmailIDs)
-		}
-	}
+	listed = manifests()
+	require.Len(t, listed, 2)
+	explicitIndex := slices.IndexFunc(listed, func(manifest *deletion.Manifest) bool { return manifest.ID == staged.BatchID })
+	require.NotEqual(t, -1, explicitIndex, "no saved deletion plan for batch %q", staged.BatchID)
+	assert.Equal(t, "query: "+strings.Repeat("a", 42), listed[explicitIndex].Description)
+	assert.Equal(t, []string{strings.TrimPrefix(searched.Rows[0].Key, fmt.Sprintf("source:%d:message:", source.ID))}, listed[explicitIndex].GmailIDs)
 
 	// A selection explored before the archive changed is refused unchanged.
 	addMessage("third")
