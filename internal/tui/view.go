@@ -270,6 +270,15 @@ func (m Model) buildBreadcrumb() string {
 	}
 }
 
+// moreSearchResultsHint says how to see more search results, or to search
+// again once a restart has turned semantic search off.
+func (m Model) moreSearchResultsHint() string {
+	if m.searchMode == searchModeSemantic && m.semanticSearch == nil {
+		return "semantic search is off, / to search again"
+	}
+	return "PgDn for more"
+}
+
 // buildStatsString builds the stats summary string for the header.
 func (m Model) buildStatsString() string {
 	if m.searchQuery != "" && m.searchMode == searchModeSemantic {
@@ -675,7 +684,7 @@ func (m Model) messageListView() string {
 		} else if m.searchTotalCount == 0 {
 			infoContent += " (0 results)"
 		} else if m.searchTotalCount == -1 {
-			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))
+			infoContent += fmt.Sprintf(" (%d+ results, %s)", len(m.messages), m.moreSearchResultsHint())
 		}
 		switch m.searchMode {
 		case searchModeFast:

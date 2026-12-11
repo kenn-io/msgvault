@@ -2011,3 +2011,28 @@ func TestSearchLiteralORWarning(t *testing.T) {
 	model.searchMode = searchModeSemantic
 	assert.NotContains(t, model.View().Content, "OR was matched as a literal word")
 }
+
+func TestSemanticResultsStopPagingOnceSemanticSearchIsOff(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(
+			query.MessageSummary{ID: 2, Subject: "higher-ranked"},
+			query.MessageSummary{ID: 1, Subject: "lower-ranked"},
+		).WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.searchTotalCount = -1
+	model.searchOffset = 2
+	model.semanticSearch = nil // a restart turned semantic search off
+	wantMessages := append([]query.MessageSummary(nil), model.messages...)
+
+	model, cmd := applyMessageListKeyWithCmd(t, model, key('j'))
+
+	assert.Nil(t, cmd, "no page may load once semantic search is off")
+	assert.False(t, model.searchLoadingMore)
+	assert.Equal(t, searchModeSemantic, model.searchMode)
+	assert.Equal(t, wantMessages, model.messages)
+	view := model.View().Content
+	assert.Contains(t, view, "[Semantic: active messages only]")
+	assert.NotContains(t, view, "PgDn for more")
+	assert.Contains(t, view, "semantic search is off, / to search again")
+}
