@@ -264,7 +264,7 @@ func TestPersonBriefKeepsOneCurrentVersionPerPerson(t *testing.T) {
 	assert.Equal(first.ID, current.ID)
 }
 
-func TestPersonBriefRejectionAppliesToCurrentVersionOnly(t *testing.T) {
+func TestPersonBriefRejectionVersionAndRetry(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newPersonBriefFixture(t, "reject")

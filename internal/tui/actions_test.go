@@ -650,45 +650,20 @@ func TestExportAttachments_NoSelection(t *testing.T) {
 }
 
 func TestExportAttachments_ErrBehavior(t *testing.T) {
-	tests := []struct {
-		name        string
-		attachments []query.AttachmentInfo
-	}{
-		{
-			name: "invalid content hash sets Err",
-			attachments: []query.AttachmentInfo{
-				{ID: 1, Filename: "file.pdf", ContentHash: ""},
-			},
-		},
+	require := require.New(t)
+	assert := assert.New(t)
+	env := newTestEnv(t)
+	detail := &query.MessageDetail{
+		ID: 1, Subject: "Test",
+		Attachments: []query.AttachmentInfo{{ID: 1, Filename: "file.pdf", ContentHash: ""}},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			env := newTestEnv(t)
-			detail := &query.MessageDetail{
-				ID:          1,
-				Subject:     "Test",
-				Attachments: tt.attachments,
-			}
-			selection := make(map[int]bool)
-			for i := range tt.attachments {
-				selection[i] = true
-			}
-
-			cmd := env.Ctrl.ExportAttachments(detail, selection)
-			require.NotNil(cmd)
-
-			msg := cmd()
-			result, ok := msg.(ExportResultMsg)
-			require.True(ok, "expected ExportResultMsg, got %T", msg)
-
-			require.Error(result.Err)
-			// Every failure here is a skip, so nothing is worth retrying.
-			assert.Nil(result.retry)
-		})
-	}
+	cmd := env.Ctrl.ExportAttachments(detail, map[int]bool{0: true})
+	require.NotNil(cmd)
+	msg := cmd()
+	result, ok := msg.(ExportResultMsg)
+	require.True(ok, "expected ExportResultMsg, got %T", msg)
+	require.Error(result.Err)
+	assert.Nil(result.retry)
 }
 
 func TestExportAttachments_FullSuccess(t *testing.T) {
@@ -1057,6 +1032,9 @@ func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 	require.Error(first.Err)
 	require.NotNil(first.retry)
 	assert.Equal("Export Complete", first.Title)
+	firstZip := savedZipPath(first.Result)
+	require.NotEmpty(firstZip)
+	assert.Equal([]string{"good.pdf"}, zipEntryNames(t, firstZip))
 
 	data[missingHash] = []byte("found")
 	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
