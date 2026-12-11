@@ -1343,6 +1343,22 @@ it.each([
   expect(localPosts(seen)).toHaveLength(1);
 });
 
+it('builds the index after a failed local status read without turning on local search', async () => {
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    if (path === '/api/v1/cli/run') return new Response('{"type":"complete"}\n');
+    if (path === '/api/v1/embeddings/local' && request.method === 'GET') return Response.json({ error: 'unavailable', message: 'toml: line 3: expected value but found "=" instead' }, { status: 503 });
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(1));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Build index, Search by meaning' })).toHaveProperty('disabled', false));
+  expect(localPosts(seen)).toEqual([]);
+});
+
 it('offers Retry after a manual index build fails and drops it once a build succeeds', async () => {
   let runs = 0;
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
@@ -1358,7 +1374,7 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined());
   expect(screen.getByRole('alert').textContent).toContain('disk full');
   await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
-  expect(within(row()).getByText('The last build failed, so Retry rebuilds the whole semantic index. This can take a while.')).toBeDefined();
+  expect(within(row()).getByText('Retry rebuilds the whole message index, which can take a while.')).toBeDefined();
   await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
   expect(screen.queryByRole('alert')).toBeNull();

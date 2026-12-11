@@ -651,7 +651,7 @@ work has finished. While the tab is visible, the UI polls source status with
 bounded backoff to show the run and live progress without opening a streaming
 connection; polling pauses when the tab is hidden and resumes when you return.
 Status and **Sync now** requests time out after 20 seconds. If a sync fails to
-start, **Sync now** becomes **Retry**; select **Refresh** to check source status
+start, **Sync now** becomes **Retry**; select **Refresh status** to check source status
 without starting another sync. If
 **Sync now** times out, refresh before trying again; the daemon may have
 accepted the request. A failed first load keeps its error on screen until you

@@ -330,9 +330,9 @@
       await clearLocalBuildError();
     });
   }
-  // The daemon keeps a failed setup's error until setup runs again; with search already on, setup only clears it.
+  // The daemon keeps a failed setup's error until setup runs again, so rerun setup only when that error is showing.
   async function clearLocalBuildError(): Promise<void> {
-    if (localError) await turnOnLocalSearch();
+    if (localStatus?.error) await turnOnLocalSearch();
   }
 
   $effect(() => {
