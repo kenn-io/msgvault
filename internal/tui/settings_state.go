@@ -941,11 +941,3 @@ func (m Model) handleSettingsSemanticChecked(msg settingsSemanticCheckedMsg) (te
 	}
 	return m, nil
 }
-
-// handleSettingsRestartMsg routes the messages a restart produces.
-func (m Model) handleSettingsRestartMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if checked, ok := msg.(settingsSemanticCheckedMsg); ok {
-		return m.handleSettingsSemanticChecked(checked)
-	}
-	return m.handleSettingsRestarted(msg.(settingsRestartedMsg))
-}
