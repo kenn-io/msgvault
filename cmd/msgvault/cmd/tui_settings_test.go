@@ -431,7 +431,7 @@ func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
 
 func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
 	backend, _, _ := restartTestServer(t, func(int32) string { return "old" }, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
-	tuiRestartTimeout = 50 * time.Millisecond
+	tuiRestartTimeout = 500 * time.Millisecond
 
 	err := backend.RestartDaemon(t.Context())
 

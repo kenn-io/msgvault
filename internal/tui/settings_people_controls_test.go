@@ -284,7 +284,7 @@ func TestSettingsPeopleControlsOfferRestartOnlyWhenIdle(t *testing.T) {
 	backend := &fakePeopleInferenceControlBackend{
 		loads: []SettingsSnapshot{settingsFixture()},
 		status: PeopleInferenceStatus{Configured: "codex-profile", ConfiguredFingerprint: "fp-1", ConfiguredEnabled: true,
-			Running: "codex-profile", RunningFingerprint: "fp-1", RunningEnabled: true},
+			Running: "codex-profile", RunningFingerprint: "fp-1", RunningEnabled: true, PendingRestart: true},
 	}
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
 	model.settingsBackend = backend
