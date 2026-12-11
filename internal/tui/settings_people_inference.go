@@ -89,6 +89,7 @@ type codexSettingsState struct {
 	profile      string
 	disclosure   PeopleInferenceDisclosure
 	consented    bool
+	selecting    bool
 	status       PeopleInferenceStatus
 	message      string
 	ctx          context.Context
@@ -159,7 +160,9 @@ func (m Model) closeCodexSettings() (Model, tea.Cmd) {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	if s.stage == "selected" {
+	// A refresh from any step can report a pending restart; carry it back so
+	// Settings offers R.
+	if s.stage == "selected" || s.status.PendingRestart {
 		status := s.status
 		m.settings.peopleInferenceStatus = &status
 	}
@@ -297,6 +300,9 @@ func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			}
 		}
 	case "s":
+		if s.selecting || s.stage == "selected" {
+			return m, nil
+		}
 		if !s.consented {
 			m.settings.scrollOffset = 0
 			if s.disclosure.Fingerprint == "" {
@@ -307,6 +313,7 @@ func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			return m, nil
 		}
 		profile := s.disclosure.Profile
+		s.selecting = true
 		return m, func() tea.Msg {
 			if err := backend.SelectCodexProfile(ctx, profile); err != nil {
 				return codexSelectedMsg{err: err, requestID: id}
@@ -534,6 +541,7 @@ func (m Model) handleCodexSettingsMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !s.active || requestID != s.requestID {
 			return m, nil
 		}
+		s.selecting = false
 		m.settings.scrollOffset = 0
 		if v.err != nil {
 			s.recordMutationError(v.err)
@@ -580,7 +588,7 @@ func (m Model) codexSettingsParts() (string, string, string, int) {
 		lines = append(lines, textutil.SanitizeTerminalMultiline(s.message))
 	}
 	if s.status.PendingRestart {
-		lines = append(lines, settingsRestartNotice)
+		lines = append(lines, m.settingsRestartNoticeText())
 	}
 	focus := settingsWrappedRows(lines, max(m.width, 20))
 	switch s.stage {
@@ -656,5 +664,5 @@ func (m Model) codexSettingsParts() (string, string, string, int) {
 	if actions != "" {
 		actions += "\n"
 	}
-	return m.styles.titleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return", focus
+	return m.styles.titleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return" + m.settingsRestartAction(), focus
 }

@@ -279,3 +279,29 @@ func (b *fakePeopleInferenceControlBackend) RemovePeopleInferenceProfile(_ conte
 	b.status.PendingRestart = true
 	return b.status, nil
 }
+
+func TestSettingsPeopleControlsOfferRestartOnlyWhenIdle(t *testing.T) {
+	backend := &fakePeopleInferenceControlBackend{
+		loads: []SettingsSnapshot{settingsFixture()},
+		status: PeopleInferenceStatus{Configured: "codex-profile", ConfiguredFingerprint: "fp-1", ConfiguredEnabled: true,
+			Running: "codex-profile", RunningFingerprint: "fp-1", RunningEnabled: true},
+	}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model, load := sendKey(t, model, key('i'))
+	model = sendSettingsMsg(t, model, load())
+	model, _ = sendKey(t, model, key('d'))
+	model, disable := sendKey(t, model, key('y'))
+	require.NotNil(t, disable)
+
+	model, cmd := sendKey(t, model, key('R'))
+	assert.Nil(t, cmd, "R restarted during an unresolved change")
+	assert.True(t, model.settings.peopleControls.pending)
+
+	model = sendSettingsMsg(t, model, disable())
+	assert.Contains(t, stripANSI(model.renderView()), "[R] Restart")
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	assert.False(t, model.settings.peopleControls.active)
+	assert.True(t, model.settings.restarting)
+}

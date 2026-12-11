@@ -672,14 +672,13 @@ type fakeSettingsBackend struct {
 	save      SettingsSnapshot
 	saves     []fakeSettingsSave
 
-	restart    SettingsSnapshot
 	restartErr error
 	restarts   int
 }
 
-func (b *fakeSettingsBackend) RestartDaemon(context.Context) (SettingsSnapshot, error) {
+func (b *fakeSettingsBackend) RestartDaemon(context.Context) error {
 	b.restarts++
-	return b.restart, b.restartErr
+	return b.restartErr
 }
 
 type fakeSettingsSave struct {
@@ -778,7 +777,6 @@ func restartPendingSnapshot() SettingsSnapshot {
 	return SettingsSnapshot{
 		ETag:           "etag-1",
 		PendingRestart: true,
-		InstanceID:     "old",
 		Groups:         []SettingsGroup{{ID: "archive", Label: "Archive"}},
 		Fields: []SettingField{{
 			Key: "analytics.engine", Group: "archive", Label: "Analytics engine",
@@ -795,12 +793,8 @@ func TestSettingsRestartPendingOffersRWithManualSteps(t *testing.T) {
 	assert.Contains(t, view, "msgvault daemon restart")
 }
 
-func TestSettingsRestartWithRReloadsSettings(t *testing.T) {
-	restarted := restartPendingSnapshot()
-	restarted.PendingRestart = false
-	restarted.InstanceID = "new"
-	restarted.ETag = "etag-2"
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}, restart: restarted}
+func TestSettingsRestartWithRQuitsForReload(t *testing.T) {
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
 	model := loadedSettingsModelWithBackend(t, backend)
 
 	assert.Contains(t, model.renderView(), "[R] Restart")
@@ -809,26 +803,55 @@ func TestSettingsRestartWithRReloadsSettings(t *testing.T) {
 	view := model.renderView()
 	assert.Contains(t, view, "Restarting msgvault")
 	assert.Contains(t, view, "[Ctrl+C] Quit")
-	assert.NotContains(t, view, "Loading settings")
 	for _, k := range []tea.KeyPressMsg{key('p'), key('i'), key('R'), keyEsc()} {
 		var cmd tea.Cmd
 		model, cmd = sendKey(t, model, k)
 		assert.Nil(t, cmd)
 	}
 	assert.True(t, model.settings.active)
-	assert.False(t, model.settings.codex.active)
-	assert.False(t, model.settings.peopleControls.active)
 
-	model = sendSettingsMsg(t, model, restart())
+	updated, quit := model.Update(restart())
+	model = asModel(t, updated)
 
 	assert.Equal(t, 1, backend.restarts)
-	assert.Equal(t, "etag-2", model.settings.etag)
+	assert.True(t, model.DaemonRestarted())
+	require.NotNil(t, quit)
+	assert.IsType(t, tea.QuitMsg{}, quit())
+}
+
+func TestSettingsOpensAfterDaemonRestart(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restarted}}
+	model := New(newMockEngine(MockConfig{}), Options{SettingsBackend: backend, DaemonRestarted: true})
+	model.width, model.height = 120, 30
+	require.True(t, model.settings.active)
+
+	batch, ok := model.Init()().(tea.BatchMsg)
+	require.True(t, ok)
+	model = sendSettingsMsg(t, model, batch[0]())
+
 	assert.Equal(t, "msgvault restarted.", model.settings.status)
 	assert.False(t, model.settings.statusIsError)
-	view = model.renderView()
-	assert.NotContains(t, view, "Press R to restart")
+	view := model.renderView()
+	assert.Contains(t, view, "msgvault restarted.")
+	assert.Contains(t, view, "Analytics engine")
 	assert.NotContains(t, view, "[R] Restart")
-	assert.NotContains(t, view, "Restarting msgvault")
+	assert.False(t, model.DaemonRestarted())
+}
+
+func TestSettingsRestartRefusesWhileMessagesSelected(t *testing.T) {
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	model.selection.messageIDs[7] = true
+
+	assert.NotContains(t, model.renderView(), "[R] Restart")
+	model, cmd := sendKey(t, model, key('R'))
+
+	assert.Nil(t, cmd)
+	assert.Equal(t, 0, backend.restarts)
+	assert.Equal(t, "Press Esc, then x to clear your selection before restarting.", model.settings.status)
+	assert.True(t, model.selection.messageIDs[7])
 }
 
 func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
