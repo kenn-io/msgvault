@@ -929,13 +929,20 @@ func (m *Model) setSemanticSearcher(semantic query.SemanticMessageSearcher) {
 // marked so its empty list reads as unavailable; a search that already
 // answered keeps its result.
 func (m *Model) dropSearchInFlight() {
-	if m.loading {
+	if m.initialSearchInFlight() {
 		m.searchTotalCount = searchTotalDropped
 	}
-	if m.searchLoadingMore || m.loading {
-		m.searchLoadingMore, m.loading = false, false
+	if m.searchLoadingMore || m.initialSearchInFlight() {
+		m.searchLoadingMore, m.loading = false, m.loading && !m.initialSearchInFlight()
 		m.searchRequestID++
 	}
+}
+
+// initialSearchInFlight reports whether the loading flag belongs to a first
+// search page. Opening a message or thread sets the same flag for its own
+// load, which a restart leaves running.
+func (m Model) initialSearchInFlight() bool {
+	return m.loading && m.level == levelMessageList
 }
 
 // settingsRecheckOffered reports whether R reloads settings that failed to

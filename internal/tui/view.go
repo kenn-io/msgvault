@@ -289,10 +289,19 @@ func (m Model) searchDropped() bool {
 	return m.searchQuery != "" && m.searchTotalCount == searchTotalDropped
 }
 
+// droppedSearchNotice says a dropped search can run again, and whether a
+// restart has left semantic search off.
+func (m Model) droppedSearchNotice() string {
+	if m.semanticSearch == nil {
+		return "Search unavailable, / to search again, semantic off"
+	}
+	return "Search interrupted, / to search again"
+}
+
 // emptyMessagesNotice is the row shown in place of an empty message list.
 func (m Model) emptyMessagesNotice() string {
 	if m.searchDropped() {
-		return "   Search unavailable, semantic off"
+		return "   " + m.droppedSearchNotice()
 	}
 	return "   No results found"
 }
@@ -314,7 +323,7 @@ func (m Model) searchCountInfo() string {
 // search leads with its next step so a long query cannot push it off screen.
 func (m Model) searchInfo() string {
 	if m.searchDropped() {
-		return " Search unavailable, " + m.moreSearchResultsHint() + fmt.Sprintf(": %q", m.searchQuery)
+		return " " + m.droppedSearchNotice() + fmt.Sprintf(": %q", m.searchQuery)
 	}
 	return fmt.Sprintf(" Search: %q", m.searchQuery) + m.searchCountInfo()
 }
