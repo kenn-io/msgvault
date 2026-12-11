@@ -599,10 +599,10 @@ func (m Model) saveSettings() (tea.Model, tea.Cmd) {
 		if !errors.As(err, &conflict) && !errors.As(err, &partial) {
 			return settingsSavedMsg{snapshot: snapshot, err: err, requestID: requestID}
 		}
-		latest, reloadErr := backend.LoadSettings(context.Background())
+		latest := loadSettingsWithin(backend, requestID)
 		msg := settingsSavedMsg{
 			err: err, requestID: requestID, conflict: true,
-			snapshot: latest, reloadErr: reloadErr,
+			snapshot: latest.snapshot, reloadErr: latest.err,
 		}
 		if partial != nil {
 			msg.conflict = false

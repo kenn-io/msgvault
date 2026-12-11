@@ -1115,3 +1115,31 @@ func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
 		assert.NotContains(t, model.renderView(), "Restarting msgvault")
 	})
 }
+
+func TestSettingsConflictStopsWaitingOnStalledReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		initial := SettingsSnapshot{
+			ETag:   "etag-old",
+			Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
+			Fields: []SettingField{{
+				Key: "analytics.auto_build_cache", Group: "archive", Label: "Build cache automatically",
+				Kind: SettingKindBoolean, Value: boolSettingValue(true),
+			}},
+		}
+		backend := &fakeSettingsBackend{
+			loads:   []SettingsSnapshot{initial},
+			saveErr: &SettingsConflictError{Scope: SettingsConflictConfig, Err: errors.New("stale settings")},
+		}
+		model := loadedSettingsModelWithBackend(t, backend)
+		model, _ = sendKey(t, model, key(' '))
+		require.True(t, model.settings.dirty())
+		backend.loadStalls = true
+
+		model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+		require.NotNil(t, save)
+		model = sendSettingsMsg(t, model, save())
+
+		assert.False(t, model.settings.saving)
+		assert.True(t, model.settings.dirty())
+	})
+}
