@@ -3003,6 +3003,7 @@ run added.
 | `--checkpoint-interval` | `200` | Save progress every N messages |
 | `--no-attachments` | `false` | Skip writing attachments to disk |
 | `--no-default-identity` | `false` | Do not auto-confirm the identifier as this source's "me" identity |
+| `--no-build-cache` | `false` | Skip analytics cache refresh after this import |
 
 Each completed `.emlx` file receives a receipt. Repeat imports still walk every
 mailbox directory and check file metadata, including cached attachments, then
@@ -3094,6 +3095,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--display-name` | No | Database only: display name for the phone owner |
 | `--full` | No | Apple only: compare every message, including chats unchanged since the last import |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
+| `--no-build-cache` | No | Skip analytics cache refresh after this import |
 
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
@@ -3162,6 +3164,7 @@ trees, and voice notes.
 | `--messages-root` | `~/Library/Messages` | Messages folder to read attachments from; rebase copied Mac paths here |
 | `--no-attachments` | `false` | Do not copy attachment files (attachment metadata is still recorded) |
 | `--max-media-mb` | `0` | Skip files larger than this many MiB; `0` uses `max_media_mb` from `[imessage]` (default 250) |
+| `--no-build-cache` | `false` | Skip analytics cache refresh after this import |
 
 The participant limit and the default size cap come from `[imessage]` in
 [Configuration](/docs/configuration/#imessage).

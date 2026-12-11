@@ -29,6 +29,7 @@ var (
 	importEmlxAccounts           []string
 	importEmlxIdentifier         string
 	noDefaultIdentityImportEmlx  bool
+	importEmlxNoBuildCache       bool
 )
 
 var importEmlxCmd = &cobra.Command{
@@ -184,7 +185,10 @@ Examples:
 			importErr = importAutoAccounts(ctx, cmd, st, mailDir, attachmentsDir)
 		}
 
-		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
+		var cacheErr error
+		if !importEmlxNoBuildCache {
+			cacheErr = rebuildCacheAfterWrite(ctx, dbPath, state)
+		}
 		if importErr == nil && cacheErr != nil {
 			return fmt.Errorf("import completed successfully; %w", cacheErr)
 		}
@@ -547,5 +551,9 @@ func init() {
 	importEmlxCmd.Flags().BoolVar(
 		&noDefaultIdentityImportEmlx, "no-default-identity", false,
 		noDefaultIdentityHelp,
+	)
+	importEmlxCmd.Flags().BoolVar(
+		&importEmlxNoBuildCache, "no-build-cache", false,
+		"Skip analytics cache refresh after this import",
 	)
 }

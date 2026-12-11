@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -22,16 +23,25 @@ import (
 var messageRecordColumns = strings.Fields(`merchant order_number amount currency
 	tracking_number carrier status starts_at ends_at origin destination confirmation_code`)
 
+// stageMessageRecordsHook is a deterministic test seam invoked whenever
+// stageMessageRecords reads a message body to extract records.
+var stageMessageRecordsHook func(messageID int64)
+
 // mailRecordsRefresh says which committed records an incremental build keeps.
 // A zero value re-extracts every message.
 type mailRecordsRefresh struct {
 	// Committed records for messages at or below this ID are kept unless the
-	// message or its conversation changed at or after Since, or a body edit
-	// was journaled after JournalAfter. The journal also covers edits that
-	// committed after the previous build's snapshot with an older timestamp.
+	// message or its conversation changed at or after Since, or a body or
+	// attachment edit was journaled after JournalAfter. The journal also
+	// covers edits that committed after the previous build's snapshot with an
+	// older timestamp.
 	KeepThrough  int64
 	Since        time.Time
 	JournalAfter int64
+	// Reason explains why the caller requested full extraction when KeepThrough is 0.
+	Reason string
+	// ShowProgress prints a progress line before reading any message bodies.
+	ShowProgress bool
 }
 
 // stageMailRecords stages the complete message_records dataset from the
@@ -54,57 +64,114 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 	if bodies == 0 {
 		return false, nil
 	}
+	if through <= 0 {
+		return true, nil
+	}
 	after := int64(0)
 	changedAny = true
+	fullReason := refresh.Reason
 	var changed, reread []int64
 	if refresh.KeepThrough > 0 {
 		pattern := filepath.Join(analyticsDir, tableMessageRecords, "*.parquet")
+		files, globErr := filepath.Glob(pattern)
+		if globErr != nil {
+			return false, fmt.Errorf("list committed message records: %w", globErr)
+		}
 		// Without committed records every message is extracted again.
-		if files, err := filepath.Glob(pattern); err == nil && len(files) > 0 {
-			since := refresh.Since.UTC().Format(time.DateTime)
-			journaled := ""
+		if len(files) == 0 {
+			fullReason = "no committed message_records files"
+		} else {
 			var journal int
 			if err := snapshot.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master
 				WHERE type = 'table' AND name = 'cache_related_change_journal'`).Scan(&journal); err != nil {
 				return false, fmt.Errorf("inspect related-change journal: %w", err)
 			}
+			fullInvalidated := false
 			if journal > 0 {
-				journaled = fmt.Sprintf(` OR m.id IN (SELECT message_id FROM cache_related_change_journal
-					WHERE dataset = 'message_records' AND seq > %d)`, refresh.JournalAfter)
-			}
-			retitled, err := retitledConversations(ctx, snapshot, analyticsDir)
-			if err != nil {
-				return false, err
-			}
-			changedWhere := `m.id <= ? AND COALESCE(m.message_type, '') IN ('', 'email') AND (datetime(m.last_modified) >= datetime(?)
-				OR m.conversation_id IN (SELECT value FROM json_each(?))` + journaled + `)`
-			if err := queryIDs(ctx, snapshot, &changed, `SELECT m.id FROM messages m WHERE `+changedWhere,
-				refresh.KeepThrough, since, retitled); err != nil {
-				return false, fmt.Errorf("read changed message records: %w", err)
-			}
-			// Only changed messages whose body still carries JSON-LD can
-			// produce records again; the rest just drop their old rows.
-			if err := queryIDs(ctx, snapshot, &reread, `SELECT m.id FROM messages m WHERE `+changedWhere+`
-				AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
-					AND instr(lower(b.body_html), 'application/ld+json') > 0)`,
-				refresh.KeepThrough, since, retitled); err != nil {
-				return false, fmt.Errorf("read changed message records: %w", err)
-			}
-			keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s') WHERE message_id <= %d",
-				quoteCacheSQL(filepath.ToSlash(pattern)), refresh.KeepThrough)
-			if len(changed) > 0 {
-				list := make([]string, len(changed))
-				for i, id := range changed {
-					list[i] = strconv.FormatInt(id, 10)
+				if err := snapshot.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM cache_related_change_journal
+					WHERE dataset IN ('message_records', 'attachments') AND message_id = 0 AND seq > ?)`,
+					refresh.JournalAfter).Scan(&fullInvalidated); err != nil {
+					return false, fmt.Errorf("inspect message-records invalidation: %w", err)
 				}
-				keep += " AND message_id NOT IN (" + strings.Join(list, ",") + ")"
 			}
-			if _, err := db.ExecContext(ctx, keep); err != nil {
-				return false, fmt.Errorf("keep committed message records: %w", err)
+			if fullInvalidated {
+				fullReason = "journal requested full message_records refresh"
+			} else {
+				since := refresh.Since.UTC().Format(time.DateTime)
+				journaled := ""
+				if journal > 0 {
+					journaled = fmt.Sprintf(` OR m.id IN (SELECT message_id FROM cache_related_change_journal
+						WHERE dataset IN ('message_records', 'attachments') AND message_id > 0 AND seq > %d)`, refresh.JournalAfter)
+				}
+				retitled, err := retitledConversations(ctx, snapshot, analyticsDir)
+				if err != nil {
+					return false, err
+				}
+				changedWhere := `m.id <= ? AND COALESCE(m.message_type, '') IN ('', 'email') AND (datetime(m.last_modified) >= datetime(?)
+					OR m.conversation_id IN (SELECT value FROM json_each(?))` + journaled + `)`
+				if err := queryIDs(ctx, snapshot, &changed, `SELECT m.id FROM messages m WHERE `+changedWhere,
+					refresh.KeepThrough, since, retitled); err != nil {
+					return false, fmt.Errorf("read changed message records: %w", err)
+				}
+				if len(changed) > 0 {
+					changedJSON, err := json.Marshal(changed)
+					if err != nil {
+						return false, fmt.Errorf("encode changed message record IDs: %w", err)
+					}
+					// Only changed exportable emails whose body still carries
+					// bounded JSON-LD can produce records again; the rest just
+					// drop their old rows.
+					if err := queryIDs(ctx, snapshot, &reread, `SELECT m.id FROM messages m
+						WHERE m.id IN (SELECT value FROM json_each(?)) AND `+exportableMessageWhere("m")+`
+						AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
+							AND length(CAST(b.body_html AS BLOB)) <= ?
+							AND instr(lower(b.body_html), 'application/ld+json') > 0)`,
+						string(changedJSON), mailrecords.MaxHTMLBytes); err != nil {
+						return false, fmt.Errorf("read changed message records: %w", err)
+					}
+				}
+				keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s') WHERE message_id <= %d",
+					quoteCacheSQL(filepath.ToSlash(pattern)), refresh.KeepThrough)
+				if len(changed) > 0 {
+					if err := stageChangedMailRecordIDs(ctx, db, changed); err != nil {
+						return false, err
+					}
+					keep += " AND message_id NOT IN (SELECT message_id FROM tmp_changed_mail_records)"
+				}
+				if _, err := db.ExecContext(ctx, keep); err != nil {
+					return false, fmt.Errorf("keep committed message records: %w", err)
+				}
+				if len(changed) > 0 {
+					if _, err := db.ExecContext(ctx, "DROP TABLE tmp_changed_mail_records"); err != nil {
+						return false, fmt.Errorf("drop changed message records temp table: %w", err)
+					}
+				}
+				after = refresh.KeepThrough
+				changedAny = len(changed) > 0
+				fullReason = ""
 			}
-			after = refresh.KeepThrough
-			changedAny = len(changed) > 0
 		}
+	}
+	if after == 0 {
+		if fullReason == "" {
+			fullReason = "full extraction requested"
+		}
+		slog.InfoContext(ctx, "re-extracting all message_records", "reason", fullReason)
+	}
+	stageStart := time.Now()
+	if refresh.ShowProgress {
+		if after == 0 {
+			fmt.Printf("  %-25s (full: %s)", "message_records scan...", fullReason)
+		} else {
+			fmt.Printf("  %-25s", "message_records scan...")
+		}
+		defer func() {
+			if err != nil {
+				fmt.Println()
+				return
+			}
+			fmt.Printf(" done (%s)\n", time.Since(stageStart).Round(time.Millisecond))
+		}()
 	}
 	for _, id := range reread {
 		if err := stageMessageRecords(ctx, snapshot, id); err != nil {
@@ -135,6 +202,32 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 		}
 		after = ids[len(ids)-1]
 	}
+}
+
+func stageChangedMailRecordIDs(ctx context.Context, db sqlRunner, ids []int64) error {
+	if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE tmp_changed_mail_records (message_id BIGINT)"); err != nil {
+		return fmt.Errorf("create changed message records temp table: %w", err)
+	}
+	values := make([]string, 0, 1000)
+	flush := func() error {
+		if len(values) == 0 {
+			return nil
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO tmp_changed_mail_records VALUES "+strings.Join(values, ",")); err != nil {
+			return fmt.Errorf("populate changed message records temp table: %w", err)
+		}
+		values = values[:0]
+		return nil
+	}
+	for _, id := range ids {
+		values = append(values, "("+strconv.FormatInt(id, 10)+")")
+		if len(values) == 1000 {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return flush()
 }
 
 // retitledConversations returns, as a JSON array, the conversations whose
@@ -190,6 +283,9 @@ func queryIDs(ctx context.Context, snapshot *cacheSourceSnapshot, ids *[]int64, 
 // stageMessageRecords extracts one message's records when it is still
 // exportable and its HTML fits the extractor's limit.
 func stageMessageRecords(ctx context.Context, snapshot *cacheSourceSnapshot, id int64) error {
+	if stageMessageRecordsHook != nil {
+		stageMessageRecordsHook(id)
+	}
 	var content verification.Content
 	var filenames string
 	var eligible bool
@@ -260,5 +356,12 @@ func messageRecordValue(column string, value any) any {
 
 func exportMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, root string) error {
 	return copyParquet(ctx, snapshot.DuckDB(), filepath.Join(root, tableMessageRecords),
-		tableMessageRecords+".parquet", "SELECT * FROM tmp_message_records ORDER BY message_id")
+		tableMessageRecords+".parquet", `SELECT r.* FROM tmp_message_records r
+		WHERE EXISTS (
+			SELECT 1 FROM sqlite_db.messages m
+			WHERE m.id = r.message_id
+			  AND (m.message_type IS NULL OR m.message_type IN ('', 'email'))
+			  AND `+exportableMessageWhere("m")+`
+		)
+		ORDER BY r.message_id`)
 }
