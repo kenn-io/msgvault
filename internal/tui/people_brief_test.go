@@ -422,8 +422,7 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
 		{code: "brief_generation_unavailable", status: http.StatusServiceUnavailable,
-			want: "No brief: brief generation needs the daemon's people sweep worker, " +
-				"which is not running."},
+			want: "No brief: briefs need the daemon's people sweep worker, which is not running."},
 		{code: "person_brief_busy",
 			want: "No brief: another worker is sweeping this person right now. " +
 				"Retry once it finishes.",
@@ -794,4 +793,24 @@ func TestPeopleBriefCommandSettlesAnInFlightNotesLoad(t *testing.T) {
 	assert.False(model.peopleState.briefCommandRunning)
 	assert.False(model.peopleState.attributesLoading)
 	assert.False(model.loading, "no lane is left holding the spinner")
+}
+
+// TestPeopleBriefUnavailableGeneratorNoticeFitsAnEightyColumnTerminal checks
+// that the whole reason shows on the info line of an 80-column terminal.
+func TestPeopleBriefUnavailableGeneratorNoticeFitsAnEightyColumnTerminal(t *testing.T) {
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		generateErr: &daemonclient.APIError{
+			Status: http.StatusServiceUnavailable, Code: "brief_generation_unavailable", Message: "refused",
+		},
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model.width = 80
+	model = runPeopleBriefCommandForTest(t, model, "brief generate")
+
+	line, _ := model.peopleContactStatus()
+	rendered := stripANSI(model.renderInfoLine(line, false))
+	assert.Equal(t, 80, lipgloss.Width(rendered))
+	assert.Contains(t, rendered, model.peopleState.briefNotice)
+	assert.NotContains(t, rendered, "…")
 }
