@@ -48,6 +48,8 @@ type server struct {
 	methods   map[string]bool
 	// gone hides the calendar from discovery, as after its deletion.
 	gone bool
+	// listing, when set, replaces the calendar's discovery response.
+	listing string
 }
 
 func newServer(t *testing.T) (*server, *carddav.Client) {
@@ -104,6 +106,9 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 			`<D:supported-report-set><D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report></D:supported-report-set>`)
 		if s.gone {
 			calendar = ""
+		}
+		if s.listing != "" {
+			calendar = s.listing
 		}
 		write(testutil.DAVPropResponse("/home/", `<D:resourcetype><D:collection/></D:resourcetype>`) + calendar +
 			testutil.DAVPropResponse("/home/tasks/", `<D:displayname>Tasks</D:displayname><D:resourcetype><D:collection/><C:calendar/></D:resourcetype>`+
@@ -281,4 +286,98 @@ func TestRegisterListsSelectedCalendarsWithoutReadingEvents(t *testing.T) {
 	assertions.Equal("Work", calendars[0].Name)
 	assertions.Empty(f.occurrences())
 	assertions.False(f.server.methods["REPORT"], "registration reads no events")
+}
+
+func (f *fixture) edit(change func(*server)) {
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	change(f.server)
+}
+
+func (f *fixture) deletedFromSource(subject string) bool {
+	f.t.Helper()
+	var deleted bool
+	require.NoError(f.t, f.st.DB().QueryRowContext(f.t.Context(), f.st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE subject = ?`), subject).Scan(&deleted))
+	return deleted
+}
+
+// standupMaster is the standup series without its moved occurrence.
+func standupMaster(extra string) string {
+	master, _, _ := strings.Cut(standup, "END:VEVENT\r\n")
+	return master + extra + "END:VEVENT\r\nEND:VCALENDAR\r\n"
+}
+
+func TestSyncRestoresAnOccurrenceWhoseMoveWasUndone(t *testing.T) {
+	assertions := assert.New(t)
+	f := newFixture(t)
+	f.sync()
+
+	f.server.set("standup.ics", standupMaster(""))
+	for range 2 {
+		f.sync()
+		assertions.Contains(f.occurrences(), "01-19 14:00 Standup")
+		assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved)")
+		assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved) (deleted)")
+	}
+	assertions.False(f.deletedFromSource("Standup (moved)"), "an undone edit stays archived, not deleted")
+
+	// Moving the occurrence again brings back the same edit unchanged.
+	f.server.set("standup.ics", standup)
+	f.sync()
+	assertions.Contains(f.occurrences(), "01-19 16:00 Standup (moved)")
+	assertions.NotContains(f.occurrences(), "01-19 14:00 Standup")
+}
+
+func TestSyncMarksTheEditOfACancelledOccurrenceDeleted(t *testing.T) {
+	assertions := assert.New(t)
+	f := newFixture(t)
+	f.sync()
+
+	f.server.set("standup.ics", standupMaster("EXDATE;TZID=America/New_York:20270119T090000\r\n"))
+	f.sync()
+	assertions.True(f.deletedFromSource("Standup (moved)"), "a cancelled occurrence's edit is deleted, not undone")
+	assertions.NotContains(f.occurrences(), "01-19 14:00 Standup")
+}
+
+func TestSyncMarksTheEditsOfADeletedSeriesDeleted(t *testing.T) {
+	assertions := assert.New(t)
+	f := newFixture(t)
+	f.sync()
+
+	f.server.set("standup.ics", "")
+	f.sync()
+	assertions.True(f.deletedFromSource("Standup (moved)"))
+	assertions.NotContains(f.occurrences(), "01-26 14:00 Standup", "a deleted series generates nothing")
+}
+
+func TestSyncKeepsEventsWhenDiscoveryCannotReadACalendar(t *testing.T) {
+	for name, listing := range map[string]string{
+		"failed response": `<D:response><D:href>/home/cal/</D:href><D:status>HTTP/1.1 500 Internal Server Error</D:status></D:response>`,
+		"failed property": `<D:response><D:href>/home/cal/</D:href><D:propstat><D:prop><D:displayname>Work</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>` +
+			`<D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 503 Service Unavailable</D:status></D:propstat></D:response>`,
+		"missing type": testutil.DAVPropResponse("/home/cal/", `<D:displayname>Work</D:displayname>`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.sync()
+
+			f.edit(func(s *server) { s.listing = listing })
+			_, err := Sync(t.Context(), f.st, f.client, f.account, slog.New(slog.DiscardHandler))
+			require.Error(t, err)
+			assert.Contains(t, f.occurrences(), "01-06 15:00 Review", "an incomplete discovery deletes nothing")
+		})
+	}
+}
+
+func TestSyncAttributesEventsToAnEmailUsername(t *testing.T) {
+	for username, want := range map[string]string{"me@example.com": "me@example.com", "me": ""} {
+		t.Run(username, func(t *testing.T) {
+			f := newFixture(t)
+			f.account.Username = username
+			f.sync()
+			var address string
+			require.NoError(t, f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT COALESCE(account_address, '') FROM messages WHERE subject = ?`), "Review").Scan(&address))
+			assert.Equal(t, want, address)
+		})
+	}
 }

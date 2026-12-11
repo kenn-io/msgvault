@@ -207,8 +207,14 @@ archive only some calendars, list their collection URLs in `calendars`.
 the ones that changed. The server's copy is the current one, so an edit is
 archived even when the event's revision number did not change. An event that a
 complete read no longer returns was deleted on the server: the archive keeps it
-and marks it deleted. When a calendar disappears from the account, all its
-events are marked deleted.
+and marks it deleted. When you undo the move of one occurrence of a repeating
+event, the archive keeps the moved copy without marking it deleted, and the
+occurrence appears at its usual time again. When a calendar disappears from the
+account, all its events are marked deleted. If the server cannot report every
+calendar, the sync fails and marks nothing deleted.
+
+When `username` is an email address, the events belong to that account, so
+`account:you@example.com` searches find them.
 
 **How events appear.** CalDAV events are stored as iCalendar, like
 [imported `.ics` files](../cli-reference.md#import-ics), so `calendar events`

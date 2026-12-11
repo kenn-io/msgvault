@@ -212,6 +212,9 @@ type collectionKind struct {
 	data        PropertyName
 	dataOf      func(Properties) string
 	defaultName string
+	// complete rejects a listing with an unreadable member, because callers
+	// treat a collection that discovery leaves out as deleted.
+	complete bool
 }
 
 var (
@@ -240,6 +243,7 @@ var (
 		data:        CalendarDataProperty,
 		dataOf:      func(p Properties) string { return p.CalendarData },
 		defaultName: "Calendar",
+		complete:    true,
 	}
 )
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -66,6 +67,8 @@ type sourceConfig struct {
 	CalendarID      string `json:"calendar_id"`
 	CalendarSummary string `json:"calendar_summary,omitempty"`
 	TimeZone        string `json:"time_zone,omitempty"`
+	// Primary attributes the calendar's events to AccountEmail.
+	Primary bool `json:"primary,omitzero"`
 }
 
 // A calendar's source identifier is "<account name>/<collection URL>", so the
@@ -129,7 +132,17 @@ func register(ctx context.Context, st *store.Store, account Account, cal carddav
 		return nil, err
 	}
 	email := accountEmail(account.Username)
-	cfg, err := json.Marshal(sourceConfig{AccountEmail: email, CalendarID: cal.URL.String(), CalendarSummary: cal.DisplayName, TimeZone: account.TimeZone}, json.Deterministic(true))
+	// Confirm the identity before the config names it, so attribution sees a
+	// confirmed address when the config change re-derives the events.
+	if email != "" {
+		if err := st.AddAccountIdentityContext(ctx, src.ID, email, "account-email"); err != nil {
+			return nil, fmt.Errorf("confirm calendar account identity: %w", err)
+		}
+	}
+	// Every calendar the account signs in to belongs to it, as an owned
+	// Google or Microsoft calendar does; a user name that is not an email
+	// address leaves the events unattributed.
+	cfg, err := json.Marshal(sourceConfig{AccountEmail: email, CalendarID: cal.URL.String(), CalendarSummary: cal.DisplayName, TimeZone: account.TimeZone, Primary: email != ""}, json.Deterministic(true))
 	if err != nil {
 		return nil, err
 	}
@@ -140,11 +153,6 @@ func register(ctx context.Context, st *store.Store, account Account, cal carddav
 	if !src.DisplayName.Valid || src.DisplayName.String == "" {
 		if err := st.UpdateSourceDisplayNameContext(ctx, src.ID, account.Name+" / "+cal.DisplayName); err != nil {
 			return nil, err
-		}
-	}
-	if email != "" {
-		if err := st.AddAccountIdentityContext(ctx, src.ID, email, "account-email"); err != nil {
-			return nil, fmt.Errorf("confirm calendar account identity: %w", err)
 		}
 	}
 	return src, nil
@@ -258,6 +266,7 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 	}
 	slices.SortFunc(members, func(a, b carddav.Member) int { return strings.Compare(a.Href, b.Href) })
 	seen := map[string]struct{}{}
+	current := map[string]store.PreparedICS{}
 	skipped := 0
 	resources := make([]resource, 0, len(members))
 	for _, member := range members {
@@ -279,6 +288,7 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 				continue
 			}
 			seen[event.EventID()] = struct{}{}
+			current[event.EventID()] = event
 			r.events = append(r.events, event)
 		}
 		resources = append(resources, r)
@@ -291,11 +301,22 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 	if err != nil {
 		return err
 	}
+	archived, err := scoped.SourceMessageMetadata(ctx, src.ID)
+	if err != nil {
+		return err
+	}
+	superseded := func(id string) bool {
+		var meta calevent.ICSMetadata
+		record, ok := archived[id]
+		return ok && json.Unmarshal([]byte(record.Metadata.String), &meta) == nil && meta.Superseded
+	}
 	changed, added := 0, 0
 	for _, r := range resources {
+		// A returning edit that was undone is stored again, even unchanged,
+		// so it overrides its occurrence again.
 		events := slices.DeleteFunc(slices.Clone(r.events), func(event store.PreparedICS) bool {
 			m, ok := stored[event.EventID()]
-			return ok && bytes.Equal(m.Raw, event.Raw())
+			return ok && bytes.Equal(m.Raw, event.Raw()) && !superseded(event.EventID())
 		})
 		if len(events) == 0 {
 			continue
@@ -321,9 +342,13 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 	}
 	var removed int64
 	if skipped == 0 {
+		present, err := keepUndoneEdits(ctx, scoped, src.ID, account.TimeZone, archived, seen, current, superseded)
+		if err != nil {
+			return err
+		}
 		// The read was complete, so an archived event it did not return was
 		// deleted on the server. The archive keeps it, marked deleted.
-		if removed, err = scoped.ReconcileSourceMessageSnapshot(ctx, src.ID, seen); err != nil {
+		if removed, err = scoped.ReconcileSourceMessageSnapshot(ctx, src.ID, present); err != nil {
 			return err
 		}
 	} else {
@@ -337,4 +362,45 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 		return err
 	}
 	return scoped.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, src.ID, "")
+}
+
+// keepUndoneEdits returns the events a complete read leaves current: those it
+// returned, and archived edits of one occurrence whose series it returned and
+// still generates that occurrence. Such an edit was undone on the server, not
+// deleted. It stays archived, marked superseded, and overrides nothing. An
+// edit whose occurrence the series no longer generates was cancelled, and an
+// edit whose series is gone was deleted with it; both are left to be marked
+// deleted.
+func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone string, archived map[string]store.MessageMetadataRecord, seen map[string]struct{}, current map[string]store.PreparedICS, superseded func(string) bool) (map[string]struct{}, error) {
+	present := maps.Clone(seen)
+	var missing []string
+	for id := range archived {
+		if _, ok := seen[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	stored, err := st.StoredMessagesContext(ctx, sourceID, rawFormat, missing)
+	if err != nil {
+		return nil, err
+	}
+	for id, m := range stored {
+		if m.DeletedFromSourceAt.Valid || m.Raw == nil {
+			continue
+		}
+		edit, err := store.PrepareCalendarResource(m.Raw, zone)
+		if err != nil || len(edit) != 1 {
+			continue
+		}
+		series, ok := current[edit[0].EditedSeries()]
+		if !ok || !store.CalendarSeriesGenerates(ctx, series, edit[0]) {
+			continue
+		}
+		if !superseded(id) {
+			if err := st.SupersedeICalendarEditContext(ctx, sourceID, id); err != nil {
+				return nil, err
+			}
+		}
+		present[id] = struct{}{}
+	}
+	return present, nil
 }

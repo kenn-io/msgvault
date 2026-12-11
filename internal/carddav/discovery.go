@@ -331,10 +331,19 @@ func discoverBooks(
 		}
 		isHome := SameCollectionURL(resolved, effectiveHome)
 		if davResponse.StatusCode != 0 && (davResponse.StatusCode < 200 || davResponse.StatusCode >= 300) {
-			if isHome || client.strictDiscovery {
+			if isHome || client.strictDiscovery || kind.complete {
 				return nil, fmt.Errorf("%s discovery response %d failed: %w", kind.name, index+1, &StatusError{StatusCode: davResponse.StatusCode})
 			}
 			continue
+		}
+		if kind.complete {
+			for _, propStat := range davResponse.PropStats {
+				// An absent property is an answer; any other failure leaves
+				// the collection's type unknown.
+				if (propStat.StatusCode < 200 || propStat.StatusCode >= 300) && !isAbsentStatusCode(propStat.StatusCode) {
+					return nil, fmt.Errorf("%s discovery response %d could not read properties: %w", kind.name, index+1, &StatusError{StatusCode: propStat.StatusCode})
+				}
+			}
 		}
 		properties := mergeSuccessfulProperties(davResponse.PropStats)
 		if isHome {
@@ -350,6 +359,9 @@ func discoverBooks(
 		if !properties.ResourceTypePresent {
 			if client.strictDiscovery {
 				return nil, errors.New("iCloud discovery returned an incomplete collection listing")
+			}
+			if kind.complete {
+				return nil, fmt.Errorf("%s discovery response %d omitted successful resourcetype", kind.name, index+1)
 			}
 			continue
 		}
