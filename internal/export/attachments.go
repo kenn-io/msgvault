@@ -242,8 +242,11 @@ type ExportedFile struct {
 
 // DirExportResult contains the results of exporting attachments to a directory.
 type DirExportResult struct {
-	Files  []ExportedFile
-	Errors []string
+	Files []ExportedFile
+	// Skipped counts links and invalid content hashes, which no export can
+	// write; each also has an entry in Errors.
+	Skipped int
+	Errors  []string
 }
 
 // TotalSize returns the sum of all exported file sizes.
@@ -263,10 +266,12 @@ func AttachmentsToDirWithOpener(outputDir string, attachments []query.Attachment
 
 	for _, att := range attachments {
 		if att.URL != "" {
+			result.Skipped++
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: URL-backed attachment is available at %s", att.Filename, att.URL))
 			continue
 		}
 		if err := ValidateContentHash(att.ContentHash); err != nil {
+			result.Skipped++
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", att.Filename, err))
 			continue
 		}

@@ -579,3 +579,20 @@ func TestAttachments(t *testing.T) {
 		})
 	}
 }
+
+func TestAttachmentsToDirWithOpenerCountsSkips(t *testing.T) {
+	const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	open := func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("data")), nil
+	}
+
+	result := AttachmentsToDirWithOpener(t.TempDir(), []query.AttachmentInfo{
+		{Filename: "a.pdf", ContentHash: hash},
+		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
+		{Filename: "bad.pdf", ContentHash: "not-a-hash"},
+	}, open)
+
+	assert.Len(t, result.Files, 1)
+	assert.Len(t, result.Errors, 2)
+	assert.Equal(t, 2, result.Skipped)
+}
