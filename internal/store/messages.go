@@ -2350,6 +2350,50 @@ func (s *Store) GetMessageBodyAndRawContext(ctx context.Context, messageID int64
 	return text, raw, err
 }
 
+// MessageRerankText holds the minimal text fields a reranker needs per message.
+type MessageRerankText struct {
+	MessageType string
+	Subject     string
+	BodyText    string
+	BodyHTML    string
+}
+
+// GetMessageRerankTextsContext loads subject and body fields for a bounded set
+// of message IDs in a single primary-key lookup query, avoiding per-message
+// recipient, label, and attachment hydration.
+func (s *Store) GetMessageRerankTextsContext(ctx context.Context, ids []int64) (map[int64]MessageRerankText, error) {
+	out := make(map[int64]MessageRerankText, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	query := `SELECT m.id, COALESCE(m.message_type, ''), COALESCE(m.subject, ''),
+		COALESCE(mb.body_text, ''), COALESCE(mb.body_html, '')
+		FROM messages m
+		LEFT JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.id IN (` + strings.Join(placeholders, ",") + `)
+		AND m.deleted_at IS NULL AND ` + FullMessageWhere("m")
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var item MessageRerankText
+		if err := rows.Scan(&id, &item.MessageType, &item.Subject, &item.BodyText, &item.BodyHTML); err != nil {
+			return nil, err
+		}
+		out[id] = item
+	}
+	return out, rows.Err()
+}
+
 // GetMessageBodyText returns the archived plain-text body for one message.
 // A message without a body returns an empty string.
 func (s *Store) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {

@@ -95,6 +95,7 @@ type Config struct {
 	Embed      EmbedConfig      `toml:"embed"`
 	Multimodal MultimodalConfig `toml:"multimodal"`
 	People     PeopleConfig     `toml:"people"`
+	Rerank     RerankConfig     `toml:"rerank"`
 
 	// SkipExtensionCreate skips the `CREATE EXTENSION IF NOT EXISTS
 	// vector` step on the pgvector backend while still letting Migrate
@@ -180,6 +181,74 @@ func (m MultimodalConfig) VideoEnabled() bool {
 // ImageQueriesEnabled reports effective runtime consent for image queries.
 func (m MultimodalConfig) ImageQueriesEnabled() bool {
 	return m.Enabled && m.configuredImageQueries()
+}
+
+// Rerank defaults. OpenRouter serves Cohere-style /rerank models under one contract.
+const (
+	DefaultRerankEndpoint          = "https://openrouter.ai/api/v1"
+	DefaultRerankAPIKeyEnv         = "OPENROUTER_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+	DefaultRerankModel             = "cohere/rerank-4-pro"
+	DefaultRerankCandidates        = 50
+	MaxRerankCandidates            = 100
+	DefaultRerankMaxCandidateChars = 4000
+	MaxRerankCandidateChars        = 32000
+	DefaultRerankTimeout           = 10 * time.Second
+)
+
+// RerankConfig configures the optional [vector.rerank] stage for vector and
+// hybrid search. Enabling it consents to sending each reranked query and its
+// top candidates' preprocessed text to the configured provider.
+type RerankConfig struct {
+	Enabled           bool          `toml:"enabled"`
+	Endpoint          string        `toml:"endpoint"`
+	APIKeyEnv         string        `toml:"api_key_env"`
+	Model             string        `toml:"model"`
+	Candidates        int           `toml:"candidates"`
+	MaxCandidateChars int           `toml:"max_candidate_chars"`
+	Timeout           time.Duration `toml:"timeout"`
+	Default           bool          `toml:"default"`
+}
+
+// EffectiveAPIKeyEnv returns the configured environment variable name, falling
+// back to DefaultRerankAPIKeyEnv only when targeting DefaultRerankEndpoint.
+// Keeping the default out of APIKeyEnv prevents Config.Save from persisting a
+// synthesized OpenRouter variable name that would leak if the endpoint later
+// changes to a custom provider.
+func (r RerankConfig) EffectiveAPIKeyEnv() string {
+	if env := strings.TrimSpace(r.APIKeyEnv); env != "" {
+		return env
+	}
+	if strings.TrimRight(strings.TrimSpace(r.Endpoint), "/") == DefaultRerankEndpoint {
+		return DefaultRerankAPIKeyEnv
+	}
+	return ""
+}
+
+// Validate checks rerank settings regardless of whether the stage is enabled.
+func (r RerankConfig) Validate() error {
+	u, err := url.Parse(r.Endpoint)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("vector.rerank.endpoint: must be an http or https URL with a host")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("vector.rerank.endpoint: must not contain credentials, a query, or a fragment")
+	}
+	if r.APIKeyEnv != "" && !envutil.ValidName(r.APIKeyEnv) {
+		return fmt.Errorf("vector.rerank.api_key_env: must be a valid environment variable name, got %q", r.APIKeyEnv)
+	}
+	if strings.TrimSpace(r.Model) == "" {
+		return errors.New("vector.rerank.model: required")
+	}
+	if r.Candidates < 1 || r.Candidates > MaxRerankCandidates {
+		return fmt.Errorf("vector.rerank.candidates: must be between 1 and %d, got %d", MaxRerankCandidates, r.Candidates)
+	}
+	if r.MaxCandidateChars < 1 || r.MaxCandidateChars > MaxRerankCandidateChars {
+		return fmt.Errorf("vector.rerank.max_candidate_chars: must be between 1 and %d, got %d", MaxRerankCandidateChars, r.MaxCandidateChars)
+	}
+	if r.Timeout <= 0 {
+		return fmt.Errorf("vector.rerank.timeout: must be positive, got %s", r.Timeout)
+	}
+	return nil
 }
 
 // EmbeddingsConfig configures the external embedding endpoint used to convert
@@ -638,6 +707,14 @@ func (c *Config) MultimodalGenerationFingerprint() string {
 // Disabled lane-specific settings are retained without activating or
 // validating hosted work.
 func (c *Config) Validate() error {
+	if c.Rerank.Enabled {
+		if !c.Enabled {
+			return errors.New("vector.rerank.enabled: requires vector.enabled = true")
+		}
+		if err := c.Rerank.Validate(); err != nil {
+			return err
+		}
+	}
 	if !c.AnyLaneEnabled() {
 		return nil
 	}
@@ -836,6 +913,24 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Multimodal.MaxContextChars == 0 {
 		c.Multimodal.MaxContextChars = 4000
+	}
+	c.Rerank.Endpoint = strings.TrimRight(strings.TrimSpace(c.Rerank.Endpoint), "/")
+	if c.Rerank.Endpoint == "" {
+		c.Rerank.Endpoint = DefaultRerankEndpoint
+	}
+	c.Rerank.APIKeyEnv = strings.TrimSpace(c.Rerank.APIKeyEnv)
+	c.Rerank.Model = strings.TrimSpace(c.Rerank.Model)
+	if c.Rerank.Model == "" {
+		c.Rerank.Model = DefaultRerankModel
+	}
+	if c.Rerank.Candidates == 0 {
+		c.Rerank.Candidates = DefaultRerankCandidates
+	}
+	if c.Rerank.MaxCandidateChars == 0 {
+		c.Rerank.MaxCandidateChars = DefaultRerankMaxCandidateChars
+	}
+	if c.Rerank.Timeout == 0 {
+		c.Rerank.Timeout = DefaultRerankTimeout
 	}
 	// Preprocess booleans are *bool so unset (nil) means "default true"
 	// without overwriting an explicit false from the config file. The

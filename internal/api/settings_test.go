@@ -84,6 +84,7 @@ func TestGetSettingsUsesAllowlistETagAndSecretStates(t *testing.T) {
 			setting.Key == "vector.embeddings.api_key_env" ||
 			setting.Key == "vector.multimodal.api_key_env" ||
 			setting.Key == "vector.multimodal.capabilities_file" ||
+			setting.Key == "vector.rerank.api_key_env" ||
 			strings.HasPrefix(setting.Key, "carddav.")
 		assertions.Equal(wantReadOnly, setting.ReadOnly, setting.Key)
 	}
@@ -139,7 +140,8 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 		"vector.search.max_page_size_hybrid", "vector.search.sqlite_accelerator",
 		"vector.search.ann_nprobe", "vector.search.ann_oversample", "vector.search.ann_threads",
 		"vector.embed.backstop_interval",
-		"vector.embeddings.api_key", "vector.multimodal.api_key",
+		"vector.embeddings.api_key", "vector.multimodal.api_key", "vector.rerank.api_key",
+		"vector.rerank.enabled", "vector.rerank.endpoint", "vector.rerank.model", "vector.rerank.default",
 		"people.enrichment.enabled", "people.enrichment.schedule", "people.enrichment.batch_size",
 		"people.enrichment.lease_duration",
 	} {

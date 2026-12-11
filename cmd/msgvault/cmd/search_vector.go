@@ -50,6 +50,10 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 	)
 	started := time.Now()
 
+	var rerank *bool
+	if cmd.Flags().Changed("rerank") {
+		rerank = &searchRerank
+	}
 	resp, err := s.GetCLIHybridSearch(cmd.Context(), daemonclient.CLIHybridSearchRequest{
 		Query:        queryStr,
 		Account:      searchAccount,
@@ -57,6 +61,7 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 		MessageTypes: searchMessageTypes,
 		Mode:         mode,
 		Limit:        searchLimit,
+		Rerank:       rerank,
 	})
 	if err != nil {
 		logger.Warn("vector search failed",
@@ -88,6 +93,9 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 		"results", len(resp.Results),
 		"duration_ms", time.Since(started).Milliseconds(),
 	)
+	if resp.Rerank != nil && resp.Rerank.Fallback != "" {
+		fmt.Fprintf(os.Stderr, "Reranking failed (%s); showing %s order\n", resp.Rerank.Fallback, mode)
+	}
 
 	if searchSort == "date" {
 		sortSemanticResultsByDate(resp.Results)
@@ -116,11 +124,15 @@ func outputHybridResultsTable(resp *daemonclient.CLIHybridSearch, explain bool) 
 		return nil
 	}
 
+	reranked := resp.Rerank != nil && resp.Rerank.Applied
 	if err := writeHybridResultsTable(os.Stdout, resp.Results, explain); err != nil {
 		return err
 	}
 	fmt.Printf("\n%s (generation #%d %s, fingerprint=%q)\n",
 		formatShowingResults(len(resp.Results)), resp.Generation.ID, resp.Generation.State, resp.Generation.Fingerprint)
+	if reranked {
+		fmt.Printf("Reranked the top %d with %s\n", resp.Rerank.Candidates, resp.Rerank.Model)
+	}
 	outputHybridTimings(resp, explain)
 	return nil
 }
@@ -130,8 +142,12 @@ func writeHybridResultsTable(out io.Writer, results []daemonclient.CLIHybridSear
 }
 
 func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybridSearchResult, explain bool, width int) error {
+	reranked := slices.ContainsFunc(results, func(r daemonclient.CLIHybridSearchResult) bool { return r.RerankScore != nil })
 	headers := []string{"ID", "DATE", "FROM", "SUBJECT"}
 	if explain {
+		if reranked {
+			headers = append(headers, "RERANK")
+		}
 		headers = append(headers, "RRF", "BM25", "VEC")
 	}
 	if searchShowSnippet {
@@ -154,6 +170,9 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 			subject,
 		}
 		if explain {
+			if reranked {
+				row = append(row, searchTableCell{text: formatOptionalScorePtr(r.RerankScore)})
+			}
 			row = append(row,
 				searchTableCell{text: formatOptionalScorePtr(r.RRFScore)},
 				searchTableCell{text: formatOptionalScorePtr(r.BM25Score)},
@@ -175,8 +194,12 @@ func outputHybridTimings(resp *daemonclient.CLIHybridSearch, explain bool) {
 	if resp.Accelerator != "" {
 		fmt.Printf("Accelerator: %s\n", resp.Accelerator)
 	}
-	fmt.Printf("Timings: total=%dms query_embedding=%dms retrieval=%dms hydration=%dms\n",
+	fmt.Printf("Timings: total=%dms query_embedding=%dms retrieval=%dms hydration=%dms",
 		resp.TookMS, resp.Timings.QueryEmbeddingMS, resp.Timings.RetrievalMS, resp.Timings.HydrationMS)
+	if resp.Rerank != nil {
+		fmt.Printf(" rerank=%dms", resp.Timings.RerankMS)
+	}
+	fmt.Println()
 }
 
 func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) error {
@@ -204,6 +227,9 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 		if r.RRFScore != nil && !math.IsNaN(*r.RRFScore) {
 			row["rrf_score"] = *r.RRFScore
 		}
+		if r.RerankScore != nil {
+			row["rerank_score"] = *r.RerankScore
+		}
 		if explain && r.BM25Score != nil && !math.IsNaN(*r.BM25Score) {
 			row["bm25_score"] = *r.BM25Score
 		}
@@ -228,6 +254,9 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 	}
 	if resp.Accelerator != "" {
 		output["accelerator"] = resp.Accelerator
+	}
+	if resp.Rerank != nil {
+		output["rerank"] = resp.Rerank
 	}
 	if hints := semanticMoreResultsHints(resp); len(hints) > 0 {
 		output["hints"] = hints

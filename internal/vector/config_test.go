@@ -851,3 +851,68 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
 	}
 }
+
+func TestRerankDefaultsAndValidation(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	cfg := validConfig()
+	_, err := toml.Decode("[rerank]\nenabled = true\n", &cfg)
+	require.NoError(err)
+	cfg.ApplyDefaults()
+	require.NoError(cfg.Validate())
+	assert.Equal(RerankConfig{
+		Enabled:           true,
+		Endpoint:          "https://openrouter.ai/api/v1",
+		Model:             "cohere/rerank-4-pro",
+		Candidates:        50,
+		MaxCandidateChars: 4000,
+		Timeout:           10 * time.Second,
+	}, cfg.Rerank)
+	assert.Empty(cfg.Rerank.APIKeyEnv, "default OpenRouter env name must stay synthesized, not persisted")
+	assert.Equal("OPENROUTER_API_KEY", cfg.Rerank.EffectiveAPIKeyEnv())
+
+	// Custom endpoint does not inherit OPENROUTER_API_KEY.
+	custom := validConfig()
+	_, err = toml.Decode("[rerank]\nenabled = true\nendpoint = \"http://127.0.0.1:8000/v1/\"\nmodel = \"BAAI/bge-reranker-v2-m3\"\ndefault = true\n", &custom)
+	require.NoError(err)
+	custom.ApplyDefaults()
+	require.NoError(custom.Validate())
+	assert.Equal("http://127.0.0.1:8000/v1", custom.Rerank.Endpoint)
+	assert.Empty(custom.Rerank.APIKeyEnv)
+	assert.Empty(custom.Rerank.EffectiveAPIKeyEnv())
+	assert.True(custom.Rerank.Default)
+
+	// Explicitly configured api_key_env is preserved for custom endpoints.
+	explicit := custom
+	explicit.Rerank.APIKeyEnv = "CUSTOM_RERANK_KEY"
+	assert.Equal("CUSTOM_RERANK_KEY", explicit.Rerank.EffectiveAPIKeyEnv())
+
+	// Rerank settings do not change embedding generation fingerprint.
+	base := validConfig()
+	base.ApplyDefaults()
+	assert.Equal(base.GenerationFingerprint(), custom.GenerationFingerprint())
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{"requires vector.enabled", func(c *Config) { c.Enabled = false }, "requires vector.enabled = true"},
+		{"endpoint scheme", func(c *Config) { c.Rerank.Endpoint = "ftp://example.com" }, "vector.rerank.endpoint"},
+		{"endpoint credentials", func(c *Config) { c.Rerank.Endpoint = "https://u:p@example.com/v1" }, "must not contain"},
+		{"api_key_env", func(c *Config) { c.Rerank.APIKeyEnv = "BAD-NAME" }, "vector.rerank.api_key_env"},
+		{"blank model", func(c *Config) { c.Rerank.Model = " " }, "vector.rerank.model"},
+		{"candidates over max", func(c *Config) { c.Rerank.Candidates = 101 }, "vector.rerank.candidates"},
+		{"max_candidate_chars", func(c *Config) { c.Rerank.MaxCandidateChars = 32001 }, "vector.rerank.max_candidate_chars"},
+		{"negative timeout", func(c *Config) { c.Rerank.Timeout = -time.Second }, "vector.rerank.timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := validConfig()
+			c.Rerank.Enabled = true
+			c.ApplyDefaults()
+			tc.mutate(&c)
+			err := c.Validate()
+			require.Error(err)
+			assert.Contains(err.Error(), tc.want)
+		})
+	}
+}

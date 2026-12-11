@@ -1254,10 +1254,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		cfg.Data.DataDir = cfg.HomeDir
 	}
 
-	// Multimodal defaults depend on the decoded credential destination. Reset
-	// the pre-filled section so changing endpoint cannot silently carry the
-	// default Voyage key environment name to another origin.
+	// Multimodal and reranker credential defaults depend on the decoded endpoint.
+	// Reset these sections so custom endpoints do not inherit a hosted
+	// provider's default key environment variable.
 	cfg.Vector.Multimodal = vector.MultimodalConfig{}
+	cfg.Vector.Rerank = vector.RerankConfig{}
 	// Embedding transport defaults depend on the decoded endpoint selection.
 	cfg.Vector.Embeddings.BatchSize = 0
 	cfg.Vector.Embeddings.Timeout = 0
@@ -1401,10 +1402,8 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, err
 	}
 	cfg.Vector.ApplyDefaults()
-	if cfg.Vector.AnyLaneEnabled() {
-		if err := cfg.Vector.Validate(); err != nil {
-			return nil, fmt.Errorf("vector config: %w", err)
-		}
+	if err := cfg.Vector.Validate(); err != nil {
+		return nil, fmt.Errorf("vector config: %w", err)
 	}
 	cfg.resolveCredentialPaths()
 	if overrides != nil {

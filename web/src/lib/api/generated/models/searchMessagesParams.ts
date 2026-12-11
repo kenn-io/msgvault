@@ -36,6 +36,10 @@ export type SearchMessagesParams = {
    */
   min_score?: number;
   /**
+   * Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured
+   */
+  rerank?: boolean;
+  /**
    * Message type filter; repeat or comma-separate for multiple values
    */
   message_type?: string;

@@ -2718,3 +2718,62 @@ func TestMicrosoftNamedApps(t *testing.T) {
 	_, err = cfg.App("empty")
 	require.ErrorContains(t, err, "[microsoft.apps.empty]")
 }
+
+func TestLoadVectorRerankConfigGuards(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	// Custom rerank endpoint must not inherit OPENROUTER_API_KEY from defaults.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(os.WriteFile(path, []byte(`
+[vector]
+enabled = true
+
+[vector.embeddings]
+endpoint = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
+dimension = 768
+
+[vector.rerank]
+enabled = true
+endpoint = "http://127.0.0.1:8000/v1"
+model = "BAAI/bge-reranker-v2-m3"
+`), 0o600))
+	cfg, err := Load(path, dir)
+	require.NoError(err)
+	assert.Empty(cfg.Vector.Rerank.APIKeyEnv)
+	assert.Empty(cfg.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Saving default config and later switching to a custom rerank endpoint must
+	// not persist or forward OPENROUTER_API_KEY.
+	savedDir := t.TempDir()
+	savedPath := filepath.Join(savedDir, "config.toml")
+	defCfg, err := Load("", savedDir)
+	require.NoError(err)
+	assert.Empty(defCfg.Vector.Rerank.APIKeyEnv)
+	assert.Equal("OPENROUTER_API_KEY", defCfg.Vector.Rerank.EffectiveAPIKeyEnv())
+	require.NoError(defCfg.Save())
+	rawSaved, err := os.ReadFile(savedPath)
+	require.NoError(err)
+	assert.NotContains(string(rawSaved), "OPENROUTER_API_KEY")
+
+	defCfg.Vector.Rerank.Endpoint = "https://custom.example/v1"
+	require.NoError(defCfg.Save())
+	reloaded, err := Load(savedPath, savedDir)
+	require.NoError(err)
+	assert.Empty(reloaded.Vector.Rerank.APIKeyEnv)
+	assert.Empty(reloaded.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Enabling rerank without vector.enabled must fail during config load.
+	badPath := filepath.Join(dir, "bad.toml")
+	require.NoError(os.WriteFile(badPath, []byte(`
+[vector]
+enabled = false
+
+[vector.rerank]
+enabled = true
+`), 0o600))
+	_, err = Load(badPath, dir)
+	require.Error(err)
+	assert.Contains(err.Error(), "vector.rerank.enabled")
+}

@@ -1,0 +1,1 @@
+add optional rerank query parameter and rerank response metadata to GET /api/v1/search
