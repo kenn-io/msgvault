@@ -185,32 +185,32 @@ func (m Model) renderSettingsFields(width, height int) string {
 
 // settingsFieldDetail renders the description, key, metadata, and hints for
 // one field, wrapped to the field column so its height is the rows it takes.
-func settingsFieldDetail(field SettingField, width int) string {
+func settingsFieldDetail(selected SettingField, width int) string {
 	var sb strings.Builder
-	description := textutil.SanitizeTerminalMultiline(field.Description)
+	description := textutil.SanitizeTerminalMultiline(selected.Description)
 	if description != "" {
 		sb.WriteString(truncateRunes(description, max(width-1, 1)))
 		sb.WriteString("\n")
 	}
-	_, _ = fmt.Fprintf(&sb, "Key: %s\n", textutil.SanitizeTerminal(field.Key))
+	_, _ = fmt.Fprintf(&sb, "Key: %s\n", textutil.SanitizeTerminal(selected.Key))
 	metadata := make([]string, 0, 3)
-	if field.ReadOnly {
+	if selected.ReadOnly {
 		metadata = append(metadata, "read-only")
 	}
-	if field.RestartRequired {
+	if selected.RestartRequired {
 		metadata = append(metadata, "restart required")
 	}
-	if len(field.Options) > 0 {
-		metadata = append(metadata, "options: "+strings.Join(field.Options, " / "))
+	if len(selected.Options) > 0 {
+		metadata = append(metadata, "options: "+strings.Join(selected.Options, " / "))
 	}
 	if len(metadata) > 0 {
 		_, _ = fmt.Fprintf(&sb, "[%s]\n", strings.Join(metadata, "] ["))
 	}
-	if hint := strings.TrimSpace(field.Validation.Hint); hint != "" {
+	if hint := strings.TrimSpace(selected.Validation.Hint); hint != "" {
 		_, _ = fmt.Fprintf(&sb, "Validation: %s\n", textutil.SanitizeTerminal(hint))
 	}
-	if field.Kind == SettingKindSecret && field.Secret != nil && field.Secret.Source != "" {
-		_, _ = fmt.Fprintf(&sb, "Credential source: %s\n", textutil.SanitizeTerminal(field.Secret.Source))
+	if selected.Kind == SettingKindSecret && selected.Secret != nil && selected.Secret.Source != "" {
+		_, _ = fmt.Fprintf(&sb, "Credential source: %s\n", textutil.SanitizeTerminal(selected.Secret.Source))
 	}
 	return ansi.Wrap(strings.TrimSuffix(sb.String(), "\n"), max(width-1, 1), "")
 }

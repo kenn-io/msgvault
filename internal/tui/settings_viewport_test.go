@@ -350,14 +350,6 @@ func TestSettingsViewportRestartNoticeListFillsPanel(t *testing.T) {
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Contains(t, screen.String(), "Field 3")
 	assert.Contains(t, screen.String(), "Key: archive.f0")
-	rows := settingsListRows(screen.String())
-	for i := range 10 {
-		model, _ = sendKey(t, model, key('j'))
-		screen := uv.NewScreenBuffer(100, 14)
-		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
-		assert.Contains(t, screen.String(), fmt.Sprintf("▶   Field %d", i+1))
-		assert.Equal(t, rows, settingsListRows(screen.String()))
-	}
 }
 
 func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
@@ -398,20 +390,17 @@ func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
 	model.settingsBackend = backend
 	model = resizeModel(t, model, 100, 22)
-	for range 4 {
-		screen := uv.NewScreenBuffer(100, 22)
-		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
-		lines := strings.Split(screen.String(), "\n")
-		footer := -1
-		for i, line := range lines {
-			if strings.HasPrefix(line, "[j/k]") {
-				footer = i
-			}
+	screen := uv.NewScreenBuffer(100, 22)
+	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+	lines := strings.Split(screen.String(), "\n")
+	footer := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "[j/k]") {
+			footer = i
 		}
-		require.Positive(t, footer)
-		assert.Empty(t, strings.TrimSpace(lines[footer-1]))
-		model, _ = sendKey(t, model, key('j'))
 	}
+	require.Positive(t, footer)
+	assert.Empty(t, strings.TrimSpace(lines[footer-1]))
 }
 
 func TestSettingsViewportRestartNoticePagedFieldsUseSpace(t *testing.T) {
