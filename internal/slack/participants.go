@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -189,19 +190,13 @@ func (r *participantResolver) resolveBot(ctx context.Context, botID, username st
 }
 
 func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, key, name, email string) (int64, error) {
-	input := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: r.identifierValue(key), DisplayName: name, Email: email}
 	if r.page != nil {
 		if pid, ok := r.page[key]; ok {
 			return pid, nil
 		}
-		// Not resolved before the page opened: keep the text with a bare
-		// archival identifier rather than wait on the policy lock.
-		pid, err := r.store.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, input.IdentifierValue, "")
-		if err == nil {
-			r.fallback[key] = pid
-		}
-		return pid, err
+		return 0, fmt.Errorf("slack participant %q was not resolved before page write", key)
 	}
+	input := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: r.identifierValue(key), DisplayName: name, Email: email}
 	result, err := r.store.ResolveConversationParticipantContext(ctx, room, input)
 	if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
 		pid, fallbackErr := r.store.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, input.IdentifierValue, "")

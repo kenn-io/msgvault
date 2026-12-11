@@ -1,7 +1,9 @@
 package slack
 
 import (
+	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,4 +87,239 @@ func TestThreadDrainRollsBackResumePointWithFailedPage(t *testing.T) {
 	ids, err = imp.store.MessageExistsBatch(src.ID, []string{"C01:" + ts(1), "C01:" + ts(2)})
 	require.NoError(t, err)
 	assert.Len(t, ids, 2)
+}
+
+func TestProcessPageChunksLargePages(t *testing.T) {
+	prev := pageWriteBatchSize
+	pageWriteBatchSize = 2
+	t.Cleanup(func() { pageWriteBatchSize = prev })
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+	imp := NewImporter(st, nil, "T01")
+	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "ua@example.com", DisplayName: "Alice"}}
+	imp.res.users["UB"] = User{ID: "UB", Profile: UserProfile{Email: "ub@example.com", DisplayName: "Bob"}}
+
+	msgs := []Message{
+		{Type: "message", TS: "100.000001", User: "UA", Text: "root", Raw: []byte(`{"type":"message","ts":"100.000001"}`)},
+		{Type: "message", TS: "101.000001", User: "UB", Text: "second", Raw: []byte(`{"type":"message","ts":"101.000001"}`)},
+		{Type: "message", TS: "102.000001", User: "UA", Text: "reply in chunk 2 <@UB>", ThreadTS: "100.000001", Raw: []byte(`{"type":"message","ts":"102.000001"}`), Reactions: []Reaction{{Name: "thumbsup", Users: []string{"UB"}}}},
+		{Type: "message", TS: "103.000001", User: "UB", Text: "fourth", Raw: []byte(`{"type":"message","ts":"103.000001"}`)},
+		{Type: "message", TS: "104.000001", User: "UA", Text: "fifth in chunk 3", Raw: []byte(`{"type":"message","ts":"104.000001"}`)},
+	}
+	if !st.IsPostgreSQL() {
+		// Fail if cross-chunk reply linking falls back to SetReplyTo UPDATE
+		// instead of setting reply_to_message_id at INSERT time.
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER forbid_reply_to_update BEFORE UPDATE OF reply_to_message_id ON messages
+			BEGIN SELECT RAISE(ABORT, 'unexpected SetReplyTo fallback'); END`)
+		require.NoError(t, err)
+	}
+	sum := &ImportSummary{}
+	require.NoError(t, imp.processPage(t.Context(), cc, msgs, sum))
+	if !st.IsPostgreSQL() {
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER forbid_reply_to_update`)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 5, sum.MessagesAdded)
+	assert.Nil(t, imp.res.page, "page participant cache must clear after processPage")
+
+	ids, err := st.MessageExistsBatch(source.ID, []string{
+		"C01:100.000001", "C01:101.000001", "C01:102.000001", "C01:103.000001", "C01:104.000001",
+	})
+	require.NoError(t, err)
+	require.Len(t, ids, 5)
+	var replyTo sql.NullInt64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT reply_to_message_id FROM messages WHERE id = ?`), ids["C01:102.000001"]).Scan(&replyTo))
+	assert.True(t, replyTo.Valid)
+	assert.Equal(t, ids["C01:100.000001"], replyTo.Int64, "cross-chunk reply must link to root written in earlier chunk")
+
+	// A failure in batch 2 rolls back batch 2 while keeping committed batch 1.
+	releaseFailure := installAttachmentInsertFailure(t, st)
+	batch2Fail := []Message{
+		{Type: "message", TS: "200.000001", User: "UA", Text: "batch1-a", Raw: []byte(`{"type":"message","ts":"200.000001"}`)},
+		{Type: "message", TS: "201.000001", User: "UB", Text: "batch1-b", Raw: []byte(`{"type":"message","ts":"201.000001"}`)},
+		{Type: "message", TS: "202.000001", User: "UA", Text: "batch2-a", Raw: []byte(`{"type":"message","ts":"202.000001"}`)},
+		{Type: "message", TS: "203.000001", User: "UB", Text: "batch2-bad", Raw: []byte(`{"type":"message","ts":"203.000001"}`), Files: []File{{ID: "F02", URLPrivate: "https://files.slack.com/files-pri/F02"}}},
+	}
+	failSum := &ImportSummary{}
+	require.Error(t, imp.processPage(t.Context(), cc, batch2Fail, failSum))
+	assert.Equal(t, 2, failSum.MessagesAdded)
+	assert.Equal(t, 2, failSum.MessagesProcessed)
+	assert.Contains(t, failSum.processedMessageIDs, "C01:200.000001")
+	assert.Contains(t, failSum.processedMessageIDs, "C01:201.000001")
+	assert.NotContains(t, failSum.processedMessageIDs, "C01:202.000001")
+	assert.NotContains(t, failSum.processedMessageIDs, "C01:203.000001")
+	assert.Nil(t, imp.res.page)
+	afterFail, err := st.MessageExistsBatch(source.ID, []string{
+		"C01:200.000001", "C01:201.000001", "C01:202.000001", "C01:203.000001",
+	})
+	require.NoError(t, err)
+	assert.Contains(t, afterFail, "C01:200.000001")
+	assert.Contains(t, afterFail, "C01:201.000001")
+	assert.NotContains(t, afterFail, "C01:202.000001")
+	assert.NotContains(t, afterFail, "C01:203.000001")
+
+	// Retrying with the same ImportSummary must count the previously
+	// rolled-back messages without double-counting committed batch 1.
+	releaseFailure()
+	require.NoError(t, imp.processPage(t.Context(), cc, batch2Fail, failSum))
+	assert.Equal(t, 4, failSum.MessagesAdded)
+	assert.Equal(t, 4, failSum.MessagesProcessed)
+	healed, err := st.MessageExistsBatch(source.ID, []string{
+		"C01:200.000001", "C01:201.000001", "C01:202.000001", "C01:203.000001",
+	})
+	require.NoError(t, err)
+	assert.Len(t, healed, 4)
+}
+
+func TestProcessPageCommitsEarlyOnBatchBudget(t *testing.T) {
+	prevSize := pageWriteBatchSize
+	prevBudget := pageWriteBatchBudget
+	pageWriteBatchSize = 10
+	pageWriteBatchBudget = 100 * time.Millisecond
+	t.Cleanup(func() {
+		pageWriteBatchSize = prevSize
+		pageWriteBatchBudget = prevBudget
+	})
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+	imp := NewImporter(st, nil, "T01")
+	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "ua@example.com", DisplayName: "Alice"}}
+
+	clock := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	imp.now = func() time.Time {
+		now := clock
+		clock = clock.Add(60 * time.Millisecond)
+		return now
+	}
+
+	releaseFailure := installAttachmentInsertFailure(t, st)
+	defer releaseFailure()
+	msgs := []Message{
+		{Type: "message", TS: "300.000001", User: "UA", Text: "batch1-a", Raw: []byte(`{"type":"message","ts":"300.000001"}`)},
+		{Type: "message", TS: "301.000001", User: "UA", Text: "batch1-b", Raw: []byte(`{"type":"message","ts":"301.000001"}`)},
+		{Type: "message", TS: "302.000001", User: "UA", Text: "batch2-a", Raw: []byte(`{"type":"message","ts":"302.000001"}`)},
+		{Type: "message", TS: "303.000001", User: "UA", Text: "batch2-bad", Raw: []byte(`{"type":"message","ts":"303.000001"}`), Files: []File{{ID: "F03", URLPrivate: "https://files.slack.com/files-pri/F03"}}},
+	}
+	sum := &ImportSummary{}
+	require.Error(t, imp.processPage(t.Context(), cc, msgs, sum))
+	assert.Equal(t, 2, sum.MessagesAdded)
+	ids, err := st.MessageExistsBatch(source.ID, []string{
+		"C01:300.000001", "C01:301.000001", "C01:302.000001", "C01:303.000001",
+	})
+	require.NoError(t, err)
+	assert.Contains(t, ids, "C01:300.000001")
+	assert.Contains(t, ids, "C01:301.000001")
+	assert.NotContains(t, ids, "C01:302.000001")
+	assert.NotContains(t, ids, "C01:303.000001")
+}
+
+func TestResolveIdentityFailsClosedDuringPageWrite(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	imp := NewImporter(st, nil, "T01")
+	imp.res.page = map[string]int64{"UA": 42}
+
+	pid, err := imp.res.resolveID(t.Context(), "UA", conv)
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), pid)
+
+	pid, err = imp.res.resolveID(t.Context(), "UMISSING", conv)
+	require.ErrorContains(t, err, "was not resolved before page write")
+	assert.Zero(t, pid)
+
+	var participants int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants`).Scan(&participants))
+	assert.Zero(t, participants)
+}
+
+func TestProcessPageSetsIsFromMeForOwnerIdentity(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(source.ID, "owner@example.com", "manual"))
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+	imp := NewImporter(st, nil, "T01")
+	imp.res.users["UME"] = User{ID: "UME", Profile: UserProfile{Email: "owner@example.com", DisplayName: "Owner"}}
+	imp.res.users["UOTHER"] = User{ID: "UOTHER", Profile: UserProfile{Email: "other@example.com", DisplayName: "Other"}}
+
+	msgs := []Message{
+		{Type: "message", TS: "400.000001", User: "UME", Text: "from owner", Raw: []byte(`{"type":"message","ts":"400.000001"}`)},
+		{Type: "message", TS: "401.000001", User: "UOTHER", Text: "from other", Raw: []byte(`{"type":"message","ts":"401.000001"}`)},
+	}
+	require.NoError(t, imp.processPage(t.Context(), cc, msgs, &ImportSummary{}))
+
+	var ownerFromMe, otherFromMe bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_from_me FROM messages WHERE source_id = ? AND source_message_id = ?`),
+		source.ID, "C01:400.000001").Scan(&ownerFromMe))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_from_me FROM messages WHERE source_id = ? AND source_message_id = ?`),
+		source.ID, "C01:401.000001").Scan(&otherFromMe))
+	assert.True(t, ownerFromMe)
+	assert.False(t, otherFromMe)
+}
+
+func TestThreadDrainChunksLargeReplyPage(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail reply 4 in chunk 2")
+	prev := pageWriteBatchSize
+	pageWriteBatchSize = 2
+	t.Cleanup(func() { pageWriteBatchSize = prev })
+
+	f := newFakeSlack(t)
+	f.users = []map[string]any{{"id": "UME", "name": "me", "profile": map[string]any{"email": "me@example.com"}}}
+	rootTS := ts(0)
+	f.convs = []*fakeConv{{ID: "C01", Name: "test", Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{{
+		TS: rootTS, User: "UME", Text: "root", Replies: []fakeMsg{
+			{TS: ts(1), ThreadTS: rootTS, User: "UME", Text: "r1"},
+			{TS: ts(2), ThreadTS: rootTS, User: "UME", Text: "r2"},
+			{TS: ts(3), ThreadTS: rootTS, User: "UME", Text: "r3"},
+			{TS: ts(4), ThreadTS: rootTS, User: "UME", Text: "r4"},
+			{TS: ts(5), ThreadTS: rootTS, User: "UME", Text: "r5"},
+		},
+	}}}}
+	imp, opts := testImporter(t, f)
+	limited := opts
+	limited.Limit = 1
+	_, err := imp.Import(t.Context(), limited)
+	require.NoError(t, err)
+	src, err := imp.store.GetOrCreateSource(sourceTypeSlack, "T01:UME")
+	require.NoError(t, err)
+
+	_, err = imp.store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_fourth_reply BEFORE INSERT ON message_raw
+		WHEN (SELECT source_message_id FROM messages WHERE id = NEW.message_id) = 'C01:`+ts(4)+`'
+		BEGIN SELECT RAISE(ABORT, 'failed fourth reply'); END`)
+	require.NoError(t, err)
+	sum, err := imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "failed fourth reply")
+	assert.Equal(t, 2, sum.RepliesFetched, "chunk 1 replies committed while chunk 2 rolled back")
+	state := requireResumeState(t, imp, src.ID).EnsureConv("C01")
+	require.Len(t, state.PendingThreads, 1)
+	assert.Equal(t, ts(2), state.PendingThreads[0].DrainedTo, "resume point must sit at the last committed chunk")
+
+	_, err = imp.store.DB().ExecContext(t.Context(), `DROP TRIGGER fail_fourth_reply`)
+	require.NoError(t, err)
+	sum, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 3, sum.RepliesFetched)
+	ids, err := imp.store.MessageExistsBatch(src.ID, []string{
+		"C01:" + ts(1), "C01:" + ts(2), "C01:" + ts(3), "C01:" + ts(4), "C01:" + ts(5),
+	})
+	require.NoError(t, err)
+	assert.Len(t, ids, 5)
 }
