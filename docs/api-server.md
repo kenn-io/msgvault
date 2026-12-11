@@ -4161,9 +4161,10 @@ Call `GET /api/v1/embeddings/local` to inspect the selected provider, download
 size, and setup progress. When msgvault follows a shared embedding server
 recorded by another app, `provider` is `"server"` and `server` reports that
 server's host and path. `host` names the daemon host for remote browsers and
-is empty on loopback addresses. `running` indicates an active setup, `phase` is
+is empty on loopback addresses. `running` indicates an active setup or startup
+of an enabled saved provider, `phase` is
 `idle`, `downloading`, or `indexing`, `done_bytes` and `total_bytes` track
-download progress, and `error` reports a failed setup's explanation for the
+download progress, and `error` reports a startup or setup failure for the
 current daemon session.
 
 Call `POST /api/v1/embeddings/local` with no body to turn on local message
@@ -4171,9 +4172,11 @@ search. If Ollama already serves `nomic-embed-text`, setup reuses it;
 otherwise, setup downloads the local model when needed, saves the
 message-search configuration, publishes it to the running daemon, and builds
 the message index. Poll `GET` for completion; setup continues after the HTTP
-connection closes. Existing configured providers require a
-configuration change before activation, and document and people consent stay
-separate from message activation.
+connection closes. If a saved, enabled provider failed at startup, `POST`
+retries the settings the daemon started with, using the current saved key and
+downloading the built-in model when needed. If a provider is already running,
+the setup retry uses its running settings; changes waiting for a restart stay
+pending. Document and people consent stay separate from message activation.
 
 Both routes require owner access. `POST` returns `202` for a new or
 already-running setup, or `503 unavailable` when setup cannot be admitted.
