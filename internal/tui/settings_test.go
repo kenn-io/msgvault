@@ -803,6 +803,7 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	restarted.PendingRestart = false
 	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
 	model := loadedSettingsModelWithBackend(t, backend)
+	model.selection.messageIDs[7] = true
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) { return searcher, nil }
 	model.settings.groupCursor, model.settings.rowCursor = 1, 1
@@ -829,12 +830,14 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	assert.Equal(t, 1, model.settings.groupCursor)
 	assert.Equal(t, 1, model.settings.rowCursor)
 	assert.Same(t, searcher, model.semanticSearch)
+	assert.True(t, model.selection.messageIDs[7])
 	view = model.renderView()
 	assert.Contains(t, view, "msgvault restarted.")
 	assert.NotContains(t, view, "[R] Restart")
 
 	model, _ = sendKey(t, model, keyEsc())
 	assert.False(t, model.settings.active)
+	assert.True(t, model.selection.messageIDs[7])
 }
 
 func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
