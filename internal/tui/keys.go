@@ -872,8 +872,8 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // maybeLoadMoreSearchResults checks if we're near the end of search results and should load more.
 func (m *Model) maybeLoadMoreSearchResults() tea.Cmd {
 	// Deep search paginates only when the user explicitly reaches the bottom,
-	// and semantic results stop paging once a restart turns semantic search off.
-	if m.searchQuery == "" || m.searchMode == searchModeDeep || m.searchMode == searchModeSemantic && m.semanticSearch == nil {
+	// and semantic results stop paging once a restart leaves them stale.
+	if m.searchQuery == "" || m.searchMode == searchModeDeep || m.semanticPagingStopped() {
 		return nil
 	}
 
@@ -1739,7 +1739,7 @@ func (m *Model) prepareSearchReplacement() {
 	m.messages = nil
 	m.contextStats = nil
 	m.cursor, m.scrollOffset = 0, 0
-	m.searchOffset, m.searchTotalCount = 0, 0
+	m.searchOffset, m.searchTotalCount, m.searchStale = 0, 0, false
 	m.searchLoadingMore = false
 	m.searchFirstPageID = m.searchRequestID
 }
@@ -1869,7 +1869,7 @@ func (m *Model) restorePreSearchSnapshot() {
 	m.loading = false
 	m.searchLoadingMore = false
 	m.inlineSearchLoading = false
-	m.searchOffset = 0
+	m.searchOffset, m.searchStale = 0, false
 	m.searchTotalCount = 0
 	m.clearPreSearchSnapshot()
 }

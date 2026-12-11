@@ -939,28 +939,28 @@ func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, er
 	}
 }
 
-// setSemanticSearcher installs the searcher. Turning semantic search off drops
-// the search or results page in flight: its searcher is gone, so a late answer
-// would either fail with a modal or show rows from the old daemon.
+// setSemanticSearcher installs the searcher. A semantic search shown across a
+// restart drops the request in flight and stops paging: a late answer would
+// fail with a modal or show rows from the old daemon, and the new daemon's
+// ranking may differ from the offset already shown.
 func (m *Model) setSemanticSearcher(semantic query.SemanticMessageSearcher) {
 	m.semanticSearch = semantic
-	if semantic == nil && m.searchMode == searchModeSemantic && m.searchQuery != "" {
+	if m.searchMode == searchModeSemantic && m.searchQuery != "" {
 		m.dropSearchInFlight()
 	}
 }
 
-// dropSearchInFlight discards the request in flight. A dropped first page,
-// whether still loading or failed, is marked so its empty list reads as
-// unavailable; a search that already answered keeps its result.
+// dropSearchInFlight discards the request in flight and stops paging the
+// search until a new one runs. A dropped first page, whether still loading or
+// failed, is marked so its empty list reads as unavailable; a search that
+// already answered keeps its result.
 func (m *Model) dropSearchInFlight() {
-	first := m.initialSearchInFlight()
-	if first {
+	m.searchStale = true
+	if m.initialSearchInFlight() {
 		m.dropFirstSearchPage()
-	}
-	if m.searchLoadingMore || first {
-		m.searchLoadingMore = false
 		m.searchRequestID++
 	}
+	m.dropSearchPageInFlight()
 }
 
 // dropSearchPageInFlight discards the next page of results still loading, so

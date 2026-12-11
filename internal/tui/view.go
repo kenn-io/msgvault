@@ -271,12 +271,26 @@ func (m Model) buildBreadcrumb() string {
 }
 
 // moreSearchResultsHint says how to see more search results, or to search
-// again once a restart has turned semantic search off.
+// again once a restart has left the semantic results stale.
 func (m Model) moreSearchResultsHint() string {
-	if m.searchMode == searchModeSemantic && m.semanticSearch == nil {
-		return "/ to search again, semantic off"
+	if m.semanticPagingStopped() {
+		return "/ to search again" + m.semanticOffNote()
 	}
 	return "PgDn for more"
+}
+
+// semanticPagingStopped reports whether semantic results no longer load more,
+// because semantic search is off or a restart left them stale.
+func (m Model) semanticPagingStopped() bool {
+	return m.searchMode == searchModeSemantic && (m.semanticSearch == nil || m.searchStale)
+}
+
+// semanticOffNote says semantic search is off after a restart.
+func (m Model) semanticOffNote() string {
+	if m.semanticSearch == nil {
+		return ", semantic off"
+	}
+	return ""
 }
 
 // searchTotalDropped is the searchTotalCount of a search that was discarded

@@ -2482,3 +2482,87 @@ func TestRestartWhileTextsLoadDropsTheEmailSearchStillLoading(t *testing.T) {
 	assert.Empty(t, model.messages, "the old daemon's answer is dropped")
 	assert.Equal(t, int64(searchTotalDropped), model.searchTotalCount)
 }
+
+// semanticResultsAcrossRankingRestart shows two semantic results with more to
+// load, selects the first, and restarts msgvault from Settings with semantic
+// search still on, as a ranking change does. It returns the model back on the
+// results and the restarted daemon's searcher.
+func semanticResultsAcrossRankingRestart(t *testing.T, old query.SemanticMessageSearcher) (Model, *recordingSemanticSearcher) {
+	t.Helper()
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(
+			query.MessageSummary{ID: 2, Subject: "higher-ranked"},
+			query.MessageSummary{ID: 1, Subject: "lower-ranked"},
+		).WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.searchTotalCount = -1
+	model.searchOffset = 2
+	model.semanticSearch = old
+	restartedSearcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{{ID: 2, Subject: "higher-ranked"}},
+		HasMore:  true,
+	}}
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return restartedSearcher, nil
+	}
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+	return model, restartedSearcher
+}
+
+// restartFromSettings opens Settings, restarts msgvault, and closes Settings.
+func restartFromSettings(t *testing.T, model Model) Model {
+	t.Helper()
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+	return model
+}
+
+// A restart can change ranking, so the new daemon's next page could repeat or
+// skip rows already shown. The rows and selection stay, and loading more waits
+// for a fresh search.
+func TestScrollAfterRankingRestartAsksForAFreshSearch(t *testing.T) {
+	model, restartedSearcher := semanticResultsAcrossRankingRestart(t, &recordingSemanticSearcher{})
+	wantMessages := append([]query.MessageSummary(nil), model.messages...)
+	model = restartFromSettings(t, model)
+	require.Equal(t, query.SemanticMessageSearcher(restartedSearcher), model.semanticSearch)
+
+	model, page := sendKey(t, model, key('j'))
+
+	assert.Nil(t, page, "no page is fetched from the old search's offset")
+	assert.Empty(t, restartedSearcher.request.Query)
+	assert.Equal(t, wantMessages, model.messages)
+	assert.Equal(t, 1, model.cursor)
+	view := model.View().Content
+	assert.Contains(t, view, "/ to search again")
+	assert.NotContains(t, view, "PgDn for more")
+	assert.NotContains(t, view, "semantic off")
+}
+
+func TestSemanticPageLoadingAcrossRankingRestartIsDropped(t *testing.T) {
+	old := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{{ID: 3, Subject: "from the old ranking"}},
+		HasMore:  true,
+	}}
+	model, _ := semanticResultsAcrossRankingRestart(t, old)
+	wantMessages := append([]query.MessageSummary(nil), model.messages...)
+	model, page := sendKey(t, model, key('j'))
+	require.NotNil(t, page)
+	require.True(t, model.searchLoadingMore)
+	model = restartFromSettings(t, model)
+
+	model = sendMsg(t, model, page())
+
+	assert.Equal(t, wantMessages, model.messages)
+	assert.Equal(t, 1, model.cursor)
+	assert.False(t, model.searchLoadingMore)
+	assert.NotContains(t, model.View().Content, "from the old ranking")
+}
