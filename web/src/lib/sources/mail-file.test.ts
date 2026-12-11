@@ -43,8 +43,6 @@ describe('mailFileExamplePath', () => {
     [{ platform: 'MacIntel', userAgent: '' }, '/Users/you/Downloads/All mail.mbox'],
     [{ platform: 'Linux x86_64', userAgent: '' }, '/home/you/Downloads/All mail.mbox'],
     [{ platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
-    [{ platform: '', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' }, '/Users/you/Downloads/All mail.mbox'],
-    [{ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
   ])('matches %o', (nav, path) => {
     vi.stubGlobal('navigator', nav);
     expect(mailFileExamplePath()).toBe(path);

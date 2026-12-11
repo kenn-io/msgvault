@@ -67,7 +67,7 @@ func inputNotFoundErr(path string, err error) error {
 	// JSON quoting keeps a name with a newline on one line.
 	name := filepath.Base(path)
 	quoted, _ := json.Marshal(name, jsontext.AllowInvalidUTF8(true))
-	return fmt.Errorf("file not found: %s: %w", quoted, err)
+	return &cliError{Kind: cliNotFoundKind, Code: "file_not_found", Message: fmt.Sprintf("file not found: %s: %s", quoted, err), ExitCode: 4, Err: err}
 }
 
 func validationErr(cmd *cobra.Command, err error) error {
@@ -155,7 +155,7 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 			result.Code = cliUnavailableKind
 			result.ExitCode = 7
 			result.Hint = "check 'msgvault daemon status' before retrying"
-		} else if isNetworkErr(err) {
+		} else if _, ok := errors.AsType[net.Error](err); ok {
 			result.Kind = cliUnavailableKind
 			result.Code = cliUnavailableKind
 			result.ExitCode = 7
@@ -181,18 +181,6 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 		result.Code = result.Kind
 	}
 	return result
-}
-
-// isNetworkErr skips a bare syscall.Errno: it satisfies net.Error, but one
-// reached without a net wrapper such as *net.OpError comes from the
-// filesystem, like ENOENT from opening a missing import file.
-func isNetworkErr(err error) bool {
-	netErr, ok := errors.AsType[net.Error](err)
-	if !ok {
-		return false
-	}
-	_, errno := netErr.(syscall.Errno)
-	return !errno
 }
 
 func explicitExitCode(err error) (int, bool) {
