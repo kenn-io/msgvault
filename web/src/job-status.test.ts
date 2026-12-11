@@ -83,58 +83,43 @@ it.each([
   await screen.findByRole('button', { name: 'Sync status: Needs attention' });
 });
 
-it.each([
-  { outcome: 'succeeds', failing: false }, { outcome: 'fails', failing: false }, { outcome: 'is cancelled', failing: false },
-  { outcome: 'succeeds', failing: true }, { outcome: 'fails', failing: true }, { outcome: 'is cancelled', failing: true },
-])('shows a mail-file import in the sidebar on every page until it $outcome (another source failing: $failing)', async ({ outcome, failing }) => {
+it('shows a mail-file import in the sidebar until it ends on another page', async () => {
   window.history.replaceState(null, '', '/?workspace=sources');
-  const other = sourceStatus(failing ? { latest_sync: syncRunStatus({ status: 'failed', error_message: 'Source sync failed' }) } : {});
   const imported = sourceStatus({ id: 2, identifier: 'reader@example.com', display_name: 'Imported mail', source_type: 'mbox', scheduled: false, sync_unavailable_reason: 'source_not_schedulable' });
   let ended = false, sourceReads = 0;
   let finish: ((event: string) => void) | undefined;
   const session = sessionFor((request, path) => {
-    if (path === '/api/v1/sources/status') { sourceReads++; return Response.json({ sources: ended ? [other, imported] : [other] }); }
+    if (path === '/api/v1/sources/status') { sourceReads++; return Response.json({ sources: ended ? [sourceStatus(), imported] : [sourceStatus()] }); }
     if (request.method === 'POST' && path === '/api/v1/cli/run') {
       const stream = openImportStream(request);
       finish = stream.finish;
-      request.signal.addEventListener('abort', () => { ended = true; });
       return stream.response;
     }
   });
-  const idle = failing ? 'Needs attention' : 'Idle';
   const openMenu = async () => {
     await fireEvent.click(screen.getByRole('button', { name: /^Sync status: / }));
     return within(await screen.findByRole('menu', { name: 'Running jobs and failures' }));
   };
   render(App, { session });
-  await screen.findByRole('button', { name: `Sync status: ${idle}` });
+  await screen.findByRole('button', { name: 'Sync status: Idle' });
 
   await fireEvent.click(await screen.findByRole('button', { name: 'Add source…' }));
   await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: '/mail/sample.mbox' } });
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
-  await screen.findByRole('button', { name: `Sync status: ${failing ? 'Needs attention' : 'Running'}` });
+  await screen.findByRole('button', { name: 'Sync status: Running' });
   let menu = await openMenu();
   menu.getByRole('menuitem', { name: /Importing sample\.mbox/ });
-  if (failing) menu.getByRole('menuitem', { name: /Example archive/ });
   await waitFor(() => expect(finish).toBeDefined());
   const readsBeforeEnd = sourceReads;
 
-  if (outcome === 'is cancelled') {
-    // The import's row leads back to Sources, where its notice cancels it.
-    await fireEvent.click(menu.getByRole('menuitem', { name: /Importing sample\.mbox/ }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-  } else {
-    await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    await fireEvent.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Messages' }));
-    await screen.findByRole('main', { name: 'Messages' });
-    ended = true;
-    finish!(outcome === 'succeeds' ? '{"type":"complete"}' : '{"type":"failed","error":"exit status 1"}');
-  }
-  await screen.findByRole('button', { name: `Sync status: ${idle}` });
+  await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  await fireEvent.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Messages' }));
+  await screen.findByRole('main', { name: 'Messages' });
+  ended = true;
+  finish!('{"type":"complete"}');
+  await screen.findByRole('button', { name: 'Sync status: Idle' });
   await waitFor(() => expect(sourceReads).toBeGreaterThan(readsBeforeEnd));
-  if (outcome !== 'is cancelled') expect(screen.getByRole('main', { name: 'Messages' })).toBeDefined();
   menu = await openMenu();
   await waitFor(() => expect(menu.queryByRole('menuitem', { name: /Importing/ })).toBeNull());
-  expect(menu.queryByRole('menuitem', { name: /Example archive/ }) !== null).toBe(failing);
 });

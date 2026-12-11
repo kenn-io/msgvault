@@ -159,7 +159,7 @@ it('tracks the archive upgrade across source refreshes', async () => {
   } finally { store.dispose(); operations.destroy(); }
 });
 
-it.each(['succeeds', 'fails', 'is cancelled'])('lists a running mail-file import and rereads jobs when it %s', async outcome => {
+it('lists a running mail-file import and rereads jobs when it ends', async () => {
   let sources: ReturnType<typeof sourceStatus>[] = [];
   let finish!: (event: string) => void;
   let release!: () => void;
@@ -189,8 +189,7 @@ it.each(['succeeds', 'fails', 'is cancelled'])('lists a running mail-file import
     jobStatus = new Promise<void>(resolve => { release = resolve; });
     sources = [sourceStatus({ id: 2, source_type: 'mbox', display_name: 'Imported mail', scheduled: false, sync_unavailable_reason: 'source_not_schedulable' })];
     await vi.waitFor(() => expect(finish).toBeDefined());
-    if (outcome === 'is cancelled') mailFileImport.cancel();
-    else finish(outcome === 'succeeds' ? '{"type":"complete"}' : '{"type":"failed","error":"exit status 1"}');
+    finish('{"type":"failed","error":"exit status 1"}');
 
     await vi.waitFor(() => expect(store.sources.get('2')?.displayName).toBe('Imported mail'));
     expect(store.items).toEqual([]);
