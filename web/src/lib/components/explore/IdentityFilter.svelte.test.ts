@@ -196,15 +196,18 @@ describe('IdentityFilter', () => {
       .toContain('No confirmed identities for this source.'));
     loading.unmount();
 
+    let reads = 0;
     render(IdentityFilter, {
-      client: createAPIClient(vi.fn<typeof fetch>(async () => Response.json(
-        { error: 'catalog_unavailable', message: 'Synthetic catalog failure.' },
-        { status: 500 }
-      ))),
+      client: createAPIClient(vi.fn<typeof fetch>(async () => ++reads === 1
+        ? Response.json({ error: 'catalog_unavailable', message: 'Synthetic catalog failure.' }, { status: 500 })
+        : Response.json(catalog()))),
       filters: [{ dimension: 'source', values: ['14'] }],
       onChange: vi.fn()
     });
     expect((await screen.findByRole('alert')).textContent).toContain('Unable to load confirmed identities.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(reads).toBe(2);
   });
 
   it('ignores a stale catalog response after the parent source changes', async () => {
@@ -306,20 +309,4 @@ describe('IdentityFilter', () => {
     await screen.findByRole('status');
     expect(identity.getAttribute('aria-label')).not.toContain('gone@example.test');
   });
-});
-
-it('retries a failed identity load', async () => {
-  let reads = 0;
-  const fetchFn = vi.fn<typeof fetch>(async () => ++reads === 1
-    ? Response.json({ message: 'busy' }, { status: 500 })
-    : Response.json(catalog()));
-  render(IdentityFilter, {
-    client: createAPIClient(fetchFn),
-    filters: [{ dimension: 'source', values: ['14'] }],
-    onChange: vi.fn()
-  });
-  await screen.findByRole('alert');
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-  expect(reads).toBe(2);
 });

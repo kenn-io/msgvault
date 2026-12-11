@@ -40,18 +40,6 @@ beforeEach(() => {
   });
 });
 
-it('stops a worker that is still loading when the preview is cancelled', async () => {
-  const terminate = vi.fn();
-  vi.stubGlobal('Worker', class extends EventTarget { terminate = terminate; });
-  const controller = new AbortController();
-  const pending = renderPDF(new TextEncoder().encode('%PDF-1.4'), document.createElement('div'), controller.signal);
-  controller.abort();
-
-  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-  expect(terminate).toHaveBeenCalled();
-  expect(pdf.getDocument).not.toHaveBeenCalled();
-});
-
 describe('PDF preview resource bounds', () => {
   beforeEach(() => {
     pdf.getDocument.mockReset();
@@ -141,15 +129,12 @@ describe('PDF preview resource bounds', () => {
     let failNext = true;
     vi.stubGlobal('Worker', class extends EventTarget {
       terminate = vi.fn();
-      postMessage = vi.fn();
       constructor() {
         super();
         workers.push(this);
         const fail = failNext;
         failNext = false;
-        queueMicrotask(() => this.dispatchEvent(fail
-          ? new Event('error')
-          : new MessageEvent('message', { data: { sourceName: 'worker', targetName: 'main', action: 'ready', data: null } })));
+        queueMicrotask(() => this.dispatchEvent(fail ? new Event('error') : new MessageEvent('message')));
       }
     });
     try {
@@ -166,6 +151,18 @@ describe('PDF preview resource bounds', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('stops a worker that is still loading when the preview is cancelled', async () => {
+    const terminate = vi.fn();
+    vi.stubGlobal('Worker', class extends EventTarget { terminate = terminate; });
+    const controller = new AbortController();
+    const pending = renderPDF(new TextEncoder().encode('%PDF-1.4'), document.createElement('div'), controller.signal);
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(terminate).toHaveBeenCalled();
+    expect(pdf.getDocument).not.toHaveBeenCalled();
   });
 
   it('cleans a page acquired after aborting an in-flight getPage call', async () => {

@@ -225,14 +225,16 @@ describe('CardDAVConflicts', () => {
     controller.destroy();
   });
 
-  it('renders typed unavailable as optional setup without detail or mutation and recovers on load', async () => {
+  it('renders typed unavailable as optional setup without detail or mutation, shows a failed Retry, and recovers on the next', async () => {
     let configured = false;
+    let offline = false;
     const requests: Array<{ method: string; path: string }> = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = requestOf(input);
       const path = new URL(request.url).pathname;
       requests.push({ method: request.method, path });
       if (path === '/api/v1/carddav/conflicts') {
+        if (offline) throw new TypeError('Failed to fetch');
         if (!configured) {
           return Response.json({ error: 'carddav_unavailable', message: forbidden.credential }, { status: 503 });
         }
@@ -252,38 +254,22 @@ describe('CardDAVConflicts', () => {
     expect(rendered.container.textContent).not.toContain(forbidden.credential);
     expect(requests).toEqual([{ method: 'GET', path: '/api/v1/carddav/conflicts' }]);
 
+    offline = true;
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Unable to load contact conflicts.')).toBeDefined();
+    expect(screen.queryByText('Check your address-book connection in Settings.')).toBeNull();
+
+    offline = false;
     configured = true;
-    await controller.load();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Review conflict 41 in Synthetic contacts' }));
     expect(await screen.findByRole('region', { name: 'Contact conflict 41 comparison' })).toBeDefined();
     expect(requests).toEqual([
       { method: 'GET', path: '/api/v1/carddav/conflicts' },
       { method: 'GET', path: '/api/v1/carddav/conflicts' },
+      { method: 'GET', path: '/api/v1/carddav/conflicts' },
       { method: 'GET', path: '/api/v1/carddav/conflicts/41' }
     ]);
-    controller.destroy();
-  });
-
-  it('shows a failed Retry on unavailable contact conflicts and recovers on the next Retry', async () => {
-    let attempt = 0;
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL(requestOf(input).url).pathname;
-      if (path !== '/api/v1/carddav/conflicts') throw new Error(`Unexpected ${path}`);
-      attempt += 1;
-      if (attempt === 1) return Response.json({ error: 'carddav_unavailable' }, { status: 503 });
-      if (attempt === 2) throw new TypeError('Failed to fetch');
-      return Response.json({ conflicts: [listItem(41)] });
-    });
-    const controller = new CardDAVConflictsController(createAPIClient(fetchFn));
-    await controller.load();
-    render(CardDAVConflicts, { controller });
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Unable to load contact conflicts.')).toBeDefined();
-    expect(screen.queryByText('Check your address-book connection in Settings.')).toBeNull();
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByRole('button', { name: 'Review conflict 41 in Synthetic contacts' })).toBeDefined();
     controller.destroy();
   });
 
@@ -622,16 +608,4 @@ describe('CardDAVConflicts', () => {
     expect(focus).toHaveBeenCalledTimes(focusCallsAfterDestroy);
     expect(document.body.textContent).not.toContain('Contact conflict resolved');
   });
-});
-
-it('retries when contact conflicts are unavailable', async () => {
-  let reads = 0;
-  const controller = new CardDAVConflictsController(createAPIClient(vi.fn<typeof fetch>(async () => ++reads === 1
-    ? Response.json({ error: 'carddav_unavailable' }, { status: 503 })
-    : Response.json({ conflicts: [] }))));
-  await controller.load();
-  render(CardDAVConflicts, { controller });
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  expect(await screen.findByText('No contact conflicts.')).toBeDefined();
-  controller.destroy();
 });

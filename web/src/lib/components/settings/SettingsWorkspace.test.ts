@@ -1231,7 +1231,7 @@ const localPosts = (seen: Seen[]) => seen.filter(request => request.path === '/a
 
 it.each(['http 503', 'network'] as const)('shows status diagnostics and refreshes after an initial %s failure', async failure => {
   let reads = 0;
-  const { client, operationsController } = fixture(settingsDoc(), async request => {
+  const { client, operationsController, seen } = fixture(settingsDoc(), async request => {
     if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
     if (++reads === 1) {
       if (failure === 'network') throw new TypeError('Network interrupted');
@@ -1250,24 +1250,9 @@ it.each(['http 503', 'network'] as const)('shows status diagnostics and refreshe
   const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   expect((await within(row).findByRole('alert', {}, { timeout: 3000 })).textContent).toBe('toml: line 3: expected value but found "=" instead.');
   expect(within(row).queryByRole('progressbar', { name: 'Search by meaning setup' })).toBeNull();
-  expect(within(row).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined();
   expect(within(row).queryByRole('button', { name: 'Turn on' })).toBeNull();
-});
-
-it('retries a failed local status refresh without turning on local search', async () => {
-  let reads = 0;
-  const { client, operationsController, seen } = fixture(settingsDoc(), async request => {
-    if (new URL(request.url).pathname !== '/api/v1/embeddings/local' || request.method !== 'GET') return;
-    if (++reads === 1) return Response.json(localStatus());
-    return Response.json({ error: 'unavailable', message: 'toml: line 3: expected value but found "=" instead' }, { status: 503 });
-  });
-  render(SettingsWorkspace, { client, operationsController });
-  const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
-  await waitFor(() => expect(within(row()).getByRole('button', { name: 'Turn on' })).toBeDefined());
-  await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
-  await fireEvent.click(await within(row()).findByRole('button', { name: 'Retry, Search by meaning' }));
-  await waitFor(() => expect(reads).toBe(3));
-  expect(within(row()).queryByRole('button', { name: 'Turn on' })).toBeNull();
+  await fireEvent.click(within(row).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(reads).toBe(4));
   expect(localPosts(seen)).toEqual([]);
 });
 

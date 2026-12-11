@@ -595,11 +595,13 @@ describe('SourcesWorkspace', () => {
     } finally { view.unmount(); }
   });
 
-  it('reports each rejected click despite an unchanged stored run', async () => {
+  it('reports each rejected click despite an unchanged stored run, and drops Retry once a newer run appears', async () => {
     const events: unknown[] = [];
-    const fetchFn = api([source({ latest_sync: run('failed', 0) })], (_url, request) =>
-      request.method === 'POST' ? Response.json({ message: 'Credentials unavailable' }, { status: 500 }) : undefined
-    );
+    let latest = run('failed', 0);
+    const fetchFn = api([], (url, request) => {
+      if (request.method === 'POST') return Response.json({ message: 'Credentials unavailable' }, { status: 500 });
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ latest_sync: latest })] });
+    });
     render(SourcesWorkspace, { client: createCaptureClient(fetchFn, events) });
     await screen.findByText('Failed');
     expect(events).toEqual([]);
@@ -611,6 +613,11 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
     expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('button', { name: /^Retry sync$/ })).toBeDefined();
     expect(events).toEqual(Array(2).fill({ event: 'error_shown', properties: { surface: 'web', kind: 'sync' } }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    latest = run('succeeded', 3, { id: 10 });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('button', { name: 'Sync now Archive' })).toBeDefined();
+    expect(screen.queryByText('Credentials unavailable')).toBeNull();
   });
 
   it('shows panel failure repair and queued or executing sync controls', async () => {
@@ -648,27 +655,6 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('On')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Edit in Settings › Sources' }));
     expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith('sources');
-  });
-
-  it('keeps Refresh on a failed start and drops Retry once a newer run appears', async () => {
-    let latest = run('failed', 0);
-    let reads = 0;
-    const fetchFn = api([], (url, request) => {
-      if (request.method === 'POST') return Response.json({ message: 'sync already running' }, { status: 409 });
-      if (url.pathname.endsWith('/sources/status')) { reads += 1; return Response.json({ sources: [source({ latest_sync: latest })] }); }
-    });
-    const view = render(SourcesWorkspace, { client: createCaptureClient(fetchFn, []) });
-    try {
-      await fireEvent.click(await screen.findByRole('button', { name: 'Sync now Archive' }));
-      await screen.findByText('sync already running');
-      expect(screen.getByRole('button', { name: 'Retry sync Archive' })).toBeDefined();
-      latest = run('succeeded', 3, { id: 10 });
-      const before = reads;
-      await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-      await waitFor(() => expect(reads).toBeGreaterThan(before));
-      expect(await screen.findByRole('button', { name: 'Sync now Archive' })).toBeDefined();
-      expect(screen.queryByText('sync already running')).toBeNull();
-    } finally { view.unmount(); }
   });
 
   it('turns Sync now into Retry sync after a contacts sync fails', async () => {

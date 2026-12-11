@@ -264,10 +264,15 @@ describe('FileViewer', () => {
   it.each([
     ['network failure', async () => { throw new TypeError('network unreachable'); }, 'network unreachable'],
     ['storage error', async () => Response.json({ error: 'internal_error', message: 'Failed to open file content' }, { status: 500 }), 'Failed to open file content']
-  ])('clears loading and shows a metadata %s', async (_name, respond, message) => {
-    render(FileViewer, { client: createAPIClient(vi.fn<typeof fetch>(respond)), file: file() });
+  ])('clears loading, shows a metadata %s, and retries', async (_name, respond, message) => {
+    const target = file({ filename: 'notes.txt', mime_type: 'text/plain' });
+    const recovered = viewerFetch({ ...target, content_state: 'local_content' }, new TextEncoder().encode('Synthetic notes'));
+    const fetchFn = vi.fn<typeof fetch>(recovered).mockImplementationOnce(respond);
+    render(FileViewer, { client: createAPIClient(fetchFn), file: target });
     expect((await screen.findByRole('alert')).textContent).toContain(message);
     expect(screen.queryByText('Loading file…')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Synthetic notes')).toBeDefined();
   });
 
   it('ignores a stale metadata failure after the viewed file changes', async () => {
@@ -307,6 +312,7 @@ describe('FileViewer', () => {
     expect(await screen.findByText('No preview for this file type')).toBeDefined();
     expect(screen.getByText('Download it to open in another app.')).toBeDefined();
     expect(screen.getAllByRole('button', { name: /Download/ })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(fetchFn).toHaveBeenCalledOnce();
   });
 
@@ -520,12 +526,12 @@ it.each([
   } finally { view.unmount(); readiness.dispose(); }
 });
 
-it.each(['metadata', 'content'])('retries a failed %s load', async failing => {
+it('retries a failed content load', async () => {
   let failed = false;
   const fetchFn = vi.fn<typeof fetch>(async input => {
     const path = new URL((input as Request).url).pathname;
     const isMetadata = path === '/api/v1/files/7';
-    if (!failed && isMetadata === (failing === 'metadata')) {
+    if (!failed && !isMetadata) {
       failed = true;
       return Response.json({ message: 'Archive is busy' }, { status: 500 });
     }
@@ -538,28 +544,19 @@ it.each(['metadata', 'content'])('retries a failed %s load', async failing => {
   expect(await screen.findByText('Synthetic notes')).toBeDefined();
 });
 
-it('retries a PDF whose renderer or worker failed to load and renders it', async () => {
+it.each([
+  ['whose worker failed to load', new PreviewLoadError(), true],
+  ['the renderer rejects', new Error('PDF exceeds the 40-page preview limit.'), false],
+])('offers Retry only if it can help a PDF %s', async (_name, failure, retryable) => {
   const metadata = { ...file({ filename: 'report.pdf', mime_type: 'application/pdf', mime_family: 'pdf', size_bytes: 18 }), content_state: 'local_content' };
-  renderPDF.mockRejectedValueOnce(new PreviewLoadError());
+  renderPDF.mockRejectedValueOnce(failure);
   render(FileViewer, { client: createAPIClient(viewerFetch(metadata, new TextEncoder().encode('%PDF-1.4 synthetic'))), file: file(metadata as never) });
-  await screen.findByRole('alert');
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect(renderPDF).toHaveBeenCalledTimes(2));
-  expect(await screen.findByLabelText('PDF page 1')).toBeDefined();
-  expect(screen.queryByRole('alert')).toBeNull();
-});
-
-it('offers no Retry for a PDF the renderer rejects', async () => {
-  const metadata = { ...file({ filename: 'report.pdf', mime_type: 'application/pdf', mime_family: 'pdf', size_bytes: 18 }), content_state: 'local_content' };
-  renderPDF.mockRejectedValueOnce(new Error('PDF exceeds the 40-page preview limit.'));
-  render(FileViewer, { client: createAPIClient(viewerFetch(metadata, new TextEncoder().encode('%PDF-1.4 synthetic'))), file: file(metadata as never) });
-  expect((await screen.findByRole('alert')).textContent).toContain('40-page preview limit');
-  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-});
-
-it('offers no Retry for a file type without a preview', async () => {
-  const metadata = { ...file({ filename: 'data.bin', mime_type: 'application/octet-stream' }), content_state: 'local_content' };
-  render(FileViewer, { client: createAPIClient(viewerFetch(metadata)), file: file(metadata as never) });
-  expect(await screen.findByText('No preview for this file type')).toBeDefined();
-  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  expect((await screen.findByRole('alert')).textContent).toContain(failure.message);
+  const retry = screen.queryByRole('button', { name: 'Retry' });
+  expect(Boolean(retry)).toBe(retryable);
+  if (retry) {
+    await fireEvent.click(retry);
+    expect(await screen.findByLabelText('PDF page 1')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  }
 });
