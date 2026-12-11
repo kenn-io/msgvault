@@ -461,7 +461,7 @@ func TestPeopleBriefGenerationServerErrorWarnsOfASecondCharge(t *testing.T) {
 	model := peopleBriefModel(backend, testPersonBrief())
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
 	assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-	assert.Equal(t, "[r generate again, may charge twice]", model.peopleState.briefRetry.hint)
+	assert.Equal(t, "[r retry, may charge again]", model.peopleState.briefRetry.hint)
 }
 
 // TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible checks the
@@ -479,10 +479,10 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 	model.width = 80
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
 
-	hint := "[r generate again, may charge twice]"
+	hint := "[r retry, may charge again]"
 	line, _ := model.peopleContactStatus()
 	plain := stripANSI(line)
-	assert.True(strings.HasPrefix(plain, "Brief command failed: API error (503)"), plain)
+	assert.True(strings.HasPrefix(plain, "Brief failed: API error (503)"), plain)
 	assert.True(strings.HasSuffix(plain, "… "+hint), plain)
 	assert.Contains(line, model.styles.flash.Render(hint))
 	assert.Equal(80, lipgloss.Width(model.renderInfoLine(line, false)))
@@ -813,4 +813,29 @@ func TestPeopleBriefUnavailableGeneratorNoticeFitsAnEightyColumnTerminal(t *test
 	assert.Equal(t, 80, lipgloss.Width(rendered))
 	assert.Contains(t, rendered, model.peopleState.briefNotice)
 	assert.NotContains(t, rendered, "…")
+}
+
+// TestPeopleBriefGenerationFailureShowsItsReasonBesideTheChargeWarning checks
+// that at 80 columns the daemon's reason for a failed generation fits whole
+// beside the warning that r may charge again, without the HTTP status line.
+func TestPeopleBriefGenerationFailureShowsItsReasonBesideTheChargeWarning(t *testing.T) {
+	for _, generateErr := range []error{
+		&daemonclient.APIError{
+			Status: http.StatusInternalServerError, Code: "person_brief_failed",
+			Message: "Person brief operation failed",
+		},
+		errors.New("provider connection reset by peer"),
+	} {
+		backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}, generateErr: generateErr}
+		model := peopleBriefModel(backend, testPersonBrief())
+		model.width = 80
+		model = runPeopleBriefCommandForTest(t, model, "brief generate")
+
+		line, _ := model.peopleContactStatus()
+		plain := stripANSI(model.renderInfoLine(line, false))
+		assert.NotContains(t, plain, "…", plain)
+		assert.NotContains(t, plain, "API error", plain)
+		assert.Contains(t, plain, "may charge again]", plain)
+		assert.Equal(t, 80, lipgloss.Width(plain))
+	}
 }

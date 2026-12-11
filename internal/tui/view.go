@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -1511,7 +1512,7 @@ func (m Model) renderExportAttachmentsModal() string {
 // renderErrorModal renders the error modal content.
 func (m Model) renderErrorModal() string {
 	return m.styles.modalTitle.Render("Error") + "\n\n" +
-		m.modalResult + "\n\n" +
+		ansi.Wrap(m.modalResult, max(m.width-m.styles.modal.GetHorizontalFrameSize(), 20), "") + "\n\n" +
 		m.modalHint("Dismiss", "Press any key to dismiss")
 }
 

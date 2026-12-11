@@ -182,7 +182,7 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	require.NotNil(cmd)
 	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
 	model = asModel(t, updated)
-	assertions.Equal("Brief command failed: daemon unavailable", model.peopleState.briefNotice)
+	assertions.Equal("Brief failed: daemon unavailable", model.peopleState.briefNotice)
 	assertions.Equal("[r retry]", model.peopleState.briefRetry.hint)
 	require.NotNil(reload, "the failure reloads the brief")
 	failed := sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
@@ -476,8 +476,8 @@ func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing
 
 	updated, cmd := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
 	model = asModel(t, updated)
-	assert.Equal("Brief command failed: connection reset", model.peopleState.briefNotice)
-	assert.Equal("[r generate again, may charge twice]", model.peopleState.briefRetry.hint)
+	assert.Equal("Brief failed: connection reset", model.peopleState.briefNotice)
+	assert.Equal("[r retry, may charge again]", model.peopleState.briefRetry.hint)
 	require.NotNil(cmd, "the failure reloads the brief")
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, cmd))
 
@@ -575,4 +575,25 @@ func TestDeletionPreparationRetry(t *testing.T) {
 			assert.Equal([]string{"gid1"}, model.pendingManifest.GmailIDs)
 		})
 	}
+}
+
+// TestErrorModalWrapsItsMessageInsideTheTerminal checks that a long failure
+// message wraps inside the error box at 80 columns, so the box's right border
+// and the message's closing advice both stay on screen.
+func TestErrorModalWrapsItsMessageInsideTheTerminal(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(80, 28).Build()
+	model.modal = modalError
+	model.modalResult = "API error (503): the query exceeded the server time limit; " +
+		"narrow the query and retry"
+	model.modalRetry = func(*Model) tea.Cmd { return nil }
+
+	box := stripANSI(model.overlayModal(strings.Repeat("\n", 27)))
+	var text strings.Builder
+	for line := range strings.SplitSeq(box, "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(line), 80, line)
+		text.WriteString(strings.Trim(line, "│╭╮╰╯─ ") + " ")
+	}
+	assert.Contains(t, strings.Join(strings.Fields(text.String()), " "), "narrow the query and retry")
+	assert.Contains(t, box, "╮")
+	assert.Contains(t, box, "[r] Retry")
 }

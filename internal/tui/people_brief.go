@@ -11,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -290,7 +291,7 @@ var peopleBriefRefusals = map[string]string{
 // running the command again unchanged can succeed.
 func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) {
 	var coded interface{ APIErrorCode() string }
-	notice = "Brief command failed: " + textutil.SanitizeTerminal(err.Error())
+	notice = "Brief failed: " + textutil.SanitizeTerminal(peopleBriefFailureReason(err))
 	if errors.As(err, &coded) {
 		code := coded.APIErrorCode()
 		if refusal, ok := peopleBriefRefusals[code]; ok {
@@ -307,6 +308,15 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 	return notice, retryableAPIError(err)
 }
 
+// peopleBriefFailureReason gives the daemon's own message for a failure it
+// answered, without the HTTP status line, so the reason fits beside the hint.
+func peopleBriefFailureReason(err error) string {
+	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok {
+		return apiErr.Message
+	}
+	return err.Error()
+}
+
 // peopleBriefRetryHint names what r does after a retryable failure. A
 // generation that failed without a refusal the daemon explained may have
 // already run the model, so its hint warns that r can charge a second time.
@@ -314,7 +324,7 @@ func peopleBriefRetryHint(command peopleBriefCommand, err error) string {
 	var coded interface{ APIErrorCode() string }
 	refused := errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_busy"
 	if command == peopleBriefCommandGenerate && !refused {
-		return "[r generate again, may charge twice]"
+		return "[r retry, may charge again]"
 	}
 	return "[r retry]"
 }
