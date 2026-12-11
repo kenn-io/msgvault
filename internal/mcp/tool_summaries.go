@@ -106,6 +106,9 @@ func ToolSummaries() []ToolSummary {
 			case OperationFamilyRecords:
 				summary.Security = securityPolicyFor(toolSecurityProfileWrite, ServeOptions{}).name
 				summary.Flag = securityFlag(toolSecurityProfileWrite)
+			case OperationFamilyPersonMerges:
+				summary.Security = securityPolicyFor(toolSecurityPersonMerge, ServeOptions{}).name
+				summary.Flag = securityFlag(toolSecurityPersonMerge)
 			case OperationFamilyRelationshipRecords:
 				summary.Security, summary.Flag = "relationship_write", "--allow-relationship-writes"
 			case OperationFamilySources:

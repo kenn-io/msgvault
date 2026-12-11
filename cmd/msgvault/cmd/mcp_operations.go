@@ -77,6 +77,7 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	backend.supported = append(backend.supported, documentMCPCapabilities(hasRoute)...)
 	backend.supported = append(backend.supported, cardDAVMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, relationshipRecordCapabilities(hasRoute, capabilities)...)
+	backend.supported = append(backend.supported, mergeRecoveryCapabilities(hasRoute, capabilities)...)
 	return backend
 }
 
@@ -155,6 +156,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 		if result, handled, err := b.executeSourceOperation(ctx, name, args); handled {
 			return result, err
 		}
+		if result, handled, err := b.executeMergeRecovery(ctx, name, args); handled {
+			return result, err
+		}
 		return operationFailure("operation_not_supported", false), nil
 	}
 }
@@ -189,6 +193,9 @@ func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name stri
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.sourceOperationDisclosure(ctx, name, args); handled {
+			return disclosure, err
+		}
+		if disclosure, handled, err := b.mergeRecoveryDisclosure(ctx, name, args); handled {
 			return disclosure, err
 		}
 	}
