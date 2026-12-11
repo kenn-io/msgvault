@@ -5,7 +5,7 @@ import type { CardDAVConnectionResponse, CardDAVRunResponse, CardDAVStatusRespon
 
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import SourcesWorkspace from './SourcesWorkspace.svelte';
-import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
+import { openImportStream, resetMailFileImport } from '../../sources/mail-file-import.test-support';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
 import { formatDateTime } from '../../util/format';
 import { cardDAVRepairCopy } from '../../carddav/account-settings';
@@ -69,9 +69,6 @@ const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
   describe('mail file import', () => {
-    const pending = (request: Request) => new Response(new ReadableStream({
-      start(controller) { request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError'))); },
-    }));
     async function startImport(path = '/mail/a.mbox') {
       await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: path } });
       await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
@@ -101,7 +98,7 @@ describe('SourcesWorkspace', () => {
     it('keeps an import running when Sources closes and shows it on return', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
       });
       const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
@@ -114,7 +111,7 @@ describe('SourcesWorkspace', () => {
 
     it('names the file without the quotes pasted around its path', async () => {
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') return pending(request);
+        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport('"C:\\Users\\me\\Downloads\\export.mbox"');
@@ -124,7 +121,7 @@ describe('SourcesWorkspace', () => {
     it('stops the import on Cancel and says how to resume', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();

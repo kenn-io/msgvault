@@ -10,7 +10,7 @@ import { collectJobs, jobsHealth } from '../../jobs/jobs';
 import { sourceStatus, syncRunStatus } from '../../jobs/fixtures.test-support';
 import { OperationsController } from '../../operations/controller.svelte';
 import { mailFileImport } from '../../sources/mail-file-import.svelte';
-import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
+import { openImportStream, resetMailFileImport } from '../../sources/mail-file-import.test-support';
 import ImportMailFile from '../sources/ImportMailFile.svelte';
 import AppSidebar from './AppSidebar.svelte';
 
@@ -181,12 +181,11 @@ it.each(['succeeds', 'fails', 'is cancelled'])('shows a mail-file import in the 
     const request = input as Request;
     const path = new URL(request.url).pathname;
     if (path.includes('/sources')) return Response.json({ sources });
-    if (path === '/api/v1/cli/run') return new Response(new ReadableStream({
-      start(controller) {
-        finish = event => { controller.enqueue(new TextEncoder().encode(`${event}\n`)); controller.close(); };
-        request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
-      },
-    }));
+    if (path === '/api/v1/cli/run') {
+      const stream = openImportStream(request);
+      finish = stream.finish;
+      return stream.response;
+    }
     await jobStatus;
     return Response.json({ lanes: operationLanes() });
   });
