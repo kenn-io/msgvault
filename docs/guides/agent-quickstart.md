@@ -317,6 +317,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_participant_identity` | read | — | owner-only |
 | `get_people_sweep_status` | read | — | owner-only |
 | `get_person_agenda` | read | — | owner-only |
+| `get_person_card` | read | — | owner-only |
 | `get_person_edit_context` | read | — | owner-only |
 | `get_person_merge_context` | read | — | owner-only |
 | `get_person_messaging_routes` | read | — | owner-only |

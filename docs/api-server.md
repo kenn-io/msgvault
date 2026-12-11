@@ -1104,6 +1104,34 @@ route.
 
 ---
 
+### Person card {#get-apiv1peoplerefcard}
+
+**Endpoint:** `GET /api/v1/people/{ref}/card`
+
+Owner-only, read-only projection that combines one person's profile, last
+interaction, ranked follow-up items (open loops, pending meeting actions, live
+Kata agenda items, and recent non-sensitive fact changes), 365-day meeting
+history, current brief, and explicit gaps in one bounded response. Delegated
+agent tokens and remote clients are rejected.
+
+`{ref}` accepts a numeric person ID, `person:<id>`, `participant:<id>`, or
+`email:<address>` without creating contacts. Query parameters:
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `format` | `json` | `json` (populates `card`) or `markdown` (populates `content`); both return the same JSON envelope. |
+| `as_of` | now | RFC3339 evaluation time (within 10 years before and 1 year after now) for overdue and staleness checks; does not reconstruct historical profiles. |
+| `max_items` | `3` | Maximum ranked follow-up items (`1`–`10`). |
+| `max_bytes` | `16384` | Rendered payload byte budget (`2048`–`65536`). Sheds brief text, tail items, and tail recent meetings before failing with `400` / `budget_too_small`. |
+
+Non-profile references return `200` with `status` set to `ambiguous` (up to five
+sorted `candidates`), `observed_only` (`participant_id` plus gap
+`not_a_saved_profile`), or `unknown` (gap `not_in_archive`). A missing durable
+person ID returns `404` / `person_not_found`. Private notes, sensitive
+attributes, and media are always excluded (`excluded: ["sensitive_attributes", "notes", "media"]`).
+
+---
+
 ### Person brief enrollment {#get-apiv1peopleidbrief-enrollment}
 
 **Endpoint:** `GET /api/v1/people/{id}/brief-enrollment`

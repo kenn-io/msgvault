@@ -201,6 +201,8 @@ import type {
   GetPersonBriefEnrollmentPathParameters,
   GetPersonBriefPathParameters,
   GetPersonByUIDParams,
+  GetPersonCardParams,
+  GetPersonCardPathParameters,
   GetPersonContactStatePathParameters,
   GetPersonFactSummaryPathParameters,
   GetPersonMergePathParameters,
@@ -385,6 +387,7 @@ import type {
   PersonBriefEnrollment,
   PersonBriefRun,
   PersonBriefVersionsResponse,
+  PersonCardResult,
   PersonCreateInput,
   PersonDayPage,
   PersonDaysPage,
@@ -4042,6 +4045,24 @@ export const setPersonTracking = (
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       data: putPersonTrackingRequest,
+    },
+    options,
+  );
+};
+/**
+ * Read-only current profile projection with dated citations, ranked follow-ups, and explicit gaps. as_of is an evaluation time, not a historical snapshot.
+ * @summary Prepare a bounded person card (owner only)
+ */
+export const getPersonCard = (
+  { ref }: GetPersonCardPathParameters,
+  params?: GetPersonCardParams,
+  options?: SecondParameter<typeof orvalFetch<PersonCardResult>>,
+) => {
+  return orvalFetch<PersonCardResult>(
+    {
+      url: `/api/v1/people/${encodeURIComponent(String(ref))}/card`,
+      method: "GET",
+      params,
     },
     options,
   );

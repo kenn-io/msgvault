@@ -161,6 +161,7 @@ type handlers struct {
 	calendar             CalendarBackend
 	calEvents            CalendarEventsBackend
 	personAgendaBackend  PersonAgendaBackend
+	personCards          PersonCardsBackend
 	personTierBackend    PersonTierBackend
 	kata                 KataBackend
 	identityReview       IdentityReviewBackend

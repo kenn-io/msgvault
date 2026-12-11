@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
@@ -35,6 +36,11 @@ func prefixedSchemaName(t reflect.Type, hint string) string {
 		return "Hex" + name
 	case "go.kenn.io/msgvault/internal/muesli":
 		return "Muesli" + name
+	case "go.kenn.io/msgvault/internal/personcard":
+		if strings.HasPrefix(name, "PersonCard") {
+			return name
+		}
+		return "PersonCard" + name
 	case "go.kenn.io/msgvault/internal/persontiers":
 		return "PersonTier" + name
 	case "go.kenn.io/msgvault/internal/senderauth":
