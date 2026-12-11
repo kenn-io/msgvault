@@ -1373,7 +1373,15 @@ func (m Model) renderDeleteConfirmModal() string {
 func (m Model) renderDeleteResultModal() string {
 	return m.styles.modalTitle.Render("Result") + "\n\n" +
 		m.modalResult + "\n\n" +
-		"Press any key to continue"
+		m.modalHint("Dismiss", "Press any key to continue")
+}
+
+// modalHint is the key line of a result or error box.
+func (m Model) modalHint(otherKeys, noRetry string) string {
+	if m.modalRetry == nil {
+		return noRetry
+	}
+	return "[r] Retry  [any other key] " + otherKeys
 }
 
 // renderQuitConfirmModal renders the quit confirmation modal content.
@@ -1504,7 +1512,7 @@ func (m Model) renderExportAttachmentsModal() string {
 func (m Model) renderErrorModal() string {
 	return m.styles.modalTitle.Render("Error") + "\n\n" +
 		m.modalResult + "\n\n" +
-		"Press any key to dismiss"
+		m.modalHint("Dismiss", "Press any key to dismiss")
 }
 
 // renderExportResultModal renders the export result modal content.
@@ -1515,7 +1523,7 @@ func (m Model) renderExportResultModal() string {
 	}
 	return m.styles.modalTitle.Render(title) + "\n\n" +
 		textutil.SanitizeTerminalMultiline(m.modalResult) + "\n\n" +
-		"Press any key to close"
+		m.modalHint("Close", "Press any key to close")
 }
 
 func (m Model) overlayModal(background string) string {

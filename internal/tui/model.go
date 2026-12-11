@@ -458,11 +458,14 @@ type Model struct {
 
 	// Modal state
 	modal            modalType
-	modalCursor      int                // Cursor position within modal (for selector modals)
-	modalResultTitle string             // Optional title for action-result modals
-	modalResult      string             // Result message to display
-	helpScroll       int                // Scroll offset for help modal
-	pendingManifest  *deletion.Manifest // Manifest being confirmed
+	modalCursor      int    // Cursor position within modal (for selector modals)
+	modalResultTitle string // Optional title for action-result modals
+	modalResult      string // Result message to display
+	// modalRetry repeats what the open result or error box reports as failed.
+	// Nil means the box can only be dismissed.
+	modalRetry      func(*Model) tea.Cmd
+	helpScroll      int                // Scroll offset for help modal
+	pendingManifest *deletion.Manifest // Manifest being confirmed
 
 	// Action controller (deletion, export)
 	actions *ActionController
@@ -666,6 +669,7 @@ type dataLoadedMsg struct {
 	err                    error
 	requestID              uint64 // To detect stale responses
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // statsLoadedMsg is sent when stats are loaded.
@@ -730,7 +734,8 @@ func (m Model) loadData() tea.Cmd {
 	scopeLabel := m.scopeLabelForLog()
 	viewLabel := m.viewType.String()
 	searchTerm := m.searchQuery
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			opts := query.AggregateOptions{
 				SortField:             m.sortField,
@@ -801,17 +806,20 @@ func (m Model) loadData() tea.Cmd {
 			}
 
 			return dataLoadedMsg{
-				rows: rows, filteredStats: filteredStats, searchQuery: searchTerm, err: err, requestID: requestID,
+				retry: load,
+				rows:  rows, filteredStats: filteredStats, searchQuery: searchTerm, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return dataLoadedMsg{
-				err: fmt.Errorf("query panic: %v", r), requestID: requestID,
+				retry: load,
+				err:   fmt.Errorf("query panic: %v", r), requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // refreshStats supersedes previous totals whenever a new statistics read is scheduled.
@@ -910,6 +918,7 @@ type messagesLoadedMsg struct {
 	requestID              uint64 // To detect stale responses
 	append                 bool   // True when appending paginated results to existing list
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // messageDetailLoadedMsg is sent when message detail is loaded.
@@ -918,6 +927,7 @@ type messageDetailLoadedMsg struct {
 	err                    error
 	requestID              uint64 // To detect stale responses
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // searchResultsMsg is sent when search results are loaded.
@@ -931,6 +941,7 @@ type searchResultsMsg struct {
 	requestID              uint64 // To detect stale responses
 	append                 bool   // True if these results should be appended (pagination)
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // deletionPreparedMsg is sent when asynchronous bulk deletion target
@@ -949,6 +960,7 @@ type threadMessagesLoadedMsg struct {
 	err                    error
 	requestID              uint64
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // flashClearMsg clears the flash message after timeout.
@@ -1019,7 +1031,8 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 		modeLabel = "semantic"
 	}
 	scopeLabel := m.scopeLabelForLog()
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			ctx := context.Background()
 			q := search.ParseOR(queryStr)
@@ -1113,7 +1126,12 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				}
 			}
 
+			retry := load
+			if m.searchMode == searchModeSemantic && m.semanticSearch == nil {
+				retry = nil
+			}
 			return searchResultsMsg{
+				retry:                  retry,
 				messages:               results,
 				totalCount:             totalCount,
 				stats:                  stats,
@@ -1127,12 +1145,15 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 		},
 		func(r any) tea.Msg {
 			return searchResultsMsg{
+				retry:                  load,
 				err:                    fmt.Errorf("search panic: %v", r),
+				append:                 appendResults,
 				requestID:              requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // buildMessageFilter constructs a MessageFilter from the current model state.
@@ -1199,7 +1220,8 @@ func (m Model) loadMessagesWithOffset(offset int, appendMode bool) tea.Cmd {
 	presentationGeneration := m.presentationGeneration
 	scopeLabel := m.scopeLabelForLog()
 	searchTerm := m.searchQuery
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			filter := m.buildMessageFilter()
 			filter.Pagination.Limit = messageListPageSize
@@ -1227,17 +1249,20 @@ func (m Model) loadMessagesWithOffset(offset int, appendMode bool) tea.Cmd {
 				)
 			}
 			return messagesLoadedMsg{
+				retry:    load,
 				messages: messages, err: err, requestID: requestID, append: appendMode,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return messagesLoadedMsg{
-				err: fmt.Errorf("messages panic: %v", r), requestID: requestID,
+				retry: load,
+				err:   fmt.Errorf("messages panic: %v", r), requestID: requestID, append: appendMode,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // hasDrillFilter returns true if drillFilter has any filter criteria set.
@@ -1286,7 +1311,8 @@ func (m Model) loadThreadMessages(conversationID int64) tea.Cmd {
 	requestID := m.loadRequestID
 	presentationGeneration := m.presentationGeneration
 	threadLimit := m.threadMessageLimit
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			filter := query.MessageFilter{
 				ConversationID: &conversationID,
@@ -1305,6 +1331,7 @@ func (m Model) loadThreadMessages(conversationID int64) tea.Cmd {
 			}
 
 			return threadMessagesLoadedMsg{
+				retry:                  load,
 				messages:               messages,
 				conversationID:         conversationID,
 				truncated:              truncated,
@@ -1315,12 +1342,14 @@ func (m Model) loadThreadMessages(conversationID int64) tea.Cmd {
 		},
 		func(r any) tea.Msg {
 			return threadMessagesLoadedMsg{
+				retry:                  load,
 				err:                    fmt.Errorf("thread messages panic: %v", r),
 				requestID:              requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // emailScopedMessageFilter applies the Email-mode contract at the engine
@@ -1347,21 +1376,25 @@ func emailScopedSearchQuery(raw string) (string, bool) {
 func (m Model) loadMessageDetail(id int64) tea.Cmd {
 	requestID := m.detailRequestID
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			detail, err := m.engine.GetMessage(context.Background(), id)
 			return messageDetailLoadedMsg{
+				retry:  load,
 				detail: detail, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return messageDetailLoadedMsg{
-				err: fmt.Errorf("message detail panic: %v", r), requestID: requestID,
+				retry: load,
+				err:   fmt.Errorf("message detail panic: %v", r), requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // spinnerTick returns a command that fires a spinnerTickMsg after the spinner interval.
@@ -1512,7 +1545,10 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 		return m.handleExportResult(msg)
 	case saveMessageResultMsg:
 		m.savingMessage = false
-		return m.showExportResult(ExportResultMsg(msg))
+		return m.showExportResult(ExportResultMsg(msg), func(m *Model) tea.Cmd {
+			m.savingMessage = true
+			return nil
+		})
 	case messagesLoadedMsg:
 		return m.handleMessagesLoaded(msg)
 	case messageDetailLoadedMsg:
@@ -1563,6 +1599,25 @@ func (m *Model) finishModePresentation(mode tuiMode, generation uint64) bool {
 	return true
 }
 
+// showLoadError opens the error box for a failed load. retry is the command
+// that failed; busy restores any loading state specific to that load.
+func (m *Model) showLoadError(err error, retry tea.Cmd, busy func(*Model)) {
+	m.err = err
+	m.modal = modalError
+	m.modalResult = err.Error()
+	m.modalRetry = nil
+	if retry == nil {
+		return
+	}
+	m.modalRetry = func(m *Model) tea.Cmd {
+		m.loading = true
+		if busy != nil {
+			busy(m)
+		}
+		return tea.Batch(m.startSpinner(), retry)
+	}
+}
+
 // handleTextConversationsLoaded processes text conversations load completion.
 func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (tea.Model, tea.Cmd) {
 	if msg.requestID != m.textRequestID {
@@ -1573,9 +1628,7 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 		return m, nil
 	}
 	if msg.err != nil {
-		m.err = msg.err
-		m.modal = modalError
-		m.modalResult = msg.err.Error()
+		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
 	m.textState.conversations = msg.conversations
@@ -1596,9 +1649,7 @@ func (m Model) handleTextAggregateLoaded(msg textAggregateLoadedMsg) (tea.Model,
 		return m, nil
 	}
 	if msg.err != nil {
-		m.err = msg.err
-		m.modal = modalError
-		m.modalResult = msg.err.Error()
+		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
 	m.textState.aggregateRows = msg.rows
@@ -1619,9 +1670,7 @@ func (m Model) handleTextMessagesLoaded(msg textMessagesLoadedMsg) (tea.Model, t
 		return m, nil
 	}
 	if msg.err != nil {
-		m.err = msg.err
-		m.modal = modalError
-		m.modalResult = msg.err.Error()
+		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
 	m.textState.messages = msg.messages
@@ -1645,9 +1694,7 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 		return m, nil
 	}
 	if msg.err != nil {
-		m.err = msg.err
-		m.modal = modalError
-		m.modalResult = msg.err.Error()
+		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
 	// Show search results as a timeline
@@ -1720,9 +1767,7 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, nil)
 		}
 		m.restorePosition = false // Clear flag on error to prevent stale state
 		return m, nil
@@ -1903,9 +1948,7 @@ func (m Model) handleMessagesLoaded(msg messagesLoadedMsg) (tea.Model, tea.Cmd) 
 	m.msgListLoadingMore = false
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.msgListLoadingMore = msg.append })
 		}
 		m.restorePosition = false // Clear flag on error to prevent stale state
 	} else {
@@ -1947,9 +1990,7 @@ func (m Model) handleMessageDetailLoaded(msg messageDetailLoadedMsg) (tea.Model,
 	active := m.finishModePresentation(modeEmail, msg.presentationGeneration)
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, nil)
 		}
 	} else {
 		if active {
@@ -1983,9 +2024,7 @@ func (m Model) handleThreadMessagesLoaded(msg threadMessagesLoadedMsg) (tea.Mode
 	active := m.finishModePresentation(modeEmail, msg.presentationGeneration)
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, nil)
 		}
 	} else {
 		if active {
@@ -2014,9 +2053,7 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.searchLoadingMore = msg.append })
 		}
 		return m, nil
 	}
@@ -2106,11 +2143,22 @@ func (m Model) handleFlashClear() (tea.Model, tea.Cmd) {
 // handleExportResult processes message and attachment action completion.
 func (m Model) handleExportResult(msg exportResultMsg) (tea.Model, tea.Cmd) {
 	m.loading = false
-	return m.showExportResult(msg)
+	return m.showExportResult(msg, func(m *Model) tea.Cmd {
+		m.loading = true
+		return m.startSpinner()
+	})
 }
 
-func (m Model) showExportResult(msg ExportResultMsg) (tea.Model, tea.Cmd) {
+// showExportResult reports a finished action. busy restores the state the
+// action ran under, for when a failed one is retried.
+func (m Model) showExportResult(msg ExportResultMsg, busy func(*Model) tea.Cmd) (tea.Model, tea.Cmd) {
 	m.modal = modalExportResult
+	m.modalRetry = nil
+	if retry := msg.retry; retry != nil {
+		m.modalRetry = func(m *Model) tea.Cmd {
+			return tea.Batch(busy(m), retry)
+		}
+	}
 	m.modalResultTitle = msg.Title
 	if msg.Err != nil && msg.Result == "" {
 		m.modalResult = msg.Err.Error()
@@ -2441,6 +2489,7 @@ func (m *Model) cancelDeletionResolution() {
 func (m Model) applyPreparedDeletion(manifest *deletion.Manifest, err error) (tea.Model, tea.Cmd) {
 	if err != nil {
 		m.modal = modalDeleteResult
+		m.modalRetry = nil
 		m.modalResult = err.Error()
 		return m, nil
 	}
@@ -2460,12 +2509,20 @@ func (m Model) confirmDeletion() (tea.Model, tea.Cmd) {
 	if err := m.actions.SaveManifest(m.pendingManifest); err != nil {
 		m.modal = modalDeleteResult
 		m.modalResult = fmt.Sprintf("Error: %v", err)
-		m.pendingManifest = nil
+		// Keep the batch so r can save it again.
+		m.modalRetry = func(m *Model) tea.Cmd {
+			updated, cmd := m.confirmDeletion()
+			if saved, ok := updated.(Model); ok {
+				*m = saved
+			}
+			return cmd
+		}
 		return m, nil
 	}
 
 	// Show success
 	m.modal = modalDeleteResult
+	m.modalRetry = nil
 	m.modalResult = fmt.Sprintf("Staged %d messages for deletion.\nBatch ID: %s\nInspect: msgvault delete-staged --list\nDurable execution consent in invoking CLI config: [deletion] remote_enabled = true\nExecute: msgvault delete-staged\nOne-command alternative: MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged",
 		len(m.pendingManifest.GmailIDs), m.pendingManifest.ID)
 

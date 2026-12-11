@@ -1551,11 +1551,11 @@ func (m Model) handlePeopleFieldCreated(msg peopleFieldCreatedMsg) (tea.Model, t
 	}
 	m.peopleState.form.submitting = false
 	if msg.err != nil {
-		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v", msg.err)
+		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v. Enter to retry.", msg.err)
 		return m, nil
 	}
 	if msg.definition == nil {
-		m.peopleState.form.notice = "Create field failed: empty response"
+		m.peopleState.form.notice = "Create field failed: empty response. Enter to retry."
 		return m, nil
 	}
 	m.peopleState.form = newPeopleValueForm(*msg.definition, nil, 0)
@@ -1585,7 +1585,7 @@ func (m Model) handlePeopleAttributeSet(msg peopleAttributeSetMsg) (tea.Model, t
 			m.loading = true
 			return m, m.loadPeopleAttributes(msg.personID, msg.tab)
 		}
-		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v", msg.err)
+		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v. Enter to retry.", msg.err)
 		return m, nil
 	}
 	// The write response is intentionally not copied into loaded values. The

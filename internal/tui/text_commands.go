@@ -16,6 +16,7 @@ type textConversationsLoadedMsg struct {
 	err                    error
 	requestID              uint64
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // textAggregateLoadedMsg is sent when text aggregate data is loaded.
@@ -25,6 +26,7 @@ type textAggregateLoadedMsg struct {
 	err                    error
 	requestID              uint64
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // textMessagesLoadedMsg is sent when text conversation messages are loaded.
@@ -34,6 +36,7 @@ type textMessagesLoadedMsg struct {
 	err                    error
 	requestID              uint64
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 type textMessageLoadedMsg struct {
@@ -43,6 +46,7 @@ type textMessageLoadedMsg struct {
 	conversationID         int64
 	messageID              int64
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // textSearchResultMsg is sent when text search results are loaded.
@@ -52,6 +56,7 @@ type textSearchResultMsg struct {
 	err                    error
 	requestID              uint64
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 // textStatsLoadedMsg is sent when text stats are loaded.
@@ -72,31 +77,36 @@ func (m *Model) loadTextConversations() tea.Cmd {
 	filter.SourceID = m.textState.sourceID
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			ctx := context.Background()
 			convs, err := te.ListConversations(ctx, filter)
 			if err != nil {
 				return textConversationsLoadedMsg{
-					err: err, requestID: requestID, presentationGeneration: presentationGeneration,
+					retry: load,
+					err:   err, requestID: requestID, presentationGeneration: presentationGeneration,
 				}
 			}
 			stats, _ := te.GetTextStats(ctx, query.TextStatsOptions{
 				SourceID: filter.SourceID,
 			})
 			return textConversationsLoadedMsg{
+				retry:         load,
 				conversations: convs, stats: stats,
 				requestID: requestID, presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return textConversationsLoadedMsg{
+				retry:                  load,
 				err:                    fmt.Errorf("text conversations panic: %v", r),
 				requestID:              requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // loadTextAggregate fetches text aggregate data for the current view type.
@@ -107,7 +117,8 @@ func (m *Model) loadTextAggregate() tea.Cmd {
 	filter.SourceID = m.textState.sourceID
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			ctx := context.Background()
 			opts := query.TextAggregateOptions{
@@ -121,25 +132,29 @@ func (m *Model) loadTextAggregate() tea.Cmd {
 			rows, err := te.TextAggregate(ctx, vt, opts)
 			if err != nil {
 				return textAggregateLoadedMsg{
-					err: err, requestID: requestID, presentationGeneration: presentationGeneration,
+					retry: load,
+					err:   err, requestID: requestID, presentationGeneration: presentationGeneration,
 				}
 			}
 			stats, _ := te.GetTextStats(ctx, query.TextStatsOptions{
 				SourceID: filter.SourceID,
 			})
 			return textAggregateLoadedMsg{
-				rows: rows, stats: stats, requestID: requestID,
+				retry: load,
+				rows:  rows, stats: stats, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return textAggregateLoadedMsg{
+				retry:                  load,
 				err:                    fmt.Errorf("text aggregate panic: %v", r),
 				requestID:              requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // loadTextMessages fetches messages for the selected conversation.
@@ -150,24 +165,28 @@ func (m *Model) loadTextMessages() tea.Cmd {
 	filter.SourceID = m.textState.sourceID
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			msgs, err := te.ListConversationMessages(
 				context.Background(), convID, filter,
 			)
 			return textMessagesLoadedMsg{
+				retry:    load,
 				messages: msgs, query: filter.SearchQuery, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return textMessagesLoadedMsg{
+				retry:                  load,
 				err:                    fmt.Errorf("text messages panic: %v", r),
 				requestID:              requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 func (m *Model) loadTextMessage(messageID int64) tea.Cmd {
@@ -175,13 +194,15 @@ func (m *Model) loadTextMessage(messageID int64) tea.Cmd {
 	requestID := m.nextTextRequestID()
 	conversationID := m.textState.selectedConvID
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			detail, err := engine.GetMessage(context.Background(), messageID)
 			if err == nil && detail == nil {
 				err = errors.New("message detail is empty")
 			}
 			return textMessageLoadedMsg{
+				retry:  load,
 				detail: detail, err: err, requestID: requestID,
 				conversationID: conversationID, messageID: messageID,
 				presentationGeneration: presentationGeneration,
@@ -189,12 +210,14 @@ func (m *Model) loadTextMessage(messageID int64) tea.Cmd {
 		},
 		func(r any) tea.Msg {
 			return textMessageLoadedMsg{
-				err: fmt.Errorf("text message detail panic: %v", r), requestID: requestID,
+				retry: load,
+				err:   fmt.Errorf("text message detail panic: %v", r), requestID: requestID,
 				conversationID: conversationID, messageID: messageID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 func (m Model) handleTextMessageLoaded(msg textMessageLoadedMsg) (tea.Model, tea.Cmd) {
@@ -206,9 +229,7 @@ func (m Model) handleTextMessageLoaded(msg textMessageLoadedMsg) (tea.Model, tea
 	}
 	m.finishModePresentation(modeTexts, msg.presentationGeneration)
 	if msg.err != nil {
-		m.err = query.HintRepairEncoding(msg.err)
-		m.modal = modalError
-		m.modalResult = m.err.Error()
+		m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, nil)
 		return m, nil
 	}
 	m.err = nil
@@ -227,24 +248,28 @@ func (m *Model) loadTextSearch(searchQuery string) tea.Cmd {
 	sourceID := m.textState.sourceID
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			msgs, err := te.TextSearch(
 				context.Background(), searchQuery, sourceID, 100, 0,
 			)
 			return textSearchResultMsg{
+				retry:    load,
 				messages: msgs, query: searchQuery, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return textSearchResultMsg{
+				retry:                  load,
 				err:                    fmt.Errorf("text search panic: %v", r),
 				requestID:              requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 // loadTextData dispatches the appropriate load command based on the current

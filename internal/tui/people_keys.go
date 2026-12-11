@@ -191,6 +191,7 @@ func (m Model) activatePeopleTab(tab peopleTab) (Model, tea.Cmd) {
 	m.peopleState.tab = tab
 	m.peopleState.attributesNotice = ""
 	m.peopleState.briefNotice = ""
+	m.peopleState.briefRetry = peopleBriefRetry{}
 	m.peopleState.briefStructured = false
 	m.peopleState.inboxErr = nil
 	m.peopleState.level = peopleLevelContact
@@ -319,6 +320,13 @@ func (m Model) handlePeopleOverviewKey(
 	case "r":
 		if m.peopleState.err != nil {
 			return m, nil, false
+		}
+		// r answers whichever failure the info line shows; notes errors and
+		// notices take that line ahead of the brief's.
+		if retry := m.peopleState.briefRetry; retry.command != peopleBriefCommandNone &&
+			m.peopleState.attributesLoadErr == nil && m.peopleState.attributesNotice == "" {
+			updated, cmd := m.startPeopleBriefCommand(retry.command, m.peopleBriefPersonID(), retry.reason)
+			return updated, cmd, true
 		}
 		return m.retryPeopleOverviewLoads(*contact)
 	default:

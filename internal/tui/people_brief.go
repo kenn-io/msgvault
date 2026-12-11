@@ -45,8 +45,15 @@ type peopleBriefLoadedMsg struct {
 	presentationGeneration uint64
 }
 
+// peopleBriefRetry is the failed command r repeats; the zero value means none.
+type peopleBriefRetry struct {
+	command peopleBriefCommand
+	reason  string
+}
+
 type peopleBriefCommandMsg struct {
 	command                peopleBriefCommand
+	reason                 string
 	enrollment             *peoplebrowser.PersonBriefEnrollment
 	run                    *peoplebrowser.PersonBriefRun
 	brief                  *peoplebrowser.PersonBrief
@@ -169,7 +176,7 @@ func (m Model) runPeopleBriefCommand(
 	presentationGeneration := m.presentationGeneration
 	result := func() peopleBriefCommandMsg {
 		msg := peopleBriefCommandMsg{
-			command: command, requestID: requestID, participantID: participantID,
+			command: command, reason: reason, requestID: requestID, participantID: participantID,
 			personID: personID, presentationGeneration: presentationGeneration,
 		}
 		switch command {
@@ -191,7 +198,7 @@ func (m Model) runPeopleBriefCommand(
 		func() tea.Msg { return result() },
 		func(r any) tea.Msg {
 			return peopleBriefCommandMsg{
-				command: command, err: fmt.Errorf("people brief command panic: %v", r),
+				command: command, reason: reason, err: fmt.Errorf("people brief command panic: %v", r),
 				requestID: requestID, participantID: participantID, personID: personID,
 				presentationGeneration: presentationGeneration,
 			}
@@ -209,6 +216,10 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 	m.peopleState.briefCommandRunning = false
 	if msg.err != nil {
 		m.peopleState.briefNotice = peopleBriefCommandFailureNotice(msg.err)
+		if peopleBriefCommandRetryable(msg.err) {
+			m.peopleState.briefNotice += " [r retry]"
+			m.peopleState.briefRetry = peopleBriefRetry{command: msg.command, reason: msg.reason}
+		}
 		m.updatePeopleLoading()
 		return m, nil
 	}
@@ -263,6 +274,20 @@ func peopleBriefCommandFailureNotice(err error) string {
 		}
 	}
 	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error())
+}
+
+// peopleBriefCommandRetryable reports whether running a refused command again
+// can succeed. The other coded refusals need the owner to change something.
+func peopleBriefCommandRetryable(err error) bool {
+	var coded interface{ APIErrorCode() string }
+	if errors.As(err, &coded) {
+		switch coded.APIErrorCode() {
+		case "person_brief_not_enrolled", "person_brief_lane_disabled",
+			"person_brief_policy_refused", "person_brief_no_supported_lane":
+			return false
+		}
+	}
+	return true
 }
 
 func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) string {
@@ -358,6 +383,7 @@ func (m Model) handlePeopleBriefKey(msg tea.KeyPressMsg) (Model, bool) {
 			return m, false
 		}
 		m.peopleState.briefNotice = ""
+		m.peopleState.briefRetry = peopleBriefRetry{}
 		m.peopleState.form = newPeopleBriefCommandForm()
 		return m, true
 	}
@@ -404,6 +430,12 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	form.close()
+	return m.startPeopleBriefCommand(command, personID, reason)
+}
+
+func (m Model) startPeopleBriefCommand(
+	command peopleBriefCommand, personID int64, reason string,
+) (tea.Model, tea.Cmd) {
 	// The command captures the request ID its answer is matched against, so
 	// bump it first: an answer that arrives after the contact moved on is
 	// dropped by peopleAsyncContextMatches. The same bump supersedes a notes
@@ -411,6 +443,7 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 	m.peopleState.bumpRequestID()
 	cmd := m.runPeopleBriefCommand(command, personID, reason)
 	m.peopleState.briefCommandRunning = true
+	m.peopleState.briefRetry = peopleBriefRetry{}
 	m.peopleState.briefNotice = peopleBriefRunningNotice(command)
 	m.loading = true
 	return m, tea.Batch(m.startSpinner(), cmd)

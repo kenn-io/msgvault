@@ -15,6 +15,7 @@ type meetingMessagesLoadedMsg struct {
 	requestID              uint64
 	append                 bool
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 type meetingSearchLoadedMsg struct {
@@ -24,6 +25,7 @@ type meetingSearchLoadedMsg struct {
 	requestID              uint64
 	offset                 int
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 type meetingDetailLoadedMsg struct {
@@ -31,6 +33,7 @@ type meetingDetailLoadedMsg struct {
 	err                    error
 	requestID              uint64
 	presentationGeneration uint64
+	retry                  tea.Cmd
 }
 
 func (m Model) loadMeetingMessages() tea.Cmd {
@@ -43,16 +46,19 @@ func (m Model) loadMeetingMessagesWithOffset(offset int, appendResults bool) tea
 	filter.Pagination.Offset = offset
 	requestID := m.meetingState.requestID
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			messages, err := engine.ListMessages(context.Background(), filter)
 			return meetingMessagesLoadedMsg{
+				retry:    load,
 				messages: messages, err: err, requestID: requestID, append: appendResults,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return meetingMessagesLoadedMsg{
+				retry:                  load,
 				err:                    fmt.Errorf("meeting messages panic: %v", r),
 				requestID:              requestID,
 				append:                 appendResults,
@@ -60,6 +66,7 @@ func (m Model) loadMeetingMessagesWithOffset(offset int, appendResults bool) tea
 			}
 		},
 	)
+	return load
 }
 
 func (m Model) handleMeetingMessagesLoaded(msg meetingMessagesLoadedMsg) (tea.Model, tea.Cmd) {
@@ -70,9 +77,10 @@ func (m Model) handleMeetingMessagesLoaded(msg meetingMessagesLoadedMsg) (tea.Mo
 	m.meetingState.listLoadingMore = false
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) {
+				m.meetingState.listLoading = true
+				m.meetingState.listLoadingMore = msg.append
+			})
 		}
 		return m, nil
 	}
@@ -98,18 +106,21 @@ func (m Model) loadMeetingSearch(queryString string, offset int, _ bool) tea.Cmd
 	filter := m.meetingMessageFilter()
 	requestID := m.meetingState.searchRequestID
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			parsed := search.ParseOR(queryString)
 			if err := parsed.Err(); err != nil {
 				return meetingSearchLoadedMsg{
-					err: err, requestID: requestID, offset: offset,
+					retry: load,
+					err:   err, requestID: requestID, offset: offset,
 					presentationGeneration: presentationGeneration,
 				}
 			}
 			merged := query.MergeFilterIntoQuery(parsed, filter)
 			messages, err := engine.Search(context.Background(), merged, searchPageSize, offset)
 			return meetingSearchLoadedMsg{
+				retry:    load,
 				messages: messages, query: queryString,
 				err: err, requestID: requestID, offset: offset,
 				presentationGeneration: presentationGeneration,
@@ -117,11 +128,13 @@ func (m Model) loadMeetingSearch(queryString string, offset int, _ bool) tea.Cmd
 		},
 		func(r any) tea.Msg {
 			return meetingSearchLoadedMsg{
-				err: fmt.Errorf("meeting search panic: %v", r), requestID: requestID, offset: offset,
+				retry: load,
+				err:   fmt.Errorf("meeting search panic: %v", r), requestID: requestID, offset: offset,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 func (m Model) handleMeetingSearchLoaded(msg meetingSearchLoadedMsg) (tea.Model, tea.Cmd) {
@@ -132,9 +145,10 @@ func (m Model) handleMeetingSearchLoaded(msg meetingSearchLoadedMsg) (tea.Model,
 	m.meetingState.listLoadingMore = false
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) {
+				m.meetingState.searchLoading = true
+				m.meetingState.listLoadingMore = msg.offset > 0
+			})
 		}
 		return m, nil
 	}
@@ -162,21 +176,25 @@ func (m Model) loadMeetingDetail(id int64) tea.Cmd {
 	engine := m.engine
 	requestID := m.meetingState.detailRequestID
 	presentationGeneration := m.presentationGeneration
-	return safeCmdWithPanic(
+	var load tea.Cmd
+	load = safeCmdWithPanic(
 		func() tea.Msg {
 			detail, err := engine.GetMessage(context.Background(), id)
 			return meetingDetailLoadedMsg{
+				retry:  load,
 				detail: detail, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return meetingDetailLoadedMsg{
-				err: fmt.Errorf("meeting detail panic: %v", r), requestID: requestID,
+				retry: load,
+				err:   fmt.Errorf("meeting detail panic: %v", r), requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
 	)
+	return load
 }
 
 func (m Model) handleMeetingDetailLoaded(msg meetingDetailLoadedMsg) (tea.Model, tea.Cmd) {
@@ -186,9 +204,7 @@ func (m Model) handleMeetingDetailLoaded(msg meetingDetailLoadedMsg) (tea.Model,
 	active := m.finishMeetingPresentation(msg.presentationGeneration, &m.meetingState.detailLoading)
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showLoadError(query.HintRepairEncoding(msg.err), msg.retry, func(m *Model) { m.meetingState.detailLoading = true })
 		}
 		return m, nil
 	}

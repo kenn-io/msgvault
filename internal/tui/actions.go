@@ -28,7 +28,27 @@ type ExportResultMsg struct {
 	Title  string
 	Result string
 	Err    error
+
+	// permanent marks a failure that repeating the action cannot fix.
+	permanent bool
+	// retry repeats a failed action.
+	retry tea.Cmd
 }
+
+// retryableAction gives a failed action's result the command that repeats it.
+func retryableAction(run func() ExportResultMsg, wrap func(ExportResultMsg) tea.Msg) tea.Cmd {
+	var action tea.Cmd
+	action = func() tea.Msg {
+		result := run()
+		if result.Err != nil && !result.permanent {
+			result.retry = action
+		}
+		return wrap(result)
+	}
+	return action
+}
+
+func exportResult(result ExportResultMsg) tea.Msg { return result }
 
 // DeletionContext bundles the parameters needed for staging deletions.
 type DeletionContext struct {
@@ -585,7 +605,7 @@ func (c *ActionController) ExportAttachments(detail *query.MessageDetail, select
 	}
 	zipFilename := fmt.Sprintf("%s_%d.zip", subject, detail.ID)
 
-	return func() tea.Msg {
+	return retryableAction(func() ExportResultMsg {
 		outputDir, err := c.attachmentOutputDirectory()
 		if err != nil {
 			return ExportResultMsg{Title: "Export Failed", Err: err}
@@ -600,13 +620,13 @@ func (c *ActionController) ExportAttachments(detail *query.MessageDetail, select
 			msg.Title = "Export Failed"
 		}
 		return msg
-	}
+	}, exportResult)
 }
 
 // DownloadAttachment writes one exact attachment into the local output
 // directory without overwriting an existing file.
 func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd {
-	return func() tea.Msg {
+	return retryableAction(func() ExportResultMsg {
 		exported, err := c.exportOneAttachment(att)
 		if err != nil {
 			msg := ExportResultMsg{Title: "Download Failed", Err: err}
@@ -620,23 +640,23 @@ func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd 
 			Result: fmt.Sprintf("Downloaded %s (%s)\n\nSaved to:\n%s",
 				filepath.Base(exported.Path), export.FormatBytesLong(exported.Size), exported.Path),
 		}
-	}
+	}, exportResult)
 }
 
 // OpenAttachment opens a URL-backed attachment directly, or first downloads a
 // content-backed attachment locally and then hands it to the OS default app.
 func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
-	return func() tea.Msg {
+	return retryableAction(func() ExportResultMsg {
 		target := att.URL
 		var savedPath string
 		if target != "" {
 			parsed, err := url.Parse(target)
 			if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
-				return ExportResultMsg{Title: "Open Failed", Err: errors.New("attachment URL must use http or https")}
+				return ExportResultMsg{Title: "Open Failed", Err: errors.New("attachment URL must use http or https"), permanent: true}
 			}
 		} else {
 			if err := validateAttachmentOpen(att); err != nil {
-				return ExportResultMsg{Title: "Open Blocked", Err: err}
+				return ExportResultMsg{Title: "Open Blocked", Err: err, permanent: true}
 			}
 			exported, err := c.exportOneAttachment(att)
 			if err != nil {
@@ -672,7 +692,7 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			result += "\n\nSaved to:\n" + savedPath
 		}
 		return ExportResultMsg{Title: "Attachment Opened", Result: result}
-	}
+	}, exportResult)
 }
 
 func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export.ExportedFile, error) {

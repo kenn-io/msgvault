@@ -415,7 +415,7 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 				"text, the only source a brief reads in this version."},
 		{code: "person_brief_busy",
 			want: "No brief: another worker is sweeping this person right now. " +
-				"Retry once it finishes."},
+				"Retry once it finishes. [r retry]"},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			backend := &fakePeopleBriefBackend{
