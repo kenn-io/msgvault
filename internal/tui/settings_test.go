@@ -931,6 +931,34 @@ func TestSettingsRestartRechecksSemanticSearchWithR(t *testing.T) {
 	assert.NotContains(t, model.renderView(), "[R]")
 }
 
+func TestSettingsRecheckDoesNotCallMissingSemanticSearchReady(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	checks := 0
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		checks++
+		if checks == 1 {
+			return nil, errors.New("stats unavailable")
+		}
+		return nil, nil
+	}
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	model, recheck := sendKey(t, model, key('R'))
+	require.NotNil(t, recheck)
+	model = sendSettingsMsg(t, model, recheck())
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.Equal(t, 2, checks)
+	assert.Nil(t, model.semanticSearch)
+	assert.NotContains(t, model.settings.status, "ready")
+	assert.Contains(t, model.renderView(), "Semantic search isn't set up.")
+}
+
 func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
