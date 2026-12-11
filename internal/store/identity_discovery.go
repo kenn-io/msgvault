@@ -426,6 +426,9 @@ func (s *Store) addAccountIdentityConfirmationChunkOnce(
 		if err := refreshIdentityMessageAttributionContext(ctx, tx, sourceID, addedAddresses, ""); err != nil {
 			return err
 		}
+		if err := s.resetCommitmentBackfillForAddressesTx(ctx, tx, addedAddresses); err != nil {
+			return err
+		}
 		var err error
 		pending, err = s.markAccountAttributionPendingForAddressesTx(ctx, tx, sourceID, addedAddresses)
 		return err

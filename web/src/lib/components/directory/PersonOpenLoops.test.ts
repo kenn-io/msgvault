@@ -204,4 +204,47 @@ describe("PersonOpenLoops", () => {
     await tick();
     expect(screen.queryByText("Review the draft?")).toBeNull();
   });
+
+  it("lists cited promises with due dates and links", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        items: [],
+        commitments: [
+          {
+            id: "c12",
+            person_id: 7,
+            direction: "owed_by",
+            summary: "Send deck",
+            promise: { message_id: 88, text: "I'll send the deck by 2026-10-23.", start: 0, end: 33 },
+            promised_at: new Date(Date.now() - 2 * 86400_000).toISOString(),
+            freshness: "fresh",
+            state: "open",
+            due_on: "2026-10-23",
+            overdue: false,
+          },
+          {
+            id: "c13",
+            person_id: 7,
+            direction: "owed_to",
+            summary: "Old promise",
+            promise: { message_id: 89, text: "I'll share notes.", start: 0, end: 17 },
+            promised_at: new Date(Date.now() - 100 * 86400_000).toISOString(),
+            freshness: "stale",
+            state: "open",
+            overdue: false,
+          },
+        ],
+        truncated: false,
+        commitments_truncated: false,
+        skipped_unparseable: 0,
+        coverage_incomplete: false,
+      }),
+    );
+    render(PersonOpenLoops, { client: createAPIClient(fetcher), personID: 7 });
+    const link = await screen.findByRole("link", { name: /I'll send the deck by 2026-10-23\./ });
+    expect(link.getAttribute("href")).toBe("/messages/88");
+    expect(screen.getByText("Promises you made")).toBeDefined();
+    expect(screen.getByText("Stale promises to you")).toBeDefined();
+    expect(screen.getByText("2 open")).toBeDefined();
+  });
 });

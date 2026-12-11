@@ -294,6 +294,12 @@ func sentGmailLabelSQL(l, src string) string {
 	return "(" + src + ".source_type = 'gmail' AND " + l + ".source_label_id = 'SENT')"
 }
 
+func sentMailEvidenceExistsSQL() string {
+	return `EXISTS (SELECT 1 FROM message_labels ml JOIN labels sml ON sml.id = ml.label_id
+		WHERE ml.message_id = m.id AND sml.source_id = m.source_id
+		  AND (` + sentFolderLabelSQL("sml") + ` OR ` + sentGmailLabelSQL("sml", "src") + `))`
+}
+
 // outboundEvidenceLabelSQL is true for a label that provider metadata marks as
 // mail the account wrote rather than received: a Sent or Drafts folder role,
 // or Gmail's SENT or DRAFT system label.
@@ -911,6 +917,14 @@ func (s *Store) refreshCalendarAccountAttributionTx(ctx context.Context, tx *log
 func (s *Store) refreshAccountAttributionIfOutboundChangedTx(
 	ctx context.Context, tx *loggedTx, messageID int64, mutate func() error,
 ) error {
+	var sentBefore, draftBefore bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT `+sentMailEvidenceExistsSQL()+`, `+draftEvidenceSQL("m", "src")+`
+		FROM messages m JOIN sources src ON src.id = m.source_id
+		WHERE m.id = ?`, messageID).Scan(&sentBefore, &draftBefore)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read prior outbound evidence for message %d: %w", messageID, err)
+	}
 	if err := mutate(); err != nil {
 		return err
 	}
@@ -918,24 +932,32 @@ func (s *Store) refreshAccountAttributionIfOutboundChangedTx(
 		return err
 	}
 	var path sql.NullString
-	var outbound, authored bool
-	err := tx.QueryRowContext(ctx, `
-		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`, m.draft_authored
+	var outbound, authored, sentAfter, draftAfter bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`, m.draft_authored,
+		       `+sentMailEvidenceExistsSQL()+`, `+draftEvidenceSQL("m", "src")+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, messageID).Scan(&path, &outbound, &authored)
+		WHERE m.id = ?`, messageID).Scan(&path, &outbound, &authored, &sentAfter, &draftAfter)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read outbound evidence for message %d: %w", messageID, err)
 	}
+	reconsider := sentAfter != sentBefore || draftAfter != draftBefore
 	if path.Valid && (path.String == accountPathInbound || path.String == accountPathSent) &&
 		(path.String == accountPathSent) != outbound {
-		_, err = s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{})
-		return err
+		if _, err := s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{}); err != nil {
+			return err
+		}
+		reconsider = true
+	} else if authored {
+		if err := s.requeueActivityProjectionTx(ctx, tx, messageID); err != nil {
+			return err
+		}
 	}
-	if authored {
-		return s.requeueActivityProjectionTx(ctx, tx, messageID)
+	if reconsider {
+		return appendPersonSweepMessageInsert(boundQuerier{ctx: ctx, q: tx}, s.dialect, messageID)
 	}
 	return nil
 }
@@ -1124,7 +1146,16 @@ func (s *Store) applyLabelOutboundFlipsTx(f *labelOutboundFlips) error {
 	if err != nil {
 		return fmt.Errorf("read members of changed labels: %w", err)
 	}
-	return s.refreshAccountAttributionForMessagesTx(ctx, tx, messageIDs)
+	if err := s.refreshAccountAttributionForMessagesTx(ctx, tx, messageIDs); err != nil {
+		return err
+	}
+	q := boundQuerier{ctx: ctx, q: tx}
+	for _, id := range messageIDs {
+		if err := appendPersonSweepMessageInsert(q, s.dialect, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sourceHasSentFolderTx(ctx context.Context, tx *loggedTx, sourceID int64) (bool, error) {

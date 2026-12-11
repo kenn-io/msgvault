@@ -540,6 +540,12 @@ func (s *Store) MergeDuplicates(
 		if !preserved {
 			return fmt.Errorf("duplicate merge into %d would hide historical content", survivorID)
 		}
+		var survivorSentBefore bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages m
+			JOIN sources src ON src.id = m.source_id
+			WHERE m.id = ? AND `+sentConfirmedSQL(s.dialect, "", "m", "src")+`)`, survivorID).Scan(&survivorSentBefore); err != nil {
+			return fmt.Errorf("check prior survivor sent evidence: %w", err)
+		}
 		for _, dupID := range duplicateIDs {
 			res, err := tx.ExecContext(ctx, copyMergedLabelsSQL, survivorID, dupID)
 			if err != nil {
@@ -584,8 +590,30 @@ func (s *Store) MergeDuplicates(
 			if err := s.copyLoopDecisionTx(ctx, tx, dupID, survivorID); err != nil {
 				return err
 			}
+			if err := s.copyPersonCommitmentsTx(ctx, tx, dupID, survivorID); err != nil {
+				return err
+			}
 			if err := recordMeetingCopyTx(ctx, tx, dupID, survivorID); err != nil {
 				return err
+			}
+		}
+		var survivorSentAfter bool
+		if !survivorSentBefore {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages m
+				JOIN sources src ON src.id = m.source_id
+				WHERE m.id = ? AND `+sentConfirmedSQL(s.dialect, "", "m", "src")+`)`, survivorID).Scan(&survivorSentAfter); err != nil {
+				return fmt.Errorf("check updated survivor sent evidence: %w", err)
+			}
+			if survivorSentAfter {
+				var convID sql.NullInt64
+				if err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM messages WHERE id = ?`, survivorID).Scan(&convID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("read survivor conversation for commitment reset: %w", err)
+				}
+				if convID.Valid {
+					if err := s.resetCommitmentBackfillForConversationsTx(ctx, tx, []int64{convID.Int64}); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if result.RawMIMEBackfilled > 0 {
@@ -593,6 +621,10 @@ func (s *Store) MergeDuplicates(
 				return err
 			}
 			_, err := s.refreshAccountAttributionTx(ctx, tx, survivorID, deliveryInput{reloadMIME: true})
+			return err
+		}
+		if !survivorSentBefore && survivorSentAfter {
+			_, err := s.refreshAccountAttributionTx(ctx, tx, survivorID, deliveryInput{})
 			return err
 		}
 		return s.refreshAccountAttributionIfOutboundChangedTx(ctx, tx, survivorID, func() error { return nil })

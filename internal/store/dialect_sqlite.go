@@ -1634,8 +1634,8 @@ func personSweepSQLiteTriggerStatements() []string {
 	// journal to the hottest bulk-ingest path.
 	stmts = append(stmts, "DROP TRIGGER IF EXISTS trg_person_sweep_messages_insert")
 	add(appendTrigger("trg_person_sweep_messages_update", "AFTER",
-		"UPDATE OF "+contentChangedTriggerColumnList(), "messages",
-		contentChangedValueGuard("IS NOT"),
+		"UPDATE OF "+contentChangedTriggerColumnList()+", is_sent, source_is_from_me", "messages",
+		contentChangedValueGuard("IS NOT")+" OR COALESCE(OLD.is_sent, 1) IS NOT COALESCE(NEW.is_sent, 1) OR COALESCE(OLD.source_is_from_me, 0) IS NOT COALESCE(NEW.source_is_from_me, 0)",
 		`SELECT * FROM (`+messageScope("OLD")+`)
 		 WHERE OLD.deleted_at IS NULL AND OLD.deleted_from_source_at IS NULL
 		 UNION
@@ -1706,6 +1706,159 @@ func personSweepSQLiteTriggerStatements() []string {
 	add(appendTrigger("trg_person_sweep_roster_delete", "BEFORE", "DELETE", "conversation_participants", "",
 		currentConversationForParticipant("OLD.conversation_id", "OLD.participant_id"),
 		"'scope'", "'scope-unlinked'"))
+
+	resetCommitmentRosterSQL := func(convExpr string) string {
+		return fmt.Sprintf(`INSERT INTO person_commitment_frontiers
+			(person_id, through_sequence, processed_at, backfill_message_id, source_date_range, window_seconds, frontier_version)
+			SELECT pt.person_id, 0, '1970-01-01 00:00:00', 0, '', 0, 1
+			FROM person_tracking pt
+			WHERE pt.person_id IN (
+				SELECT pp.person_id FROM conversation_participants cp
+				JOIN person_participants pp ON pp.participant_id = cp.participant_id
+				WHERE cp.conversation_id = %[1]s
+				UNION
+				SELECT pp.person_id FROM messages m
+				JOIN person_participants pp ON pp.participant_id = m.sender_id
+				WHERE m.conversation_id = %[1]s
+				UNION
+				SELECT pp.person_id FROM messages m
+				JOIN message_recipients mr ON mr.message_id = m.id
+				JOIN person_participants pp ON pp.participant_id = mr.participant_id
+				WHERE m.conversation_id = %[1]s AND mr.recipient_type <> 'mention'
+			)
+			ON CONFLICT(person_id) DO UPDATE SET
+				backfill_message_id = 0,
+				frontier_version = person_commitment_frontiers.frontier_version + 1;`, convExpr)
+	}
+	stmts = append(stmts,
+		"DROP TRIGGER IF EXISTS trg_person_commitment_roster_insert",
+		fmt.Sprintf(`CREATE TRIGGER trg_person_commitment_roster_insert
+			AFTER INSERT ON conversation_participants FOR EACH ROW
+			WHEN EXISTS (SELECT 1 FROM person_tracking)
+			 AND EXISTS (SELECT 1 FROM conversations WHERE id = NEW.conversation_id AND conversation_type = 'direct_chat')
+			 AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = NEW.conversation_id)
+			BEGIN
+				%s
+			END`, resetCommitmentRosterSQL("NEW.conversation_id")),
+		"DROP TRIGGER IF EXISTS trg_person_commitment_roster_update",
+		`CREATE TRIGGER trg_person_commitment_roster_update
+			AFTER UPDATE OF conversation_id, participant_id ON conversation_participants FOR EACH ROW
+			WHEN EXISTS (SELECT 1 FROM person_tracking)
+			 AND (OLD.conversation_id IS NOT NEW.conversation_id OR OLD.participant_id IS NOT NEW.participant_id)
+			BEGIN
+				INSERT INTO person_commitment_frontiers
+					(person_id, through_sequence, processed_at, backfill_message_id, source_date_range, window_seconds, frontier_version)
+				SELECT pt.person_id, 0, '1970-01-01 00:00:00', 0, '', 0, 1
+				FROM person_tracking pt
+				WHERE pt.person_id IN (
+					SELECT pp.person_id FROM conversation_participants cp
+					JOIN conversations c ON c.id = cp.conversation_id AND c.conversation_type = 'direct_chat'
+					JOIN person_participants pp ON pp.participant_id = cp.participant_id
+					WHERE cp.conversation_id IN (OLD.conversation_id, NEW.conversation_id)
+					UNION
+					SELECT pp.person_id FROM messages m
+					JOIN conversations c ON c.id = m.conversation_id AND c.conversation_type = 'direct_chat'
+					JOIN person_participants pp ON pp.participant_id = m.sender_id
+					WHERE m.conversation_id IN (OLD.conversation_id, NEW.conversation_id)
+					UNION
+					SELECT pp.person_id FROM messages m
+					JOIN conversations c ON c.id = m.conversation_id AND c.conversation_type = 'direct_chat'
+					JOIN message_recipients mr ON mr.message_id = m.id
+					JOIN person_participants pp ON pp.participant_id = mr.participant_id
+					WHERE m.conversation_id IN (OLD.conversation_id, NEW.conversation_id) AND mr.recipient_type <> 'mention'
+				)
+				ON CONFLICT(person_id) DO UPDATE SET
+					backfill_message_id = 0,
+					frontier_version = person_commitment_frontiers.frontier_version + 1;
+			END`,
+		"DROP TRIGGER IF EXISTS trg_person_commitment_roster_delete",
+		fmt.Sprintf(`CREATE TRIGGER trg_person_commitment_roster_delete
+			AFTER DELETE ON conversation_participants FOR EACH ROW
+			WHEN EXISTS (SELECT 1 FROM person_tracking)
+			 AND EXISTS (SELECT 1 FROM conversations WHERE id = OLD.conversation_id AND conversation_type = 'direct_chat')
+			BEGIN
+				%s
+			END`, resetCommitmentRosterSQL("OLD.conversation_id")),
+	)
+
+	commitmentRecipientPeopleSQL := func(msgExpr, skipParticipantExpr string) string {
+		skipClause := ""
+		if skipParticipantExpr != "" {
+			skipClause = " AND pp.participant_id <> " + skipParticipantExpr
+		}
+		return fmt.Sprintf(`
+			SELECT pp.person_id FROM messages m
+			JOIN conversations c ON c.id = m.conversation_id
+			JOIN person_participants pp ON pp.participant_id = m.sender_id
+			WHERE m.id = %[1]s
+			  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+			  AND c.conversation_type IN ('email_thread', 'direct_chat')%[2]s
+			UNION
+			SELECT pp.person_id FROM messages m
+			JOIN conversations c ON c.id = m.conversation_id
+			JOIN message_recipients mr ON mr.message_id = m.id
+			JOIN person_participants pp ON pp.participant_id = mr.participant_id
+			WHERE m.id = %[1]s
+			  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+			  AND c.conversation_type IN ('email_thread', 'direct_chat')
+			  AND mr.recipient_type <> 'mention'%[2]s
+			UNION
+			SELECT pp.person_id FROM messages m
+			JOIN conversations c ON c.id = m.conversation_id
+			JOIN conversation_participants cp ON cp.conversation_id = m.conversation_id
+			JOIN person_participants pp ON pp.participant_id = cp.participant_id
+			WHERE m.id = %[1]s
+			  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+			  AND c.conversation_type = 'direct_chat'%[2]s`, msgExpr, skipClause)
+	}
+	upsertCommitmentPeopleSQL := func(peopleSQL string) string {
+		return fmt.Sprintf(`INSERT INTO person_commitment_frontiers
+			(person_id, through_sequence, processed_at, backfill_message_id, source_date_range, window_seconds, frontier_version)
+			SELECT pt.person_id, 0, '1970-01-01 00:00:00', 0, '', 0, 1
+			FROM person_tracking pt
+			WHERE pt.person_id IN (%s)
+			ON CONFLICT(person_id) DO UPDATE SET
+				backfill_message_id = 0,
+				frontier_version = person_commitment_frontiers.frontier_version + 1;`, peopleSQL)
+	}
+	stmts = append(stmts,
+		"DROP TRIGGER IF EXISTS trg_person_commitment_recipients_insert",
+		fmt.Sprintf(`CREATE TRIGGER trg_person_commitment_recipients_insert
+			AFTER INSERT ON message_recipients FOR EACH ROW
+			WHEN EXISTS (SELECT 1 FROM person_tracking)
+			 AND NEW.recipient_type <> 'mention'
+			BEGIN
+				UPDATE person_commitment_frontiers
+				SET backfill_message_id = 0,
+				    frontier_version = frontier_version + 1
+				WHERE person_id IN (%s)
+				  AND NOT EXISTS (
+				      SELECT 1 FROM person_sweep_changes psc
+				      WHERE psc.person_id = person_commitment_frontiers.person_id
+				        AND psc.message_id = NEW.message_id
+				        AND psc.source_lane = 'conversation_text'
+				        AND psc.sequence > person_commitment_frontiers.through_sequence
+				  );
+			END`, commitmentRecipientPeopleSQL("NEW.message_id", "NEW.participant_id")),
+		"DROP TRIGGER IF EXISTS trg_person_commitment_recipients_update",
+		fmt.Sprintf(`CREATE TRIGGER trg_person_commitment_recipients_update
+			AFTER UPDATE OF message_id, participant_id, recipient_type ON message_recipients FOR EACH ROW
+			WHEN EXISTS (SELECT 1 FROM person_tracking)
+			 AND (OLD.message_id IS NOT NEW.message_id OR OLD.participant_id IS NOT NEW.participant_id OR OLD.recipient_type IS NOT NEW.recipient_type)
+			 AND (OLD.recipient_type <> 'mention' OR NEW.recipient_type <> 'mention')
+			BEGIN
+				%s
+			END`, upsertCommitmentPeopleSQL(
+			commitmentRecipientPeopleSQL("OLD.message_id", "")+" UNION "+commitmentRecipientPeopleSQL("NEW.message_id", ""))),
+		"DROP TRIGGER IF EXISTS trg_person_commitment_recipients_delete",
+		fmt.Sprintf(`CREATE TRIGGER trg_person_commitment_recipients_delete
+			BEFORE DELETE ON message_recipients FOR EACH ROW
+			WHEN EXISTS (SELECT 1 FROM person_tracking)
+			 AND OLD.recipient_type <> 'mention'
+			BEGIN
+				%s
+			END`, upsertCommitmentPeopleSQL(commitmentRecipientPeopleSQL("OLD.message_id", ""))),
+	)
 
 	add(appendTrigger("trg_person_sweep_bindings_insert", "AFTER", "INSERT", "person_participants", "",
 		currentMessagesForBinding("NEW.person_id", "NEW.participant_id"),

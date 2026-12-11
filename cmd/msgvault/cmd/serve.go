@@ -3774,6 +3774,10 @@ func (a *storeAPIAdapter) RevokePersonInferenceConsent(ctx context.Context, fing
 	return a.store.RevokePersonInferenceConsent(ctx, fingerprint, actor)
 }
 
+func (a *storeAPIAdapter) RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
+	return a.store.RevokePersonCommitmentConsent(ctx, fingerprint, actor)
+}
+
 func (a *storeAPIAdapter) GetPersonTrackingContext(
 	ctx context.Context, id int64,
 ) (*store.PersonTracking, error) {

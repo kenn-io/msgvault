@@ -242,6 +242,17 @@ var personMergeTableRegistry = map[string]personMergeTableSpec{
 		TableName: "person_sweep_attempts", KeyColumn: "id", Snapshot: false,
 		PersonReferences: []personMergeReference{directPersonReference(personMergePersonIDColumn)},
 	},
+	// Commitment rows transfer to the survivor on merge and reassign back on
+	// split without snapshotting verbatim quotes into merge blobs, so deleting a
+	// message leaves no retained quote copies.
+	"person_commitments": {
+		TableName: "person_commitments", KeyColumn: "id", Snapshot: false,
+		PersonReferences: []personMergeReference{directPersonReference(personMergePersonIDColumn)},
+	},
+	"person_commitment_frontiers": {
+		TableName: "person_commitment_frontiers", KeyColumn: personMergePersonIDColumn, Snapshot: false,
+		PersonReferences: []personMergeReference{directPersonReference(personMergePersonIDColumn)},
+	},
 	// Enrichment rows are derived work, provider identity, audit, and accounting
 	// state. They stay scoped to the person that produced them and cascade with
 	// an absorbed root instead of becoming survivor profile state.

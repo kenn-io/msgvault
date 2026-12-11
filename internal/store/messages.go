@@ -5363,6 +5363,10 @@ func (s *Store) ensureConversationPolicyContext(ctx context.Context, sourceID in
 	}
 	var id int64
 	err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
+		var priorType string
+		if !legacy {
+			_ = tx.QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_id = ? AND source_conversation_id = ?`, sourceID, providerID).Scan(&priorType)
+		}
 		var err error
 		if legacy {
 			id, err = ensureConversation(boundQuerier{ctx: ctx, q: tx}, s.dialect, sourceID, providerID, title)
@@ -5371,6 +5375,11 @@ func (s *Store) ensureConversationPolicyContext(ctx context.Context, sourceID in
 		}
 		if err != nil {
 			return err
+		}
+		if !legacy && priorType != "" && priorType != conversationType && (conversationType == string(MessageExportConversationDirectChat) || conversationType == "email_thread") {
+			if err := s.resetCommitmentBackfillForConversationsTx(ctx, tx, []int64{id}); err != nil {
+				return err
+			}
 		}
 		settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
 		if err != nil {
@@ -5458,6 +5467,11 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		// A Beeper self proof is valid only for the room type it was observed
 		// in, so a type change can change the room's attributed activity.
 		if !legacy && priorType != conversationType {
+			if conversationType == string(MessageExportConversationDirectChat) || conversationType == "email_thread" {
+				if err := s.resetCommitmentBackfillForConversationsTx(ctx, tx, []int64{id}); err != nil {
+					return err
+				}
+			}
 			return markConversationPolicyActivityDirtyWith(q, id)
 		}
 		return nil
@@ -6035,6 +6049,9 @@ func (s *Store) mergeParticipantsTx(ctx context.Context, tx *loggedTx, oldID, ne
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM participants WHERE id = ?`, oldID)
 	if err != nil {
+		return err
+	}
+	if err := s.resetCommitmentBackfillIfOwnerParticipantTx(ctx, tx, newID, personID); err != nil {
 		return err
 	}
 	if personID != 0 {

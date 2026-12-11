@@ -973,8 +973,8 @@ CREATE TABLE IF NOT EXISTS person_sweep_batches (
     created_at                  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     completed_at                TEXT,
     CONSTRAINT person_sweep_batches_call_coordinate_check CHECK (
-        (call_ordinal = 0 AND purpose IN ('primary', 'brief')) OR
-        (call_ordinal = 1 AND purpose IN ('repair', 'brief_repair'))
+        (call_ordinal = 0 AND purpose IN ('primary', 'brief', 'commitment')) OR
+        (call_ordinal = 1 AND purpose IN ('repair', 'brief_repair', 'commitment_repair'))
     ),
     PRIMARY KEY (attempt_id, batch_ordinal, call_ordinal)
 );
@@ -4579,7 +4579,6 @@ CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh (
  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
  policy_revision INTEGER NOT NULL
 );
-
 -- Contact delivery authorization is separate from draft state and provider credentials.
 -- Absent rows default to draft_only. Policies cascade with persons; audit is retained by UID.
 CREATE TABLE IF NOT EXISTS delivery_policies (
@@ -4604,3 +4603,38 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Separately consented cited promises and their mutable owner decisions.
+CREATE TABLE IF NOT EXISTS person_commitments (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id     INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    target_key    TEXT NOT NULL,
+    message_id    INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    direction     TEXT NOT NULL,
+    quote         TEXT NOT NULL,
+    quote_start   INTEGER NOT NULL,
+    quote_end     INTEGER NOT NULL,
+    summary       TEXT NOT NULL,
+    due_on        TEXT,
+    promised_at   DATETIME NOT NULL,
+    recorded_at   DATETIME NOT NULL,
+    body_sha256   TEXT NOT NULL,
+    owner_state   TEXT NOT NULL DEFAULT 'open',
+    snoozed_until DATETIME,
+    UNIQUE(person_id, target_key)
+);
+CREATE INDEX IF NOT EXISTS idx_person_commitments_person_state
+    ON person_commitments(person_id, owner_state);
+CREATE INDEX IF NOT EXISTS idx_person_commitments_message
+    ON person_commitments(message_id);
+
+CREATE TABLE IF NOT EXISTS person_commitment_frontiers (
+    person_id           INTEGER PRIMARY KEY REFERENCES persons(id) ON DELETE CASCADE,
+    through_sequence    INTEGER NOT NULL,
+    processed_at        DATETIME NOT NULL,
+    backfill_message_id INTEGER NOT NULL DEFAULT 0,
+    source_date_range   TEXT NOT NULL DEFAULT '',
+    window_seconds      INTEGER NOT NULL DEFAULT 0,
+    max_bytes           INTEGER NOT NULL DEFAULT 0,
+    frontier_version    INTEGER NOT NULL DEFAULT 0
+);

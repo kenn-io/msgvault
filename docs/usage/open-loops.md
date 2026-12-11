@@ -157,3 +157,29 @@ Only the owner can use loops. Delegated agent tokens and remote clients can't.
   something starts a loop. Mark it done to clear it.
 - **Email threads and direct chats only.** Group chats, channels, and meetings
   are skipped.
+
+## Cited promises (opt-in)
+
+Reply loops catch unanswered questions without calling a model. If you also want
+explicit promises (such as "I'll send the deck by Friday") listed beside reply
+loops, enable `[people.sweep.commitments]` and grant its separate consent:
+
+```toml
+[people.sweep.commitments]
+enabled = true
+```
+
+```bash
+msgvault person provider consent --commitments --yes
+```
+
+- Promises you make (`owed_by`) come from direct chats and emails carrying a
+  Sent folder or Gmail `SENT` label.
+- Promises owed to you (`owed_to`) come from direct chats only, because email
+  `From` headers can be forged.
+- Every listed promise cites an exact quote and message ID. Overdue promises
+  stay open, and quotes whose source message changed or aged past 90 days are
+  labeled stale.
+- Use `msgvault loops done c12`, `msgvault loops snooze c12 --until 48h`, or
+  `msgvault loops reopen c12` with the promise's `c`-prefixed ID.
+- Revoke consent any time with `msgvault person provider revoke --commitments`.

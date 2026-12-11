@@ -428,6 +428,11 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
+		if err := s.reconcileMergedPersonCommitmentsTx(
+			ctx, tx, survivor.ID, absorbed.ID,
+		); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE person_participants SET person_id = ? WHERE person_id = ?`,
 			survivor.ID, absorbed.ID); err != nil {

@@ -239,7 +239,7 @@ func (r *Runner) BeginStructuredExecution(
 	if err := r.validatePrepared(primary, profile, false); err != nil {
 		return nil, err
 	}
-	if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
+	if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint, primary.Request().ProgramID); err != nil {
 		return nil, err
 	}
 	profileName, provider, err := r.config.ActiveProviderConfig()
@@ -429,7 +429,7 @@ func (s *runnerExecutionSession) claim(ctx context.Context, call *runnerPrepared
 		s.state = runnerSessionTerminal
 		return errors.New("structured execution session provider profile changed")
 	}
-	if err := s.runner.requireVerifiedAndConsented(ctx, s.profile.Fingerprint); err != nil {
+	if err := s.runner.requireVerifiedAndConsented(ctx, s.profile.Fingerprint, s.primary.Request().ProgramID); err != nil {
 		s.state = runnerSessionTerminal
 		return err
 	}
@@ -532,7 +532,7 @@ func (r *Runner) runPrepared(
 		return StructuredResponse{}, err
 	}
 	if !synthetic {
-		if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
+		if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint, prepared.Request().ProgramID); err != nil {
 			return StructuredResponse{}, err
 		}
 	}
@@ -568,7 +568,7 @@ func (r *Runner) validatePrepared(
 	return nil
 }
 
-func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint string) error {
+func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint, program string) error {
 	verified, err := r.authority.HasSuccessfulPersonInferenceCheck(ctx, fingerprint)
 	if err != nil {
 		return fmt.Errorf("check exact people inference provider verification: %w", err)
@@ -583,6 +583,22 @@ func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint st
 	if !active {
 		return fmt.Errorf("%w: people inference requires active exact consent",
 			ErrPersonSweepConsentRevoked)
+	}
+	if program == CommitmentProgramID {
+		authority, ok := r.authority.(interface {
+			HasActivePersonCommitmentConsent(ctx context.Context, fingerprint string) (bool, error)
+		})
+		if !ok {
+			return ErrPersonSweepConsentRevoked
+		}
+		commitActive, err := authority.HasActivePersonCommitmentConsent(ctx, fingerprint)
+		if err != nil {
+			return fmt.Errorf("check exact people commitment consent: %w", err)
+		}
+		if !commitActive {
+			return fmt.Errorf("%w: people commitment extraction requires active exact consent",
+				ErrPersonSweepConsentRevoked)
+		}
 	}
 	return nil
 }

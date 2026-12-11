@@ -1821,6 +1821,85 @@ func personSweepPostgreSQLTriggerStatements() []string {
 		     IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
 		 END;
 		 $$ LANGUAGE plpgsql`,
+		`CREATE OR REPLACE FUNCTION msgvault_reset_commitment_backfill_for_message(
+		     msg_id BIGINT, skip_pid BIGINT, existing_only BOOLEAN
+		 ) RETURNS void AS $$
+		 BEGIN
+		     IF existing_only THEN
+		         UPDATE person_commitment_frontiers pcf
+		         SET backfill_message_id = 0,
+		             frontier_version = pcf.frontier_version + 1
+		         WHERE pcf.person_id IN (
+		             SELECT pp.person_id FROM messages m
+		             JOIN conversations c ON c.id = m.conversation_id
+		             JOIN person_participants pp ON pp.participant_id = m.sender_id
+		             WHERE m.id = msg_id
+		               AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		               AND c.conversation_type IN ('email_thread', 'direct_chat')
+		               AND (skip_pid IS NULL OR pp.participant_id <> skip_pid)
+		             UNION
+		             SELECT pp.person_id FROM messages m
+		             JOIN conversations c ON c.id = m.conversation_id
+		             JOIN message_recipients mr ON mr.message_id = m.id
+		             JOIN person_participants pp ON pp.participant_id = mr.participant_id
+		             WHERE m.id = msg_id
+		               AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		               AND c.conversation_type IN ('email_thread', 'direct_chat')
+		               AND mr.recipient_type <> 'mention'
+		               AND (skip_pid IS NULL OR pp.participant_id <> skip_pid)
+		             UNION
+		             SELECT pp.person_id FROM messages m
+		             JOIN conversations c ON c.id = m.conversation_id
+		             JOIN conversation_participants cp ON cp.conversation_id = m.conversation_id
+		             JOIN person_participants pp ON pp.participant_id = cp.participant_id
+		             WHERE m.id = msg_id
+		               AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		               AND c.conversation_type = 'direct_chat'
+		               AND (skip_pid IS NULL OR pp.participant_id <> skip_pid)
+		         )
+		         AND NOT EXISTS (
+		             SELECT 1 FROM person_sweep_changes psc
+		             WHERE psc.person_id = pcf.person_id
+		               AND psc.message_id = msg_id
+		               AND psc.source_lane = 'conversation_text'
+		               AND psc.sequence > pcf.through_sequence
+		         );
+		         RETURN;
+		     END IF;
+		     INSERT INTO person_commitment_frontiers
+		         (person_id, through_sequence, processed_at, backfill_message_id, source_date_range, window_seconds, frontier_version)
+		     SELECT pt.person_id, 0, TIMESTAMPTZ '1970-01-01 00:00:00+00', 0, '', 0, 1
+		     FROM person_tracking pt
+		     WHERE pt.person_id IN (
+		         SELECT pp.person_id FROM messages m
+		         JOIN conversations c ON c.id = m.conversation_id
+		         JOIN person_participants pp ON pp.participant_id = m.sender_id
+		         WHERE m.id = msg_id
+		           AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		           AND c.conversation_type IN ('email_thread', 'direct_chat')
+		         UNION
+		         SELECT pp.person_id FROM messages m
+		         JOIN conversations c ON c.id = m.conversation_id
+		         JOIN message_recipients mr ON mr.message_id = m.id
+		         JOIN person_participants pp ON pp.participant_id = mr.participant_id
+		         WHERE m.id = msg_id
+		           AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		           AND c.conversation_type IN ('email_thread', 'direct_chat')
+		           AND mr.recipient_type <> 'mention'
+		         UNION
+		         SELECT pp.person_id FROM messages m
+		         JOIN conversations c ON c.id = m.conversation_id
+		         JOIN conversation_participants cp ON cp.conversation_id = m.conversation_id
+		         JOIN person_participants pp ON pp.participant_id = cp.participant_id
+		         WHERE m.id = msg_id
+		           AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		           AND c.conversation_type = 'direct_chat'
+		     )
+		     ON CONFLICT (person_id) DO UPDATE SET
+		         backfill_message_id = 0,
+		         frontier_version = person_commitment_frontiers.frontier_version + 1;
+		 END;
+		 $$ LANGUAGE plpgsql`,
 		fmt.Sprintf(`CREATE OR REPLACE FUNCTION msgvault_person_sweep_changes_recipients() RETURNS trigger AS $$
 		 DECLARE affected RECORD;
 		 BEGIN
@@ -1865,11 +1944,53 @@ func personSweepPostgreSQLTriggerStatements() []string {
 			         affected.source_lane, %s, %s, affected.source_id, affected.message_id);
 		         END LOOP;
 		     END IF;
+		     IF TG_OP = 'INSERT' AND NEW.recipient_type <> 'mention' THEN
+		         PERFORM msgvault_reset_commitment_backfill_for_message(NEW.message_id, NEW.participant_id, TRUE);
+		     ELSIF TG_OP = 'DELETE' AND OLD.recipient_type <> 'mention' THEN
+		         PERFORM msgvault_reset_commitment_backfill_for_message(OLD.message_id, NULL, FALSE);
+		     ELSIF TG_OP = 'UPDATE'
+		       AND (OLD.message_id IS DISTINCT FROM NEW.message_id
+		            OR OLD.participant_id IS DISTINCT FROM NEW.participant_id
+		            OR OLD.recipient_type IS DISTINCT FROM NEW.recipient_type)
+		       AND (OLD.recipient_type <> 'mention' OR NEW.recipient_type <> 'mention') THEN
+		         PERFORM msgvault_reset_commitment_backfill_for_message(OLD.message_id, NULL, FALSE);
+		         IF NEW.message_id IS DISTINCT FROM OLD.message_id THEN
+		             PERFORM msgvault_reset_commitment_backfill_for_message(NEW.message_id, NULL, FALSE);
+		         END IF;
+		     END IF;
 		     IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
 		 END;
 		 $$ LANGUAGE plpgsql`, newRecipientRole, oldRecipientRole,
 			oldRecipientRole, newRecipientRole, oldRecipientRole, newRecipientRole,
 			recipientRoleChangeKind, recipientRoleChangeEffect),
+		`CREATE OR REPLACE FUNCTION msgvault_reset_commitment_backfill_for_direct_chat(conv_id BIGINT) RETURNS void AS $$
+		 BEGIN
+		     IF NOT EXISTS (SELECT 1 FROM conversations WHERE id = conv_id AND conversation_type = 'direct_chat') THEN
+		         RETURN;
+		     END IF;
+		     INSERT INTO person_commitment_frontiers
+		         (person_id, through_sequence, processed_at, backfill_message_id, source_date_range, window_seconds, frontier_version)
+		     SELECT pt.person_id, 0, TIMESTAMPTZ '1970-01-01 00:00:00+00', 0, '', 0, 1
+		     FROM person_tracking pt
+		     WHERE pt.person_id IN (
+		         SELECT pp.person_id FROM conversation_participants cp
+		         JOIN person_participants pp ON pp.participant_id = cp.participant_id
+		         WHERE cp.conversation_id = conv_id
+		         UNION
+		         SELECT pp.person_id FROM messages m
+		         JOIN person_participants pp ON pp.participant_id = m.sender_id
+		         WHERE m.conversation_id = conv_id
+		         UNION
+		         SELECT pp.person_id FROM messages m
+		         JOIN message_recipients mr ON mr.message_id = m.id
+		         JOIN person_participants pp ON pp.participant_id = mr.participant_id
+		         WHERE m.conversation_id = conv_id AND mr.recipient_type <> 'mention'
+		     )
+		     ON CONFLICT (person_id) DO UPDATE SET
+		         backfill_message_id = 0,
+		         frontier_version = person_commitment_frontiers.frontier_version + 1;
+		 END;
+		 $$ LANGUAGE plpgsql`,
 		`CREATE OR REPLACE FUNCTION msgvault_person_sweep_changes_roster() RETURNS trigger AS $$
 		 DECLARE affected RECORD;
 		 BEGIN
@@ -1882,12 +2003,16 @@ func personSweepPostgreSQLTriggerStatements() []string {
 			     PERFORM msgvault_append_person_sweep_change(affected.person_id,
 			         affected.source_lane, 'scope', 'scope-relinked', affected.source_id, affected.message_id);
 		         END LOOP;
+		         IF EXISTS (SELECT 1 FROM messages WHERE conversation_id = NEW.conversation_id) THEN
+		             PERFORM msgvault_reset_commitment_backfill_for_direct_chat(NEW.conversation_id);
+		         END IF;
 		     ELSIF TG_OP = 'DELETE' THEN
 		         FOR affected IN SELECT * FROM msgvault_person_sweep_roster_scope(
 		             OLD.conversation_id, OLD.participant_id) LOOP
 			     PERFORM msgvault_append_person_sweep_change(affected.person_id,
 			         affected.source_lane, 'scope', 'scope-unlinked', affected.source_id, affected.message_id);
 		         END LOOP;
+		         PERFORM msgvault_reset_commitment_backfill_for_direct_chat(OLD.conversation_id);
 		     ELSIF OLD.conversation_id IS DISTINCT FROM NEW.conversation_id
 		        OR OLD.participant_id IS DISTINCT FROM NEW.participant_id
 		        OR OLD.role IS DISTINCT FROM NEW.role OR OLD.joined_at IS DISTINCT FROM NEW.joined_at
@@ -1907,6 +2032,13 @@ func personSweepPostgreSQLTriggerStatements() []string {
 		                      THEN 'identity-reassigned' ELSE 'source-edited' END,
 			         affected.source_id, affected.message_id);
 		         END LOOP;
+		         IF OLD.conversation_id IS DISTINCT FROM NEW.conversation_id
+		            OR OLD.participant_id IS DISTINCT FROM NEW.participant_id THEN
+		             PERFORM msgvault_reset_commitment_backfill_for_direct_chat(OLD.conversation_id);
+		             IF NEW.conversation_id IS DISTINCT FROM OLD.conversation_id THEN
+		                 PERFORM msgvault_reset_commitment_backfill_for_direct_chat(NEW.conversation_id);
+		             END IF;
+		         END IF;
 		     END IF;
 		     IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
 		 END;
@@ -1961,7 +2093,8 @@ func personSweepPostgreSQLTriggerStatements() []string {
 		     AFTER UPDATE OF %s ON messages FOR EACH ROW
 		     WHEN (%s)
 		     EXECUTE FUNCTION msgvault_person_sweep_changes_messages()`,
-			contentChangedTriggerColumnList(), contentChangedValueGuard("IS DISTINCT FROM")),
+			contentChangedTriggerColumnList()+", is_sent, source_is_from_me",
+			contentChangedValueGuard("IS DISTINCT FROM")+" OR COALESCE(OLD.is_sent, TRUE) IS DISTINCT FROM COALESCE(NEW.is_sent, TRUE) OR COALESCE(OLD.source_is_from_me, FALSE) IS DISTINCT FROM COALESCE(NEW.source_is_from_me, FALSE)"),
 		`CREATE TRIGGER trg_person_sweep_changes_message_delete
 		     BEFORE DELETE ON messages FOR EACH ROW
 		     EXECUTE FUNCTION msgvault_person_sweep_changes_messages()`,
@@ -2322,7 +2455,7 @@ var exclusiveLockTables = []string{
 	"sync_operations",
 	"source_import_items", "sync_run_items", "sync_checkpoints",
 	"imap_folder_state", "imap_message_memberships", "imap_drafts", "gmail_drafts", "chat_drafts", "beeper_drafts",
-	"loop_decisions", "loop_message_evidence",
+	"loop_decisions", "loop_message_evidence", "person_commitments", "person_commitment_frontiers",
 	"meta_comment_replies",
 }
 

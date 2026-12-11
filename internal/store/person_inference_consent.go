@@ -341,9 +341,20 @@ func (s *Store) RevokePersonInferenceConsent(ctx context.Context, fingerprint, a
 	return revokeConsent(ctx, s.db, ConsentPeopleInference, fingerprint, actor)
 }
 
-// RevokeAllPersonInferenceConsents stamps every active inference grant.
+// RevokeAllPersonInferenceConsents stamps every active inference and commitment grant.
 func (s *Store) RevokeAllPersonInferenceConsents(ctx context.Context, actor string) (int64, error) {
-	return revokeAllConsents(ctx, s.db, ConsentPeopleInference, actor)
+	var revoked int64
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		for _, purpose := range []ConsentPurpose{ConsentPeopleInference, ConsentPeopleCommitments} {
+			count, err := revokeAllConsents(ctx, tx, purpose, actor)
+			if err != nil {
+				return err
+			}
+			revoked += count
+		}
+		return nil
+	})
+	return revoked, err
 }
 
 // HasActivePersonInferenceConsent implements the runner's narrow privacy gate.
@@ -358,4 +369,19 @@ func (s *Store) hasActivePersonInferenceConsentTx(ctx context.Context, tx *logge
 // GetPersonInferenceConsentStatus reports exact current and historical state.
 func (s *Store) GetPersonInferenceConsentStatus(ctx context.Context, fingerprint string) (*ProviderConsentStatus, error) {
 	return consentStatus(ctx, s.db, ConsentPeopleInference, fingerprint)
+}
+
+// GrantPersonCommitmentConsent authorizes the separately disclosed two-sided lane.
+func (s *Store) GrantPersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (*ProviderConsent, bool, error) {
+	return s.grantConsent(ctx, ConsentPeopleCommitments, fingerprint, actor)
+}
+
+// HasActivePersonCommitmentConsent reports whether commitment consent is active.
+func (s *Store) HasActivePersonCommitmentConsent(ctx context.Context, fingerprint string) (bool, error) {
+	return s.hasActiveConsent(ctx, ConsentPeopleCommitments, fingerprint)
+}
+
+// RevokePersonCommitmentConsent stops the separately authorized two-sided lane.
+func (s *Store) RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
+	return revokeConsent(ctx, s.db, ConsentPeopleCommitments, fingerprint, actor)
 }
