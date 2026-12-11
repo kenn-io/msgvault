@@ -310,6 +310,7 @@ export class PersonBriefController {
     try {
       const { data, error, response } = await generatedGeneratePersonBrief(
         { id: personID },
+        undefined,
         { ...this.client, signal: abort.signal },
       );
       if (!this.currentMutation(context, mutation, personID, abort.signal)) return ignored;

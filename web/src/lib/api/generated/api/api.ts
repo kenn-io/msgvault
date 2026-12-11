@@ -152,6 +152,7 @@ import type {
   FindKataIssuesParams,
   FindSimilarMessagesParams,
   GeneratePersonBriefPathParameters,
+  GeneratePersonBriefRequest,
   GetActivityDayParams,
   GetActivityDayPathParameters,
   GetAggregatesParams,
@@ -3577,12 +3578,15 @@ export const setPersonBriefEnrollment = (
  */
 export const generatePersonBrief = (
   { id }: GeneratePersonBriefPathParameters,
+  generatePersonBriefRequest?: GeneratePersonBriefRequest,
   options?: SecondParameter<typeof orvalFetch<PersonBriefRun>>,
 ) => {
   return orvalFetch<PersonBriefRun>(
     {
       url: `/api/v1/people/${encodeURIComponent(String(id))}/brief/generate`,
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: generatePersonBriefRequest,
     },
     options,
   );

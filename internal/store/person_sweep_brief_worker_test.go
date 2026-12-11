@@ -370,6 +370,39 @@ func TestPersonSweepWorkerStoresARealBriefThroughApplyPersonSweep(t *testing.T) 
 	checks.Equal(1, briefBatches, "the brief call is reconciled like any other")
 }
 
+// A run named by the caller records what a repeat needs: the person's
+// succeeded attempt and the brief version it stored.
+func TestPersonSweepManualRunOutcomeReportsTheNamedRunsBrief(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newBriefWorkerEndToEndFixture(t, "named-run")
+	st := f.journal.store
+	personID := f.journal.alicePersonID
+
+	missing, err := st.PersonSweepManualRunOutcome(t.Context(), "named-run", personID)
+	requirements.NoError(err)
+	checks.False(missing.Found)
+
+	result, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{
+		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
+		PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce, RunID: "named-run",
+	})
+	requirements.NoError(err)
+	checks.Equal("named-run", result.RunID)
+
+	outcome, err := st.PersonSweepManualRunOutcome(t.Context(), "named-run", personID)
+	requirements.NoError(err)
+	checks.Equal(peoplesweep.ManualRunOutcome{
+		Found: true, Kind: peoplesweep.RunManual, Status: peoplesweep.RunSucceeded,
+		AttemptID: result.People[0].AttemptID, BriefVersion: 1,
+	}, outcome)
+
+	other, err := st.PersonSweepManualRunOutcome(t.Context(), "named-run", f.journal.bobPersonID)
+	requirements.NoError(err)
+	checks.True(other.Found)
+	checks.Empty(other.AttemptID, "another person has no attempt in the run")
+}
+
 // The status-only case: no changed seed, so extraction runs no batch, and the
 // brief call is the only provider work in the attempt. The generation must
 // still carry the provider identity rather than the host-only one.

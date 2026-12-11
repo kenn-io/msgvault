@@ -11,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -47,17 +48,20 @@ type peopleBriefLoadedMsg struct {
 
 // peopleBriefRetry is the failed command r repeats; the zero value means none.
 // version is the brief a reject named, so a retry never rejects a version
-// generated after the owner looked.
+// generated after the owner looked. runID names a generation's run, so a retry
+// after a lost answer gets that run's result instead of a second generation.
 type peopleBriefRetry struct {
 	command peopleBriefCommand
 	reason  string
 	version int
+	runID   string
 }
 
 type peopleBriefCommandMsg struct {
 	command                peopleBriefCommand
 	reason                 string
 	version                int
+	runID                  string
 	enrollment             *peoplebrowser.PersonBriefEnrollment
 	run                    *peoplebrowser.PersonBriefRun
 	brief                  *peoplebrowser.PersonBrief
@@ -169,7 +173,7 @@ func (m Model) handlePeopleBriefLoaded(msg peopleBriefLoadedMsg) (tea.Model, tea
 }
 
 func (m Model) runPeopleBriefCommand(
-	command peopleBriefCommand, personID int64, reason string, version int,
+	command peopleBriefCommand, personID int64, reason string, version int, runID string,
 ) tea.Cmd {
 	writer, ok := m.peopleBriefWriter()
 	if !ok {
@@ -180,7 +184,7 @@ func (m Model) runPeopleBriefCommand(
 	presentationGeneration := m.presentationGeneration
 	result := func() peopleBriefCommandMsg {
 		msg := peopleBriefCommandMsg{
-			command: command, reason: reason, version: version, requestID: requestID,
+			command: command, reason: reason, version: version, runID: runID, requestID: requestID,
 			participantID: participantID, personID: personID,
 			presentationGeneration: presentationGeneration,
 		}
@@ -191,7 +195,7 @@ func (m Model) runPeopleBriefCommand(
 			msg.enrollment, msg.err = writer.SetPersonBriefEnrollment(
 				context.Background(), personID, true, true)
 		case peopleBriefCommandGenerate:
-			msg.run, msg.err = writer.GeneratePersonBrief(context.Background(), personID)
+			msg.run, msg.err = writer.GeneratePersonBrief(context.Background(), personID, runID)
 		case peopleBriefCommandReject:
 			msg.brief, msg.err = writer.RejectPersonBrief(context.Background(), personID, version, reason)
 		case peopleBriefCommandNone:
@@ -203,7 +207,7 @@ func (m Model) runPeopleBriefCommand(
 		func() tea.Msg { return result() },
 		func(r any) tea.Msg {
 			return peopleBriefCommandMsg{
-				command: command, reason: reason, version: version,
+				command: command, reason: reason, version: version, runID: runID,
 				err:       fmt.Errorf("people brief command panic: %v", r),
 				requestID: requestID, participantID: participantID, personID: personID,
 				presentationGeneration: presentationGeneration,
@@ -235,6 +239,7 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 			m.peopleState.briefNotice = "[r retry] " + notice
 			m.peopleState.briefRetry = peopleBriefRetry{
 				command: msg.command, reason: msg.reason, version: msg.version,
+				runID: peopleBriefRetryRunID(msg.command, msg.runID, msg.err),
 			}
 		}
 		m.updatePeopleLoading()
@@ -287,6 +292,11 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 		case "person_brief_no_supported_lane":
 			return "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version.", false
+		case "person_brief_run_running":
+			return "Brief generation is still running. Retry to check on it.", true
+		case "person_brief_run_failed":
+			return "No brief: the earlier generation finished without a result. " +
+				"Retry to start a new one.", true
 		case "person_brief_busy":
 			return "No brief: another worker is sweeping this person right now. " +
 				"Retry once it finishes.", true
@@ -295,6 +305,22 @@ func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) 
 		}
 	}
 	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error()), true
+}
+
+// peopleBriefRetryRunID keeps a generation's run ID for a retry when the
+// daemon's answer was lost, so the retry reads that run's result. Once the
+// daemon has answered with an error, the run is settled and a retry starts a
+// new one. A still-running answer keeps the ID to check on the same run.
+func peopleBriefRetryRunID(command peopleBriefCommand, runID string, err error) string {
+	if command != peopleBriefCommandGenerate {
+		return ""
+	}
+	var coded interface{ APIErrorCode() string }
+	if !errors.As(err, &coded) || coded.APIErrorCode() == "" ||
+		coded.APIErrorCode() == "person_brief_run_running" {
+		return runID
+	}
+	return uuid.NewString()
 }
 
 // peopleBriefVersionChanged reports the daemon's answer to a reject whose
@@ -453,19 +479,23 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 		}
 		version = m.peopleState.brief.Version
 	}
+	runID := ""
+	if command == peopleBriefCommandGenerate {
+		runID = uuid.NewString()
+	}
 	form.close()
-	return m.startPeopleBriefCommand(command, personID, reason, version)
+	return m.startPeopleBriefCommand(command, personID, reason, version, runID)
 }
 
 func (m Model) startPeopleBriefCommand(
-	command peopleBriefCommand, personID int64, reason string, version int,
+	command peopleBriefCommand, personID int64, reason string, version int, runID string,
 ) (tea.Model, tea.Cmd) {
 	// The command captures the request ID its answer is matched against, so
 	// bump it first: an answer that arrives after the contact moved on is
 	// dropped by peopleAsyncContextMatches. The same bump supersedes a notes
 	// load still in flight, which bumpRequestID settles rather than strands.
 	m.peopleState.bumpRequestID()
-	cmd := m.runPeopleBriefCommand(command, personID, reason, version)
+	cmd := m.runPeopleBriefCommand(command, personID, reason, version, runID)
 	m.peopleState.briefCommandRunning = true
 	m.peopleState.briefRetry = peopleBriefRetry{}
 	m.peopleState.briefNotice = peopleBriefRunningNotice(command)

@@ -80,6 +80,12 @@ var (
 	// claimed because another worker holds the lease. The requested generation
 	// did not run; the caller retries once that worker has finished.
 	ErrPersonBriefBusy = errors.New("person brief is held by another worker")
+	// ErrPersonBriefRunRunning reports that the named manual run is still in
+	// progress; the caller asks again with the same run ID.
+	ErrPersonBriefRunRunning = errors.New("person brief run is still running")
+	// ErrPersonBriefRunFailed reports that the named run finished without a
+	// succeeded attempt for the person; a new generation needs a new run ID.
+	ErrPersonBriefRunFailed = errors.New("person brief run finished without a result")
 )
 
 // BriefEligibility is one enrolled and tracked person's current brief state, in

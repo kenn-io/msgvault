@@ -11,6 +11,7 @@ import (
 	"encoding/json/jsontext"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
+	"github.com/google/uuid"
 )
 
 type AccountInfo struct {
@@ -6493,6 +6494,26 @@ func (g GCalReminders) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Overrides[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type GeneratePersonBriefRequest struct {
+	// RunID Client-chosen run ID; a repeat answers from that run instead of generating again
+	RunID *uuid.UUID `json:"run_id,omitempty"`
+}
+
+func (g GeneratePersonBriefRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if g.RunID != nil {
+		if v, ok := any(g.RunID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RunID", err)
 			}
 		}
 	}

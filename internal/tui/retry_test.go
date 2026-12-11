@@ -194,6 +194,43 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	assert.Equal("Brief rejected.", model.peopleState.briefNotice)
 }
 
+func TestBriefGenerateRetryReusesTheRunOnlyWhenTheAnswerWasLost(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		generateErr:       errors.New("connection reset"),
+		run:               &peoplebrowser.PersonBriefRun{RunID: "run", BriefVersion: 3},
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model = runPeopleBriefCommandForTest(t, model, "brief generate")
+	require.Len(backend.generateRunIDs, 1)
+	assert.NotEmpty(backend.generateRunIDs[0])
+
+	// The daemon may have finished with its answer lost, so the retry names
+	// the same run and gets its result instead of generating again.
+	backend.generateErr = &daemonclient.APIError{
+		Status: http.StatusConflict, Code: "person_brief_run_running", Message: "running",
+	}
+	model, cmd := sendKey(t, model, key('r'))
+	require.NotNil(cmd)
+	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	require.Len(backend.generateRunIDs, 2)
+	assert.Equal(backend.generateRunIDs[0], backend.generateRunIDs[1])
+	assert.Equal(backend.generateRunIDs[0], model.peopleState.briefRetry.runID,
+		"a still-running answer checks on the same run")
+
+	// Once the daemon answers with an error, the run is settled and a retry
+	// starts a new one.
+	backend.generateErr = &daemonclient.APIError{
+		Status: http.StatusConflict, Code: "person_brief_run_failed", Message: "failed",
+	}
+	model, cmd = sendKey(t, model, key('r'))
+	require.NotNil(cmd)
+	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	assert.NotEqual(backend.generateRunIDs[0], model.peopleState.briefRetry.runID)
+}
+
 func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
 	assert := assert.New(t)
 	// The brief has not loaded, or its load failed, so a reject has no

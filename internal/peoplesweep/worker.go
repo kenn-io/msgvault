@@ -367,6 +367,20 @@ type RunRequest struct {
 	// Brief selects how this run treats the person brief step. The zero value
 	// is auto, which follows the configured cadence.
 	Brief BriefMode
+	// RunID names the run instead of a generated ID, so a caller that lost the
+	// answer can look the run up rather than start another.
+	RunID string
+}
+
+// ManualRunOutcome is what a stored run says about one person: whether it
+// exists, its kind and status, and that person's succeeded attempt, if any.
+type ManualRunOutcome struct {
+	Found             bool
+	Kind              RunKind
+	Status            RunStatus
+	AttemptID         string
+	BriefVersion      int
+	BriefFailureClass FailureClass
 }
 type RunResult struct {
 	RunID                                             string
@@ -449,7 +463,10 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	if limit <= 0 || limit > w.Config.WorkBatchSize {
 		limit = w.Config.WorkBatchSize
 	}
-	runID := w.NewID()
+	runID := request.RunID
+	if runID == "" {
+		runID = w.NewID()
+	}
 	if runID == "" {
 		return RunResult{}, errors.New("person sweep worker generated an empty run ID")
 	}

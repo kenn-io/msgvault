@@ -333,7 +333,7 @@ func (m Model) handlePeopleOverviewKey(
 		if retry := m.peopleState.briefRetry; retry.command != peopleBriefCommandNone &&
 			!notesErrShown && m.peopleState.attributesNotice == "" && !m.peopleState.attributesLoading {
 			updated, cmd := m.startPeopleBriefCommand(
-				retry.command, m.peopleBriefPersonID(), retry.reason, retry.version)
+				retry.command, m.peopleBriefPersonID(), retry.reason, retry.version, retry.runID)
 			return updated, cmd, true
 		}
 		return m.retryPeopleOverviewLoads(*contact)

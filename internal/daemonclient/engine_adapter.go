@@ -81,15 +81,6 @@ func (e *Engine) Close() error {
 	return e.store.Close()
 }
 
-// semanticSearchRefusedError reports a semantic search the request itself rules out.
-type semanticSearchRefusedError string
-
-func (e semanticSearchRefusedError) Error() string { return string(e) }
-
-func (semanticSearchRefusedError) Is(target error) bool {
-	return target == query.ErrSemanticSearchRefused
-}
-
 // SearchSemanticMessages runs the daemon's hybrid message search while
 // preserving the TUI's exact source, drill-down, date, and attachment scope.
 func (e *Engine) SearchSemanticMessages(
@@ -98,19 +89,19 @@ func (e *Engine) SearchSemanticMessages(
 ) (*query.SemanticMessageSearchResult, error) {
 	filter := request.Filter
 	if filter.SourceIDs != nil {
-		return nil, semanticSearchRefusedError("semantic TUI search does not support multi-account source scope")
+		return nil, fmt.Errorf("%w: semantic TUI search does not support multi-account source scope", query.ErrSemanticSearchRefused)
 	}
 	if !query.SemanticMessageSearchSupportsFilter(filter) {
-		return nil, semanticSearchRefusedError("semantic TUI search cannot preserve the current display-name or empty-value scope")
+		return nil, fmt.Errorf("%w: semantic TUI search cannot preserve the current display-name or empty-value scope", query.ErrSemanticSearchRefused)
 	}
 	transportQuery := strings.TrimSpace(request.Query)
 	if transportQuery == "" {
-		return nil, semanticSearchRefusedError("semantic search requires a query")
+		return nil, fmt.Errorf("%w: semantic search requires a query", query.ErrSemanticSearchRefused)
 	}
 
 	parsedQuery := search.Parse(transportQuery)
 	if parsedQuery.IncludeCold {
-		return nil, semanticSearchRefusedError("use Fast or Deep search with include:cold")
+		return nil, fmt.Errorf("%w: use Fast or Deep search with include:cold", query.ErrSemanticSearchRefused)
 	}
 	parseErr := parsedQuery.Err()
 	queryMessageTypes := parsedQuery.MessageTypes
@@ -127,7 +118,7 @@ func (e *Engine) SearchSemanticMessages(
 		return &query.SemanticMessageSearchResult{}, nil
 	}
 	if parseErr == nil && len(parsedQuery.TextTerms) == 0 {
-		return nil, semanticSearchRefusedError("semantic search requires free text")
+		return nil, fmt.Errorf("%w: semantic search requires free text", query.ErrSemanticSearchRefused)
 	}
 	if parseErr == nil {
 		// Carry message types through the structured API parameter after

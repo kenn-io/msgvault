@@ -28,6 +28,7 @@ type fakePeopleBriefBackend struct {
 	enrollment       *peoplebrowser.PersonBriefEnrollment
 	enrollErr        error
 	generateRequests []int64
+	generateRunIDs   []string
 	run              *peoplebrowser.PersonBriefRun
 	generateErr      error
 	rejectRequests   []string
@@ -67,9 +68,10 @@ func (b *fakePeopleBriefBackend) SetPersonBriefEnrollment(
 }
 
 func (b *fakePeopleBriefBackend) GeneratePersonBrief(
-	_ context.Context, personID int64,
+	_ context.Context, personID int64, runID string,
 ) (*peoplebrowser.PersonBriefRun, error) {
 	b.generateRequests = append(b.generateRequests, personID)
+	b.generateRunIDs = append(b.generateRunIDs, runID)
 	if b.generateErr != nil {
 		return nil, b.generateErr
 	}
@@ -520,7 +522,7 @@ func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
 		assert := assert.New(t)
 		model, pending := settledModel(t, func(m *Model) tea.Cmd {
 			m.peopleState.requestID++
-			cmd := m.runPeopleBriefCommand(peopleBriefCommandGenerate, 51, "", 0)
+			cmd := m.runPeopleBriefCommand(peopleBriefCommandGenerate, 51, "", 0, "")
 			m.peopleState.briefCommandRunning = true
 			m.loading = true
 			return cmd

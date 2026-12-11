@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
+
+	"github.com/google/uuid"
 
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -78,20 +81,30 @@ func (b *PeopleBrowser) SetPersonBriefEnrollment(
 	}, nil
 }
 
-// GeneratePersonBrief runs one manual, forced brief attempt for a person. It
-// spends provider budget for every call it makes and answers only when the
-// attempt has finished.
+// GeneratePersonBrief runs one manual, forced brief attempt for a person and
+// answers only when the attempt has finished. A non-empty runID names the run:
+// a repeat with the same ID returns that run's result instead of spending
+// provider budget again.
 func (b *PeopleBrowser) GeneratePersonBrief(
-	ctx context.Context, personID int64,
+	ctx context.Context, personID int64, runID string,
 ) (*peoplebrowser.PersonBriefRun, error) {
 	if personID < 1 {
 		return nil, errors.New("person ID must be positive")
+	}
+	var body *generated.GeneratePersonBriefBody
+	if runID != "" {
+		named, err := uuid.Parse(runID)
+		if err != nil {
+			return nil, fmt.Errorf("run ID must be a UUID: %w", err)
+		}
+		body = &generated.GeneratePersonBriefBody{RunID: &named}
 	}
 	resp, err := APIResponse(b.engine.store,
 		func(client *apiclient.Client) (*generated.GeneratePersonBriefResp, error) {
 			return client.GeneratePersonBriefWithResponse(ctx,
 				&generated.GeneratePersonBriefRequestOptions{
 					PathParams: &generated.GeneratePersonBriefPath{ID: personID},
+					Body:       body,
 				})
 		})
 	if err != nil {

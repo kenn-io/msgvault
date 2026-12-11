@@ -9808,6 +9808,7 @@ func (o *SetPersonBriefEnrollmentRequestOptions) GetHeader() (map[string]string,
 // GeneratePersonBriefRequestOptions is the options needed to make a request to GeneratePersonBrief.
 type GeneratePersonBriefRequestOptions struct {
 	PathParams *GeneratePersonBriefPath
+	Body       *GeneratePersonBriefBody
 }
 
 // Validate validates all the fields in the options.
@@ -9819,6 +9820,14 @@ func (o *GeneratePersonBriefRequestOptions) Validate() error {
 		if v, ok := any(o.PathParams).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("PathParams", err)
+			}
+		}
+	}
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
 			}
 		}
 	}
@@ -9841,7 +9850,7 @@ func (o *GeneratePersonBriefRequestOptions) GetQuery() (map[string]any, error) {
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
 func (o *GeneratePersonBriefRequestOptions) GetBody() any {
-	return nil
+	return o.Body
 }
 
 // GetHeader returns the headers as a map.

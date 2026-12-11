@@ -2,6 +2,7 @@ package daemonclient
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"testing"
 	"time"
@@ -271,6 +272,7 @@ func TestPeopleBrowserPersonBriefMutations(t *testing.T) {
 	require := require.New(t)
 	var requests []string
 	var bodies []map[string]any
+	var generateBodies []string
 	engine := newPeopleBrowserTestEngine(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		switch r.URL.Path {
@@ -279,6 +281,8 @@ func TestPeopleBrowserPersonBriefMutations(t *testing.T) {
 			writePeopleBrowserJSON(t, w, http.StatusOK,
 				`{"person_id":51,"enrolled":true,"enabled_at":"2026-08-29T18:42:10Z","actor":"api"}`)
 		case "/api/v1/people/51/brief/generate":
+			raw, _ := io.ReadAll(r.Body)
+			generateBodies = append(generateBodies, string(raw))
 			writePeopleBrowserJSON(t, w, http.StatusOK,
 				`{"run_id":"run-1","attempt_id":"attempt-1","brief_version":3,"brief_failure_class":""}`)
 		case "/api/v1/people/51/brief/reject":
@@ -297,12 +301,16 @@ func TestPeopleBrowserPersonBriefMutations(t *testing.T) {
 	assert.Equal("api", enrollment.Actor)
 	require.NotNil(enrollment.EnabledAt)
 
-	run, err := engine.GeneratePersonBrief(t.Context(), 51)
+	run, err := engine.GeneratePersonBrief(t.Context(), 51, "")
 	require.NoError(err)
 	require.NotNil(run)
 	assert.Equal(peoplebrowser.PersonBriefRun{
 		RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3,
 	}, *run)
+	_, err = engine.GeneratePersonBrief(t.Context(), 51, "0b6e3c1e-5a47-4c0c-9f0e-2d7c1c5f3a11")
+	require.NoError(err)
+	assert.Equal([]string{"null", `{"run_id":"0b6e3c1e-5a47-4c0c-9f0e-2d7c1c5f3a11"}`}, generateBodies,
+		"a generation without a run ID sends a null body, and one with an ID names it")
 
 	rejected, err := engine.RejectPersonBrief(t.Context(), 51, 2, "wrong thread")
 	require.NoError(err)
@@ -312,6 +320,7 @@ func TestPeopleBrowserPersonBriefMutations(t *testing.T) {
 	assert.Equal([]string{
 		"PUT /api/v1/people/51/brief-enrollment",
 		"POST /api/v1/people/51/brief/generate",
+		"POST /api/v1/people/51/brief/generate",
 		"POST /api/v1/people/51/brief/reject",
 	}, requests)
 	require.Len(bodies, 2)
@@ -320,7 +329,7 @@ func TestPeopleBrowserPersonBriefMutations(t *testing.T) {
 
 	for _, err := range []error{
 		mutationError(engine.SetPersonBriefEnrollment(t.Context(), 0, true, false)),
-		mutationError(engine.GeneratePersonBrief(t.Context(), 0)),
+		mutationError(engine.GeneratePersonBrief(t.Context(), 0, "")),
 		mutationError(engine.RejectPersonBrief(t.Context(), 0, 0, "")),
 	} {
 		require.Error(err, "a non-positive ID never reaches the daemon")

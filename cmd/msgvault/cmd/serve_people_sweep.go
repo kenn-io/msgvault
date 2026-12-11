@@ -48,24 +48,51 @@ func newPeopleSweepScheduledRun(
 // newPersonBriefManualRun is the daemon's manual brief runner: one forced,
 // single-person sweep attempt through the same production worker the schedule
 // uses. It still requires enrollment, consent, and budget; it bypasses only the
-// minimum interval and the new-activity check.
+// minimum interval and the new-activity check. A caller-chosen run ID makes a
+// repeat answer from that run instead of generating again, so a client that
+// lost the answer can retry without paying twice.
 func newPersonBriefManualRun(
 	cfg *config.Config, st *store.Store,
-) func(context.Context, int64) (api.PersonBriefRun, error) {
-	return func(ctx context.Context, personID int64) (api.PersonBriefRun, error) {
+) api.PersonBriefGenerator {
+	return func(ctx context.Context, personID int64, runID string) (api.PersonBriefRun, error) {
+		if runID != "" {
+			outcome, err := st.PersonSweepManualRunOutcome(ctx, runID, personID)
+			if err != nil {
+				return api.PersonBriefRun{}, err
+			}
+			if outcome.Found {
+				return personBriefRunReplay(runID, outcome)
+			}
+		}
 		worker, err := newProductionPersonSweepWorker(cfg, st)
 		if err != nil {
 			return api.PersonBriefRun{}, err
 		}
 		result, err := worker.Run(ctx, peoplesweep.RunRequest{
 			Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
-			PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,
+			PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce, RunID: runID,
 		})
 		if err != nil {
 			return api.PersonBriefRun{}, err
 		}
 		return personBriefRunResult(personID, result), nil
 	}
+}
+
+// personBriefRunReplay answers a repeated request from the run it names.
+func personBriefRunReplay(
+	runID string, outcome peoplesweep.ManualRunOutcome,
+) (api.PersonBriefRun, error) {
+	switch {
+	case outcome.Kind != peoplesweep.RunManual || outcome.Status != peoplesweep.RunRunning && outcome.AttemptID == "":
+		return api.PersonBriefRun{}, peoplesweep.ErrPersonBriefRunFailed
+	case outcome.Status == peoplesweep.RunRunning:
+		return api.PersonBriefRun{}, peoplesweep.ErrPersonBriefRunRunning
+	}
+	return api.PersonBriefRun{
+		RunID: runID, AttemptID: outcome.AttemptID, BriefVersion: outcome.BriefVersion,
+		BriefFailureClass: string(outcome.BriefFailureClass),
+	}, nil
 }
 
 // personBriefRunResult projects the run onto the one person the route asked
