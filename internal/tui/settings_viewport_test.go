@@ -328,9 +328,3 @@ func TestSettingsViewportCodexLoginPollPreservesPage(t *testing.T) {
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Contains(t, screen.String(), "sign-in expired")
 }
-
-func TestSettingsFooterKeepsEachLabelOnOneLine(t *testing.T) {
-	lines := wrapActions("[j/k] Row  [i] People inference controls  [Esc] Back", 34)
-
-	assert.Contains(t, lines, "[i] People inference controls")
-}

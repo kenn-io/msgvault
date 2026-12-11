@@ -89,7 +89,6 @@ type codexSettingsState struct {
 	profile      string
 	disclosure   PeopleInferenceDisclosure
 	consented    bool
-	selecting    bool
 	status       PeopleInferenceStatus
 	message      string
 	ctx          context.Context
@@ -300,9 +299,6 @@ func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			}
 		}
 	case "s":
-		if s.selecting || s.stage == "selected" {
-			return m, nil
-		}
 		if !s.consented {
 			m.settings.scrollOffset = 0
 			if s.disclosure.Fingerprint == "" {
@@ -313,7 +309,6 @@ func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			return m, nil
 		}
 		profile := s.disclosure.Profile
-		s.selecting = true
 		return m, func() tea.Msg {
 			if err := backend.SelectCodexProfile(ctx, profile); err != nil {
 				return codexSelectedMsg{err: err, requestID: id}
@@ -541,7 +536,6 @@ func (m Model) handleCodexSettingsMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !s.active || requestID != s.requestID {
 			return m, nil
 		}
-		s.selecting = false
 		m.settings.scrollOffset = 0
 		if v.err != nil {
 			s.recordMutationError(v.err)
