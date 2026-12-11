@@ -238,6 +238,9 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 		}
 		defer release()
 	}
+	if s.IsPostgreSQL() {
+		ctx = withPGManualTxContext(ctx)
+	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
 		// Take the policy fence first, as a policy refresh does, then the
 		// identity row, as BeginExclusive and attribution writes do, then the
@@ -247,7 +250,7 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 		// the gate before the identity row deadlocks with a source removal
 		// that holds the identity row and waits to lock sync_runs.
 		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyShared); err != nil {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
 				return err
 			}
 		}

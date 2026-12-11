@@ -3,12 +3,16 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // SQLLogOptions controls the store-level SQL logging behaviour.
@@ -188,7 +192,7 @@ func (d *loggedDB) ExecContext(
 	start := time.Now()
 	var executor contextQuerier = d.DB
 	if tx := writableSnapshot(ctx, d.DB); tx != nil {
-		executor = tx.Tx
+		executor = tx.callerTransaction()
 	}
 	res, err := executor.ExecContext(ctx, query, args...)
 	elapsed := time.Since(start)
@@ -223,15 +227,35 @@ func (d *loggedDB) BeginTx(
 	return &loggedTx{Tx: tx, rebind: d.rebind, ctx: ctx}, nil
 }
 
+// BeginManualTx opens a transaction on a checked-out *sql.Conn so PostgreSQL
+// callers can pipeline statements via pgx.Batch on the same connection.
+func (d *loggedDB) BeginManualTx(ctx context.Context) (*loggedTx, error) {
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &loggedTx{
+		manualConn:     conn,
+		ownsManualConn: true,
+		rebind:         d.rebind,
+		ctx:            ctx,
+	}, nil
+}
+
 // loggedTx mirrors loggedDB for *sql.Tx: it embeds the raw
 // transaction and rebinds every query before dispatching. Store
 // code that previously took *sql.Tx takes *loggedTx instead.
 type loggedTx struct {
 	*sql.Tx
 
-	// manualConn is set only for a genuine manual-BEGIN transaction. Its owner
-	// retains sole responsibility for COMMIT/ROLLBACK and closing the connection.
-	manualConn *sql.Conn
+	// manualConn is set only for a genuine manual-BEGIN transaction. When
+	// ownsManualConn is true, Commit and Rollback finalize and close it.
+	manualConn     *sql.Conn
+	ownsManualConn bool
 
 	rebind func(string) string
 	// ctx is the context BeginTx received; Commit does its own database work
@@ -261,6 +285,35 @@ func (t *loggedTx) callerTransaction() ConversationPolicyTx {
 		return t.manualConn
 	}
 	return t.Tx
+}
+
+// Rollback aborts the transaction and releases any owned manual connection.
+func (t *loggedTx) Rollback() error {
+	if t.manualConn != nil {
+		if !t.ownsManualConn {
+			return nil
+		}
+		t.ownsManualConn = false
+		_, rbErr := t.manualConn.ExecContext(context.WithoutCancel(t.ctx), "ROLLBACK")
+		closeErr := t.manualConn.Close()
+		return errors.Join(rbErr, closeErr)
+	}
+	return t.Tx.Rollback()
+}
+
+// withPGXConn exposes the underlying *pgx.Conn for a manual PostgreSQL
+// transaction so callers can send pipelined pgx.Batch requests on it.
+func (t *loggedTx) withPGXConn(fn func(*pgx.Conn) error) error {
+	if t.manualConn == nil {
+		return errors.New("pgx pipeline requires manual connection")
+	}
+	return t.manualConn.Raw(func(driverConn any) error {
+		sc, ok := driverConn.(*stdlib.Conn)
+		if !ok {
+			return errors.New("expected pgx stdlib connection")
+		}
+		return fn(sc.Conn())
+	})
 }
 
 // Exec rebinds before delegating. Transaction-scoped queries are

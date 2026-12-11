@@ -128,15 +128,8 @@ func (imp *Importer) writePageBatches(
 			next = idx
 			if !imp.store.IsPostgreSQL() {
 				for next < end {
-					m := &msgs[next]
-					if beforeMsg != nil {
-						beforeMsg(m)
-					}
-					if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
+					if err := imp.processBatchMessage(ctx, cc, &msgs[next], existing, sum, beforeMsg, afterMsg); err != nil {
 						return err
-					}
-					if afterMsg != nil {
-						afterMsg(m)
 					}
 					next++
 					if next < end && imp.batchBudgetExceeded(batchStart) {
@@ -152,8 +145,7 @@ func (imp *Importer) writePageBatches(
 					break
 				}
 			}
-			chunk := msgs[idx:chunkEnd]
-			if err := imp.persistMessageBatch(ctx, cc, chunk, existing, sum, beforeMsg, afterMsg); err != nil {
+			if err := imp.persistMessageBatch(ctx, cc, msgs[idx:chunkEnd], existing, sum, beforeMsg, afterMsg); err != nil {
 				return err
 			}
 			next = chunkEnd
@@ -174,6 +166,27 @@ func (imp *Importer) writePageBatches(
 	return nil
 }
 
+func (imp *Importer) processBatchMessage(
+	ctx context.Context,
+	cc *convScope,
+	m *Message,
+	existing map[string]int64,
+	sum *ImportSummary,
+	beforeMsg func(*Message),
+	afterMsg func(*Message),
+) error {
+	if beforeMsg != nil {
+		beforeMsg(m)
+	}
+	if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
+		return err
+	}
+	if afterMsg != nil {
+		afterMsg(m)
+	}
+	return nil
+}
+
 // persistMessageBatch writes a batch of Slack messages inside an open source
 // write transaction, batching PersistMessagesContext and auxiliary lookups
 // when no tombstone shortcut is present.
@@ -186,37 +199,22 @@ func (imp *Importer) persistMessageBatch(
 	beforeMsg func(*Message),
 	afterMsg func(*Message),
 ) error {
-	if len(chunk) == 1 || !imp.store.IsPostgreSQL() {
+	sequential := len(chunk) == 1 || !imp.store.IsPostgreSQL()
+	if !sequential {
 		for i := range chunk {
-			m := &chunk[i]
-			if beforeMsg != nil {
-				beforeMsg(m)
+			if chunk[i].Subtype == "tombstone" {
+				sequential = true
+				break
 			}
-			if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
+		}
+	}
+	if sequential {
+		for i := range chunk {
+			if err := imp.processBatchMessage(ctx, cc, &chunk[i], existing, sum, beforeMsg, afterMsg); err != nil {
 				return err
-			}
-			if afterMsg != nil {
-				afterMsg(m)
 			}
 		}
 		return nil
-	}
-	for i := range chunk {
-		if chunk[i].Subtype == "tombstone" {
-			for j := range chunk {
-				m := &chunk[j]
-				if beforeMsg != nil {
-					beforeMsg(m)
-				}
-				if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
-					return err
-				}
-				if afterMsg != nil {
-					afterMsg(m)
-				}
-			}
-			return nil
-		}
 	}
 
 	prepared := make([]preparedSlackMessage, len(chunk))

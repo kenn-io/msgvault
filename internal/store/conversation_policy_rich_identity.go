@@ -28,6 +28,46 @@ type ConversationParticipantResolution struct {
 	ByPhone             bool
 }
 
+func normalizeConversationParticipantIdentity(in ConversationParticipantIdentity) (ConversationParticipantIdentity, error) {
+	in.IdentifierType = strings.TrimSpace(in.IdentifierType)
+	in.IdentifierValue = strings.TrimSpace(in.IdentifierValue)
+	in.DisplayName = strings.TrimSpace(in.DisplayName)
+	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+	if in.IdentifierType == "" || in.IdentifierValue == "" {
+		return ConversationParticipantIdentity{}, errors.New("identifier type and value are required")
+	}
+	return in, nil
+}
+
+func (s *Store) resolveConversationParticipantFastTx(
+	ctx context.Context,
+	tx *loggedTx,
+	room int64,
+	input ConversationParticipantIdentity,
+) (ConversationParticipantResolution, bool, error) {
+	var previous int64
+	var previousEmail, previousPhone, previousDisplayName string
+	err := tx.QueryRowContext(ctx,
+		`SELECT p.id,COALESCE(p.email_address,''),COALESCE(p.phone_number,''),COALESCE(p.display_name,'') FROM participant_identifiers pi JOIN participants p ON p.id=pi.participant_id WHERE pi.identifier_type=? AND pi.identifier_value=?`,
+		input.IdentifierType, input.IdentifierValue,
+	).Scan(&previous, &previousEmail, &previousPhone, &previousDisplayName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConversationParticipantResolution{}, false, nil
+	}
+	if err != nil {
+		return ConversationParticipantResolution{}, false, err
+	}
+	byPhone, ok := conversationParticipantFastPathEligible(input, previousEmail, previousPhone, previousDisplayName)
+	if !ok {
+		return ConversationParticipantResolution{}, false, nil
+	}
+	observed, err := s.admittedConversationObservationsPresentTx(ctx, tx, room, previous, previousDisplayName, input)
+	if err != nil || !observed {
+		return ConversationParticipantResolution{}, false, err
+	}
+	return ConversationParticipantResolution{ParticipantID: previous, ByPhone: byPhone}, true, nil
+}
+
 // ResolveConversationParticipantsContext resolves a batch of already-admitted
 // room participants in one shared policy transaction and falls back to
 // ResolveConversationParticipantContext for any participant that still requires
@@ -42,21 +82,18 @@ func (s *Store) ResolveConversationParticipantsContext(
 	}
 	normalized := make([]ConversationParticipantIdentity, len(inputs))
 	for i, in := range inputs {
-		in.IdentifierType = strings.TrimSpace(in.IdentifierType)
-		in.IdentifierValue = strings.TrimSpace(in.IdentifierValue)
-		in.DisplayName = strings.TrimSpace(in.DisplayName)
-		in.Email = strings.ToLower(strings.TrimSpace(in.Email))
-		if in.IdentifierType == "" || in.IdentifierValue == "" {
-			return nil, errors.New("identifier type and value are required")
+		var err error
+		normalized[i], err = normalizeConversationParticipantIdentity(in)
+		if err != nil {
+			return nil, err
 		}
-		normalized[i] = in
 	}
 	results := make([]ConversationParticipantResolution, len(normalized))
 	resolved := make([]bool, len(normalized))
 
 	if writableSnapshot(ctx, s.db.DB) == nil {
 		err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
-			if err := s.CheckConversationPolicyPublicationTx(ctx, tx.Tx, nil); err != nil {
+			if err := s.CheckConversationPolicyPublicationTx(ctx, tx.callerTransaction(), nil); err != nil {
 				return err
 			}
 			var full bool
@@ -67,31 +104,13 @@ func (s *Store) ResolveConversationParticipantsContext(
 				return ErrConversationPolicyStale
 			}
 			for i, input := range normalized {
-				var previous int64
-				var previousEmail, previousPhone, previousDisplayName string
-				err := tx.QueryRowContext(ctx,
-					`SELECT p.id,COALESCE(p.email_address,''),COALESCE(p.phone_number,''),COALESCE(p.display_name,'') FROM participant_identifiers pi JOIN participants p ON p.id=pi.participant_id WHERE pi.identifier_type=? AND pi.identifier_value=?`,
-					input.IdentifierType, input.IdentifierValue,
-				).Scan(&previous, &previousEmail, &previousPhone, &previousDisplayName)
-				if errors.Is(err, sql.ErrNoRows) {
-					continue
-				}
+				res, ok, err := s.resolveConversationParticipantFastTx(ctx, tx, room, input)
 				if err != nil {
 					return err
 				}
-				byPhone, ok := conversationParticipantFastPathEligible(input, previousEmail, previousPhone, previousDisplayName)
-				if !ok {
-					continue
+				if ok {
+					results[i], resolved[i] = res, true
 				}
-				observed, err := s.admittedConversationObservationsPresentTx(ctx, tx, room, previous, previousDisplayName, input)
-				if err != nil {
-					return err
-				}
-				if !observed {
-					continue
-				}
-				results[i] = ConversationParticipantResolution{ParticipantID: previous, ByPhone: byPhone}
-				resolved[i] = true
 			}
 			return nil
 		})
@@ -118,12 +137,9 @@ func (s *Store) ResolveConversationParticipantsContext(
 // ErrConversationPolicyStale means the importer should retain text using a bare
 // archival identifier. No partial rich row, merge or mapping survives an error.
 func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room int64, input ConversationParticipantIdentity) (ConversationParticipantResolution, error) {
-	input.IdentifierType = strings.TrimSpace(input.IdentifierType)
-	input.IdentifierValue = strings.TrimSpace(input.IdentifierValue)
-	input.DisplayName = strings.TrimSpace(input.DisplayName)
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
-	if input.IdentifierType == "" || input.IdentifierValue == "" {
-		return ConversationParticipantResolution{}, errors.New("identifier type and value are required")
+	input, err := normalizeConversationParticipantIdentity(input)
+	if err != nil {
+		return ConversationParticipantResolution{}, err
 	}
 	if writableSnapshot(ctx, s.db.DB) == nil {
 		var probeFull bool
@@ -144,7 +160,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 			var fastResult ConversationParticipantResolution
 			var fastDone bool
 			err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
-				if err := s.CheckConversationPolicyPublicationTx(ctx, tx.Tx, nil); err != nil {
+				if err := s.CheckConversationPolicyPublicationTx(ctx, tx.callerTransaction(), nil); err != nil {
 					return err
 				}
 				var full bool
@@ -154,24 +170,11 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 				if !full {
 					return ErrConversationPolicyStale
 				}
-				var previous int64
-				var previousEmail, previousPhone, previousDisplayName string
-				err := tx.QueryRowContext(ctx, `SELECT p.id,COALESCE(p.email_address,''),COALESCE(p.phone_number,''),COALESCE(p.display_name,'') FROM participant_identifiers pi JOIN participants p ON p.id=pi.participant_id WHERE pi.identifier_type=? AND pi.identifier_value=?`, input.IdentifierType, input.IdentifierValue).Scan(&previous, &previousEmail, &previousPhone, &previousDisplayName)
-				if errors.Is(err, sql.ErrNoRows) {
-					return nil
-				}
-				if err != nil {
+				res, ok, err := s.resolveConversationParticipantFastTx(ctx, tx, room, input)
+				if err != nil || !ok {
 					return err
 				}
-				byPhone, ok := conversationParticipantFastPathEligible(input, previousEmail, previousPhone, previousDisplayName)
-				if !ok {
-					return nil
-				}
-				observed, err := s.admittedConversationObservationsPresentTx(ctx, tx, room, previous, previousDisplayName, input)
-				if err != nil || !observed {
-					return err
-				}
-				fastResult = ConversationParticipantResolution{ParticipantID: previous, ByPhone: byPhone}
+				fastResult = res
 				fastDone = true
 				return nil
 			})
@@ -184,8 +187,8 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		}
 	}
 	var result ConversationParticipantResolution
-	err := s.withPolicyAttributionTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.CheckConversationPolicyPublicationTx(ctx, tx.Tx, nil); err != nil {
+	err = s.withPolicyAttributionTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.CheckConversationPolicyPublicationTx(ctx, tx.callerTransaction(), nil); err != nil {
 			return err
 		}
 		var full bool

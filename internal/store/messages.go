@@ -2586,7 +2586,11 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 	}
 	ids := make([]int64, len(batch))
 	calendarRaws := make([][]byte, len(batch))
-	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {
+	txCtx := ctx
+	if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
+		txCtx = withPGManualTxContext(ctx)
+	}
+	err := s.withAttributionTxContext(txCtx, lock, func(tx *loggedTx) error {
 		if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
 			batchIDs, handled, err := s.persistMessagesBatchPG(ctx, tx, batch)
 			if err != nil {
@@ -4189,7 +4193,7 @@ func (s *Store) withConversationPolicySharedTx(
 	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
 		if s.IsPostgreSQL() {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyShared); err != nil {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
 				return err
 			}
 		}
