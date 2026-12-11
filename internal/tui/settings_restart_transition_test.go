@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -42,4 +43,106 @@ func TestRestartDroppingSearchFromAllMessagesUnfreezesTheScreen(t *testing.T) {
 
 	assert.Empty(t, model.transitionBuffer)
 	assertSearchUnavailableShown(t, model)
+}
+
+// searchFailedWhileSettingsOpen starts a semantic search, opens Settings, and
+// delivers the search's error before R is pressed.
+func searchFailedWhileSettingsOpen(t *testing.T, backend *fakeSettingsBackend) Model {
+	t.Helper()
+	model := NewBuilder().WithSize(160, 20).
+		WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	model.settingsBackend = backend
+
+	model, search := sendKey(t, model, key('a'))
+	require.NotNil(t, search)
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model = sendSettingsMsg(t, model, searchResultsMsg{
+		query: model.searchQuery, searchMode: searchModeSemantic,
+		err:       errors.New("vector query timed out"),
+		requestID: model.searchRequestID, presentationGeneration: model.presentationGeneration,
+	})
+	require.Equal(t, modalError, model.modal)
+	return model
+}
+
+// A restart that turns semantic search off supersedes a semantic search that
+// failed while Settings was open: its error popup goes and the list says the
+// search is unavailable.
+func TestRestartTurningSemanticOffClearsTheFailedSearchsError(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model := searchFailedWhileSettingsOpen(t, &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}})
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.Nil(t, model.semanticSearch)
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+
+	assert.Equal(t, modalNone, model.modal)
+	assert.NotContains(t, model.View().Content, "vector query timed out")
+	assert.False(t, model.loading)
+	assert.Empty(t, model.transitionBuffer)
+	assertSearchUnavailableShown(t, model)
+}
+
+// A refused restart leaves semantic search as it was, so the failed search's
+// error stays on screen.
+func TestRefusedRestartKeepsTheFailedSearchsError(t *testing.T) {
+	model := searchFailedWhileSettingsOpen(t, &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{restartPendingSnapshot()},
+		restartErr: errors.New("msgvault couldn't restart: Restart is not available"),
+	})
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.NotNil(t, model.semanticSearch)
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+
+	assert.Equal(t, modalError, model.modal)
+	assert.Contains(t, model.View().Content, "vector query timed out")
+}
+
+// A restart that drops a semantic search still loading leaves an error from
+// something else on screen.
+func TestRestartDroppingSearchKeepsAnUnrelatedError(t *testing.T) {
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model := NewBuilder().WithSize(160, 20).
+		WithActiveSearch("find the invoice", searchModeSemantic).Build()
+	model.inlineSearchActive = false
+	model.searchQuery = "find the invoice"
+	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+
+	model, search := sendKey(t, model, key('a'))
+	require.NotNil(t, search)
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+	model.err = errors.New("couldn't load the thread")
+	model.modal, model.modalResult = modalError, model.err.Error()
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+	require.Nil(t, model.semanticSearch)
+	model, _ = sendKey(t, model, keyEsc())
+
+	assert.Equal(t, modalError, model.modal)
+	assert.Contains(t, model.View().Content, "couldn't load the thread")
 }

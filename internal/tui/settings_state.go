@@ -925,9 +925,9 @@ func (m *Model) setSemanticSearcher(semantic query.SemanticMessageSearcher) {
 	}
 }
 
-// dropSearchInFlight discards the request in flight. A dropped first page is
-// marked so its empty list reads as unavailable; a search that already
-// answered keeps its result.
+// dropSearchInFlight discards the request in flight. A dropped first page,
+// whether still loading or failed, is marked so its empty list reads as
+// unavailable; a search that already answered keeps its result.
 func (m *Model) dropSearchInFlight() {
 	first := m.initialSearchInFlight()
 	if first {
@@ -940,18 +940,31 @@ func (m *Model) dropSearchInFlight() {
 }
 
 // dropFirstSearchPage marks the dropped first page as unavailable, unfreezes
-// the screen, and stops the email spinners. In Texts and Meetings those flags
-// belong to that mode's own load, which a restart leaves running.
+// the screen, stops the email spinners, and clears the failed search's own
+// error popup. In Texts and Meetings those flags belong to that mode's own
+// load, which a restart leaves running.
 func (m *Model) dropFirstSearchPage() {
 	m.searchTotalCount = searchTotalDropped
 	if m.mode == modeEmail {
-		m.loading, m.inlineSearchLoading, m.transitionBuffer = false, false, ""
+		m.modal, m.loading, m.inlineSearchLoading, m.transitionBuffer = m.modalWithoutFailedSearch(), false, false, ""
 	}
 }
 
+// modalWithoutFailedSearch returns the modal that stays once the dropped first
+// page is gone. An error popup over a search that has stopped loading is that
+// search's own failure; one over a search still loading belongs to something
+// else.
+func (m Model) modalWithoutFailedSearch() modalType {
+	if m.modal == modalError && !m.loading && !m.inlineSearchLoading {
+		return modalNone
+	}
+	return m.modal
+}
+
 // initialSearchInFlight reports whether a first search page is still awaiting
-// its answer. Any later request supersedes it, so a finished search or a load
-// for another mode never matches.
+// its answer or failed with it. A successful answer or any later request
+// supersedes it, so a finished search or a load for another mode never
+// matches.
 func (m Model) initialSearchInFlight() bool {
 	return m.searchFirstPageID != 0 && m.searchFirstPageID == m.searchRequestID
 }
