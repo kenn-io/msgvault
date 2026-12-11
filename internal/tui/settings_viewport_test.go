@@ -333,8 +333,8 @@ func TestSettingsViewportCodexLoginPollPreservesPage(t *testing.T) {
 	assert.Contains(t, screen.String(), "sign-in expired")
 }
 
-func settingsManyFieldsSnapshot(count int, pending bool) SettingsSnapshot {
-	snapshot := SettingsSnapshot{PendingRestart: pending, Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}}}
+func settingsManyFieldsSnapshot(count int) SettingsSnapshot {
+	snapshot := SettingsSnapshot{PendingRestart: true, Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}}}
 	for i := range count {
 		snapshot.Fields = append(snapshot.Fields, SettingField{Key: fmt.Sprintf("archive.f%d", i), Group: "archive", Label: fmt.Sprintf("Field %d", i), Kind: SettingKindString, Value: stringSettingValue("value")})
 	}
@@ -346,7 +346,7 @@ func settingsListRows(screen string) int {
 }
 
 func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
-	snapshot := settingsManyFieldsSnapshot(12, true)
+	snapshot := settingsManyFieldsSnapshot(12)
 	snapshot.Fields[3].Validation.Hint = strings.Repeat("example ", 20)
 	model := resizeModel(t, loadedSettingsModel(t, snapshot), 100, 20)
 	render := func() string {
@@ -377,16 +377,16 @@ func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
 	assert.Contains(t, screen, "▶   Field 7")
 	assert.Greater(t, settingsListRows(screen), longRows)
 
-	short := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, true)), 100, 14)
+	short := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), 100, 14)
 	screen14 := uv.NewScreenBuffer(100, 14)
 	uv.NewStyledString(short.View().Content).Draw(screen14, screen14.Bounds())
 	assert.Equal(t, 4, settingsListRows(screen14.String()))
 }
 
 func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
-	snapshot := settingsManyFieldsSnapshot(30, true)
+	snapshot := settingsManyFieldsSnapshot(30)
 	snapshot.Fields[0].Validation.Hint = "Duration such as 30s, 15m, or 2h."
-	backend := &fakePeopleInferenceBackend{fakeSettingsBackend: fakeSettingsBackend{loads: []SettingsSnapshot{snapshot}}}
+	backend := &fakePeopleInferenceBackend{loads: []SettingsSnapshot{snapshot}}
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
 	model.settingsBackend = backend
 	model = resizeModel(t, model, 100, 22)
@@ -404,7 +404,7 @@ func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
 }
 
 func TestSettingsViewportRestartNoticePagedFieldsUseSpace(t *testing.T) {
-	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, true)), 40, 12)
+	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), 40, 12)
 	model, _ = sendKey(t, model, key('l'))
 	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	screen := uv.NewScreenBuffer(40, 12)
