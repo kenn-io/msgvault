@@ -421,7 +421,7 @@
 {/snippet}
 
 {#snippet syncErrorNotice()}
-  {#if triggerError}<InlineNotice {...triggerError} actionLabel="Refresh" onaction={refresh} />{/if}
+  {#if triggerError}<InlineNotice {...triggerError} actionLabel="Refresh status" onaction={refresh} />{/if}
 {/snippet}
 
 {#snippet statusErrorNotice()}

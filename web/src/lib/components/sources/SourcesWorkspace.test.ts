@@ -664,7 +664,7 @@ describe('SourcesWorkspace', () => {
       expect(screen.getByRole('button', { name: 'Retry sync Archive' })).toBeDefined();
       latest = run('succeeded', 3, { id: 10 });
       const before = reads;
-      await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
       await waitFor(() => expect(reads).toBeGreaterThan(before));
       expect(await screen.findByRole('button', { name: 'Sync now Archive' })).toBeDefined();
       expect(screen.queryByText('sync already running')).toBeNull();
@@ -1142,7 +1142,7 @@ describe('SourcesWorkspace', () => {
     const panelAlert = within(panel).getByRole('alert');
     expect(within(panelAlert).getByText('Starting sync timed out. Check source status before trying again.')).toBeDefined();
     expect(within(panelAlert).queryByText('Details')).toBeNull();
-    await fireEvent.click(within(panelAlert).getByRole('button', { name: 'Refresh' }));
+    await fireEvent.click(within(panelAlert).getByRole('button', { name: 'Refresh status' }));
     expect(await screen.findByText('5 processed')).toBeDefined();
     expect((screen.getByRole('button', { name: 'Sync now Archive' }) as HTMLButtonElement).disabled).toBe(true);
     expect(triggers).toBe(1);

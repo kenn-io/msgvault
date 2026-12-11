@@ -134,6 +134,8 @@
   let saving = $state(false);
   let error = $state('');
   let buildError = $state('');
+  // The start action whose build failed, so its button offers Retry while the error shows.
+  let buildFailedID = $state('');
   let activeCategory = $state(untrack(() => category));
   let peopleInference = $state<PeopleInferenceSettings>();
   let root = $state<HTMLElement>();
@@ -281,12 +283,14 @@
     if (building[id]) return;
     building[id] = true;
     buildError = '';
+    buildFailedID = '';
     try {
       const operation = run();
       onStatusChange();
       await operation;
     } catch (cause) {
       buildError = cause instanceof Error ? cause.message : "Can't build the index.";
+      buildFailedID = id;
     } finally {
       delete building[id];
       statusRevision += 1;
@@ -696,7 +700,7 @@
             <SettingsOverview
               localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
               localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
-              {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild}
+              {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}
         {:else if activeId === 'carddav'}

@@ -1342,3 +1342,25 @@ it.each([
   expect(seen.filter(request => request.path === '/api/v1/cli/run').map(request => request.body)).toEqual([{ args }]);
   expect(localPosts(seen)).toHaveLength(1);
 });
+
+it('offers Retry after a manual index build fails and drops it once a build succeeds', async () => {
+  let runs = 0;
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    if (path === '/api/v1/cli/run') return ++runs === 1 ? Response.json({ error: 'internal', message: 'disk full' }, { status: 500 }) : new Response('{"type":"complete"}\n');
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await waitFor(() => expect(within(row()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined());
+  expect(screen.getByRole('alert').textContent).toContain('disk full');
+  await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  expect(within(row()).getByText('The last build failed, so Retry rebuilds the whole semantic index. This can take a while.')).toBeDefined();
+  await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
+  await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);
+});

@@ -16,6 +16,7 @@
     onRetry = () => undefined,
     onRetryBuild = () => undefined,
     working = {},
+    failedBuild = '',
     onSetUp,
     onStart,
     onSources,
@@ -33,6 +34,8 @@
     onDetails?: (authority: OperationStatusAuthority) => void;
     /** Start actions in progress; each button waits for its own action. */
     working?: Readonly<Record<string, boolean>>;
+    /** The start action whose last run failed; its button offers Retry. */
+    failedBuild?: string;
     onSetUp: (action: Extract<OverviewAction, { kind: 'settings' }>) => void;
     onSources: () => void;
     onStart: (action: Extract<OverviewAction, { kind: 'start' }>) => void;
@@ -42,6 +45,7 @@
 
 {#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false)}
       {@const rebuilds = failed && buildFailed && action?.kind === 'start' && action.id === 'messages'}
+      {@const retries = rebuilds || (action?.kind === 'start' && action.id === failedBuild)}
       <span class="row__action">
         {#if failed && !rebuilds}
           <Button size="sm" surface="soft" label="Retry" ariaLabel={`Retry, ${name}`} disabled={buildFailed && Boolean(working.messages)} onclick={buildFailed ? onRetryBuild : onRetry} />
@@ -53,15 +57,15 @@
           {#if working[action.id]}
             <Button size="sm" surface="soft" tone="info" ariaLabel={`Build index, ${name}`} label="Working…" disabled />
           {:else}
-            <BuildIndexAction size="sm" surface="soft" label={rebuilds ? 'Retry' : 'Build index'} ariaLabel={`${rebuilds ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
+            <BuildIndexAction size="sm" surface="soft" label={retries ? 'Retry' : 'Build index'} ariaLabel={`${retries ? 'Retry' : 'Build index'}, ${name}`} prompt={retries ? 'The last build failed, so Retry rebuilds the whole semantic index. This can take a while.' : undefined} onconfirm={() => onStart(action)} />
           {/if}
         {:else if action?.kind === 'start'}
           <Button
             size="sm"
             tone="info"
             surface="soft"
-            label={working[action.id] ? 'Working…' : action.label}
-            ariaLabel={`${action.label}, ${name}`}
+            label={working[action.id] ? 'Working…' : retries ? 'Retry' : action.label}
+            ariaLabel={`${retries ? 'Retry' : action.label}, ${name}`}
             disabled={Boolean(working[action.id])}
             onclick={() => onStart(action)}
           />
