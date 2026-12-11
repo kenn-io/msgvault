@@ -230,6 +230,47 @@ test('keyboard publication ambiguity locks mutation, retries GET only, and repea
   await assertCardDAVForbiddenMarkersAbsent(page);
 });
 
+test('binding conflict list stays with its sentence and separates wrapped items', async ({ page }) => {
+  await installCardDAV(page, { configured: true });
+  await page.route('**/api/v1/carddav/runs**', (route) => route.fulfill({ json: { runs: [{
+    id: 7, account_id: 1, connection: 'default', state: 'succeeded', trigger: 'scheduled', full: false,
+    started_at: '2026-08-28T02:00:00Z', finished_at: '2026-08-28T02:01:00Z',
+    books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: 2
+  }] } }));
+  await page.route('**/api/v1/carddav/participant-bindings', (route) => route.fulfill({ json: {
+    cards_scanned: 4, participants_bound: 0, participants_unbound: 0, conflicts: 2,
+    conflict_details: [
+      { participant_id: 11, person_ids: [3, 5], reason: 'shared_address' },
+      { participant_id: 14, person_ids: [2, 4], reason: 'existing_person' }
+    ]
+  } }));
+  await openCardDAVSettings(page);
+  const sentence = page.getByText('Some syncs found binding conflicts.', { exact: true });
+  await page.getByRole('button', { name: 'Show conflicts' }).click();
+  const list = page.getByRole('list', { name: 'CardDAV binding conflicts' });
+  await expect(list).toBeVisible();
+  const box = async (locator: ReturnType<Page['locator']>) => (await locator.boundingBox())!;
+  const sentenceBox = await box(sentence);
+  const listBox = await box(list);
+  const nextBox = await box(page.getByText('Manual sync connection:', { exact: false }));
+  // The list reads as part of its sentence: closer to it than to the next row, and in its color.
+  expect(listBox.y - (sentenceBox.y + sentenceBox.height)).toBeLessThan(nextBox.y - (listBox.y + listBox.height));
+  const color = (locator: ReturnType<Page['locator']>) => locator.evaluate((element) => getComputedStyle(element).color);
+  expect(await color(list)).toBe(await color(sentence));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const items = list.getByRole('listitem');
+  const first = await box(items.nth(0));
+  const second = await box(items.nth(1));
+  const metrics = await items.nth(0).evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { lineHeight: parseFloat(style.lineHeight), fontSize: parseFloat(style.fontSize) };
+  });
+  expect(first.height).toBeGreaterThan(metrics.lineHeight * 1.5);
+  // Space between wrapped items exceeds the space between lines inside one item.
+  expect(second.y - (first.y + first.height)).toBeGreaterThanOrEqual(metrics.lineHeight - metrics.fontSize);
+});
+
 async function openCardDAVSettings(page: Page): Promise<void> {
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);
   const category = page.getByRole('button', { name: 'Contacts', exact: true });
