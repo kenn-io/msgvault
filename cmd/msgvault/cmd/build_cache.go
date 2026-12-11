@@ -500,7 +500,7 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 	// already ran InitSchema at startup. Running runStartupMigrations in the
 	// child would apply the deliberately deferred legacy identity migration
 	// concurrently with an ingest command, populating account_identities
-	// before that ingest's confirmDefaultIdentity and suppressing the
+	// before that ingest's ConfirmDefaultIdentity and suppressing the
 	// source's own address — the exact race the daemon defers it to avoid.
 
 	var result *buildResult

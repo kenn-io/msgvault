@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/applemail"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -231,7 +232,7 @@ func importSingleAccount(
 	// retry — see comment in account_identity.go.
 	if !summary.HardErrors && !noDefaultIdentityImportEmlx {
 		if summary.SourceID != 0 {
-			confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
+			identityops.ConfirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
 		} else {
 			logger.Warn("auto-default-identity: missing source id", "identifier", identifier)
 		}
@@ -388,7 +389,7 @@ func importAutoAccounts(
 				accountDisplay = account.Email
 			}
 			if summary.SourceID != 0 {
-				confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, accountDisplay, identifier, "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, accountDisplay, identifier, "account-identifier", state.logger)
 			} else {
 				logger.Warn("auto-default-identity: missing source id", "identifier", identifier)
 			}

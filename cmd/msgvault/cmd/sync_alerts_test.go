@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -126,4 +127,23 @@ func TestSyncAttemptsWaitForBaselineBeforeRunning(t *testing.T) {
 		return nil
 	})(stopped)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestGitHubSyncRecordsFailureBeforeImporterStarts(t *testing.T) {
+	t.Setenv(config.DefaultGitHubTokenEnv, "")
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	_, err := st.GetOrCreateSourceContext(ctx, "github", "123")
+	require.NoError(t, err)
+	attempts := newSyncAttempts(ctx, st, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, attempts.monitor.Refresh(ctx))
+	state := &invocation{syncAttempts: attempts, cfg: config.NewDefaultConfig()}
+	ctx = context.WithValue(ctx, invocationContextKey{}, state)
+	for range 3 {
+		require.Error(t, attempts.wrap(func(ctx context.Context) error { return runConfiguredGitHubSync(ctx, st) })(ctx))
+	}
+	runs, err := st.ListSourceFailureRuns(ctx, 3)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, 3, runs[0].ConsecutiveFailures)
 }

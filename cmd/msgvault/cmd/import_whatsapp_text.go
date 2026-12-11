@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
 
@@ -44,7 +45,7 @@ func runWhatsAppTextImport(cmd *cobra.Command, args []string, opts whatsapp.Text
 	// Committed rows and their source must remain visible after cancellation.
 	post := context.WithoutCancel(cmd.Context())
 	if !noDefaultIdentityImportWhatsApp {
-		confirmDefaultIdentity(post, cmd.OutOrStdout(), st, summary.SourceID, opts.Phone, opts.Phone, "phone-e164", state.logger)
+		identityops.ConfirmDefaultIdentity(post, cmd.OutOrStdout(), st, summary.SourceID, opts.Phone, opts.Phone, "phone-e164", state.logger)
 	}
 	migrationErr := runPostSourceCreateMigrationsForInvocation(post, st, state)
 	cacheErr := rebuildCacheAfterWrite(post, state.cfg.DatabaseDSN(), state)

@@ -21,6 +21,7 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 		{"source", "feeds", "list", "--all", "--json"},
 		{"source", "feeds", "remove", "https://example.com/feed.xml"},
 		{"source", "feeds", "sync", "--full"},
+		{"source", "github", "sync"},
 		{"import-imazing-csv", "/archive", "--me", "+15550000001", "--timezone", "UTC"},
 		{"add-omi", "work"},
 		{"sync-omi", "work", "--full"},
