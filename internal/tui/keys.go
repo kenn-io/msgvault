@@ -251,7 +251,7 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 		// being left. Do not let them obscure or animate the destination mode.
 		m.transitionBuffer, m.submittedQuery = "", ""
 		m.inlineSearchLoading = false
-		m.dropSearchPageInFlight()
+		m.searchLoadingMore = false
 		switch m.mode {
 		case modeTexts:
 			return m, m.activateTextPresentation(), true
@@ -450,7 +450,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.searchQuery != "" {
 			m.syncSearchScope()
 			m.loadRequestID++ // Invalidate stale loadMessages responses
-			m.startFirstSearchPage()
+			m.searchRequestID++
 			return m, m.loadSearch(m.searchQuery)
 		}
 		m.loadRequestID++
@@ -871,9 +871,8 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 // maybeLoadMoreSearchResults checks if we're near the end of search results and should load more.
 func (m *Model) maybeLoadMoreSearchResults() tea.Cmd {
-	// Deep search paginates only when the user explicitly reaches the bottom,
-	// and semantic results stop paging once a restart leaves them stale.
-	if m.searchQuery == "" || m.searchMode == searchModeDeep || m.semanticPagingStopped() {
+	// Deep search paginates only when the user explicitly reaches the bottom.
+	if m.searchQuery == "" || m.searchMode == searchModeDeep {
 		return nil
 	}
 
@@ -1624,7 +1623,7 @@ func (m Model) enterDrillDown(row query.AggregateRow) (tea.Model, tea.Cmd) {
 	if m.searchQuery != "" {
 		m.syncSearchScope()
 		m.loadRequestID++ // Invalidate stale loadMessages responses
-		m.startFirstSearchPage()
+		m.searchRequestID++
 		return m, m.loadSearch(m.searchQuery)
 	}
 
@@ -1733,22 +1732,15 @@ func (m *Model) clearSearchState() {
 }
 
 // prepareSearchReplacement removes results and presentation state tied to the
-// previous search mode or filter before a non-append search starts, and marks
-// that search's first page as awaiting its answer.
+// previous search mode or filter before a non-append search starts.
 func (m *Model) prepareSearchReplacement() {
 	m.messages = nil
 	m.contextStats = nil
-	m.cursor, m.scrollOffset = 0, 0
-	m.searchOffset, m.searchTotalCount, m.searchStale = 0, 0, false
+	m.cursor = 0
+	m.scrollOffset = 0
+	m.searchOffset = 0
+	m.searchTotalCount = 0
 	m.searchLoadingMore = false
-	m.searchFirstPageID = m.searchRequestID
-}
-
-// startFirstSearchPage invalidates earlier search requests and marks the
-// request about to load as a first page awaiting its answer.
-func (m *Model) startFirstSearchPage() {
-	m.searchRequestID++
-	m.searchFirstPageID = m.searchRequestID
 }
 
 // reloadCurrentView triggers a data reload based on the current level.
@@ -1869,7 +1861,7 @@ func (m *Model) restorePreSearchSnapshot() {
 	m.loading = false
 	m.searchLoadingMore = false
 	m.inlineSearchLoading = false
-	m.searchOffset, m.searchStale = 0, false
+	m.searchOffset = 0
 	m.searchTotalCount = 0
 	m.clearPreSearchSnapshot()
 }

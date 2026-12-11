@@ -108,10 +108,7 @@ HTTP Mode:
 		}
 
 		// Create and run TUI
-		semanticSearch, _ := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
-		refreshSemantic := func(ctx context.Context) (query.SemanticMessageSearcher, error) {
-			return tuiSemanticSearcher(ctx, backend.client, backend.engine)
-		}
+		semanticSearch := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
 		collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
 		gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
 		localTimezone, _ := resolveLocalTimezone()
@@ -126,7 +123,6 @@ HTTP Mode:
 			ManifestSaver:         backend.client,
 			AttachmentReader:      tuiAttachmentOpener{client: backend.client},
 			SemanticSearch:        semanticSearch,
-			RefreshSemanticSearch: refreshSemantic,
 			AnalyticsNotice:       notice,
 			SettingsBackend:       backend.settings,
 			CollectionScopeLister: collectionScopes,
@@ -215,16 +211,16 @@ func tuiSemanticSearcher(
 	ctx context.Context,
 	client *daemonclient.Client,
 	engine query.Engine,
-) (query.SemanticMessageSearcher, error) {
+) query.SemanticMessageSearcher {
 	if client == nil || engine == nil {
-		return nil, nil //nolint:nilnil // Without a daemon engine, semantic search is off rather than failed.
+		return nil
 	}
 	available, err := client.VectorSearchAvailableForMessageType(ctx, tuiSemanticMessageType)
 	if err != nil || !available {
-		return nil, err
+		return nil
 	}
 	searcher, _ := engine.(query.SemanticMessageSearcher)
-	return searcher, nil
+	return searcher
 }
 
 // tuiPeopleBackend returns the People backend for the selected daemon.

@@ -292,19 +292,5 @@ func (m Model) settingsRestartAction() string {
 	if m.settingsRestartOffered() {
 		return "  [R] Restart"
 	}
-	return m.settingsRecheckAction()
-}
-
-func (m Model) settingsRecheckAction() string {
-	if m.settingsRecheckOffered() {
-		return "  [R] " + m.settingsRecheckLabel()
-	}
 	return ""
-}
-
-func (m Model) settingsRecheckLabel() string {
-	if m.settings.reloadFailed {
-		return "Reload settings"
-	}
-	return "Recheck search"
 }

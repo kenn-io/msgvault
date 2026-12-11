@@ -270,74 +270,6 @@ func (m Model) buildBreadcrumb() string {
 	}
 }
 
-// moreSearchResultsHint says how to see more search results, or to search
-// again once a restart has left the semantic results stale.
-func (m Model) moreSearchResultsHint() string {
-	if m.semanticPagingStopped() {
-		return "/ to search again" + m.semanticOffNote()
-	}
-	return "PgDn for more"
-}
-
-// semanticPagingStopped reports whether semantic results no longer load more,
-// because semantic search is off or a restart left them stale.
-func (m Model) semanticPagingStopped() bool {
-	return m.searchMode == searchModeSemantic && (m.semanticSearch == nil || m.searchStale)
-}
-
-// semanticOffNote says semantic search is off after a restart.
-func (m Model) semanticOffNote() string {
-	if m.semanticSearch == nil {
-		return ", semantic off"
-	}
-	return ""
-}
-
-// searchTotalDropped is the searchTotalCount of a search that was discarded
-// before it answered. Any later search replaces it with a real count.
-const searchTotalDropped = -2
-
-// searchDropped reports whether a semantic search was discarded before it
-// answered, so an empty list says nothing about what the search would find.
-func (m Model) searchDropped() bool {
-	return m.searchQuery != "" && m.searchTotalCount == searchTotalDropped
-}
-
-// droppedSearchNotice says a dropped search can run again, and whether a
-// restart has left semantic search off.
-func (m Model) droppedSearchNotice() string {
-	if m.semanticSearch == nil {
-		return "Search unavailable, / to search again, semantic off"
-	}
-	return "Search interrupted, / to search again"
-}
-
-// emptyMessagesNotice is the row shown in place of an empty message list.
-func (m Model) emptyMessagesNotice() string {
-	if m.searchDropped() {
-		return "   " + m.droppedSearchNotice()
-	}
-	return "   No results found"
-}
-
-// searchCountInfo is the result count shown after the search query.
-func (m Model) searchCountInfo() string {
-	switch {
-	case m.searchTotalCount > 0:
-		return fmt.Sprintf(" (%d results)", m.searchTotalCount)
-	case m.searchTotalCount == 0:
-		return " (0 results)"
-	case m.searchTotalCount == -1:
-		return fmt.Sprintf(" (%d+ results, %s)", len(m.messages), m.moreSearchResultsHint())
-	}
-	return ""
-}
-
-// searchInfo is the query and its outcome shown on the info line.
-func (m Model) searchInfo() string {
-	return fmt.Sprintf(" Search: %q", m.searchQuery) + m.searchCountInfo()
-}
-
 // buildStatsString builds the stats summary string for the header.
 func (m Model) buildStatsString() string {
 	if m.searchQuery != "" && m.searchMode == searchModeSemantic {
@@ -617,7 +549,7 @@ func (m Model) messageListView() string {
 
 	// Show "No results" indicator when search returned zero matches
 	if len(m.messages) == 0 && !m.loading {
-		sb.WriteString(m.styles.normalRow.Render(padRight(m.emptyMessagesNotice(), m.width)))
+		sb.WriteString(m.styles.normalRow.Render(padRight("   No results found", m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -737,11 +669,19 @@ func (m Model) messageListView() string {
 	} else if m.deletionLoading {
 		infoContent = " Resolving all deletion matches…"
 	} else if m.searchQuery != "" {
-		infoContent = m.searchInfo()
-		switch {
-		case m.searchMode == searchModeDeep:
+		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
+		if m.searchTotalCount > 0 {
+			infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
+		} else if m.searchTotalCount == 0 {
+			infoContent += " (0 results)"
+		} else if m.searchTotalCount == -1 {
+			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))
+		}
+		switch m.searchMode {
+		case searchModeFast:
+		case searchModeDeep:
 			infoContent += " [Deep]"
-		case m.searchMode == searchModeSemantic && !m.searchDropped():
+		case searchModeSemantic:
 			infoContent += " [Semantic: active messages only]"
 		}
 	}

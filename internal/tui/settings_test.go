@@ -805,8 +805,6 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
 	model := loadedSettingsModelWithBackend(t, backend)
 	model.selection.messageIDs[7] = true
-	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
-	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) { return searcher, nil }
 	model.settings.groupCursor, model.settings.rowCursor = 1, 1
 
 	assert.Contains(t, model.renderView(), "[R] Restart")
@@ -830,7 +828,6 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	assert.False(t, model.settings.statusIsError)
 	assert.Equal(t, 1, model.settings.groupCursor)
 	assert.Equal(t, 1, model.settings.rowCursor)
-	assert.Same(t, searcher, model.semanticSearch)
 	assert.True(t, model.selection.messageIDs[7])
 	view = model.renderView()
 	assert.Contains(t, view, "msgvault restarted.")
@@ -862,7 +859,7 @@ func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
 	require.NotNil(t, retry)
 }
 
-func TestSettingsRestartUnconfirmedReloadsBeforeOfferingRestart(t *testing.T) {
+func TestSettingsRestartUnconfirmedSaysToReopenSettings(t *testing.T) {
 	backend := &fakeSettingsBackend{
 		loads:      []SettingsSnapshot{restartPendingSnapshot()},
 		restartErr: fmt.Errorf("%w after 2 minutes. Run msgvault daemon status to check", ErrRestartUnconfirmed),
@@ -878,15 +875,12 @@ func TestSettingsRestartUnconfirmedReloadsBeforeOfferingRestart(t *testing.T) {
 	assert.Contains(t, view, "msgvault restart not confirmed after 2 minutes. Run msgvault daemon status to check")
 	assert.NotContains(t, view, "msgvault daemon restart")
 	assert.NotContains(t, view, "Press R to")
-	assert.NotContains(t, view, "[R] Restart")
-	assert.Contains(t, view, "[R] Reload settings")
+	assert.NotContains(t, view, "[R]")
+	assert.Contains(t, view, "Press Esc, then , to reload Settings.")
 
-	model, reload := sendKey(t, model, key('R'))
-	require.NotNil(t, reload)
-	model = sendSettingsMsg(t, model, reload())
-
+	_, cmd := sendKey(t, model, key('R'))
+	assert.Nil(t, cmd)
 	assert.Equal(t, 1, backend.restarts)
-	assert.Contains(t, model.renderView(), "[R] Restart")
 }
 
 func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
@@ -902,7 +896,7 @@ func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
 	assert.NotContains(t, view, "[R] Restart")
 }
 
-func TestSettingsRestartReloadFailureReloadsWithR(t *testing.T) {
+func TestSettingsRestartReloadFailureSaysToReopenSettings(t *testing.T) {
 	reloaded := restartPendingSnapshot()
 	reloaded.PendingRestart = false
 	reloaded.Fields[0].Value = stringSettingValue("duckdb")
@@ -918,210 +912,21 @@ func TestSettingsRestartReloadFailureReloadsWithR(t *testing.T) {
 	view := strings.Join(strings.Fields(model.renderView()), " ")
 	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
 	assert.NotContains(t, view, "Restart pending")
-	assert.NotContains(t, view, "[R] Restart")
-	assert.Contains(t, view, "[R]")
+	assert.NotContains(t, view, "[R]")
+	assert.Contains(t, view, "Press Esc, then , to reload Settings.")
 
 	backend.loadErr = nil
-	model, reload := sendKey(t, model, key('R'))
-	require.NotNil(t, reload)
-	model = sendSettingsMsg(t, model, reload())
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
 
 	assert.Equal(t, 1, backend.restarts)
 	assert.False(t, model.settings.statusIsError)
 	view = model.renderView()
-	assert.Contains(t, view, "Settings reloaded.")
 	assert.Contains(t, view, "duckdb")
 	assert.NotContains(t, view, "didn't reload")
-	assert.NotContains(t, view, "[R]")
-}
-
-func TestSettingsRestartRechecksSemanticSearchWithR(t *testing.T) {
-	restarted := restartPendingSnapshot()
-	restarted.PendingRestart = false
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
-	model := loadedSettingsModelWithBackend(t, backend)
-	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
-	old := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
-	model.semanticSearch = old
-	checks := 0
-	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
-		checks++
-		if checks == 1 {
-			return nil, errors.New("stats unavailable")
-		}
-		return searcher, nil
-	}
-
-	model, restart := sendKey(t, model, key('R'))
-	require.NotNil(t, restart)
-	model = sendSettingsMsg(t, model, restart())
-
-	assert.True(t, model.settings.statusIsError)
-	view := strings.Join(strings.Fields(model.renderView()), " ")
-	assert.Contains(t, view, "stats unavailable")
-	assert.Contains(t, view, "[R]")
-	assert.Same(t, old, model.semanticSearch)
-
-	model, recheck := sendKey(t, model, key('R'))
-	require.NotNil(t, recheck)
-	model = sendSettingsMsg(t, model, recheck())
-
-	assert.Equal(t, 1, backend.restarts)
-	assert.Equal(t, 2, checks)
-	assert.Same(t, searcher, model.semanticSearch)
-	assert.False(t, model.settings.statusIsError)
-	assert.NotContains(t, model.renderView(), "[R]")
-}
-
-func TestSettingsReloadAfterRestartKeepsDrafts(t *testing.T) {
-	pending := restartPendingSnapshot()
-	pending.Fields = append(pending.Fields,
-		SettingField{Key: "vector.api_key", Group: "archive", Label: "Config key", Kind: SettingKindSecret, Secret: &SecretSettingState{}},
-		SettingField{
-			Key: "vector.embeddings.api_key", Group: "archive", Label: "Embedding API key",
-			Kind: SettingKindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{},
-		},
-	)
-	reloaded := pending
-	reloaded.PendingRestart = false
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, reloaded}}
-	model := loadedSettingsModelWithBackend(t, backend)
-	backend.loadErr = errors.New("connection refused")
-	model, restart := sendKey(t, model, key('R'))
-	require.NotNil(t, restart)
-	model = sendSettingsMsg(t, model, restart())
-
-	model.settings.drafts["analytics.engine"] = SettingUpdate{Key: "analytics.engine", Value: stringSettingValue("duckdb")}
-	model.settings.configSecretDrafts["vector.api_key"] = ConfigSecretUpdate{Key: "vector.api_key", Action: "set", Value: "config-secret"}
-	model.settings.credentialDrafts["vector.embeddings.api_key"] = CredentialUpdate{
-		Key: "vector.embeddings.api_key", CredentialID: "vector.embeddings", Action: "set", Value: "credential-secret",
-	}
-	backend.loadErr = nil
-	model, reload := sendKey(t, model, key('R'))
-	require.NotNil(t, reload)
-	model = sendSettingsMsg(t, model, reload())
-
-	assert.False(t, model.settings.reloadFailed)
-	assert.Contains(t, model.settings.drafts, "analytics.engine")
-	assert.Contains(t, model.settings.configSecretDrafts, "vector.api_key")
-	assert.Contains(t, model.settings.credentialDrafts, "vector.embeddings.api_key")
-	assert.Equal(t, "Settings reloaded.", model.settings.status)
-}
-
-func TestSettingsReloadStopsWaitingOnStalledLoad(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
-		model := loadedSettingsModelWithBackend(t, backend)
-		backend.loadStalls = true
-		model, restart := sendKey(t, model, key('R'))
-		require.NotNil(t, restart)
-		model = sendSettingsMsg(t, model, restart())
-		require.True(t, model.settings.reloadFailed)
-
-		model, reload := sendKey(t, model, key('R'))
-		require.NotNil(t, reload)
-		model = sendSettingsMsg(t, model, reload())
-
-		assert.False(t, model.settings.loading)
-		assert.True(t, model.settings.reloadFailed)
-		assert.True(t, model.settingsRecheckOffered())
-	})
-}
-
-func TestSettingsSemanticRecheckSurvivesLeavingSettings(t *testing.T) {
-	restarted := restartPendingSnapshot()
-	restarted.PendingRestart = false
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted, restarted}}
-	model := loadedSettingsModelWithBackend(t, backend)
-	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
-	checks := 0
-	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
-		checks++
-		if checks == 1 {
-			return nil, errors.New("stats unavailable")
-		}
-		return searcher, nil
-	}
-	model, restart := sendKey(t, model, key('R'))
-	require.NotNil(t, restart)
-	model = sendSettingsMsg(t, model, restart())
-
-	model, _ = sendKey(t, model, keyEsc())
-	require.False(t, model.settings.active)
-	model, load := sendKey(t, model, key(','))
-	require.NotNil(t, load)
-	model = sendSettingsMsg(t, model, load())
-
-	assert.Contains(t, model.renderView(), "[R]")
-	model, recheck := sendKey(t, model, key('R'))
-	require.NotNil(t, recheck)
-	model = sendSettingsMsg(t, model, recheck())
-	assert.Equal(t, 2, checks)
-	assert.Same(t, searcher, model.semanticSearch)
-	assert.NotContains(t, model.renderView(), "[R]")
-}
-
-func TestSettingsSemanticRecheckStaysOfferedWhenItsResultIsDiscarded(t *testing.T) {
-	restarted := restartPendingSnapshot()
-	restarted.PendingRestart = false
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted, restarted}}
-	model := loadedSettingsModelWithBackend(t, backend)
-	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
-	checks := 0
-	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
-		checks++
-		if checks == 1 {
-			return nil, errors.New("stats unavailable")
-		}
-		return searcher, nil
-	}
-	model, restart := sendKey(t, model, key('R'))
-	require.NotNil(t, restart)
-	model = sendSettingsMsg(t, model, restart())
-
-	model, staleRecheck := sendKey(t, model, key('R'))
-	require.NotNil(t, staleRecheck)
-	model, _ = sendKey(t, model, keyEsc())
-	require.False(t, model.settings.active)
-	model, load := sendKey(t, model, key(','))
-	require.NotNil(t, load)
-	model = sendSettingsMsg(t, model, load())
-	model = sendSettingsMsg(t, model, staleRecheck())
-
-	assert.Contains(t, model.renderView(), "[R]")
-	model, recheck := sendKey(t, model, key('R'))
-	require.NotNil(t, recheck)
-	model = sendSettingsMsg(t, model, recheck())
-	assert.Same(t, searcher, model.semanticSearch)
-	assert.NotContains(t, model.renderView(), "[R]")
-}
-
-func TestSettingsRecheckDoesNotCallMissingSemanticSearchReady(t *testing.T) {
-	restarted := restartPendingSnapshot()
-	restarted.PendingRestart = false
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
-	model := loadedSettingsModelWithBackend(t, backend)
-	checks := 0
-	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
-		checks++
-		if checks == 1 {
-			return nil, errors.New("stats unavailable")
-		}
-		return nil, nil //nolint:nilnil // The recheck finds no semantic search set up.
-	}
-
-	model, restart := sendKey(t, model, key('R'))
-	require.NotNil(t, restart)
-	model = sendSettingsMsg(t, model, restart())
-	model, recheck := sendKey(t, model, key('R'))
-	require.NotNil(t, recheck)
-	model = sendSettingsMsg(t, model, recheck())
-
-	assert.Equal(t, 1, backend.restarts)
-	assert.Equal(t, 2, checks)
-	assert.Nil(t, model.semanticSearch)
-	assert.NotContains(t, model.settings.status, "ready")
-	assert.Contains(t, model.renderView(), "Semantic search isn't set up.")
 }
 
 func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
@@ -1129,10 +934,6 @@ func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
 		backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
 		model := loadedSettingsModelWithBackend(t, backend)
 		backend.loadStalls = true
-		model.refreshSemantic = func(ctx context.Context) (query.SemanticMessageSearcher, error) {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
 
 		model, restart := sendKey(t, model, key('R'))
 		require.NotNil(t, restart)
@@ -1144,30 +945,36 @@ func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
 	})
 }
 
-func TestSettingsConflictStopsWaitingOnStalledReload(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		initial := SettingsSnapshot{
-			ETag:   "etag-old",
-			Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-			Fields: []SettingField{{
-				Key: "analytics.auto_build_cache", Group: "archive", Label: "Build cache automatically",
-				Kind: SettingKindBoolean, Value: boolSettingValue(true),
-			}},
-		}
-		backend := &fakeSettingsBackend{
-			loads:   []SettingsSnapshot{initial},
-			saveErr: &SettingsConflictError{Scope: SettingsConflictConfig, Err: errors.New("stale settings")},
-		}
-		model := loadedSettingsModelWithBackend(t, backend)
-		model, _ = sendKey(t, model, key(' '))
-		require.True(t, model.settings.dirty())
-		backend.loadStalls = true
+func TestSettingsRestartSaysToRelaunchWhenSemanticSearchChanges(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		enabled  bool
+		searcher query.SemanticMessageSearcher
+		want     string
+	}{
+		{name: "turned on", enabled: true, want: "msgvault restarted. Relaunch msgvault tui to update semantic search."},
+		{name: "turned off", searcher: &recordingSemanticSearcher{}, want: "msgvault restarted. Relaunch msgvault tui to update semantic search."},
+		{name: "unchanged on", enabled: true, searcher: &recordingSemanticSearcher{}, want: "msgvault restarted."},
+		{name: "unchanged off", want: "msgvault restarted."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pending := restartPendingSnapshot()
+			pending.Fields = append(pending.Fields, SettingField{
+				Key: "vector.enabled", Group: "archive", Label: "Vector search",
+				Kind: SettingKindBoolean, Value: boolSettingValue(tt.enabled), RestartRequired: true,
+			})
+			restarted := pending
+			restarted.PendingRestart = false
+			backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
+			model := loadedSettingsModelWithBackend(t, backend)
+			model.semanticSearch = tt.searcher
 
-		model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-		require.NotNil(t, save)
-		model = sendSettingsMsg(t, model, save())
+			model, restart := sendKey(t, model, key('R'))
+			require.NotNil(t, restart)
+			model = sendSettingsMsg(t, model, restart())
 
-		assert.False(t, model.settings.saving)
-		assert.True(t, model.settings.dirty())
-	})
+			assert.Equal(t, tt.want, model.settings.status)
+			assert.False(t, model.settings.statusIsError)
+		})
+	}
 }
