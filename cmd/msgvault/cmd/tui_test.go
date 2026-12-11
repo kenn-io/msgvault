@@ -163,7 +163,7 @@ func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
 	return mux
 }
 
-func TestTUISemanticSearcherRequiresEnabledVectorBackend(t *testing.T) {
+func TestTUISemanticSearcherFollowsIndexScope(t *testing.T) {
 	tests := []struct {
 		name          string
 		stats         map[string]any
@@ -174,8 +174,8 @@ func TestTUISemanticSearcherRequiresEnabledVectorBackend(t *testing.T) {
 		{name: "ready with email message scope", stats: map[string]any{"vector_status": "ready", "vector_text_message_types": []string{"email"}}, schemaVersion: api.APISchemaVersion, wantSearch: true},
 		{name: "ready with text-only message scope", stats: map[string]any{"vector_status": "ready", "vector_text_message_types": []string{"sms", "mms"}}, schemaVersion: api.APISchemaVersion},
 		{name: "initializing remains callable", stats: map[string]any{"vector_status": "initializing"}, schemaVersion: api.APISchemaVersion, wantSearch: true},
-		{name: "disabled", stats: map[string]any{"vector_status": "disabled"}, schemaVersion: api.APISchemaVersion},
-		{name: "legacy disabled", stats: map[string]any{"vector_search": map[string]any{"enabled": false}}, schemaVersion: api.APISchemaVersion},
+		{name: "disabled", stats: map[string]any{"vector_status": "disabled"}, schemaVersion: api.APISchemaVersion, wantSearch: true},
+		{name: "legacy disabled", stats: map[string]any{"vector_search": map[string]any{"enabled": false}}, schemaVersion: api.APISchemaVersion, wantSearch: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -324,15 +325,20 @@ func (m Model) aggregateTableView() string {
 		sb.WriteString("\n")
 		sb.WriteString(m.styles.separator.Render(strings.Repeat("\u2500", m.width)))
 		sb.WriteString("\n")
-		emptyText := "   No data"
+		emptyText := "No data"
 		if m.accountsLoaded && len(m.accounts) == 0 {
-			emptyText = "   No mail yet. Run `msgvault setup` to see how to add a source."
+			emptyText = "No mail yet. Run msgvault add-account <email> for Gmail, or add other sources in the web UI."
 		}
-		sb.WriteString(m.styles.normalRow.Render(padRight(emptyText, m.width)))
-		sb.WriteString("\n")
-		// 1 "No data" + (pageSize-2) blanks = pageSize-1 data rows,
+		// Wrap under the three-column indent and keep the footer on short terminals.
+		emptyLines := strings.Split(ansi.Wrap(emptyText, max(m.width-3, 1), ""), "\n")
+		emptyLines = emptyLines[:min(len(emptyLines), max(m.pageSize-1, 1))]
+		for _, line := range emptyLines {
+			sb.WriteString(m.styles.normalRow.Render(padRight("   "+line, m.width)))
+			sb.WriteString("\n")
+		}
+		// Text rows + blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
-		for i := 1; i < m.pageSize-1; i++ {
+		for i := len(emptyLines); i < m.pageSize-1; i++ {
 			sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
 			sb.WriteString("\n")
 		}

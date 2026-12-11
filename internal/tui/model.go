@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/update"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 // defaultAggregateLimit is the maximum number of aggregate rows to load for display.
@@ -1111,6 +1112,10 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 						stats = &query.TotalStats{MessageCount: messageCount}
 					}
 				}
+			}
+			if errors.Is(err, vector.ErrNotEnabled) {
+				// Replace the daemon's text with the command that turns search by meaning on.
+				err = fmt.Errorf("Run msgvault setup providers\n%w", vector.ErrNotEnabled) //nolint:staticcheck // ST1005: the error box shows this line as the next step.
 			}
 
 			return searchResultsMsg{

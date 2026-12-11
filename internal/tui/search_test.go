@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 type recordingSemanticSearcher struct {
@@ -383,6 +384,25 @@ func TestFailedSearchModeChangeDoesNotMislabelStaleResults(t *testing.T) {
 	updated, _ := model.Update(searchResult)
 	model = asModel(t, updated)
 	assert.Empty(model.messages, "failed replacement must not restore stale results")
+}
+
+func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
+	searcher := &recordingSemanticSearcher{err: fmt.Errorf("daemon said vector_not_enabled: %w", vector.ErrNotEnabled)}
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(40, 8).Build()
+	model.semanticSearch = searcher
+	model.searchMode = searchModeSemantic
+	model.searchRequestID = 1
+
+	msg := model.loadSearch("invoice")()
+	result, ok := msg.(searchResultsMsg)
+	require.True(t, ok, "expected searchResultsMsg, got %T", msg)
+	require.ErrorIs(t, result.err, vector.ErrNotEnabled)
+	assert.NotContains(t, result.err.Error(), "daemon said")
+
+	updated, _ := model.Update(result)
+	model = asModel(t, updated)
+	assert.Equal(t, modalError, model.modal)
+	assert.Contains(t, stripANSI(model.View().Content), "Run msgvault setup providers")
 }
 
 func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
