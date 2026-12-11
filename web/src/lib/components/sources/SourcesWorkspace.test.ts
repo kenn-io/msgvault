@@ -6,6 +6,7 @@ import type { CardDAVConnectionResponse, CardDAVRunResponse, CardDAVStatusRespon
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import SourcesWorkspace from './SourcesWorkspace.svelte';
 import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
+import { mailFileImport } from '../../sources/mail-file-import.svelte';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
 import { formatDateTime } from '../../util/format';
 import { cardDAVRepairCopy } from '../../carddav/account-settings';
@@ -146,17 +147,20 @@ describe('SourcesWorkspace', () => {
       expect(signal?.aborted).toBe(true);
     });
 
-    it('shows what the importer printed when it finishes, warnings included, until dismissed', async () => {
+    it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {
       const fetchFn = api([], (url) => {
-        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');
+        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\nResult: added=3 with_errors=false file=a.mbox\\n  Added:          3 messages\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
-      await screen.findByText('Import finished');
-      screen.getByText('Import complete.\n  Skipped:        2 messages', { normalizer: text => text });
-      screen.getByText('Skipped message 7: larger than 128 MiB');
+      await screen.findByText('Added 3 new messages from “a.mbox”.');
+      await fireEvent.click(screen.getByText('Details'));
+      screen.getByText('Import complete.\nResult: added=3 with_errors=false file=a.mbox\n  Added:          3 messages\n  Skipped:        2 messages\n\nSkipped message 7: larger than 128 MiB', { normalizer: text => text });
+      mailFileImport.path = '/mail/b.mbox';
+      await tick();
+      screen.getByText('Added 3 new messages from “a.mbox”.');
       await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-      expect(screen.queryByText('Import finished')).toBeNull();
+      expect(screen.queryByText('Added 3 new messages from “a.mbox”.')).toBeNull();
     });
   });
 
@@ -606,20 +610,29 @@ describe('SourcesWorkspace', () => {
     } finally { view.unmount(); }
   });
 
-  it('reports each rejected click despite an unchanged stored run', async () => {
+  it('reports each rejected click despite an unchanged stored run, and drops Retry once a newer run appears', async () => {
     const events: unknown[] = [];
-    const fetchFn = api([source({ latest_sync: run('failed', 0) })], (_url, request) =>
-      request.method === 'POST' ? Response.json({ message: 'Credentials unavailable' }, { status: 500 }) : undefined
-    );
+    let latest = run('failed', 0);
+    const fetchFn = api([], (url, request) => {
+      if (request.method === 'POST') return Response.json({ message: 'Credentials unavailable' }, { status: 500 });
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ latest_sync: latest })] });
+    });
     render(SourcesWorkspace, { client: createCaptureClient(fetchFn, events) });
     await screen.findByText('Failed');
     expect(events).toEqual([]);
-    for (const count of [1, 2]) {
-      await fireEvent.click(screen.getByRole('button', { name: 'Sync now Archive' }));
+    for (const [count, name] of [[1, 'Sync now Archive'], [2, 'Retry sync Archive']] as const) {
+      await fireEvent.click(screen.getByRole('button', { name }));
       await screen.findByText('Credentials unavailable');
       await waitFor(() => expect(events).toHaveLength(count));
     }
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('button', { name: /^Retry sync$/ })).toBeDefined();
     expect(events).toEqual(Array(2).fill({ event: 'error_shown', properties: { surface: 'web', kind: 'sync' } }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    latest = run('succeeded', 3, { id: 10 });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('button', { name: 'Sync now Archive' })).toBeDefined();
+    expect(screen.queryByText('Credentials unavailable')).toBeNull();
   });
 
   it('shows panel failure repair and queued or executing sync controls', async () => {
@@ -657,6 +670,24 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('On')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Edit in Settings › Sources' }));
     expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith('sources');
+  });
+
+  it('turns Sync now into Retry sync after a contacts sync fails', async () => {
+    let posts = 0;
+    const fetch = api([], (_url, request) => {
+      if (request.method !== 'POST') return;
+      posts += 1;
+      return Response.json({ message: 'rejected' }, { status: 400 });
+    }, [contact]);
+    const view = render(SourcesWorkspace, { client: createCaptureClient(fetch, []) });
+    const syncNow = await screen.findByRole('button', { name: 'Sync now user-a' });
+    await waitFor(() => expect((syncNow as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(syncNow);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Retry sync user-a' }));
+    await waitFor(() => expect(posts).toBe(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for user-a' }));
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Retry sync' })).toBeDefined();
+    view.unmount();
   });
 
   it('keeps contacts usable when mail status fails', async () => {

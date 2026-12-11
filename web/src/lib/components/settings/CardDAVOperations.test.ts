@@ -5,11 +5,19 @@ import { createAPIClient } from '../../api/client';
 import { CardDAVController } from '../../carddav/controller.svelte';
 import CardDAVOperations from './CardDAVOperations.svelte';
 
-const conflictWarning = /for details/;
+const conflictWarning = /as of the last manual sync/;
 
 function warningText(): string | undefined {
-  return screen.queryByText(conflictWarning)?.closest('p')?.textContent?.replace(/\s+/g, ' ').trim();
+  return screen.queryByText(conflictWarning)?.textContent?.replace(/\s+/g, ' ').trim();
 }
+
+const conflictResult = {
+  cards_scanned: 4, participants_bound: 0, participants_unbound: 0, conflicts: 2,
+  conflict_details: [
+    { participant_id: 11, person_ids: [3, 7], reason: 'shared_address' },
+    { participant_id: 12, person_ids: [4, 7], reason: 'existing_person' },
+  ],
+};
 
 describe('CardDAVOperations', () => {
   it('opens normalized CardDAV operation history through its shell callback', async () => {
@@ -246,7 +254,7 @@ describe('CardDAVOperations', () => {
   });
 
   it.each([
-    { name: 'one', count: 1, warning: '1 archive‑wide CardDAV binding conflict. Run msgvault carddav bind-participants --dry-run for details.' },
+    { name: 'one', count: 1, warning: '1 CardDAV binding conflict archive‑wide as of the last manual sync.' },
     { name: 'zero', count: 0, warning: undefined },
     { name: 'absent', count: undefined, warning: undefined },
   ])('shows the binding conflict warning only for a positive count: $name', ({ count, warning }) => {
@@ -255,7 +263,41 @@ describe('CardDAVOperations', () => {
     render(CardDAVOperations, { controller });
 
     expect(warningText()).toBe(warning);
-    if (count === 1) expect(screen.getByText('1 archive‑wide CardDAV binding conflict.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show conflicts' }) !== null).toBe(warning !== undefined);
+    controller.destroy();
+  });
+
+  it('lists binding conflicts from the warning with a dry run, retries a failed load, and hides the list', async () => {
+    const bodies: unknown[] = [];
+    let response: 'fail' | 'none' | 'conflicts' = 'fail';
+    const controller = new CardDAVController(createAPIClient(async (input) => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/participant-bindings')) {
+        bodies.push(await request.json());
+        if (response === 'fail') return Response.json({ error: 'carddav_binding_failed', message: 'failed' }, { status: 500 });
+        if (response === 'none') return Response.json({ ...conflictResult, conflicts: 0, conflict_details: [] });
+        // A daemon restarted onto a newer build can send a reason this page predates.
+        return Response.json({ ...conflictResult, conflict_details: [...conflictResult.conflict_details, { participant_id: 15, person_ids: [6, 8], reason: 'newer_reason' }] });
+      }
+      throw new Error(`Unexpected ${request.method} ${path}`);
+    }));
+    controller.bindingConflicts = 2;
+    render(CardDAVOperations, { controller });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+    expect(await screen.findByText('Unable to load CardDAV binding conflicts.')).toBeDefined();
+    response = 'none';
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry binding conflicts' }));
+    expect(await screen.findByText('No binding conflicts remain.')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide conflicts' }));
+    expect(screen.queryByText('No binding conflicts remain.')).toBeNull();
+    response = 'conflicts';
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+    expect(await screen.findByText('Participant 11: address shared by multiple people, people 3, 7')).toBeDefined();
+    expect(screen.getByText('Participant 12: participant already belongs to another person, people 4, 7')).toBeDefined();
+    expect(screen.getByText('Participant 15: conflicting participant ownership, people 6, 8')).toBeDefined();
+    expect(bodies).toEqual([{ dry_run: true, undo: false }, { dry_run: true, undo: false }, { dry_run: true, undo: false }]);
     controller.destroy();
   });
 });

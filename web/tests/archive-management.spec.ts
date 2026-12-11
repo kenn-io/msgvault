@@ -136,7 +136,7 @@ for (const failure of ['mail sync', 'contacts sync', 'contacts status']) {
       await expect(panel.getByRole('alert', { name: 'Sync state', exact: true })).toBeInViewport();
       await expect(panel.getByRole('button', { name: 'Retry sync state', exact: true })).toBeInViewport();
     } else {
-      await expect(panel.getByRole('button', { name: 'Sync now', exact: true })).toBeInViewport();
+      await expect(panel.getByRole('button', { name: 'Retry sync', exact: true })).toBeInViewport();
     }
   });
 }

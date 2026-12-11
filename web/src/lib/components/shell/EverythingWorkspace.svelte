@@ -932,7 +932,9 @@
             targetKey={readingTargetKey}
             status={readingState.status}
             statusMessage={readingState.message}
-            onRetry={recordingSelection && !recording.missing ? () => readingDetailRetryRevision += 1 : undefined}
+            onRetry={recordingSelection && !recording.missing ? () => readingDetailRetryRevision += 1
+              : readingState.status !== 'unavailable' ? undefined
+              : parseGroupSelection(readingTargetKey) ? reloadGroupMeetings : () => loader.retry()}
             unavailable={readingState.unavailable}
             predicate={exploreState.predicate()}
             onClose={closeReadingPane}

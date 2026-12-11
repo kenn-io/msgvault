@@ -81,7 +81,7 @@ func runDaemonPIDNamespace(t *testing.T, dataDir, mode string) {
 	t.Helper()
 	bwrap, err := exec.LookPath("bwrap")
 	if errors.Is(err, exec.ErrNotFound) {
-		if os.Getenv("CI") != "" {
+		if runningInCI {
 			require.NoError(t, err, "Bubblewrap is required for PID namespace tests in CI")
 		}
 		t.Skip("Bubblewrap is required for PID namespace tests")
@@ -100,7 +100,7 @@ func runDaemonPIDNamespace(t *testing.T, dataDir, mode string) {
 		daemonPIDNamespaceProbe.output, daemonPIDNamespaceProbe.err = probe.CombinedOutput()
 	})
 	if daemonPIDNamespaceProbe.err != nil {
-		if os.Getenv("CI") != "" {
+		if runningInCI {
 			require.NoError(t, daemonPIDNamespaceProbe.err, "user/PID namespaces unavailable in CI:\n%s", daemonPIDNamespaceProbe.output)
 		}
 		t.Skipf("user/PID namespaces unavailable: %v\n%s", daemonPIDNamespaceProbe.err, daemonPIDNamespaceProbe.output)

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -288,23 +289,29 @@ func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
 	assert.Contains(stdout.String(), "import the PST again with --no-resume and no --skip-folder")
 }
 
-func TestPrintPstSummaryRetryAdvice(t *testing.T) {
+func TestPrintPstSummary(t *testing.T) {
 	const (
 		restart     = "import the PST again with --no-resume and no --skip-folder"
 		attachments = "Leave out --no-attachments"
 		images      = "Turn on [sync] archive_remote_images"
+		complete    = "Import complete."
+		partial     = "Import complete (with errors)."
 	)
 	for _, tc := range []struct {
 		name                    string
 		summary                 importer.PstImportSummary
 		cancelled               bool
+		header                  string
+		withErrors              bool
 		restart, storage, image bool
 	}{
-		{name: "nothing left out", summary: importer.PstImportSummary{}},
-		{name: "message left out", summary: importer.PstImportSummary{NotImported: []string{"a"}}, restart: true},
-		{name: "attachments missing", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsAttachments: true}, restart: true, storage: true},
-		{name: "images missing", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsImages: true}, restart: true, storage: true, image: true},
-		{name: "interrupted", summary: importer.PstImportSummary{NotImported: []string{"a"}, NeedsImages: true}, cancelled: true},
+		{name: "nothing left out", summary: importer.PstImportSummary{MessagesAdded: 2}, header: complete},
+		{name: "counted error only", summary: importer.PstImportSummary{MessagesAdded: 2, Errors: 1}, header: partial, withErrors: true},
+		{name: "hard errors only", summary: importer.PstImportSummary{MessagesAdded: 2, HardErrors: true}, header: partial, withErrors: true},
+		{name: "message left out", summary: importer.PstImportSummary{MessagesAdded: 2, NotImported: []string{"a"}}, header: partial, withErrors: true, restart: true},
+		{name: "attachments missing", summary: importer.PstImportSummary{MessagesAdded: 2, NotImported: []string{"a"}, NeedsAttachments: true}, header: partial, withErrors: true, restart: true, storage: true},
+		{name: "images missing", summary: importer.PstImportSummary{MessagesAdded: 2, NotImported: []string{"a"}, NeedsImages: true}, header: partial, withErrors: true, restart: true, storage: true, image: true},
+		{name: "interrupted", summary: importer.PstImportSummary{MessagesAdded: 2, NotImported: []string{"a"}, NeedsImages: true}, cancelled: true, header: "Import interrupted. Run again to resume.", withErrors: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -314,6 +321,9 @@ func TestPrintPstSummaryRetryAdvice(t *testing.T) {
 			defer cancel()
 			var out bytes.Buffer
 			printPstSummary(ctx, &out, "a.pst", &tc.summary, false)
+			lines := strings.Split(out.String(), "\n")
+			assert.Equal(t, tc.header, lines[0], "header")
+			assert.Equal(t, fmt.Sprintf("Result: added=2 with_errors=%t file=a.pst", tc.withErrors), lines[1], "Result line")
 			assert.Equal(t, tc.restart, bytes.Contains(out.Bytes(), []byte(restart)), "restart steps")
 			assert.Equal(t, tc.storage, bytes.Contains(out.Bytes(), []byte(attachments)), "attachment storage")
 			assert.Equal(t, tc.image, bytes.Contains(out.Bytes(), []byte(images)), "image archiving")

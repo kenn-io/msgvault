@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 )
@@ -205,7 +208,7 @@ Examples:
 
 		// Auto-default-identity must run BEFORE the legacy migration
 		// retry — see comment in account_identity.go. Earlier shape
-		// ran the migration first and confirmDefaultIdentity later,
+		// ran the migration first and ConfirmDefaultIdentity later,
 		// which suppressed the source's own account identifier
 		// whenever the legacy [identity] block had populated rows.
 		// That applies to interrupted imports too: the migration below
@@ -213,7 +216,7 @@ Examples:
 		// A Google Groups identifier names a shared archive, not its owner.
 		if !hadHardErrors && !noDefaultIdentityImportMbox && importMboxSourceType != "google-groups" {
 			if sourceID != 0 {
-				confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
 			}
 		}
 
@@ -244,6 +247,7 @@ Examples:
 		} else {
 			_, _ = fmt.Fprintln(out, "Import complete.")
 		}
+		printImportResult(out, exportPath, totalAdded, totalErrors > 0)
 		for _, p := range processedFiles {
 			if p.Partial {
 				_, _ = fmt.Fprintf(out, "  Imported (partial): %s\n", p.Path)
@@ -280,4 +284,11 @@ func init() {
 	importMboxCmd.Flags().IntVar(&importMboxCheckpointInterval, "checkpoint-interval", 200, "Save progress every N messages")
 	importMboxCmd.Flags().BoolVar(&importMboxNoAttachments, "no-attachments", false, "Do not store attachments (disk or database). Messages will still be marked as having attachments. Note: rerunning later without --no-attachments will not backfill attachments for already-imported messages.")
 	importMboxCmd.Flags().BoolVar(&noDefaultIdentityImportMbox, "no-default-identity", false, noDefaultIdentityHelp)
+}
+
+// printImportResult writes the line the Web UI reads for its import notice (web/src/lib/sources/mail-file.ts importSummary).
+// It must come right after the summary header, before any text taken from the imported file, so it is the first match.
+// The file name is percent-encoded so it stays on one ASCII line whatever bytes it holds.
+func printImportResult(out io.Writer, path string, added int64, withErrors bool) {
+	_, _ = fmt.Fprintf(out, "Result: added=%d with_errors=%t file=%s\n", added, withErrors, url.PathEscape(filepath.Base(path)))
 }

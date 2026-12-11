@@ -100,7 +100,8 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	mboxPath := filepath.Join(tmp, "export.mbox")
 	require.NoError(os.WriteFile(mboxPath, []byte(mbox.String()), 0600), "write mbox")
 
-	rootCmd.SetOut(io.Discard)
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(io.Discard)
 	rootCmd.SetArgs([]string{
 		"--home", tmp,
@@ -112,6 +113,7 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 		"--checkpoint-interval", "1",
 	})
 	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-mbox")
+	require.Contains(stdout.String(), "Result: added=2 with_errors=false file=export.mbox\n")
 
 	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
 	require.NoError(err, "open store")
@@ -199,7 +201,8 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 	mboxPath := filepath.Join(tmp, "export.mbox")
 	require.NoError(t, os.WriteFile(mboxPath, []byte(mbox.String()), 0600), "write mbox")
 
-	rootCmd.SetOut(io.Discard)
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(io.Discard)
 	rootCmd.SetArgs([]string{
 		"--home", tmp,
@@ -211,6 +214,7 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 	})
 
 	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 errors")
+	assert.Contains(t, stdout.String(), "Import complete (with errors).\nResult: added=0 with_errors=true file=export.mbox\n")
 }
 
 func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {

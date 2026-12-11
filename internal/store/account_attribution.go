@@ -747,7 +747,7 @@ func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte
 func (s *Store) readDeliveryHeadersTx(
 	ctx context.Context, tx *loggedTx, id int64,
 ) (emailattribution.Headers, bool, error) {
-	prefix, compression, err := s.messageRawHeaderPrefix(ctx, tx.Tx, id)
+	prefix, compression, err := s.messageRawHeaderPrefix(ctx, tx.callerTransaction(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return emailattribution.Headers{}, false, nil
 	}

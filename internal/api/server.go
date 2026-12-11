@@ -46,6 +46,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	webapp "go.kenn.io/msgvault/internal/web"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -318,10 +319,15 @@ type Server struct {
 	startErr                  error
 	startOnce                 sync.Once
 	rateLimiter               *RateLimiter
+	authRateLimiter           *RateLimiter
 	changesRateLimiter        *RateLimiter
+	changesSlots              *semaphore.Weighted
 	changesScanBudget         int
 	mediaSearchRateLimiter    *RateLimiter
+	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter
+	visualCoverageSlots       *semaphore.Weighted
+	routeSlotWait             time.Duration
 	idleTracker               *IdleTracker
 	operationGate             OperationGate
 	archiveUpgradePendingFunc func() bool
@@ -412,12 +418,9 @@ type Server struct {
 	// visualAction prevents concurrent HTTP build/resume requests from both
 	// passing the active-run check before either worker records its run.
 	visualAction sync.Mutex
-	// visualCoverageScan serializes the archive-wide coverage scan behind
-	// GET /multimodal/status?coverage=1.
-	visualCoverageScan sync.Mutex
-	visualRetire       func(context.Context) error
-	vectorStatus       VectorStatus
-	vectorErr          string
+	visualRetire func(context.Context) error
+	vectorStatus VectorStatus
+	vectorErr    string
 	// vectorStaleLatch pins a stale status that refreshVectorStatusIfStale
 	// must not clear: set when the durable embedding scope drifts from the
 	// scope the installed components were initialized with. The active
@@ -791,16 +794,27 @@ func (s *Server) mcpEventsEnabled() bool {
 
 // setupRouter configures the Huma API router and standard HTTP middleware.
 func (s *Server) setupRouter() http.Handler {
-	// Most trusted local traffic bypasses the general limiter, but the change
-	// feed takes SQLite's writer lock and therefore has its own non-bypassable
-	// budget.
-	s.rateLimiter = NewRateLimiter(10, 20)
+	// Most trusted local traffic bypasses the general limiter, while
+	// unauthenticated/failed-auth/login requests use the strict per-IP budget
+	// and authenticated callers use a separate per-credential budget. Route
+	// guards also apply per-credential pacing and server-wide concurrency caps.
+	ipRPS, ipBurst := s.cfg.Server.EffectiveRateLimit()
+	s.rateLimiter = NewRateLimiter(ipRPS, ipBurst)
+	if authRPS, authBurst, enabled := s.cfg.Server.EffectiveAuthRateLimit(); enabled {
+		s.authRateLimiter = NewRateLimiter(authRPS, authBurst)
+	}
 	s.changesRateLimiter = NewRateLimiter(
 		changeFeedRequestsPerSecond, changeFeedRequestBurst)
+	s.changesSlots = semaphore.NewWeighted(changeFeedConcurrency)
 	s.mediaSearchRateLimiter = NewRateLimiter(
 		mediaSearchRequestsPerSecond, mediaSearchRequestBurst)
+	s.mediaSearchSlots = semaphore.NewWeighted(mediaSearchConcurrency)
 	s.visualCoverageRateLimiter = NewRateLimiter(
 		visualCoverageScansPerSecond, visualCoverageScanBurst)
+	s.visualCoverageSlots = semaphore.NewWeighted(visualCoverageConcurrency)
+	if s.routeSlotWait <= 0 {
+		s.routeSlotWait = defaultRouteSlotWait
+	}
 
 	mux := http.NewServeMux()
 	api := s.setupHumaAPI(mux)
@@ -844,7 +858,7 @@ func (s *Server) setupRouter() http.Handler {
 	h = s.cardDAVUpgradePauseMiddleware(h)
 	h = s.csrfMiddleware(h)
 	h = s.requestSecurityMiddleware(h)
-	h = RateLimitMiddleware(s.rateLimiter, s.loopbackRateLimitExempt)(h)
+	h = s.generalRateLimitMiddleware(h)
 	h = CORSMiddleware(corsConfig)(h)
 	h = s.timeoutMiddleware(h)
 	next := h
@@ -1028,6 +1042,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	if s.rateLimiter != nil {
 		s.rateLimiter.Close()
+	}
+	if s.authRateLimiter != nil {
+		s.authRateLimiter.Close()
 	}
 	if s.changesRateLimiter != nil {
 		s.changesRateLimiter.Close()
@@ -1594,6 +1611,10 @@ func (w *trackingResponseWriter) WroteHeader() bool {
 // returns true in exactly those two cases, so it is reused here to avoid the
 // auth logic drifting. A valid remote client key is trusted the same way.
 func (s *Server) loopbackRateLimitExempt(r *http.Request) bool {
+	return s.loopbackRateLimitExemptWithAuth(r, s.requestAuthentication(r))
+}
+
+func (s *Server) loopbackRateLimitExemptWithAuth(r *http.Request, auth requestAuthentication) bool {
 	if r.Method == http.MethodPost && r.URL.Path == sessionLoginPath {
 		return false
 	}
@@ -1603,7 +1624,15 @@ func (s *Server) loopbackRateLimitExempt(r *http.Request) bool {
 		!ownerCredentialPresented(r) && !agentTokenPresented {
 		return true
 	}
-	return isLoopbackRequest(r) && (s.apiRequestAuthorized(r) || s.remoteClientRequest(r))
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	switch auth.Mode {
+	case AuthModeLoopback, AuthModeAPIKey, AuthModeSession, AuthModeCaller, AuthModeRemoteClient:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {

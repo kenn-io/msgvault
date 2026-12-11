@@ -24,6 +24,7 @@ Available Commands:
   facebook-comments  Archive comments from a configured Facebook Page
   facebook-messages  Archive a Facebook Page's Messenger inbox
   feeds              Follow RSS, Atom and JSON feeds
+  github             Archive GitHub activity
   gmail              Add Gmail accounts (sync with 'msgvault sync')
   granola            Add and sync granola sources
   hex                Add and sync hex sources

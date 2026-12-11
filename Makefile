@@ -35,12 +35,15 @@ LDFLAGS_RELEASE = $(LDFLAGS) -s -w
 BUILD_TAGS := fts5 sqlite_vec
 TEST_TIMEOUT := 60m
 # Run go test through gotestsum. It records the test2json events in
-# gotestsum/<suite>.json, which CI uploads as an artifact, and reruns each
-# failed test up to twice, listing those tests in gotestsum/<suite>-reruns.txt.
+# gotestsum/<suite>.json, which CI uploads as an artifact. Failed tests are not
+# rerun: a rerun alone would pass a test that fails only in some orders.
+# Tests run in random order. The post-run command prints each package's seed,
+# which gotestsum otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-	--jsonfile gotestsum/$(1).json --rerun-fails=2 --rerun-fails-report gotestsum/$(1)-reruns.txt \
-	--packages "$(2)" -- $(3)
+	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
+	--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json" \
+	--packages "$(2)" -- -shuffle=on $(3)
 
 # Cap on test binaries the PostgreSQL lanes run at once. go test defaults -p
 # to the host CPU count, and every PostgreSQL-backed test binary opens its own
@@ -119,6 +122,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/api \
 	./internal/apiimport \
 	./internal/attachmentstore \
+	./internal/attachmentverify \
 	./internal/backupapp \
 	./internal/beeper \
 	./internal/bland \
@@ -143,6 +147,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/feeds \
 	./internal/filemeta \
 	./internal/gcal \
+	./internal/githubsync \
 	./internal/gmail \
 	./internal/googlechat \
 	./internal/granola \

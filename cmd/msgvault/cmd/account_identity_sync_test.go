@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -293,7 +294,7 @@ func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
 					err := runScheduledMSMailSync(ctx, sources[0], st, invocationFromContext(ctx))
 					require.ErrorContains(err, "no valid token")
 				} else {
-					confirmDefaultIdentity(t.Context(), io.Discard, st, sources[0].ID, email, email, "account-identifier", testDiscardLogger())
+					identityops.ConfirmDefaultIdentity(t.Context(), io.Discard, st, sources[0].ID, email, email, "account-identifier", testDiscardLogger())
 				}
 				ids, err := st.ListAccountIdentities(sources[0].ID)
 				require.NoError(err)

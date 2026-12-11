@@ -8,7 +8,7 @@ func applyOpsHelp(root *cobra.Command) {
 	groups := map[string]struct{ long, example string }{
 		"attachment": {
 			"Maintain archived attachment storage. Stop the daemon before unpacking. Preview policy exclusions with --dry-run; requests to sender-controlled servers require consent.",
-			"  msgvault attachment pack\n  msgvault attachment purge-excluded --dry-run",
+			"  msgvault attachment pack\n  msgvault attachment verify --limit 100\n  msgvault attachment purge-excluded --dry-run",
 		},
 		"cache": {
 			"Build the derived Parquet analytics cache used for fast aggregate queries and the TUI. Inspect stats, build incrementally, or use --full-rebuild after archive repairs or local purges. Cache rebuilds do not change provider messages.",

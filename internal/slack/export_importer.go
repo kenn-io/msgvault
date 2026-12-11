@@ -376,8 +376,9 @@ func ensureSlackdumpMembership(ctx context.Context,
 		})
 		if conversation.IsIM || conversation.IsMpim {
 			toRecipients = append(toRecipients, messageRecipient{
-				id:   participantID,
-				name: resolver.displayName(userID),
+				id:     participantID,
+				name:   resolver.displayName(userID),
+				userID: userID,
 			})
 		}
 	}

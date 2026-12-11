@@ -144,18 +144,16 @@ func (s *Server) handleMediaSearch(w http.ResponseWriter, r *http.Request) {
 		s.writePersonScopeError(w, reference, err, "media")
 		return
 	}
-	searchCtx, cancel := context.WithTimeout(r.Context(), docbankBudget(r.Context()))
-	defer cancel()
 	var response MediaSearchResponse
 	var attachments MediaAttachmentSearch
 	var attachmentErr error
 	var searches sync.WaitGroup
 	searches.Go(func() {
-		response, err = reader.search(r.Context(), searchCtx, q, mode, limit, scope, resolve)
+		response, err = reader.search(r.Context(), nil, q, mode, limit, scope, resolve)
 	})
 	if s.docbankAttachments != nil {
 		searches.Go(func() {
-			attachments, attachmentErr = s.docbankAttachments.SearchAttachments(r.Context(), searchCtx, q, mode, limit, scope, resolve)
+			attachments, attachmentErr = s.docbankAttachments.SearchAttachments(r.Context(), nil, q, mode, limit, scope, resolve)
 		})
 	}
 	searches.Wait()
@@ -341,9 +339,11 @@ func (reader *MessageRecordingReader) search(ctx, remoteCtx context.Context, que
 	}
 	request := docbankmedia.SearchRequest{Query: query, Mode: mediaSearchModeLexical, Limit: docbankmedia.MaxSearchResults, Profile: suppliedTranscriptProfile, ContentFirst: true}
 	var report docbankmedia.SearchReport
+	callCtx, cancel := docbankCallContext(ctx, remoteCtx)
+	defer cancel()
 	if len(fence.ContentVersionIDs) == 0 {
 		// Validate the query lexically so an empty scope sends nothing to an encoder.
-		if err := reader.Client.ValidateSearch(remoteCtx, request); err != nil {
+		if err := reader.Client.ValidateSearch(callCtx, request); err != nil {
 			return response, err
 		}
 		response.Coverage.State = "complete"
@@ -351,7 +351,7 @@ func (reader *MessageRecordingReader) search(ctx, remoteCtx context.Context, que
 	} else {
 		request.Mode, request.Profile = actual, profile
 		request.Fence, request.MediaSources = &fence, selectors
-		report, err = reader.Client.Search(remoteCtx, request)
+		report, err = reader.Client.Search(callCtx, request)
 		if err != nil {
 			return response, err
 		}

@@ -45,7 +45,7 @@ func TestImportInstagramEndToEndAndFailedMessageFiles(t *testing.T) {
 	require.NoError(os.WriteFile(filepath.Join(circleDir, "message_2.json"), []byte(`{"messages":[`), 0600))
 	require.NoError(os.WriteFile(filepath.Join(circleDir, "message_final.json"), []byte(`{"messages":[]}`), 0600))
 
-	command := &cobra.Command{Use: "import-instagram"}
+	command := &cobra.Command{Use: "instagram"}
 	command.SetContext(withStoreResolverConfig(t, cfg))
 	var output bytes.Buffer
 	command.SetOut(&output)

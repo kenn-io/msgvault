@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -26,7 +27,7 @@ func runExportPostImportMigrations(ctx context.Context, out io.Writer, st *store
 		if err != nil {
 			identityErr = fmt.Errorf("read import source: %w", err)
 		} else {
-			confirmDefaultIdentity(
+			identityops.ConfirmDefaultIdentity(
 				ctx,
 				out, st, source.ID,
 				source.Identifier, source.Identifier, "account-identifier",

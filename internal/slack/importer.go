@@ -46,6 +46,7 @@ type convScope struct {
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
 	mediaQueue             *[]pageMedia
+	batchProcessed         *[]string
 	budgetUsed             int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
@@ -55,8 +56,9 @@ type convScope struct {
 }
 
 type messageRecipient struct {
-	id   int64
-	name string
+	id     int64
+	name   string
+	userID string
 }
 
 // committed is the run's total committed work for this conversation:
@@ -681,7 +683,7 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 		}
 		members = append(members, store.ConversationParticipantRef{ParticipantID: pid, Role: "member"})
 		if c.IsIM || c.IsMpim {
-			directRecipients = append(directRecipients, messageRecipient{id: pid, name: imp.res.displayName(userID)})
+			directRecipients = append(directRecipients, messageRecipient{id: pid, name: imp.res.displayName(userID), userID: userID})
 		}
 	}
 	// Two Slack users that resolve to one participant are still two members.
@@ -934,7 +936,6 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 		progressed := false
 		reanchored := false
 		preDrained := pt.DrainedTo
-		saved := *pt
 		// The response leads with the parent regardless of bounds. Skip it
 		// when already archived — no write, no charge: re-persisting would
 		// refresh its content and reactions, which is --maintenance work, not
@@ -953,29 +954,25 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			}
 			msgs = append(msgs, page.Messages[i])
 		}
-		if err := imp.res.resolvePage(ctx, cc.convID, msgs); err != nil {
-			return err
-		}
-		err = imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
-			for i := range msgs {
-				m := &msgs[i]
-				if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
-					// The entry was anchored at a REPLY (an unparseable-permalink
-					// sweep hit): replies(ts=<reply>) serves ONLY that reply
-					// (probed live — no bound or limit changes it). The reply's
-					// own thread_ts names the true root; adopt it and keep
-					// draining so the FULL thread is fetched, the parent guard
-					// can fire, and sibling replies are covered.
-					pt.RootTS = m.ThreadTS
-					reanchored = true
-				}
-				if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
-					return err
-				}
-				cc.budgetUsed++
-				if !m.IsThreadReply() {
-					continue
-				}
+		if err := imp.writePageBatches(ctx, cc, msgs, existing, sum, func() func() {
+			chunkSaved := *pt
+			// Keep the resume point at the last committed batch if this batch
+			// rolls back, so an interrupted run retries only uncommitted replies.
+			return func() { *pt = chunkSaved }
+		}, func(m *Message) {
+			if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
+				// The entry was anchored at a REPLY (an unparseable-permalink
+				// sweep hit): replies(ts=<reply>) serves ONLY that reply
+				// (probed live — no bound or limit changes it). The reply's
+				// own thread_ts names the true root; adopt it and keep
+				// draining so the FULL thread is fetched, the parent guard
+				// can fire, and sibling replies are covered.
+				pt.RootTS = m.ThreadTS
+				reanchored = true
+			}
+		}, func(m *Message) {
+			cc.budgetUsed++
+			if m.IsThreadReply() {
 				sum.RepliesFetched++
 				if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
 					pt.DrainedTo = m.TS
@@ -985,12 +982,7 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 					pt.Forecast--
 				}
 			}
-			return nil
-		})
-		if err != nil {
-			// The page rolled back. An interrupted run saves this resume
-			// point, so keep it where the committed replies left it.
-			*pt = saved
+		}); err != nil {
 			return err
 		}
 		if page.NextCursor == "" {
@@ -1362,12 +1354,71 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		}
 	}
 
+	p, err := imp.prepareSlackMessage(ctx, cc, m, existing, sum)
+	if err != nil {
+		return err
+	}
+	messageID, err := imp.store.PersistMessageContext(ctx, p.data)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		existing[p.data.Message.SourceMessageID] = messageID
+	}
+
+	if !cc.filesHandledExternally && (len(m.Files) > 0 || p.wasExisting) {
+		if err := imp.stageOrPersistMessageFiles(ctx, cc, messageID, m, sum); err != nil {
+			return err
+		}
+	}
+
+	// Thread replies link to their root by source-message-ID lookup when the
+	// root was not already resolved in existing (or on an update, because
+	// ON CONFLICT DO UPDATE preserves reply_to_message_id).
+	if m.IsThreadReply() && !p.replyLinked {
+		if err := imp.store.SetReplyToContext(ctx, cc.sourceID, sourceMessageID(cc.channelID, m.TS), sourceMessageID(cc.channelID, m.ThreadTS)); err != nil {
+			return fmt.Errorf("link thread reply: %w", err)
+		}
+	}
+
+	// Keep the shared source-deletion lifecycle in sync without sacrificing
+	// archived Slack content. Tombstones preserve the prior snapshot above,
+	// but still mark it inactive; a live message reappearing later clears a
+	// stale marker, matching the Teams and Discord importers. Newly inserted
+	// live messages start with deleted_from_source_at NULL and need no clear.
+	if m.Subtype == "tombstone" {
+		if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
+			return fmt.Errorf("mark Slack message deleted: %w", err)
+		}
+	} else if p.wasExisting {
+		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
+			return fmt.Errorf("clear Slack message tombstone: %w", err)
+		}
+	}
+
+	imp.recordProcessedMessage(cc, p.data.Message.SourceMessageID, p.wasExisting, sum)
+	return nil
+}
+
+type preparedSlackMessage struct {
+	data        *store.MessagePersistData
+	wasExisting bool
+	replyLinked bool
+}
+
+func (imp *Importer) prepareSlackMessage(
+	ctx context.Context,
+	cc *convScope,
+	m *Message,
+	existing map[string]int64,
+	sum *ImportSummary,
+) (preparedSlackMessage, error) {
 	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.res.displayName)
 	if existing == nil {
 		var err error
 		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
 		if err != nil {
-			return fmt.Errorf("check existing Slack message: %w", err)
+			return preparedSlackMessage{}, fmt.Errorf("check existing Slack message: %w", err)
 		}
 	}
 	_, wasExisting := existing[msg.SourceMessageID]
@@ -1375,7 +1426,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	// Validate it before starting any persistence writes.
 	raw := []byte(m.Raw)
 	if len(raw) == 0 {
-		return fmt.Errorf("slack message %s has no raw JSON archive", msg.SourceMessageID)
+		return preparedSlackMessage{}, fmt.Errorf("slack message %s has no raw JSON archive", msg.SourceMessageID)
 	}
 	var senderPID int64
 	var err error
@@ -1385,90 +1436,74 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		senderPID, err = imp.res.resolveBot(ctx, m.BotID, m.Username, cc.convID)
 	}
 	if err != nil {
-		return err
+		return preparedSlackMessage{}, err
 	}
 	if senderPID != 0 {
 		msg.SenderID = sql.NullInt64{Int64: senderPID, Valid: true}
 	}
-	messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
+	recipients, err := imp.buildMessageRecipients(ctx, cc.convID, m, senderPID, cc.toRecipients, wasExisting)
 	if err != nil {
-		return err
+		return preparedSlackMessage{}, err
 	}
-	existing[msg.SourceMessageID] = messageID
-	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, sql.NullString{}); err != nil {
-		return err
+	reactions, err := imp.buildMessageReactions(ctx, cc.convID, m)
+	if err != nil {
+		return preparedSlackMessage{}, err
 	}
-	// FTS is the one warn-and-continue store write: the index is derived
-	// from the (fatally-checked) message row and body, holes are detected
-	// by FTSNeedsBackfill's anti-join, and rebuild-fts repopulates them —
-	// the same policy every other importer follows.
-	if err := imp.store.UpsertFTSContext(ctx, messageID, "", text, imp.res.displayName(m.User), "", ""); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		sum.Errors++
-	}
-	if m.Edited != nil {
-		if err := imp.store.SetMessageEditedContext(ctx, messageID); err != nil {
-			return fmt.Errorf("set message edited: %w", err)
+	replyLinked := false
+	if m.IsThreadReply() && !wasExisting {
+		if rootID := existing[sourceMessageID(cc.channelID, m.ThreadTS)]; rootID != 0 {
+			msg.ReplyToMessageID = sql.NullInt64{Int64: rootID, Valid: true}
+			replyLinked = true
 		}
 	}
+	return preparedSlackMessage{
+		data: &store.MessagePersistData{
+			Message:        &msg,
+			BodyText:       sql.NullString{String: text, Valid: text != ""},
+			RawMIME:        raw,
+			RawFormat:      "slack_json",
+			Recipients:     recipients,
+			Reactions:      reactions,
+			Edited:         m.Edited != nil,
+			PreserveLabels: true,
+			FTS: &store.FTSDoc{
+				Body:     text,
+				FromAddr: imp.res.displayName(m.User),
+			},
+			OnFTSError: func(ftsErr error) error {
+				if errors.Is(ftsErr, context.Canceled) || errors.Is(ftsErr, context.DeadlineExceeded) {
+					return ftsErr
+				}
+				sum.Errors++
+				return nil
+			},
+		},
+		wasExisting: wasExisting,
+		replyLinked: replyLinked,
+	}, nil
+}
 
-	if !cc.filesHandledExternally {
-		opts, mediaSum := cc.opts, sum
-		if cc.mediaQueue != nil && !opts.NoMedia && opts.AttachmentsDir != "" {
-			opts.NoMedia = true
-			mediaSum = &ImportSummary{}
-			if len(m.Files) > 0 {
-				*cc.mediaQueue = append(*cc.mediaQueue, pageMedia{messageID: messageID, message: m})
-			}
+func (imp *Importer) stageOrPersistMessageFiles(ctx context.Context, cc *convScope, messageID int64, m *Message, sum *ImportSummary) error {
+	opts, mediaSum := cc.opts, sum
+	if cc.mediaQueue != nil && !opts.NoMedia && opts.AttachmentsDir != "" {
+		opts.NoMedia = true
+		mediaSum = &ImportSummary{}
+		if len(m.Files) > 0 {
+			*cc.mediaQueue = append(*cc.mediaQueue, pageMedia{messageID: messageID, message: m})
 		}
-		if err := imp.persistFiles(ctx, cc.syncID, messageID, m, opts, mediaSum); err != nil {
-			return err
-		}
 	}
+	return imp.persistFiles(ctx, cc.syncID, messageID, m, opts, mediaSum)
+}
 
-	if err := imp.persistRecipients(ctx, cc.convID, messageID, m, senderPID, cc.toRecipients); err != nil {
-		return err
-	}
-	if err := imp.persistReactions(ctx, cc.convID, messageID, m); err != nil {
-		return err
-	}
-
-	// Thread replies link to their root by source-message-ID lookup. Roots
-	// always reach the archive before or with their replies (history pages
-	// carry roots; the replies response carries the root first), and
-	// SetReplyTo resolves to NULL harmlessly if one is missing.
-	if m.IsThreadReply() {
-		if err := imp.store.SetReplyToContext(ctx, cc.sourceID, sourceMessageID(cc.channelID, m.TS), sourceMessageID(cc.channelID, m.ThreadTS)); err != nil {
-			return fmt.Errorf("link thread reply: %w", err)
-		}
-	}
-
-	// Keep the shared source-deletion lifecycle in sync without sacrificing
-	// archived Slack content. Tombstones preserve the prior snapshot above,
-	// but still mark it inactive; a live message reappearing later clears a
-	// stale marker, matching the Teams and Discord importers.
-	if m.Subtype == "tombstone" {
-		if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, msg.SourceMessageID); err != nil {
-			return fmt.Errorf("mark Slack message deleted: %w", err)
-		}
-	} else if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, msg.SourceMessageID); err != nil {
-		return fmt.Errorf("clear Slack message tombstone: %w", err)
-	}
-
-	// Archive the exact original message JSON (captured at decode time) only
-	// after every fatal auxiliary write succeeds. Tombstone retries use its
-	// presence as the durable signal that this whole snapshot completed.
-	if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, raw, "slack_json"); err != nil {
-		return fmt.Errorf("archive slack message raw: %w", err)
-	}
-
+func (imp *Importer) recordProcessedMessage(cc *convScope, smid string, wasExisting bool, sum *ImportSummary) {
 	if sum.processedMessageIDs == nil {
 		sum.processedMessageIDs = make(map[string]struct{})
 	}
-	if _, counted := sum.processedMessageIDs[msg.SourceMessageID]; !counted {
-		sum.processedMessageIDs[msg.SourceMessageID] = struct{}{}
+	if _, counted := sum.processedMessageIDs[smid]; !counted {
+		sum.processedMessageIDs[smid] = struct{}{}
+		if cc.batchProcessed != nil {
+			*cc.batchProcessed = append(*cc.batchProcessed, smid)
+		}
 		sum.MessagesProcessed++
 		if wasExisting {
 			sum.MessagesUpdated++
@@ -1476,29 +1511,30 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 			sum.MessagesAdded++
 		}
 	}
-	return nil
 }
 
-// persistRecipients writes the shared sender and mention recipient sets.
-// Conversation membership remains in conversation_participants rather than
-// being fanned out into a "to" row on every channel message.
-func (imp *Importer) persistRecipients(ctx context.Context, room, messageID int64, m *Message, senderPID int64, toRecipients []messageRecipient) error {
-	var fromIDs []int64
-	var fromNames []string
+// buildMessageRecipients constructs the sender, direct-chat, and mention
+// recipient sets for PersistMessageContext. Newly inserted messages omit empty
+// sets because they have no prior rows to clear.
+func (imp *Importer) buildMessageRecipients(ctx context.Context, room int64, m *Message, senderPID int64, toRecipients []messageRecipient, wasExisting bool) ([]store.RecipientSet, error) {
+	var sets []store.RecipientSet
 	if senderPID != 0 {
 		senderName := imp.res.displayName(m.User)
 		if senderName == "" {
 			senderName = m.Username
 		}
-		fromIDs = append(fromIDs, senderPID)
-		fromNames = append(fromNames, senderName)
-	}
-	if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "from", fromIDs, fromNames); err != nil {
-		return err
+		sets = append(sets, store.RecipientSet{
+			Type:           "from",
+			ParticipantIDs: []int64{senderPID},
+			DisplayNames:   []string{senderName},
+		})
+	} else if wasExisting {
+		sets = append(sets, store.RecipientSet{Type: "from"})
 	}
 	// Direct-chat membership has a concrete addressee meaning. A nil slice
 	// means membership lookup failed, so preserve any prior snapshot; a
-	// successful empty snapshot (including a channel) deliberately clears it.
+	// successful empty snapshot (including a channel) clears prior rows on
+	// existing messages.
 	if toRecipients != nil {
 		var toIDs []int64
 		var toNames []string
@@ -1510,8 +1546,12 @@ func (imp *Importer) persistRecipients(ctx context.Context, room, messageID int6
 			toIDs = append(toIDs, id)
 			toNames = append(toNames, recipient.name)
 		}
-		if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames); err != nil {
-			return err
+		if len(toIDs) > 0 || wasExisting {
+			sets = append(sets, store.RecipientSet{
+				Type:           "to",
+				ParticipantIDs: toIDs,
+				DisplayNames:   toNames,
+			})
 		}
 	}
 
@@ -1520,7 +1560,7 @@ func (imp *Importer) persistRecipients(ctx context.Context, room, messageID int6
 	for _, uid := range m.MentionedUserIDs() {
 		pid, err := imp.res.resolveID(ctx, uid, room)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if pid == 0 {
 			continue
@@ -1528,21 +1568,25 @@ func (imp *Importer) persistRecipients(ctx context.Context, room, messageID int6
 		ids = append(ids, pid)
 		names = append(names, imp.res.displayName(uid))
 	}
-	return imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "mention", ids, names)
+	if len(ids) > 0 || wasExisting {
+		sets = append(sets, store.RecipientSet{
+			Type:           "mention",
+			ParticipantIDs: ids,
+			DisplayNames:   names,
+		})
+	}
+	return sets, nil
 }
 
-// persistReactions replaces the message's reactions from the embedded
-// aggregates. Slack reactions carry no timestamp; created_at approximates
-// with the target message's timestamp (cosmetic only). The API may truncate
-// a reaction's user list on very popular messages — the archived raw JSON
-// preserves the counts.
-func (imp *Importer) persistReactions(ctx context.Context, room, messageID int64, m *Message) error {
+// buildMessageReactions constructs the reaction replacement snapshot for
+// PersistMessageContext.
+func (imp *Importer) buildMessageReactions(ctx context.Context, room int64, m *Message) (*[]store.ReactionRef, error) {
 	var reactions []store.ReactionRef
 	for _, rc := range m.Reactions {
 		for _, uid := range rc.Users {
 			pid, err := imp.res.resolveID(ctx, uid, room)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if pid == 0 {
 				continue
@@ -1555,7 +1599,7 @@ func (imp *Importer) persistReactions(ctx context.Context, room, messageID int64
 			})
 		}
 	}
-	return imp.store.ReplaceReactionsContext(ctx, messageID, reactions)
+	return &reactions, nil
 }
 
 // checkpoint persists the sync state mid-run so an interrupted run resumes.

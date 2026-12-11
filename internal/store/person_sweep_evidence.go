@@ -783,7 +783,7 @@ func personSweepAuthorship(
 // the single list behind personSweepSourceAuthenticatesSender and the SQL
 // authorship predicate, so the two can never disagree.
 func personSweepAuthenticatedSenderSourceTypes() []string {
-	return []string{"apple_messages", "beeper", "discord", "discord_package", "facebook_messenger",
+	return []string{"apple_messages", "beeper", "discord", "discord_package", "facebook_messenger", "github",
 		"google_chat", "google_messages", "imazing_csv", "imessage", "inline", "instagram_export", "line", "matrix", "reddit", "signal", "slack", "slackdump",
 		"synctech-sms", "synctech_sms", "teams", "telegram", "telegram_sync", "whatsapp"}
 }

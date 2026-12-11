@@ -187,6 +187,7 @@ var KnownMessageTypes = []string{
 	"linkedin",
 	"irc",
 	"feed_item",
+	"github_thread", "github_comment", "github_review", "github_event",
 	"signal",
 	"instagram",
 }

@@ -104,6 +104,7 @@
   let totalFiles = $state(0);
   let filesLoading = $state(false);
   let filesError = $state('');
+  let filesAttempt = $state(0);
   let bodyHost = $state<HTMLDivElement>();
   let requestGeneration = 0;
   let requestController: AbortController | undefined;
@@ -137,6 +138,7 @@
 
   $effect(() => {
     void filesSelectionKey;
+    void filesAttempt;
     const selected = untrack(() => selection);
     void filesPredicateFingerprint;
     const currentPredicate = untrack(() => predicate);
@@ -246,6 +248,7 @@
           <p role="alert">
             {unavailable.message} Rebuild the cache with <code>{unavailable.recovery_action}</code>.
           </p>
+          {#if onRetry}<div><Button label="Retry" size="sm" surface="soft" onclick={onRetry} /></div>{/if}
         {:else}
           <div role={status === 'error' || status === 'missing' ? 'alert' : undefined}>
             <EmptyState
@@ -273,7 +276,7 @@
               {#if onReloadMeetings}<Button label="Reload meeting activity" size="sm" surface="soft" onclick={onReloadMeetings} />{/if}
             </div>
           {/if}
-          <AttachmentRail files={files} totalCount={totalFiles} loading={filesLoading} error={filesError} />
+          <AttachmentRail files={files} totalCount={totalFiles} loading={filesLoading} error={filesError} onRetry={() => filesAttempt += 1} />
         {:else if !selection.overview}
           <section class="pane-status">
             <p>No further detail is available for this group.</p>

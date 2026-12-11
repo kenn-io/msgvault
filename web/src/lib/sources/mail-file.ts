@@ -2,6 +2,7 @@ import { listMailFiles as listMailFilesRequest, runCLI } from '../api/generated/
 import type { MailFile } from '../api/generated/models/mailFile';
 import type { APIClient } from '../api/client';
 import { readCompletedCLIRun } from '../api/cli-run';
+import { messageCount } from '../util/format';
 
 export async function listMailFiles(client: APIClient): Promise<MailFile[]> {
   const result = await listMailFilesRequest(client);
@@ -26,6 +27,21 @@ export function mailFileNotFound(message: string): string | undefined {
   const quoted = /^file not found: ("(?:[^"\\\n]|\\.)*")/.exec(message)?.[1];
   if (quoted === undefined) return undefined;
   return `Can't find ${JSON.parse(quoted) as string} at that location. Check the path, or use Look in Downloads.`;
+}
+
+/**
+ * One sentence from the `Result:` line `import-mbox` and `import-pst` print right after their header (printImportResult in
+ * cmd/msgvault/cmd/import_mbox.go), or undefined when there is none. Only the first match counts, since text from the
+ * imported file prints later. The importer percent-encodes the file's base name; one that isn't UTF-8 shows encoded.
+ */
+export function importSummary(stdout: string): string | undefined {
+  const result = stdout.match(/^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m);
+  if (!result) return undefined;
+  const added = Number(result[1]);
+  let file = result[3];
+  try { file = decodeURIComponent(file); } catch { /* not UTF-8: keep the encoded name */ }
+  const sentence = added ? `Added ${messageCount(added).replace(/ (messages?)$/, ' new $1')} from “${file}”.` : `No new messages in “${file}”.`;
+  return result[2] === 'true' ? `${sentence} The importer reported errors. See Details.` : sentence;
 }
 
 /** Aborting the signal stops the import; a rerun resumes it. */

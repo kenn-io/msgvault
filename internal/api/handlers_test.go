@@ -4731,6 +4731,7 @@ func TestSchedulerJobNameForSource(t *testing.T) {
 		{"beeper", "beeper", "beeper-account-1", "beeper", true},
 		{"matrix", "matrix", "@archive:example.org", "matrix", true},
 		{"telegram sync", "telegram_sync", "user123", "telegram-sync", true},
+		{"github", "github", "123", "github", true},
 		{"telegram export", "telegram", "user123", "", false},
 		{"slack", "slack", "T01:U01", "slack", true},
 		{"account scheduler type", "gmail", "alice@example.com", "", false},

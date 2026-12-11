@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/signalandroid"
 )
 
@@ -148,7 +149,7 @@ func runSignalImport(cmd *cobra.Command, input string, flags importSignalFlags) 
 				postErr = sourceErr
 			} else {
 				phone := source.Identifier
-				confirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, phone, phone, "phone-e164", state.logger)
+				identityops.ConfirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, phone, phone, "phone-e164", state.logger)
 			}
 		}
 		if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
