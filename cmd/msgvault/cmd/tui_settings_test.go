@@ -437,5 +437,5 @@ func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
 	err := backend.RestartDaemon(t.Context())
 
 	require.Error(t, err)
-	assert.Equal(t, "msgvault is still restarting after 2 minutes; run msgvault daemon status to see when it's back", err.Error())
+	assert.Equal(t, "msgvault restart not confirmed after 2 minutes; it may still be restarting, may have stopped, or may not have received the request. Run msgvault daemon status on the computer running msgvault to check", err.Error())
 }

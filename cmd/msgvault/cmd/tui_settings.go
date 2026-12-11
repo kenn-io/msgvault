@@ -158,7 +158,7 @@ func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return errors.New("msgvault is still restarting after 2 minutes; run msgvault daemon status to see when it's back")
+			return errors.New("msgvault restart not confirmed after 2 minutes; it may still be restarting, may have stopped, or may not have received the request. Run msgvault daemon status on the computer running msgvault to check")
 		case <-ticker.C:
 		}
 		if id, err := b.instanceID(ctx); err == nil && id != current {
