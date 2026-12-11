@@ -1261,9 +1261,7 @@ func (m Model) handleDeleteResultKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	}
 	// Any other key dismisses the result
 	m.modal = modalNone
-	m.modalRetry = nil
 	m.modalResult = ""
-	m.pendingManifest = nil
 	return m, nil
 }
 
@@ -1470,7 +1468,6 @@ func (m Model) handleExportResultKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	}
 	// Any other key closes the result modal
 	m.modal = modalNone
-	m.modalRetry = nil
 	m.modalResultTitle = ""
 	m.modalResult = ""
 	return m, nil
@@ -1482,7 +1479,6 @@ func (m Model) handleErrorKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	// Any other key dismisses the error modal
 	m.modal = modalNone
-	m.modalRetry = nil
 	m.modalResult = ""
 	m.err = nil
 	return m, nil

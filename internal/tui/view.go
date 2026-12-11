@@ -1381,7 +1381,7 @@ func (m Model) modalHint(otherKeys, noRetry string) string {
 	if m.modalRetry == nil {
 		return noRetry
 	}
-	return "[r] Retry  [any other key] " + otherKeys
+	return "[r] Retry  [Any other key] " + otherKeys
 }
 
 // renderQuitConfirmModal renders the quit confirmation modal content.
