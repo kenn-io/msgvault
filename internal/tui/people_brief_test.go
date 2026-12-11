@@ -539,7 +539,11 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 			assert.Equal(test.ellipsis, strings.HasSuffix(plain, "… "+hint), plain)
 			assert.Equal(test.ellipsis, strings.Contains(plain, "…"), plain)
 			assert.Equal(!test.noHint, strings.Contains(line, model.styles.flash.Render(hint)))
-			assert.Equal(80, lipgloss.Width(model.renderInfoLine(line, false)))
+			rendered := model.renderInfoLine(line, false)
+			assert.Equal(80, lipgloss.Width(rendered))
+			final := strings.TrimSpace(stripANSI(rendered))
+			assert.True(strings.HasPrefix(final, test.prefix), final)
+			assert.Equal(!test.noHint, strings.HasSuffix(final, hint), final)
 		})
 	}
 }
