@@ -455,6 +455,11 @@ func preparePostgresFTSDoc(doc FTSDoc) (FTSDoc, []string) {
 	doc.ToAddrs = prepare(doc.ToAddrs)
 	doc.CcAddrs = prepare(doc.CcAddrs)
 	doc.voice = prepare(doc.voice)
+	// Reaching 256 occurrences of even a single-byte token separated by spaces
+	// requires at least 511 bytes across the indexed fields.
+	if len(doc.Subject)+len(doc.FromAddr)+len(doc.ToAddrs)+len(doc.CcAddrs)+len(doc.Body)+len(doc.voice) < 511 {
+		return doc, nil
+	}
 	fields := []string{doc.Subject, doc.FromAddr, doc.ToAddrs, doc.CcAddrs, doc.Body, doc.voice}
 	counts := make(map[string]int)
 	positions := 5 // Separator lexemes between the six fields.

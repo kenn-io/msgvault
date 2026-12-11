@@ -28,6 +28,91 @@ type ConversationParticipantResolution struct {
 	ByPhone             bool
 }
 
+// ResolveConversationParticipantsContext resolves a batch of already-admitted
+// room participants in one shared policy transaction and falls back to
+// ResolveConversationParticipantContext for any participant that still requires
+// an identity or observation write.
+func (s *Store) ResolveConversationParticipantsContext(
+	ctx context.Context,
+	room int64,
+	inputs []ConversationParticipantIdentity,
+) ([]ConversationParticipantResolution, error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	normalized := make([]ConversationParticipantIdentity, len(inputs))
+	for i, in := range inputs {
+		in.IdentifierType = strings.TrimSpace(in.IdentifierType)
+		in.IdentifierValue = strings.TrimSpace(in.IdentifierValue)
+		in.DisplayName = strings.TrimSpace(in.DisplayName)
+		in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+		if in.IdentifierType == "" || in.IdentifierValue == "" {
+			return nil, errors.New("identifier type and value are required")
+		}
+		normalized[i] = in
+	}
+	results := make([]ConversationParticipantResolution, len(normalized))
+	resolved := make([]bool, len(normalized))
+
+	if writableSnapshot(ctx, s.db.DB) == nil {
+		err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
+			if err := s.CheckConversationPolicyPublicationTx(ctx, tx.Tx, nil); err != nil {
+				return err
+			}
+			var full bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`, room).Scan(&full); err != nil {
+				return err
+			}
+			if !full {
+				return ErrConversationPolicyStale
+			}
+			for i, input := range normalized {
+				var previous int64
+				var previousEmail, previousPhone, previousDisplayName string
+				err := tx.QueryRowContext(ctx,
+					`SELECT p.id,COALESCE(p.email_address,''),COALESCE(p.phone_number,''),COALESCE(p.display_name,'') FROM participant_identifiers pi JOIN participants p ON p.id=pi.participant_id WHERE pi.identifier_type=? AND pi.identifier_value=?`,
+					input.IdentifierType, input.IdentifierValue,
+				).Scan(&previous, &previousEmail, &previousPhone, &previousDisplayName)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				byPhone, ok := conversationParticipantFastPathEligible(input, previousEmail, previousPhone, previousDisplayName)
+				if !ok {
+					continue
+				}
+				observed, err := s.admittedConversationObservationsPresentTx(ctx, tx, room, previous, previousDisplayName, input)
+				if err != nil {
+					return err
+				}
+				if !observed {
+					continue
+				}
+				results[i] = ConversationParticipantResolution{ParticipantID: previous, ByPhone: byPhone}
+				resolved[i] = true
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	for i, input := range normalized {
+		if resolved[i] {
+			continue
+		}
+		res, err := s.ResolveConversationParticipantContext(ctx, room, input)
+		if err != nil {
+			return nil, err
+		}
+		results[i] = res
+	}
+	return results, nil
+}
+
 // ResolveConversationParticipantContext admits all automatic rich identity
 // writes against their actual originating room in one caller transaction.
 // ErrConversationPolicyStale means the importer should retain text using a bare

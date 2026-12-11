@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -250,4 +251,244 @@ func TestPersistMessageOnFTSError(t *testing.T) {
 	assert.Contains(t, ids, "fts-warn-continue")
 	assert.NotContains(t, ids, "fts-callback-abort")
 	assert.NotContains(t, ids, "fts-default-abort")
+}
+
+func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	require.NoError(t, st.EnableEmbeddingChangeJournal(t.Context()))
+
+	source, err := st.GetOrCreateSource("slack", "T01:UOWNER")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(source.ID, "owner@example.com", "manual"))
+	conv, err := st.EnsureConversationWithType(source.ID, "C01", "channel", "general")
+	require.NoError(t, err)
+	ownerPID, err := st.EnsureParticipant("owner@example.com", "Owner", "example.com")
+	require.NoError(t, err)
+	otherPID, err := st.EnsureParticipant("other@example.com", "Other", "example.com")
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	r1 := []store.ReactionRef{{ParticipantID: otherPID, Type: "emoji", Value: "thumbsup", CreatedAt: now}}
+	rEmpty := []store.ReactionRef{}
+
+	// Initial insert batch of 3 messages (owner, other with hidden HTML + edited + reaction, bodyless).
+	initial := []*store.MessagePersistData{
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv, SourceMessageID: "b-1",
+				MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerPID, Valid: true},
+				SentAt: sql.NullTime{Time: now, Valid: true},
+			},
+			BodyText:       sql.NullString{String: "owner initial text", Valid: true},
+			RawMIME:        []byte(`{"ts":"1"}`),
+			RawFormat:      "slack_json",
+			Recipients:     []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{ownerPID}, DisplayNames: []string{"Owner"}}},
+			Reactions:      &rEmpty,
+			PreserveLabels: true,
+			FTS:            &store.FTSDoc{Body: "owner initial text", FromAddr: "Owner"},
+		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv, SourceMessageID: "b-2",
+				MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+				SentAt: sql.NullTime{Time: now.Add(time.Second), Valid: true},
+			},
+			BodyText:       sql.NullString{String: "other message", Valid: true},
+			BodyHTML:       sql.NullString{String: `<span style="display:none">secret</span>visible`, Valid: true},
+			RawMIME:        []byte(`{"ts":"2"}`),
+			RawFormat:      "slack_json",
+			Recipients:     []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{otherPID}, DisplayNames: []string{"Other"}}},
+			Reactions:      &r1,
+			Edited:         true,
+			PreserveLabels: true,
+			FTS:            &store.FTSDoc{Body: "other message", FromAddr: "Other"},
+		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv, SourceMessageID: "b-3",
+				MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+				SentAt: sql.NullTime{Time: now.Add(2 * time.Second), Valid: true},
+			},
+			RawMIME:        []byte(`{"ts":"3"}`),
+			RawFormat:      "slack_json",
+			Reactions:      &rEmpty,
+			PreserveLabels: true,
+			FTS:            &store.FTSDoc{Body: "", FromAddr: "Other"},
+		},
+	}
+	ids, err := st.PersistMessagesContext(t.Context(), initial)
+	require.NoError(t, err)
+	require.Len(t, ids, 3)
+	assert.Equal(t, int64(1), initial[1].ReactionsAdded)
+
+	// Verify insert columns: is_from_me, is_edited, hidden_text_present, embedding_revision, FTS, raw.
+	var fromMe1, edited1, hidden1 bool
+	var embRev1 int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_from_me, is_edited, hidden_text_present, embedding_revision FROM messages WHERE id = ?`), ids[0]).Scan(&fromMe1, &edited1, &hidden1, &embRev1))
+	assert.True(t, fromMe1)
+	assert.False(t, edited1)
+	assert.False(t, hidden1)
+	assert.Equal(t, int64(1), embRev1)
+
+	var fromMe2, edited2, hidden2 bool
+	var embRev2 int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_from_me, is_edited, hidden_text_present, embedding_revision FROM messages WHERE id = ?`), ids[1]).Scan(&fromMe2, &edited2, &hidden2, &embRev2))
+	assert.False(t, fromMe2)
+	assert.True(t, edited2)
+	assert.True(t, hidden2)
+	assert.Equal(t, int64(1), embRev2)
+
+	raw2, err := st.GetMessageRawContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ts":"2"}`, string(raw2))
+
+	_, found, err := st.SearchMessages("initial", 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), found)
+
+	// Mixed update + insert batch: b-1 unchanged, b-2 body edited + reaction swapped + mention added, b-4 new.
+	r2 := []store.ReactionRef{{ParticipantID: ownerPID, Type: "emoji", Value: "rocket", CreatedAt: now}}
+	mixed := []*store.MessagePersistData{
+		initial[0],
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv, SourceMessageID: "b-2",
+				MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+				SentAt: sql.NullTime{Time: now.Add(time.Second), Valid: true},
+			},
+			BodyText:       sql.NullString{String: "updated searchword", Valid: true},
+			RawMIME:        []byte(`{"ts":"2","v":2}`),
+			RawFormat:      "slack_json",
+			Recipients:     []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{otherPID}, DisplayNames: []string{"Other"}}, {Type: "mention", ParticipantIDs: []int64{ownerPID}, DisplayNames: []string{"Owner"}}},
+			Reactions:      &r2,
+			PreserveLabels: true,
+			FTS:            &store.FTSDoc{Body: "updated searchword", FromAddr: "Other"},
+		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv, SourceMessageID: "b-4",
+				MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerPID, Valid: true},
+				SentAt: sql.NullTime{Time: now.Add(3 * time.Second), Valid: true},
+			},
+			BodyText:       sql.NullString{String: "fourth freshword", Valid: true},
+			RawMIME:        []byte(`{"ts":"4"}`),
+			RawFormat:      "slack_json",
+			Reactions:      &rEmpty,
+			PreserveLabels: true,
+			FTS:            &store.FTSDoc{Body: "fourth freshword", FromAddr: "Owner"},
+		},
+	}
+	ids2, err := st.PersistMessagesContext(t.Context(), mixed)
+	require.NoError(t, err)
+	assert.Equal(t, ids[0], ids2[0])
+	assert.Equal(t, ids[1], ids2[1])
+	assert.NotZero(t, ids2[2])
+	assert.Equal(t, int64(1), mixed[1].ReactionsAdded)
+
+	// b-2 must preserve is_edited=true, bump embedding_revision to 2, clear hidden_text_present, update FTS + reactions + mentions.
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT is_edited, hidden_text_present, embedding_revision FROM messages WHERE id = ?`), ids[1]).Scan(&edited2, &hidden2, &embRev2))
+	assert.True(t, edited2)
+	assert.False(t, hidden2)
+	assert.Equal(t, int64(2), embRev2)
+
+	var reactionVal string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT reaction_value FROM reactions WHERE message_id = ?`), ids[1]).Scan(&reactionVal))
+	assert.Equal(t, "rocket", reactionVal)
+
+	var mentionCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT COUNT(*) FROM message_recipients WHERE message_id = ? AND recipient_type = 'mention'`), ids[1]).Scan(&mentionCount))
+	assert.Equal(t, 1, mentionCount)
+
+	_, foundUpdated, err := st.SearchMessages("searchword", 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), foundUpdated)
+	_, foundFourth, err := st.SearchMessages("freshword", 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), foundFourth)
+
+	// Embedding journal must have captured inserts and body update.
+	changes, err := st.ScanEmbeddingChanges(t.Context(), 0, 50)
+	require.NoError(t, err)
+	assert.NotEmpty(t, changes)
+}
+
+func TestPersistMessagesBatchFallsBackOnReclassification(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UOWNER")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "general")
+	require.NoError(t, err)
+
+	meetingID, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: source.ID, ConversationID: conv,
+			SourceMessageID: "batch-reclass-1", MessageType: "meeting_transcript",
+		},
+		BodyText:       sql.NullString{String: "notes", Valid: true},
+		PreserveLabels: true,
+	})
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		INSERT INTO meeting_details (message_id, projection_version, content_hash, content_json, action_coverage, transcript_state)
+		VALUES (?, 1, 'hash', '{}', 'none', 'none')
+		ON CONFLICT (message_id) DO UPDATE SET content_hash = excluded.content_hash`), meetingID)
+	require.NoError(t, err)
+
+	_, err = st.PersistMessagesContext(t.Context(), []*store.MessagePersistData{
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "batch-reclass-1", MessageType: "slack",
+			},
+			BodyText:       sql.NullString{String: "now slack", Valid: true},
+			PreserveLabels: true,
+		},
+		{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv,
+				SourceMessageID: "batch-reclass-2", MessageType: "slack",
+			},
+			BodyText:       sql.NullString{String: "second slack", Valid: true},
+			PreserveLabels: true,
+		},
+	})
+	require.NoError(t, err)
+
+	var meetingRows int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT COUNT(*) FROM meeting_details WHERE message_id = ?`), meetingID).Scan(&meetingRows))
+	assert.Zero(t, meetingRows)
+}
+
+func TestResolveConversationParticipantsBatch(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UOWNER")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "general")
+	require.NoError(t, err)
+
+	inputs := []store.ConversationParticipantIdentity{
+		{IdentifierType: "slack", IdentifierValue: "T01:UA", DisplayName: "Alice", Email: "alice@example.com"},
+		{IdentifierType: "slack", IdentifierValue: "T01:UB", DisplayName: "Bob", Email: "bob@example.com"},
+	}
+	// First call admits both participants (write path).
+	first, err := st.ResolveConversationParticipantsContext(t.Context(), conv, inputs)
+	require.NoError(t, err)
+	require.Len(t, first, 2)
+	assert.NotZero(t, first[0].ParticipantID)
+	assert.NotZero(t, first[1].ParticipantID)
+	assert.NotEqual(t, first[0].ParticipantID, first[1].ParticipantID)
+
+	// Second call hits the single shared-transaction fast path and returns identical IDs.
+	second, err := st.ResolveConversationParticipantsContext(t.Context(), conv, inputs)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
 }

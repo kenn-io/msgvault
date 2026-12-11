@@ -2587,6 +2587,16 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 	ids := make([]int64, len(batch))
 	calendarRaws := make([][]byte, len(batch))
 	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {
+		if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
+			batchIDs, handled, err := s.persistMessagesBatchPG(ctx, tx, batch)
+			if err != nil {
+				return err
+			}
+			if handled {
+				copy(ids, batchIDs)
+				return nil
+			}
+		}
 		for i, data := range batch {
 			id, err := s.persistMessageWithParticipantsTx(
 				ctx, tx, nil, nil, func([]int64) *MessagePersistData { return data }, nil, s.persistMessageSnapshotAfter,
@@ -4434,6 +4444,33 @@ func (s *Store) ClearMessageDeletedFromSourceContext(ctx context.Context, source
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return s.clearMessageDeletedFromSourceTx(ctx, tx, `source_id = ? AND source_message_id = ?`, sourceID, sourceMessageID)
+	})
+}
+
+// ClearMessagesDeletedFromSourceBatchContext clears stale source-deletion marks
+// for multiple messages in one transaction.
+func (s *Store) ClearMessagesDeletedFromSourceBatchContext(ctx context.Context, sourceID int64, sourceMessageIDs []string) error {
+	if len(sourceMessageIDs) == 0 {
+		return nil
+	}
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if s.IsPostgreSQL() {
+			_, err := tx.ExecContext(ctx,
+				`UPDATE messages SET deleted_from_source_at = NULL
+				 WHERE deleted_from_source_at IS NOT NULL AND source_id = ? AND source_message_id = ANY(?::text[])`,
+				sourceID, sourceMessageIDs,
+			)
+			return err
+		}
+		for _, smid := range sourceMessageIDs {
+			if err := s.clearMessageDeletedFromSourceTx(ctx, tx, `source_id = ? AND source_message_id = ?`, sourceID, smid); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -8939,6 +8976,48 @@ func (s *Store) MessageSlackAttachmentsContext(ctx context.Context, messageID in
 		}
 	}
 	return refs, nil
+}
+
+// MessagesWithSlackAttachmentsContext returns the subset of messageIDs that
+// currently have at least one Slack attachment row.
+func (s *Store) MessagesWithSlackAttachmentsContext(ctx context.Context, messageIDs []int64) (map[int64]bool, error) {
+	if len(messageIDs) == 0 {
+		return map[int64]bool{}, nil
+	}
+	db := ReadDBContext(ctx, s.db.DB)
+	var rows *sql.Rows
+	var err error
+	if s.IsPostgreSQL() {
+		rows, err = db.QueryContext(ctx, s.Rebind(
+			`SELECT message_id FROM attachments WHERE message_id = ANY(?::bigint[]) AND source_attachment_id LIKE 'slack:%' GROUP BY message_id`),
+			messageIDs,
+		)
+	} else {
+		args := make([]any, len(messageIDs))
+		for i, id := range messageIDs {
+			args[i] = id
+		}
+		rows, err = db.QueryContext(ctx,
+			`SELECT message_id FROM attachments WHERE message_id IN (`+sqlPlaceholders(len(messageIDs))+`) AND source_attachment_id LIKE 'slack:%' GROUP BY message_id`,
+			args...,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check Slack attachments batch: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	has := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan Slack attachment message id: %w", err)
+		}
+		has[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate Slack attachment message ids: %w", err)
+	}
+	return has, nil
 }
 
 // ReplaceMessageLinkAttachments replaces URL-backed attachment rows for a message.

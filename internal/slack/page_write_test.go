@@ -391,6 +391,7 @@ func TestProcessPageReResolvesParticipantsAcrossBatches(t *testing.T) {
 	// Leave UA without an email so merging its bare Slack participant into
 	// targetID keeps targetID as the surviving participant on batch 2.
 	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{DisplayName: "Alice"}}
+	imp.res.users["UB"] = User{ID: "UB", Profile: UserProfile{Email: "ub@example.com", DisplayName: "Bob"}}
 	cc := &convScope{
 		sourceID:  source.ID,
 		convID:    conv,
@@ -413,6 +414,13 @@ func TestProcessPageReResolvesParticipantsAcrossBatches(t *testing.T) {
 			Text: "batch 2 after participant merge",
 			Raw:  []byte(`{"type":"message","ts":"501.000001"}`),
 		},
+		{
+			Type: "message",
+			TS:   "502.000001",
+			User: "UB",
+			Text: "batch 3 with distinct sender after re-resolution",
+			Raw:  []byte(`{"type":"message","ts":"502.000001"}`),
+		},
 	}
 	require.NoError(t, imp.processPage(t.Context(), cc, msgs, &ImportSummary{}))
 	require.True(t, merged, "media download must trigger inter-batch participant merge")
@@ -424,4 +432,9 @@ func TestProcessPageReResolvesParticipantsAcrossBatches(t *testing.T) {
 			source.ID, smid).Scan(&senderID))
 		assert.Equal(t, targetID, senderID, "message %s must point to surviving merged participant", smid)
 	}
+	var batch3Sender int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
+		source.ID, "C01:502.000001").Scan(&batch3Sender))
+	assert.Positive(t, batch3Sender, "batch 3 sender must stay resolved after mid-page refresh")
 }

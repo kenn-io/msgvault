@@ -2,21 +2,21 @@ package slack
 
 import (
 	"context"
+	"fmt"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // pageWriteBatchSize caps how many Slack messages commit in one source write
-// transaction. Keeping each transaction bounded prevents large Slack pages from
-// holding row-exclusive table locks and crossing slow-transaction thresholds
-// over networked PostgreSQL while retaining batch WAL savings on SQLite.
-// Overridable in tests.
-var pageWriteBatchSize = 20
+// transaction. Multi-row batch persistence keeps each 50-message transaction
+// to ~10 SQL statements over PostgreSQL while retaining batch WAL savings on
+// SQLite. Overridable in tests.
+var pageWriteBatchSize = 50
 
 // pageWriteBatchBudget caps how long a single source write transaction keeps
 // accepting additional messages before committing and starting a fresh batch.
-// Checking elapsed time after each message bounds transaction duration well
-// below the 1000ms slow-transaction warning threshold even during elevated DB
-// round-trip latency. Overridable in tests.
+// Overridable in tests.
 var pageWriteBatchBudget = 250 * time.Millisecond
 
 type pageMedia struct {
@@ -66,17 +66,19 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSu
 	return nil
 }
 
-// writePageBatches persists msgs in bounded source write transactions,
-// resolving each batch's participants right before opening its transaction so
-// concurrent participant merges between batches cannot leave stale IDs in
-// imp.res.page.
+// writePageBatches persists msgs in bounded source write transactions.
+// Participants are resolved once for the page and re-resolved before a later
+// batch only when IdentityRevision advances (such as from a concurrent
+// participant merge during post-commit media downloads).
 func (imp *Importer) writePageBatches(
 	ctx context.Context,
 	cc *convScope,
 	msgs []Message,
+	existing map[string]int64,
 	sum *ImportSummary,
 	onBatch func() func(),
-	each func(ctx context.Context, m *Message) error,
+	beforeMsg func(*Message),
+	afterMsg func(*Message),
 ) error {
 	if len(msgs) == 0 {
 		return nil
@@ -85,11 +87,35 @@ func (imp *Importer) writePageBatches(
 	if batchSize <= 0 {
 		batchSize = len(msgs)
 	}
+	// Read IdentityRevision before resolving so any concurrent participant merge
+	// during or after resolvePage advances the revision and forces a refresh on
+	// the next batch.
+	resolvedRev, err := imp.store.IdentityRevisionContext(ctx)
+	if err != nil {
+		return err
+	}
+	if err := imp.res.resolvePage(ctx, cc.convID, msgs); err != nil {
+		return err
+	}
+	resolvedPage := imp.res.page
+	imp.res.page = nil
 	defer func() { imp.res.page = nil }()
+
 	for idx := 0; idx < len(msgs); {
 		end := min(idx+batchSize, len(msgs))
-		if err := imp.res.resolvePage(ctx, cc.convID, msgs[idx:end]); err != nil {
-			return err
+		if idx > 0 {
+			curRev, err := imp.store.IdentityRevisionContext(ctx)
+			if err != nil {
+				return err
+			}
+			if curRev != resolvedRev {
+				if err := imp.res.resolvePage(ctx, cc.convID, msgs[idx:]); err != nil {
+					return err
+				}
+				resolvedPage = imp.res.page
+				imp.res.page = nil
+				resolvedRev = curRev
+			}
 		}
 		var rollback func()
 		if onBatch != nil {
@@ -97,17 +123,40 @@ func (imp *Importer) writePageBatches(
 		}
 		batchStart := imp.currentTime()
 		next := idx
+		imp.res.page = resolvedPage
 		err := imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 			next = idx
-			for next < end {
-				if err := each(ctx, &msgs[next]); err != nil {
-					return err
+			if !imp.store.IsPostgreSQL() {
+				for next < end {
+					m := &msgs[next]
+					if beforeMsg != nil {
+						beforeMsg(m)
+					}
+					if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
+						return err
+					}
+					if afterMsg != nil {
+						afterMsg(m)
+					}
+					next++
+					if next < end && imp.batchBudgetExceeded(batchStart) {
+						break
+					}
 				}
-				next++
-				if next < end && imp.batchBudgetExceeded(batchStart) {
+				return nil
+			}
+			chunkEnd := idx
+			for chunkEnd < end {
+				chunkEnd++
+				if chunkEnd < end && imp.batchBudgetExceeded(batchStart) {
 					break
 				}
 			}
+			chunk := msgs[idx:chunkEnd]
+			if err := imp.persistMessageBatch(ctx, cc, chunk, existing, sum, beforeMsg, afterMsg); err != nil {
+				return err
+			}
+			next = chunkEnd
 			return nil
 		})
 		imp.res.page = nil
@@ -117,7 +166,123 @@ func (imp *Importer) writePageBatches(
 			}
 			return err
 		}
+		if pageWriteBatchBudget > 0 && batchSize > 1 && imp.currentTime().Sub(batchStart) >= pageWriteBatchBudget {
+			batchSize = max(batchSize/2, 1)
+		}
 		idx = next
+	}
+	return nil
+}
+
+// persistMessageBatch writes a batch of Slack messages inside an open source
+// write transaction, batching PersistMessagesContext and auxiliary lookups
+// when no tombstone shortcut is present.
+func (imp *Importer) persistMessageBatch(
+	ctx context.Context,
+	cc *convScope,
+	chunk []Message,
+	existing map[string]int64,
+	sum *ImportSummary,
+	beforeMsg func(*Message),
+	afterMsg func(*Message),
+) error {
+	if len(chunk) == 1 || !imp.store.IsPostgreSQL() {
+		for i := range chunk {
+			m := &chunk[i]
+			if beforeMsg != nil {
+				beforeMsg(m)
+			}
+			if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
+				return err
+			}
+			if afterMsg != nil {
+				afterMsg(m)
+			}
+		}
+		return nil
+	}
+	for i := range chunk {
+		if chunk[i].Subtype == "tombstone" {
+			for j := range chunk {
+				m := &chunk[j]
+				if beforeMsg != nil {
+					beforeMsg(m)
+				}
+				if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
+					return err
+				}
+				if afterMsg != nil {
+					afterMsg(m)
+				}
+			}
+			return nil
+		}
+	}
+
+	prepared := make([]preparedSlackMessage, len(chunk))
+	batchData := make([]*store.MessagePersistData, len(chunk))
+	var existingLiveSMIDs []string
+	var existingNoFileIDs []int64
+	for i := range chunk {
+		m := &chunk[i]
+		if beforeMsg != nil {
+			beforeMsg(m)
+		}
+		p, err := imp.prepareSlackMessage(ctx, cc, m, existing, sum)
+		if err != nil {
+			return err
+		}
+		prepared[i] = p
+		batchData[i] = p.data
+		if p.wasExisting {
+			existingLiveSMIDs = append(existingLiveSMIDs, p.data.Message.SourceMessageID)
+			if !cc.filesHandledExternally && len(m.Files) == 0 {
+				if id := existing[p.data.Message.SourceMessageID]; id != 0 {
+					existingNoFileIDs = append(existingNoFileIDs, id)
+				}
+			}
+		}
+	}
+
+	ids, err := imp.store.PersistMessagesContext(ctx, batchData)
+	if err != nil {
+		return err
+	}
+	for i, p := range prepared {
+		existing[p.data.Message.SourceMessageID] = ids[i]
+	}
+
+	if len(existingLiveSMIDs) > 0 {
+		if err := imp.store.ClearMessagesDeletedFromSourceBatchContext(ctx, cc.sourceID, existingLiveSMIDs); err != nil {
+			return fmt.Errorf("clear Slack message tombstones: %w", err)
+		}
+	}
+	var hasSlackAtt map[int64]bool
+	if len(existingNoFileIDs) > 0 {
+		hasSlackAtt, err = imp.store.MessagesWithSlackAttachmentsContext(ctx, existingNoFileIDs)
+		if err != nil {
+			return fmt.Errorf("check Slack attachments: %w", err)
+		}
+	}
+
+	for i := range chunk {
+		m := &chunk[i]
+		p := prepared[i]
+		msgID := ids[i]
+		if !cc.filesHandledExternally && (len(m.Files) > 0 || hasSlackAtt[msgID]) {
+			if err := imp.stageOrPersistMessageFiles(ctx, cc, msgID, m, sum); err != nil {
+				return err
+			}
+		}
+		if m.IsThreadReply() && !p.replyLinked {
+			if err := imp.store.SetReplyToContext(ctx, cc.sourceID, sourceMessageID(cc.channelID, m.TS), sourceMessageID(cc.channelID, m.ThreadTS)); err != nil {
+				return fmt.Errorf("link thread reply: %w", err)
+			}
+		}
+		imp.recordProcessedMessage(cc, p.data.Message.SourceMessageID, p.wasExisting, sum)
+		if afterMsg != nil {
+			afterMsg(m)
+		}
 	}
 	return nil
 }
@@ -132,7 +297,5 @@ func (imp *Importer) processPage(ctx context.Context, cc *convScope, msgs []Mess
 	if err != nil {
 		return err
 	}
-	return imp.writePageBatches(ctx, cc, msgs, sum, nil, func(ctx context.Context, m *Message) error {
-		return imp.processMessageWithExisting(ctx, cc, m, existing, sum)
-	})
+	return imp.writePageBatches(ctx, cc, msgs, existing, sum, nil, nil, nil)
 }
