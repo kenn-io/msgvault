@@ -763,8 +763,8 @@ jobs:
           $packages = go list -tags "fts5 sqlite_vec" ./... |
             Where-Object { $_ -notin $separatePackages }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=2 --rerun-fails-report gotestsum/windows-reruns.txt `
-            --packages "$packages" -- -timeout 20m -tags "fts5 sqlite_vec"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows.json" `
+            --packages "$packages" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Upload test events
         if: always()
@@ -879,8 +879,8 @@ jobs:
           CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=2 --rerun-fails-report gotestsum/windows-slow-reruns.txt
-          --packages "./internal/api ./internal/importer ./scripts" -- -timeout 9m -tags "fts5 sqlite_vec"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-slow-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-slow.json"
+          --packages "./internal/api ./internal/importer ./scripts" -- -shuffle=on -timeout 9m -tags "fts5 sqlite_vec"
 
       - name: Check for test reruns
         if: always()
@@ -978,8 +978,8 @@ jobs:
         shell: pwsh
         env: *windows-test-env
         run: |
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=2 --rerun-fails-report gotestsum/windows-additional-reruns.txt `
-            --packages "${{ matrix.extra_packages }}" -- -timeout 20m -tags "fts5 sqlite_vec"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-additional-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-additional.json" `
+            --packages "${{ matrix.extra_packages }}" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Upload test events
         if: failure() || github.run_attempt > 1 || matrix.extra_packages
@@ -1091,9 +1091,9 @@ jobs:
       # the Makefile comment for the arithmetic.
       - name: Test (pgvector-tagged)
         run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=2 --rerun-fails-report gotestsum/pgvector-reruns.txt
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
           --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/..." --
-          -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
+          -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Check for test reruns
         if: always()
