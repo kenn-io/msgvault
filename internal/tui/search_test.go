@@ -469,13 +469,16 @@ func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 		name         string
 		level        viewLevel
 		remoteDaemon bool
+		width        int
 	}{
-		{name: "message list", level: levelMessageList},
-		{name: "message list remote daemon", level: levelMessageList, remoteDaemon: true},
-		{name: "aggregate list", level: levelAggregates},
+		{name: "message list", level: levelMessageList, width: 80},
+		{name: "message list 100 columns", level: levelMessageList, width: 100},
+		{name: "message list remote daemon", level: levelMessageList, remoteDaemon: true, width: 80},
+		{name: "message list remote daemon 100 columns", level: levelMessageList, remoteDaemon: true, width: 100},
+		{name: "aggregate list", level: levelAggregates, width: 80},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			model := NewBuilder().WithLevel(tc.level).WithSize(80, 24).Build()
+			model := NewBuilder().WithLevel(tc.level).WithSize(tc.width, 24).Build()
 			model.semanticSearch = &recordingSemanticSearcher{err: vector.ErrNotEnabled}
 			model.remoteDaemon = tc.remoteDaemon
 			model.activateInlineSearch("search")
@@ -488,8 +491,9 @@ func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 			require.NotEmpty(t, model.inlineSearchError)
 			screen := stripANSI(model.View().Content)
 			assert.Contains(t, screen, "msgvault setup providers")
-			if !tc.remoteDaemon { // the longer remote hint leaves too little room at 80 columns
-				assert.Contains(t, screen, "invoice", "the typed query stays on screen")
+			assert.Contains(t, screen, "/> invoice", "the typed query stays on screen")
+			if tc.level == levelMessageList {
+				assert.Contains(t, screen, "[Semantic", "the search mode stays on screen")
 			}
 		})
 	}

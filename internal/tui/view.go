@@ -472,7 +472,7 @@ func (m Model) aggregateTableView() string {
 	// Info line - show inline search bar when active, search filter when searching, otherwise blank
 	var infoContent string
 	if m.inlineSearchActive {
-		infoContent = m.inlineSearchLine("")
+		infoContent = m.inlineSearchLine("", "")
 	} else if m.searchQuery != "" {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 	} else if m.loading && m.analyticsNotice != "" {
@@ -660,15 +660,15 @@ func (m Model) messageListView() string {
 	// Info line - show inline search bar when active, search info when searching, otherwise blank
 	var infoContent string
 	if m.inlineSearchActive {
-		modeTag := "[Fast]"
+		modeTag, shortTag := "[Fast]", "[Fast]"
 		switch m.searchMode {
 		case searchModeFast:
 		case searchModeDeep:
-			modeTag = "[Deep]"
+			modeTag, shortTag = "[Deep]", "[Deep]"
 		case searchModeSemantic:
-			modeTag = "[Semantic: active messages only]"
+			modeTag, shortTag = "[Semantic: active messages only]", "[Semantic]"
 		}
-		infoContent = m.inlineSearchLine(modeTag)
+		infoContent = m.inlineSearchLine(modeTag, shortTag)
 	} else if m.deletionLoading {
 		infoContent = " Resolving all deletion matches…"
 	} else if m.searchQuery != "" {
@@ -1180,20 +1180,59 @@ func (m Model) spinnerIndicator() string {
 }
 
 // inlineSearchLine renders the open search bar after modeTag, with any live
-// search error beside it. The input shrinks to make room for the error; when
-// the line still can't hold both, the error and its fix lead the line.
-func (m Model) inlineSearchLine(modeTag string) string {
+// search error beside it. The mode tag and the typed query stay on screen:
+// when the line runs short, the tag shrinks to shortTag and the error drops
+// its leading clauses so the fix it names at its end stays visible.
+func (m Model) inlineSearchLine(modeTag, shortTag string) string {
 	input := m.searchInput
 	if m.inlineSearchError == "" {
 		return modeTag + "/" + input.View()
 	}
+	line := max(m.width-2, 1)
 	// The input draws one cell past its width for the cursor.
-	room := max(m.width-2, 1) - lipgloss.Width(modeTag+"/"+input.Prompt+"   "+m.inlineSearchError)
-	if room <= lipgloss.Width(input.Value()) {
-		return m.inlineSearchError + "  /" + input.View()
+	query := max(min(lipgloss.Width(input.Value()), input.Width()), 1)
+	fixed := func(tag string) int { return lipgloss.Width(tag+"/"+input.Prompt+"  ") + query + 1 }
+	errText := m.inlineSearchError
+	if fixed(modeTag)+lipgloss.Width(errText) > line {
+		modeTag = shortTag
 	}
-	input.SetWidth(min(room, input.Width()))
-	return modeTag + "/" + input.View() + "  " + m.inlineSearchError
+	// A long query gives up input cells before the error loses its fix.
+	fix := lipgloss.Width(searchErrorTail(errText, 0))
+	errText = searchErrorTail(errText, max(line-fixed(modeTag), min(fix, line/2)))
+	width := line - lipgloss.Width(modeTag+"/"+input.Prompt+"  "+errText) - 1
+	if errText != m.inlineSearchError {
+		width = min(width, query) // keep the trimmed error beside the query
+	}
+	input.SetWidth(max(min(width, input.Width()), 1))
+	input.SetCursor(input.Position()) // scroll the narrower input to the cursor
+	return modeTag + "/" + input.View() + "  " + errText
+}
+
+// searchErrorTail fits err into room cells by dropping its leading clauses,
+// those ending in ": " or "; ", and then any leading cells, marking the cut
+// with an ellipsis. With room 0 it returns the shortest clause form.
+// For example, "vector search not enabled; on the daemon host: msgvault setup
+// providers" first loses "vector search not enabled; ", then "on the daemon
+// host: ".
+func searchErrorTail(err string, room int) string {
+	if lipgloss.Width(err) <= room {
+		return err
+	}
+	rest := err
+	for {
+		i := strings.IndexAny(rest, ":;")
+		if i < 0 || i+2 > len(rest) || rest[i+1] != ' ' {
+			break
+		}
+		rest = strings.TrimPrefix(rest[i+2:], "— ")
+		if lipgloss.Width("…"+rest) <= room {
+			return "…" + rest
+		}
+	}
+	if room == 0 {
+		return "…" + rest
+	}
+	return ansi.TruncateLeft(rest, lipgloss.Width(rest)-room+1, "…")
 }
 
 // renderInfoLine renders the info/notification line with optional right-aligned loading spinner.
