@@ -1350,12 +1350,14 @@ it.each([
   { provider: 'built-in', local: { enabled: true, provider: 'builtin' } },
 ] as const)('offers Retry on the $provider row when a failed build leaves no Build index', async ({ local }) => {
   let runs = 0;
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
     // The failed build left an unfinished index, so the server offers no build action.
     if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
-    if (path === '/api/v1/cli/run') return ++runs === 1 ? Response.json({ error: 'internal', message: 'embedding endpoint failed' }, { status: 500 }) : new Response('{"type":"complete"}\n');
+    if (path === '/api/v1/cli/run') return ++runs === 1 ? Response.json({ error: 'internal', message: 'embedding endpoint failed' }, { status: 500 }) : pending;
     if (path === '/api/v1/embeddings/local') return Response.json(localStatus(local));
   });
   render(SettingsWorkspace, { client, operationsController });
@@ -1363,9 +1365,19 @@ it.each([
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
   await waitFor(() => expect(within(row()).queryByRole('button', { name: 'Build index, Search by meaning' })).toBeNull());
-  await fireEvent.click(await within(row()).findByRole('button', { name: 'Retry, Search by meaning' }));
-  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2));
-  expect(seen.filter(request => request.path === '/api/v1/cli/run')[1].body).toEqual({ args: ['embeddings', 'build', '--backstop', '--yes'] });
+  const retry = await within(row()).findByRole('button', { name: 'Retry, Search by meaning' });
+  // Matches the Retry a failed build shows while Build index is still offered.
+  expect(retry.classList.contains('kit-button--info')).toBe(true);
+  await fireEvent.click(retry);
+  try {
+    await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2));
+    expect(seen.filter(request => request.path === '/api/v1/cli/run')[1].body).toEqual({ args: ['embeddings', 'build', '--backstop', '--yes'] });
+    const working = within(row()).getByRole('button', { name: 'Retry, Search by meaning' });
+    expect(working).toHaveProperty('disabled', true);
+    expect(working.textContent).toContain('Working…');
+  } finally {
+    finish(new Response('{"type":"complete"}\n'));
+  }
 });
 
 it('offers Retry after a manual index build fails and drops it once a build succeeds', async () => {
