@@ -611,7 +611,55 @@ func (s *Store) SearchMessagesQuery(
 func (s *Store) SearchMessagesQueryContext(
 	ctx context.Context, q *search.Query, offset, limit int,
 ) ([]APIMessage, int64, error) {
+	if err := s.validateQueryMessageTypesContext(ctx, q); err != nil {
+		return nil, 0, err
+	}
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, s.ftsSearchReadyContext(ctx))
+}
+
+// PresentMessageTypesContext returns the distinct message_type values the
+// archive holds, empty-string rows excluded, sorted. It is the truth the
+// message_type validation checks against: help text and schemas can be
+// stale, the rows cannot. Includes source-deleted rows, so a type that
+// exists only among deleted messages is still "present" -- a caller
+// scoping to deleted messages can search it, and a caller scoping to
+// active messages simply gets no live matches, never a false "no such
+// type" error.
+func (s *Store) PresentMessageTypesContext(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT message_type FROM messages
+		 WHERE message_type IS NOT NULL AND message_type <> ''
+		 ORDER BY message_type`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var types []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		types = append(types, t)
+	}
+	return types, rows.Err()
+}
+
+// validateQueryMessageTypesContext rejects a query whose message_type
+// filters name types the archive never held, instead of silently returning
+// an empty page indistinguishable from "no matches". The error lists the
+// types the archive does have, so the reader learns the real vocabulary.
+func (s *Store) validateQueryMessageTypesContext(ctx context.Context, q *search.Query) error {
+	if len(q.MessageTypes) == 0 {
+		return nil
+	}
+	present, err := s.PresentMessageTypesContext(ctx)
+	if err != nil {
+		// The archive lookup itself failed: never block a search on the
+		// validation path's own error, and never mask it as "unknown type".
+		return fmt.Errorf("read present message types: %w", err)
+	}
+	return q.ValidateMessageTypes(present)
 }
 
 type searchOperator struct {

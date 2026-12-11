@@ -1019,6 +1019,13 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parsedQuery.HideDeleted = true
+	// A message_type filter naming a type this archive never held fails
+	// loudly here, for every mode, instead of returning an empty page that
+	// reads as "no matches". The error carries the archive's real types.
+	if err := s.messageTypesValidationError(r.Context(), parsedQuery.MessageTypes); err != nil {
+		s.writeMessageTypesError(w, err)
+		return
+	}
 	var baseAccountIDs []int64
 	if s.requestAuthentication(r).Grant != nil {
 		baseAccountIDs = append(baseAccountIDs, agentReadSourceIDs(r)...)
@@ -1052,7 +1059,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	parsedQuery.AccountIDs = slices.Clone(baseAccountIDs)
 
 	if mode == searchModeVector || mode == exploreSearchModeHybrid {
-		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
+		structuredFilter, err := s.parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
@@ -1278,7 +1285,7 @@ func (s *Server) handleAutoSearch(
 	var hybridFilter vector.Filter
 	var scopeErr error
 	if fallbackReason == "" {
-		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
+		structuredFilter, err := s.parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
@@ -2071,6 +2078,16 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 	}
 	if messageType := strings.TrimSpace(r.URL.Query().Get("message_type")); messageType != "" {
 		filter.MessageTypes = []string{strings.ToLower(messageType)}
+		// A type the archive never held fails loudly; the error names the
+		// types present, so a reader learns the vocabulary instead of
+		// reading an empty page as "nothing like this exists".
+		if err := s.messageTypesValidationError(r.Context(), filter.MessageTypes); err != nil {
+			var unknown *search.UnknownMessageTypesError
+			if errors.As(err, &unknown) {
+				return filter, newAPIHTTPError(http.StatusBadRequest, "unknown_message_type", err.Error())
+			}
+			return filter, newAPIHTTPError(http.StatusInternalServerError, "internal_error", "message-type validation failed")
+		}
 	}
 	if after, ok, err := queryDate(r, "after"); err != nil {
 		return filter, apiHTTPErrorFromParam(err)
@@ -3362,7 +3379,40 @@ func requestWithoutParams(r *http.Request, keys ...string) *http.Request {
 	return &clone
 }
 
-func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
+// messageTypesValidationError returns nil when every message_type filter
+// in types is holdable by the archive. Stores without the inventory
+// extension (lightweight test doubles) skip the check. An inventory read
+// failure is returned as-is: a search must never turn a broken read into
+// a quiet pass.
+func (s *Server) messageTypesValidationError(ctx context.Context, types []string) error {
+	if len(types) == 0 {
+		return nil
+	}
+	inv, ok := s.store.(MessageTypeInventory)
+	if !ok {
+		return nil
+	}
+	present, err := inv.PresentMessageTypesContext(ctx)
+	if err != nil {
+		return fmt.Errorf("read present message types: %w", err)
+	}
+	return (&search.Query{MessageTypes: types}).ValidateMessageTypes(present)
+}
+
+// writeMessageTypesError maps a messageTypesValidationError to its HTTP
+// response: an unknown type is a 400 carrying the archive's real types;
+// anything else is the validation path's own failure and a 500.
+func (s *Server) writeMessageTypesError(w http.ResponseWriter, err error) {
+	var unknown *search.UnknownMessageTypesError
+	if errors.As(err, &unknown) {
+		writeError(w, http.StatusBadRequest, "unknown_message_type", err.Error())
+		return
+	}
+	s.logger.Error("read present message types failed", "error", err)
+	writeError(w, http.StatusInternalServerError, "internal_error", "message-type validation failed")
+}
+
+func (s *Server) parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	var filter query.MessageFilter
 	scopes, err := parseAccountScopes(r)
 	if err != nil {
@@ -3379,6 +3429,16 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	filter.Label = r.URL.Query().Get("label")
 	filter.ListID = r.URL.Query().Get("list_id")
 	filter.MessageType = r.URL.Query().Get("message_type")
+	if mt := strings.TrimSpace(strings.ToLower(filter.MessageType)); mt != "" {
+		filter.MessageType = mt
+		// A message_type naming a type this archive never held fails
+		// loudly instead of returning an empty page that reads as "no
+		// matches". The error carries the archive's real types, so a
+		// reader learns the vocabulary in the same breath.
+		if err := s.messageTypesValidationError(r.Context(), []string{mt}); err != nil {
+			return filter, err
+		}
+	}
 
 	if v := r.URL.Query().Get("time_period"); v != "" {
 		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
@@ -3836,7 +3896,7 @@ func (s *Server) handleSubAggregates(w http.ResponseWriter, r *http.Request) {
 	// attachment_size) are not valid message sorts, so parse the filter from
 	// a request view with those aggregate-owned params removed to avoid a
 	// spurious 400 from parseMessageFilter's message-sort validation.
-	filter, err := parseMessageFilter(requestWithoutParams(r, "sort", "direction", "limit", "offset"))
+	filter, err := s.parseMessageFilter(requestWithoutParams(r, "sort", "direction", "limit", "offset"))
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -3879,7 +3939,7 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := s.parseMessageFilter(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -4301,7 +4361,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := s.parseMessageFilter(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -4616,7 +4676,7 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := s.parseMessageFilter(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -4691,7 +4751,7 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := s.parseMessageFilter(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -4802,7 +4862,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := s.parseMessageFilter(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -4893,7 +4953,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := parseMessageFilter(r)
+	filter, err := s.parseMessageFilter(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
