@@ -347,26 +347,23 @@ var peopleBriefTransientFailures = map[string]string{
 	"internal":      "No brief: the daemon hit an internal error.",
 }
 
-// peopleBriefRunNotice words a finished generation, leading with the reason so
-// a long attempt ID gives way first beside the retry hint. retryable reports a
-// run that ended without a version for a reason a second try can clear.
+// peopleBriefRunNotice words a finished generation. A failure gives only its
+// reason, leaving out the attempt ID so the reason and the retry hint fit on
+// one line. retryable reports a run that ended without a version for a reason
+// a second try can clear.
 func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) (notice string, retryable bool) {
 	if run == nil {
 		return "Brief generation returned no run.", false
 	}
-	attempt := run.AttemptID
-	if attempt == "" {
-		attempt = "none"
-	}
 	if run.BriefVersion > 0 {
-		return "Brief attempt " + textutil.SanitizeTerminal(attempt) +
+		return "Brief attempt " + textutil.SanitizeTerminal(cmp.Or(run.AttemptID, "none")) +
 			": version " + strconv.Itoa(run.BriefVersion) + ".", false
 	}
 	reason, retryable := peopleBriefTransientFailures[run.BriefFailureClass]
 	if !retryable {
 		reason = "No brief (" + textutil.SanitizeTerminal(cmp.Or(run.BriefFailureClass, "no reason reported")) + ")."
 	}
-	return reason + " Attempt " + textutil.SanitizeTerminal(attempt) + ".", retryable
+	return reason, retryable
 }
 
 func peopleBriefRejectNotice(brief *peoplebrowser.PersonBrief) string {

@@ -467,8 +467,8 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 // TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp covers a
 // generation the daemon finished without a new version. A provider hiccup can
 // clear on a second try, which may charge again; a policy or budget refusal
-// cannot, so it gets no retry. At 80 columns the reason leads the line, ahead
-// of the full-length attempt ID, so the retry hint never hides it.
+// cannot, so it gets no retry. The line leaves out the attempt ID, so at 80
+// columns the whole reason fits beside the retry hint.
 func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.T) {
 	const attempt = "7c9e6679-7425-40de-944b-e07fc1f099a1"
 	for _, test := range []struct {
@@ -499,7 +499,8 @@ func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.
 			model := peopleBriefModel(backend, testPersonBrief())
 			model.width = 80
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
-			assert.Equal(t, test.reason+" Attempt "+attempt+".", model.peopleState.briefNotice)
+			assert.Equal(t, test.reason, model.peopleState.briefNotice)
+			assert.NotContains(t, model.peopleState.briefNotice, attempt)
 			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
 			if test.hint != "" {
 				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
@@ -507,6 +508,7 @@ func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.
 				plain := stripANSI(line)
 				assert.True(t, strings.HasPrefix(plain, test.reason), plain)
 				assert.True(t, strings.HasSuffix(plain, test.hint), plain)
+				assert.NotContains(t, plain, "…", plain)
 				assert.Equal(t, 80, lipgloss.Width(model.renderInfoLine(line, false)))
 			}
 		})
