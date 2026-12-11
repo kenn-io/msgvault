@@ -193,22 +193,12 @@ func (s *Store) ClearDeliveryPolicyContext(ctx context.Context, w DeliveryPolicy
 // WithDeliveryAdmissionContext checks every exact recipient in one fresh read
 // snapshot, then invokes attempt once with no lock held. Denial never calls attempt.
 func (s *Store) WithDeliveryAdmissionContext(ctx context.Context, recipients []DeliveryPolicyQuery, attempt func(context.Context) error) error {
-	blocked := func(reason string, cause error, states []DeliveryPolicyState) *DeliveryAdmissionError {
-		code := "draft_required"
-		if err := ctx.Err(); err != nil {
-			code, reason, cause = "admission_cancelled", "admission_cancelled", err
-		}
-		return &DeliveryAdmissionError{Code: code, Reason: reason, Policies: states, cause: cause}
+	if len(recipients) == 0 {
+		return deliveryBlocked(ctx, "exact_recipients_required", ErrDeliveryPolicyInvalid, nil)
 	}
-	if len(recipients) == 0 || attempt == nil {
-		return blocked("exact_recipients_required", ErrDeliveryPolicyInvalid, nil)
-	}
-	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
-		return blocked("admission_snapshot_inherited", ErrDeliveryPolicyInvalid, nil)
-	}
-	states := make([]DeliveryPolicyState, 0, len(recipients))
-	var denied *DeliveryAdmissionError
-	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+	return s.admitDelivery(ctx, attempt, func(tx *loggedTx) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
+		states := make([]DeliveryPolicyState, 0, len(recipients))
+		var denied *DeliveryAdmissionError
 		holders := newDeliveryHolderCache()
 		for _, recipient := range recipients {
 			q, err := resolveDeliveryQuery(recipient)
@@ -217,39 +207,67 @@ func (s *Store) WithDeliveryAdmissionContext(ctx context.Context, recipients []D
 					err = ErrDeliveryPolicyInvalid
 				}
 				if denied == nil {
-					denied = blocked("unresolved_recipient", err, nil)
+					denied = deliveryBlocked(ctx, "unresolved_recipient", err, nil)
 				}
 				continue
 			}
 			state, _, err := s.deliveryStateTx(ctx, tx, q, false, false, holders)
 			if err != nil {
 				if !errors.Is(err, ErrDeliveryPersonUnknown) && !errors.Is(err, ErrDeliveryPolicyInvalid) {
-					return err
+					return nil, nil, err
 				}
 				if denied == nil {
-					denied = blocked("unresolved_recipient", err, nil)
+					denied = deliveryBlocked(ctx, "unresolved_recipient", err, nil)
 				}
 				continue
 			}
 			states = append(states, *state)
 			if state.EffectivePolicy != DeliverySendAllowed && denied == nil {
-				denied = blocked(state.Reason, nil, nil)
+				denied = deliveryBlocked(ctx, state.Reason, nil, nil)
 			}
 		}
-		return nil
+		return states, denied, nil
+	})
+}
+
+// deliveryBlocked builds a draft_required denial, or admission_cancelled when
+// ctx has ended.
+func deliveryBlocked(ctx context.Context, reason string, cause error, states []DeliveryPolicyState) *DeliveryAdmissionError {
+	code := "draft_required"
+	if err := ctx.Err(); err != nil {
+		code, reason, cause = "admission_cancelled", "admission_cancelled", err
+	}
+	return &DeliveryAdmissionError{Code: code, Reason: reason, Policies: states, cause: cause}
+}
+
+// admitDelivery runs check in one fresh read snapshot and invokes attempt
+// once, with no lock held, only when check admits every recipient.
+func (s *Store) admitDelivery(ctx context.Context, attempt func(context.Context) error, check func(*loggedTx) ([]DeliveryPolicyState, *DeliveryAdmissionError, error)) error {
+	if attempt == nil {
+		return deliveryBlocked(ctx, "exact_recipients_required", ErrDeliveryPolicyInvalid, nil)
+	}
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
+		return deliveryBlocked(ctx, "admission_snapshot_inherited", ErrDeliveryPolicyInvalid, nil)
+	}
+	var states []DeliveryPolicyState
+	var denied *DeliveryAdmissionError
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		var err error
+		states, denied, err = check(tx)
+		return err
 	})
 	if err != nil {
 		if ctx.Err() == nil {
 			return &DeliveryAdmissionError{Code: "admission_unavailable", Reason: "admission_unavailable", cause: err}
 		}
-		return blocked("admission_cancelled", err, nil)
+		return deliveryBlocked(ctx, "admission_cancelled", err, nil)
 	}
 	if denied != nil {
 		denied.Policies = states
 		return denied
 	}
 	if err = ctx.Err(); err != nil {
-		return blocked("admission_cancelled", err, states)
+		return deliveryBlocked(ctx, "admission_cancelled", err, states)
 	}
 	if err = attempt(ctx); err != nil {
 		return &DeliveryAdmissionError{Code: "delivery_uncertain", Reason: "provider_attempt_failed", ProviderAttempted: true, Policies: states, cause: err}

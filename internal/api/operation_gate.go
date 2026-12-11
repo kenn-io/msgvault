@@ -756,6 +756,7 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 // subcommand name rather than a positional value.
 var cliRunCommandGroups = map[string]bool{
 	"attachment": true,
+	"message":    true,
 	"policy":     true,
 	"embeddings": true,
 	"backup":     true,
