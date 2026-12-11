@@ -84,7 +84,7 @@
     {@const local = row.id === 'message_embedding' && localSearch}
     {@const enabled = local && (local.kind === 'on' || local.kind === 'ollama')}
     {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority)}
-    {@const stranded = row.id === 'message_embedding' && failedBuild === 'messages' && action?.kind !== 'start'}
+    {@const buildRetry = row.id === 'message_embedding' && failedBuild === 'messages'}
     {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && row.chip.text !== 'On')) ? sentence(localError) : ''}
     <li class="row" data-feature={row.id}>
       {#if local}
@@ -100,7 +100,7 @@
               <span class="row__coverage">Message index <Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
               {#if error}<p class="row__error" role="alert">{error}</p>{/if}
             </div>
-            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error) || stranded, true)}
+            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error) || buildRetry, true)}
           </div>
         {/if}
       {:else}
@@ -108,7 +108,7 @@
         {row.name}
       </span>
       <span class="row__chip"><Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
-      {@render rowActions(action, authority, row.name, Boolean(error) || stranded, stranded)}
+      {@render rowActions(action, authority, row.name, Boolean(error) || buildRetry, buildRetry)}
       {#if action?.kind === 'host'}<span class="row__consent">{action.text}</span>{/if}
       {#if action?.kind === 'start' && action.consent}<span class="row__consent">{action.consent}</span>{/if}
       {/if}
