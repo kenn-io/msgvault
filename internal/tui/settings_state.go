@@ -929,20 +929,31 @@ func (m *Model) setSemanticSearcher(semantic query.SemanticMessageSearcher) {
 // marked so its empty list reads as unavailable; a search that already
 // answered keeps its result.
 func (m *Model) dropSearchInFlight() {
-	if m.initialSearchInFlight() {
-		m.searchTotalCount = searchTotalDropped
+	first := m.initialSearchInFlight()
+	if first {
+		m.dropFirstSearchPage()
 	}
-	if m.searchLoadingMore || m.initialSearchInFlight() {
-		m.searchLoadingMore, m.loading = false, m.loading && !m.initialSearchInFlight()
+	if m.searchLoadingMore || first {
+		m.searchLoadingMore = false
 		m.searchRequestID++
 	}
 }
 
-// initialSearchInFlight reports whether the loading flag belongs to a first
-// search page. Opening a message or thread sets the same flag for its own
+// dropFirstSearchPage marks the dropped first page as unavailable and stops the
+// email spinners. In Texts and Meetings those flags belong to that mode's own
 // load, which a restart leaves running.
+func (m *Model) dropFirstSearchPage() {
+	m.searchTotalCount = searchTotalDropped
+	if m.mode == modeEmail {
+		m.loading, m.inlineSearchLoading = false, false
+	}
+}
+
+// initialSearchInFlight reports whether a first search page is still awaiting
+// its answer. Any later request supersedes it, so a finished search or a load
+// for another mode never matches.
 func (m Model) initialSearchInFlight() bool {
-	return m.loading && m.level == levelMessageList
+	return m.searchFirstPageID != 0 && m.searchFirstPageID == m.searchRequestID
 }
 
 // settingsRecheckOffered reports whether R reloads settings that failed to
