@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/netguard"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -21,6 +22,15 @@ type davRemote struct {
 	client *Client
 	google bool
 	icloud bool
+	// calendar reads CalDAV calendars instead of address books.
+	calendar bool
+}
+
+func (r *davRemote) kind() collectionKind {
+	if r.calendar {
+		return calendarKind
+	}
+	return addressBookKind
 }
 
 func (r *davRemote) Discover(ctx context.Context, entered string) (Discovery, error) {
@@ -50,23 +60,47 @@ func (r *davRemote) Limits() (time.Duration, int64) {
 func (r *davRemote) Pull(
 	ctx context.Context, book store.CardDAVAddressBook, token string, budget *Budget,
 ) (store.CardDAVSyncPlan, error) {
-	if !book.SupportsSyncCollection {
-		return r.fetchSnapshot(ctx, book, budget)
+	collection := davCollection{
+		URL: book.CanonicalURL, SupportsSync: book.SupportsSyncCollection, SupportsMultiget: book.SupportsMultiget,
 	}
-	plan, err := r.fetchSyncCollectionPlan(ctx, book, token, budget)
+	plan, err := r.pullMembers(ctx, collection, token, budget)
+	if err != nil {
+		return store.CardDAVSyncPlan{}, err
+	}
+	resources := make([]store.CardDAVRemoteResource, 0, len(plan.Members))
+	for _, member := range plan.Members {
+		resource, err := parseRemoteResource(member.Href, member.ETag, member.Body)
+		if err != nil {
+			return store.CardDAVSyncPlan{}, err
+		}
+		resources = append(resources, resource)
+	}
+	return store.CardDAVSyncPlan{
+		ReplaceAll: plan.ReplaceAll, NextSyncToken: plan.NextSyncToken,
+		Upserts: resources, RemovedHrefs: plan.RemovedHrefs,
+	}, nil
+}
+
+func (r *davRemote) pullMembers(
+	ctx context.Context, collection davCollection, token string, budget *Budget,
+) (memberPlan, error) {
+	if !collection.SupportsSync {
+		return r.fetchSnapshot(ctx, collection, budget)
+	}
+	plan, err := r.fetchSyncCollectionPlan(ctx, collection, token, budget)
 	if err == nil {
 		return plan, nil
 	}
 	var status *StatusError
 	switch {
 	case errors.As(err, &status) && status.Precondition == "valid-sync-token" && token != "":
-		return store.CardDAVSyncPlan{}, fmt.Errorf("%w: %w", ErrInvalidSyncToken, err)
+		return memberPlan{}, fmt.Errorf("%w: %w", ErrInvalidSyncToken, err)
 	case errors.As(err, &status) && (status.StatusCode == http.StatusMethodNotAllowed || status.StatusCode == http.StatusNotImplemented):
 		// Capability advertisements are hints. A standards-compliant snapshot
 		// is the bounded downgrade when sync-collection is unavailable.
-		return r.fetchSnapshot(ctx, book, budget)
+		return r.fetchSnapshot(ctx, collection, budget)
 	default:
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
 }
 
@@ -99,8 +133,8 @@ func (r *davRemote) do(ctx context.Context, request Request, budget *Budget) (*R
 // snapshot for the initial empty-token request when the server rejects it
 // with 400, as Google does. See fetchSnapshot for why Google never queries.
 func (r *davRemote) fetchSyncCollectionPlan(
-	ctx context.Context, book store.CardDAVAddressBook, token string, budget *Budget,
-) (store.CardDAVSyncPlan, error) {
+	ctx context.Context, book davCollection, token string, budget *Budget,
+) (memberPlan, error) {
 	if token == "" && r.google {
 		return r.fetchEnumeratedSnapshot(ctx, book, budget)
 	}
@@ -112,11 +146,11 @@ func (r *davRemote) fetchSyncCollectionPlan(
 }
 
 func (r *davRemote) fetchSyncCollection(
-	ctx context.Context, book store.CardDAVAddressBook, token string, budget *Budget,
-) (store.CardDAVSyncPlan, error) {
-	collection, err := url.Parse(book.CanonicalURL)
+	ctx context.Context, book davCollection, token string, budget *Budget,
+) (memberPlan, error) {
+	collection, err := url.Parse(book.URL)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, ErrUnsafeTarget
+		return memberPlan{}, ErrUnsafeTarget
 	}
 	events := map[string]bool{} // true = changed, false = removed
 	seenTokens := map[string]bool{}
@@ -126,24 +160,24 @@ func (r *davRemote) fetchSyncCollection(
 		seenTokens[pageToken] = true
 		body, err := SyncCollectionBody(pageToken)
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			return memberPlan{}, err
 		}
 		// RFC 6578 section 3.3 requires Depth: 0; DAV:sync-level scopes the report.
 		depth := 0
-		response, err := r.do(ctx, Request{Method: "REPORT", URL: book.CanonicalURL, Depth: &depth, Body: body}, budget)
+		response, err := r.do(ctx, Request{Method: "REPORT", URL: book.URL, Depth: &depth, Body: body}, budget)
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			return memberPlan{}, err
 		}
-		multiStatus, err := ParseMultiStatus(response.Body, DefaultXMLLimits())
+		multiStatus, err := r.kind().parseMultiStatus(response.Body, DefaultXMLLimits())
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			return memberPlan{}, err
 		}
 		if response.EffectiveURL != nil {
 			collection = response.EffectiveURL
 		}
 		changed, removed, continuation, truncated, err := r.parseSyncPage(ctx, collection, multiStatus)
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			return memberPlan{}, err
 		}
 		for _, href := range changed {
 			events[href] = true
@@ -152,18 +186,18 @@ func (r *davRemote) fetchSyncCollection(
 			events[href] = false
 		}
 		if len(events) > maxSyncMembers {
-			return store.CardDAVSyncPlan{}, fmt.Errorf("CardDAV sync exceeds %d members", maxSyncMembers)
+			return memberPlan{}, fmt.Errorf("%s sync exceeds %d members", r.kind().name, maxSyncMembers)
 		}
 		nextToken = continuation
 		if !truncated {
 			break
 		}
 		if seenTokens[continuation] {
-			return store.CardDAVSyncPlan{}, ErrSyncTokenCycle
+			return memberPlan{}, ErrSyncTokenCycle
 		}
 		pageToken = continuation
 		if page == maxSyncPages-1 {
-			return store.CardDAVSyncPlan{}, fmt.Errorf("CardDAV sync exceeds %d pages", maxSyncPages)
+			return memberPlan{}, fmt.Errorf("%s sync exceeds %d pages", r.kind().name, maxSyncPages)
 		}
 	}
 
@@ -178,28 +212,28 @@ func (r *davRemote) fetchSyncCollection(
 	}
 	slices.Sort(changed)
 	slices.Sort(removed)
-	resources, missing, err := r.fetchMembers(ctx, book, collection, changed, budget)
+	members, missing, err := r.fetchMembers(ctx, book, collection, changed, budget)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
 	removed = append(removed, missing...)
-	return store.CardDAVSyncPlan{
+	return memberPlan{
 		ReplaceAll: token == "", NextSyncToken: nextToken,
-		Upserts: resources, RemovedHrefs: removed,
+		Members: members, RemovedHrefs: removed,
 	}, nil
 }
 
-// fetchMembers retrieves the vCards for hrefs in multiget batches when the book
+// fetchMembers retrieves the bodies for hrefs in multiget batches when the book
 // advertises multiget, downgrading to individual GETs when the advertisement
 // proves wrong. Members that vanished between listing and fetch are returned
 // separately as missing.
 func (r *davRemote) fetchMembers(
-	ctx context.Context, book store.CardDAVAddressBook, collection *url.URL, hrefs []string, budget *Budget,
-) ([]store.CardDAVRemoteResource, []string, error) {
+	ctx context.Context, book davCollection, collection *url.URL, hrefs []string, budget *Budget,
+) ([]Member, []string, error) {
 	if !book.SupportsMultiget {
 		return r.fetchMembersIndividually(ctx, collection, hrefs, budget)
 	}
-	resources := make([]store.CardDAVRemoteResource, 0, len(hrefs))
+	resources := make([]Member, 0, len(hrefs))
 	missing := make([]string, 0)
 	for offset := 0; offset < len(hrefs); offset += multigetBatch {
 		end := min(offset+multigetBatch, len(hrefs))
@@ -225,25 +259,25 @@ func (r *davRemote) fetchMembers(
 // is read before the listing so anything that changes while the snapshot runs
 // is reported by the next incremental sync rather than lost.
 func (r *davRemote) fetchEnumeratedSnapshot(
-	ctx context.Context, book store.CardDAVAddressBook, budget *Budget,
-) (store.CardDAVSyncPlan, error) {
-	collection, err := url.Parse(book.CanonicalURL)
+	ctx context.Context, book davCollection, budget *Budget,
+) (memberPlan, error) {
+	collection, err := url.Parse(book.URL)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, ErrUnsafeTarget
+		return memberPlan{}, ErrUnsafeTarget
 	}
-	token, err := r.fetchCollectionSyncToken(ctx, book.ID, collection, budget)
+	token, err := r.fetchCollectionSyncToken(ctx, collection, budget)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
 	hrefs, collection, err := r.fetchMemberListing(ctx, collection, budget)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
-	resources, _, err := r.fetchMembers(ctx, book, collection, hrefs, budget)
+	members, _, err := r.fetchMembers(ctx, book, collection, hrefs, budget)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
-	return store.CardDAVSyncPlan{ReplaceAll: true, NextSyncToken: token, Upserts: resources}, nil
+	return memberPlan{ReplaceAll: true, NextSyncToken: token, Members: members}, nil
 }
 
 // fetchCollectionSyncToken reads the collection's current DAV:sync-token. A
@@ -251,7 +285,7 @@ func (r *davRemote) fetchEnumeratedSnapshot(
 // enumerated snapshot on every sync; that is logged so the degradation is not
 // silent.
 func (r *davRemote) fetchCollectionSyncToken(
-	ctx context.Context, bookID int64, collection *url.URL, budget *Budget,
+	ctx context.Context, collection *url.URL, budget *Budget,
 ) (string, error) {
 	body, err := PropfindBody([]PropertyName{SyncTokenProperty})
 	if err != nil {
@@ -262,7 +296,7 @@ func (r *davRemote) fetchCollectionSyncToken(
 	if err != nil {
 		return "", err
 	}
-	multiStatus, err := ParseMultiStatus(response.Body, DefaultXMLLimits())
+	multiStatus, err := r.kind().parseMultiStatus(response.Body, DefaultXMLLimits())
 	if err != nil {
 		return "", err
 	}
@@ -277,17 +311,17 @@ func (r *davRemote) fetchCollectionSyncToken(
 		if err != nil {
 			return "", err
 		}
-		if sameCollectionURL(resolved, collection) {
+		if SameCollectionURL(resolved, collection) {
 			token := mergeSuccessfulProperties(davResponse.PropStats).SyncToken
 			if token == "" {
-				slog.WarnContext(ctx, "CardDAV collection reported no sync token; every sync will enumerate the address book",
-					"address_book_id", bookID)
+				slog.WarnContext(ctx, r.kind().name+" collection reported no sync token; every sync will enumerate the collection",
+					"collection", collection.String())
 			}
 			return token, nil
 		}
 	}
-	slog.WarnContext(ctx, "CardDAV collection omitted its own response; every sync will enumerate the address book",
-		"address_book_id", bookID)
+	slog.WarnContext(ctx, r.kind().name+" collection omitted its own response; every sync will enumerate the collection",
+		"collection", collection.String())
 	return "", nil
 }
 
@@ -312,7 +346,7 @@ func (r *davRemote) fetchMemberListing(
 		}
 		return nil, nil, err
 	}
-	multiStatus, err := ParseMultiStatus(response.Body, DefaultXMLLimits())
+	multiStatus, err := r.kind().parseMultiStatus(response.Body, DefaultXMLLimits())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -327,7 +361,7 @@ func (r *davRemote) fetchMemberListing(
 		if err != nil {
 			return nil, nil, err
 		}
-		isCollection := sameCollectionURL(resolved, collection)
+		isCollection := SameCollectionURL(resolved, collection)
 		if davResponse.StatusCode == http.StatusInsufficientStorage {
 			return nil, nil, ErrTruncatedSnapshot
 		}
@@ -358,7 +392,7 @@ func (r *davRemote) fetchMemberListing(
 			continue
 		}
 		if !tagged {
-			return nil, nil, errors.New("CardDAV listed member lacks ETag")
+			return nil, nil, fmt.Errorf("%s listed member lacks ETag", r.kind().name)
 		}
 		identity := canonicalDAVURLIdentity(resolved)
 		if seen[identity] {
@@ -367,11 +401,11 @@ func (r *davRemote) fetchMemberListing(
 		seen[identity] = true
 		hrefs = append(hrefs, identity)
 		if len(hrefs) > maxSyncMembers {
-			return nil, nil, fmt.Errorf("CardDAV member listing exceeds %d members", maxSyncMembers)
+			return nil, nil, fmt.Errorf("%s member listing exceeds %d members", r.kind().name, maxSyncMembers)
 		}
 	}
 	if !sawCollection {
-		return nil, nil, errors.New("CardDAV member listing omitted the collection")
+		return nil, nil, fmt.Errorf("%s member listing omitted the collection", r.kind().name)
 	}
 	slices.Sort(hrefs)
 	return hrefs, collection, nil
@@ -379,8 +413,8 @@ func (r *davRemote) fetchMemberListing(
 
 func (r *davRemote) fetchMembersIndividually(
 	ctx context.Context, collection *url.URL, hrefs []string, budget *Budget,
-) ([]store.CardDAVRemoteResource, []string, error) {
-	resources := make([]store.CardDAVRemoteResource, 0, len(hrefs))
+) ([]Member, []string, error) {
+	resources := make([]Member, 0, len(hrefs))
 	missing := make([]string, 0)
 	for _, href := range hrefs {
 		response, err := r.do(ctx, Request{Method: http.MethodGet, URL: href}, budget)
@@ -405,11 +439,7 @@ func (r *davRemote) fetchMembersIndividually(
 		if etag == "" || len(response.Body) == 0 {
 			return nil, nil, ErrIncompleteMultiget
 		}
-		resource, err := parseRemoteResource(href, etag, response.Body)
-		if err != nil {
-			return nil, nil, err
-		}
-		resources = append(resources, resource)
+		resources = append(resources, Member{Href: href, ETag: etag, Body: response.Body})
 	}
 	return resources, missing, nil
 }
@@ -418,7 +448,7 @@ func (r *davRemote) parseSyncPage(
 	ctx context.Context, collection *url.URL, multiStatus MultiStatus,
 ) ([]string, []string, string, bool, error) {
 	if multiStatus.SyncToken == "" {
-		return nil, nil, "", false, errors.New("CardDAV sync response lacks a usable sync token")
+		return nil, nil, "", false, fmt.Errorf("%s sync response lacks a usable sync token", r.kind().name)
 	}
 	changed, removed := []string{}, []string{}
 	seen := map[string]bool{}
@@ -428,7 +458,7 @@ func (r *davRemote) parseSyncPage(
 		if err != nil {
 			return nil, nil, "", false, err
 		}
-		isCollection := sameCollectionURL(resolved, collection)
+		isCollection := SameCollectionURL(resolved, collection)
 		if davResponse.StatusCode != 0 {
 			identity := canonicalDAVURLIdentity(resolved)
 			switch {
@@ -469,7 +499,7 @@ func (r *davRemote) parseSyncPage(
 			}
 		}
 		if etag == "" {
-			return nil, nil, "", false, errors.New("CardDAV sync member lacks ETag")
+			return nil, nil, "", false, fmt.Errorf("%s sync member lacks ETag", r.kind().name)
 		}
 		changed = append(changed, identity)
 	}
@@ -478,21 +508,33 @@ func (r *davRemote) parseSyncPage(
 
 func (r *davRemote) fetchMultiget(
 	ctx context.Context, collection *url.URL, hrefs []string, budget *Budget,
-) ([]store.CardDAVRemoteResource, []string, error) {
+) ([]Member, []string, error) {
 	requestHrefs, err := multigetHrefs(collection, hrefs)
 	if err != nil {
 		return nil, nil, err
 	}
-	body, err := AddressbookMultigetBody([]PropertyName{GetETagProperty, AddressDataProperty}, requestHrefs)
+	body, err := multigetBody(r.kind().multiget, []PropertyName{GetETagProperty, r.kind().data}, requestHrefs)
 	if err != nil {
 		return nil, nil, err
 	}
 	depth := 0
 	response, err := r.do(ctx, Request{Method: "REPORT", URL: collection.String(), Depth: &depth, Body: body}, budget)
+	if r.calendar && errors.Is(err, ErrResponseLimit) && len(hrefs) > 1 {
+		mid := len(hrefs) / 2
+		left, leftMissing, err := r.fetchMultiget(ctx, collection, hrefs[:mid], budget)
+		if err != nil {
+			return nil, nil, err
+		}
+		right, rightMissing, err := r.fetchMultiget(ctx, collection, hrefs[mid:], budget)
+		if err != nil {
+			return nil, nil, err
+		}
+		return append(left, right...), append(leftMissing, rightMissing...), nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	multiStatus, err := ParseMultiStatus(response.Body, DefaultXMLLimits())
+	multiStatus, err := r.kind().parseMultiStatus(response.Body, DefaultXMLLimits())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -512,7 +554,7 @@ func (r *davRemote) fetchMultiget(
 		wanted[identity] = true
 	}
 	seen := map[string]bool{}
-	resources := make([]store.CardDAVRemoteResource, 0, len(hrefs))
+	resources := make([]Member, 0, len(hrefs))
 	missing := []string{}
 	for _, davResponse := range multiStatus.Responses {
 		resolved, err := r.resolveMemberHref(ctx, collection, davResponse.Href, false)
@@ -540,18 +582,14 @@ func (r *davRemote) fetchMultiget(
 			if propStat.Properties.GetETag != "" {
 				etag = propStat.Properties.GetETag
 			}
-			if propStat.Properties.AddressData != "" {
-				data = propStat.Properties.AddressData
+			if value := r.kind().dataOf(propStat.Properties); value != "" {
+				data = value
 			}
 		}
 		if etag == "" || strings.TrimSpace(data) == "" {
 			return nil, nil, ErrIncompleteMultiget
 		}
-		resource, err := parseRemoteResource(href, etag, []byte(data))
-		if err != nil {
-			return nil, nil, err
-		}
-		resources = append(resources, resource)
+		resources = append(resources, Member{Href: href, ETag: etag, Body: []byte(data)})
 	}
 	if len(seen) != len(wanted) {
 		return nil, nil, ErrIncompleteMultiget
@@ -586,8 +624,8 @@ func multigetHrefs(collection *url.URL, hrefs []string) ([]string, error) {
 // a ReplaceAll plan would apply as the removal of every contact, so Google
 // always enumerates with PROPFIND instead.
 func (r *davRemote) fetchSnapshot(
-	ctx context.Context, book store.CardDAVAddressBook, budget *Budget,
-) (store.CardDAVSyncPlan, error) {
+	ctx context.Context, book davCollection, budget *Budget,
+) (memberPlan, error) {
 	if r.google {
 		return r.fetchEnumeratedSnapshot(ctx, book, budget)
 	}
@@ -595,87 +633,83 @@ func (r *davRemote) fetchSnapshot(
 }
 
 func (r *davRemote) fetchQuerySnapshot(
-	ctx context.Context, book store.CardDAVAddressBook, budget *Budget,
-) (store.CardDAVSyncPlan, error) {
-	collection, err := url.Parse(book.CanonicalURL)
+	ctx context.Context, book davCollection, budget *Budget,
+) (memberPlan, error) {
+	collection, err := url.Parse(book.URL)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, ErrUnsafeTarget
+		return memberPlan{}, ErrUnsafeTarget
 	}
 	body, err := AddressbookQueryBody([]PropertyName{GetETagProperty, AddressDataProperty})
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
 	depth := 1
-	response, err := r.do(ctx, Request{Method: "REPORT", URL: book.CanonicalURL, Depth: &depth, Body: body}, budget)
+	response, err := r.do(ctx, Request{Method: "REPORT", URL: book.URL, Depth: &depth, Body: body}, budget)
 	if err != nil {
 		var status *StatusError
 		if errors.As(err, &status) && status.StatusCode == http.StatusInsufficientStorage {
-			return store.CardDAVSyncPlan{}, ErrTruncatedSnapshot
+			return memberPlan{}, ErrTruncatedSnapshot
 		}
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
-	multiStatus, err := ParseMultiStatus(response.Body, DefaultXMLLimits())
+	multiStatus, err := r.kind().parseMultiStatus(response.Body, DefaultXMLLimits())
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return memberPlan{}, err
 	}
 	if response.EffectiveURL != nil {
 		collection = response.EffectiveURL
 	}
-	resources := make([]store.CardDAVRemoteResource, 0, len(multiStatus.Responses))
+	resources := make([]Member, 0, len(multiStatus.Responses))
 	seen := map[string]bool{}
 	for _, davResponse := range multiStatus.Responses {
 		resolved, err := r.resolveMemberHref(ctx, collection, davResponse.Href, true)
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			return memberPlan{}, err
 		}
 		if davResponse.StatusCode == http.StatusInsufficientStorage {
-			return store.CardDAVSyncPlan{}, ErrTruncatedSnapshot
+			return memberPlan{}, ErrTruncatedSnapshot
 		}
-		if isAbsentStatusCode(davResponse.StatusCode) && !sameCollectionURL(resolved, collection) {
+		if isAbsentStatusCode(davResponse.StatusCode) && !SameCollectionURL(resolved, collection) {
 			continue
 		}
 		if davResponse.StatusCode != 0 && (davResponse.StatusCode < 200 || davResponse.StatusCode >= 300) {
-			return store.CardDAVSyncPlan{}, &StatusError{StatusCode: davResponse.StatusCode}
+			return memberPlan{}, &StatusError{StatusCode: davResponse.StatusCode}
 		}
-		if sameCollectionURL(resolved, collection) {
+		if SameCollectionURL(resolved, collection) {
 			for _, propStat := range davResponse.PropStats {
 				if propStat.StatusCode == http.StatusInsufficientStorage {
-					return store.CardDAVSyncPlan{}, ErrTruncatedSnapshot
+					return memberPlan{}, ErrTruncatedSnapshot
 				}
 				if !isAbsentStatusCode(propStat.StatusCode) &&
 					(propStat.StatusCode < 200 || propStat.StatusCode >= 300) {
-					return store.CardDAVSyncPlan{}, &StatusError{StatusCode: propStat.StatusCode}
+					return memberPlan{}, &StatusError{StatusCode: propStat.StatusCode}
 				}
 			}
 			continue
 		}
 		href := canonicalDAVURLIdentity(resolved)
 		if seen[href] {
-			return store.CardDAVSyncPlan{}, ErrIncompleteMultiget
+			return memberPlan{}, ErrIncompleteMultiget
 		}
 		seen[href] = true
 		etag, data := "", ""
 		for _, propStat := range davResponse.PropStats {
 			if propStat.StatusCode < 200 || propStat.StatusCode >= 300 {
-				return store.CardDAVSyncPlan{}, &StatusError{StatusCode: propStat.StatusCode}
+				return memberPlan{}, &StatusError{StatusCode: propStat.StatusCode}
 			}
 			if propStat.Properties.GetETag != "" {
 				etag = propStat.Properties.GetETag
 			}
-			if propStat.Properties.AddressData != "" {
-				data = propStat.Properties.AddressData
+			if value := r.kind().dataOf(propStat.Properties); value != "" {
+				data = value
 			}
 		}
 		if etag == "" || strings.TrimSpace(data) == "" {
-			return store.CardDAVSyncPlan{}, ErrIncompleteMultiget
+			return memberPlan{}, ErrIncompleteMultiget
 		}
-		resource, err := parseRemoteResource(href, etag, []byte(data))
-		if err != nil {
-			return store.CardDAVSyncPlan{}, err
-		}
-		resources = append(resources, resource)
+		resources = append(resources, Member{Href: href, ETag: etag, Body: []byte(data)})
 	}
-	return store.CardDAVSyncPlan{ReplaceAll: true, Upserts: resources}, nil
+	return memberPlan{ReplaceAll: true, Members: resources}, nil
 }
 
 func (r *davRemote) resolveMemberHref(
@@ -685,7 +719,7 @@ func (r *davRemote) resolveMemberHref(
 	if err != nil {
 		return nil, err
 	}
-	if sameCollectionURL(resolved, collection) {
+	if SameCollectionURL(resolved, collection) {
 		if allowCollection {
 			return resolved, nil
 		}
@@ -703,7 +737,7 @@ func (r *davRemote) CreateHref(collectionURL, uid string) (string, error) {
 		return "", ErrUnsafeTarget
 	}
 	collection, err := url.Parse(collectionURL)
-	if err != nil || !validHTTPURL(collection) || !sameOrigin(r.client.origin, collection) {
+	if err != nil || !validHTTPURL(collection) || !netguard.SameOrigin(r.client.origin, collection) {
 		return "", fmt.Errorf("CardDAV publication collection: %w", ErrUnsafeTarget)
 	}
 	child := *collection
@@ -713,7 +747,7 @@ func (r *davRemote) CreateHref(collectionURL, uid string) (string, error) {
 	escapedBase := strings.TrimSuffix(collection.EscapedPath(), "/") + "/"
 	child.Path = strings.TrimSuffix(collection.Path, "/") + "/" + uid + ".vcf"
 	child.RawPath = escapedBase + url.PathEscape(uid) + ".vcf"
-	if !sameOrigin(collection, &child) || !sameOrigin(r.client.origin, &child) {
+	if !netguard.SameOrigin(collection, &child) || !netguard.SameOrigin(r.client.origin, &child) {
 		return "", fmt.Errorf("CardDAV publication href: %w", ErrUnsafeTarget)
 	}
 	return canonicalDAVURLIdentity(&child), nil
@@ -721,7 +755,7 @@ func (r *davRemote) CreateHref(collectionURL, uid string) (string, error) {
 
 func (r *davRemote) Get(ctx context.Context, href string) (store.CardDAVRemoteResource, bool, error) {
 	target, err := url.Parse(href)
-	if err != nil || !validHTTPURL(target) || !sameOrigin(r.client.origin, target) {
+	if err != nil || !validHTTPURL(target) || !netguard.SameOrigin(r.client.origin, target) {
 		return store.CardDAVRemoteResource{}, false, ErrUnsafeTarget
 	}
 	href = canonicalDAVURLIdentity(target)

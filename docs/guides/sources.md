@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-11"
 title: Choose a source
 description: Find the right sync or import path for mail, chat, meetings, calendars, and contacts.
 ---
@@ -71,6 +71,7 @@ files.
 | Another meeting capture tool | [Meeting import workflow](../usage/meetings.md#import-from-any-meeting-source) | Provider-neutral ingestion keyed by source and external meeting ID |
 | Google Calendar | [Calendar sync](../usage/calendar.md) | Events, organizers, attendees, recurrence, and cancellation state |
 | Microsoft 365 or Outlook.com calendar (unreleased) | [Microsoft calendars](../usage/calendar.md#microsoft-365-and-outlookcom-unreleased) | Events, organizers, attendees, recurrence, and deleted-in-Outlook state |
+| CalDAV calendar, such as Fastmail or Nextcloud (unreleased) | [CalDAV calendars](../usage/calendar.md#caldav-calendars-unreleased) | Events, organizers, attendees, recurrence, and deleted-on-server state |
 | Calendar `.ics` file | [Calendar import](../cli-reference.md#import-ics) | Events, organizers, attendees, recurrence, and cancellation state |
 | CardDAV or Microsoft address book | [CardDAV and Microsoft contacts](../usage/people-carddav.md) | Imported contacts and explicit publication of curated profiles |
 

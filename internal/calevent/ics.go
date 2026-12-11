@@ -25,8 +25,12 @@ import (
 
 // EmailInviteSQL identifies email-derived events; source merges preserve source types.
 func EmailInviteSQL(messageType, sourceType, archiveOnly string) string {
-	return fmt.Sprintf("(COALESCE(%s, '') = 'calendar_event' AND COALESCE(%s, '') NOT IN ('gcal', 'mscalendar', 'ics', 'message_import') AND %s)", messageType, sourceType, archiveOnly)
+	return fmt.Sprintf("(COALESCE(%s, '') = 'calendar_event' AND COALESCE(%s, '') NOT IN ('gcal', 'mscalendar', 'caldav', 'ics', 'message_import') AND %s)", messageType, sourceType, archiveOnly)
 }
+
+// ErrNoEvent reports a calendar without a VEVENT, such as one holding only
+// tasks or journal entries.
+var ErrNoEvent = errors.New("calendar has no VEVENT")
 
 // ICSMetadata records the accepted revision independently of the retained raw.
 type ICSMetadata struct {
@@ -146,7 +150,7 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	calendarZone = normalizeICSZone(cmp.Or(calendarZone, strings.TrimSpace(declaredZone), "UTC"))
 	events := cal.Events()
 	if len(events) == 0 {
-		return nil, errors.New("calendar has no VEVENT")
+		return nil, ErrNoEvent
 	}
 	var zoneComponents []*ical.Component
 	for _, comp := range cal.Children {

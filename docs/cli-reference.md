@@ -2174,6 +2174,38 @@ Run `msgvault source github sync` to discover and follow GitHub threads your
 account has participated in. Configure the token and schedule as described in
 [GitHub activity](usage/github.md).
 
+---
+
+## source caldav add
+
+Discover the calendars of a configured [`[[caldav]]`](configuration.md#caldav-sources)
+account and register one source per calendar. No events are read, and the
+server is never written. See [CalDAV calendars](usage/calendar.md#caldav-calendars-unreleased).
+
+```bash
+msgvault source caldav add work
+```
+
+---
+
+## source caldav sync
+
+Archive the events of every calendar of the named `[[caldav]]` accounts, or of
+every account when you omit the name. Each run reads every event and stores the
+ones that changed; events deleted on the server stay archived and are marked
+deleted. Calendars discovered for the first time are registered. The server is
+never written.
+
+```bash
+msgvault source caldav sync
+msgvault source caldav sync work
+```
+
+Accepts `--build-cache` and `--no-build-cache`. Schedule it with the entry's
+`schedule` and `enabled` keys.
+
+---
+
 ## source feeds add
 
 Follow RSS 2.0, Atom, or JSON feeds and archive their items. See

@@ -33,7 +33,16 @@ type PreparedICS struct {
 	meta      calevent.ICSMetadata
 	fromEmail bool
 	sender    string
+	// current marks the copy a calendar server holds, which replaces the
+	// archived revision even when SEQUENCE and DTSTAMP did not advance.
+	current bool
 }
+
+// EventID is the source message ID the event is archived under.
+func (p PreparedICS) EventID() string { return p.component.Event.ProviderEventID }
+
+// Raw is the iCalendar text retained for the event.
+func (p PreparedICS) Raw() []byte { return p.component.Raw }
 
 // PrepareICalendar parses a calendar and checks retained event sizes.
 func PrepareICalendar(raw []byte) ([]PreparedICS, error) {
@@ -61,8 +70,19 @@ func (s *Store) PersistICalendarContext(ctx context.Context, sourceID int64, pre
 	return summary, nil
 }
 
-func parseICalendar(raw []byte, method string) ([]calevent.ICSComponent, error) {
-	components, err := calevent.ParseICS(raw, method, "")
+// PrepareCalendarResource parses one calendar object resource read from a
+// calendar server. Floating times read in calendarZone, as the source's
+// events do when they are projected.
+func PrepareCalendarResource(raw []byte, calendarZone string) ([]PreparedICS, error) {
+	prepared, err := prepareICalendarIn(raw, "", calendarZone, false)
+	for i := range prepared {
+		prepared[i].current = true
+	}
+	return prepared, err
+}
+
+func parseICalendar(raw []byte, method, calendarZone string) ([]calevent.ICSComponent, error) {
+	components, err := calevent.ParseICS(raw, method, calendarZone)
 	if err != nil {
 		return nil, &icsInterpretationError{err}
 	}
@@ -70,7 +90,11 @@ func parseICalendar(raw []byte, method string) ([]calevent.ICSComponent, error) 
 }
 
 func prepareICalendar(raw []byte, method string, fromEmail bool) ([]PreparedICS, error) {
-	components, err := parseICalendar(raw, method)
+	return prepareICalendarIn(raw, method, "", fromEmail)
+}
+
+func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool) ([]PreparedICS, error) {
+	components, err := parseICalendar(raw, method, calendarZone)
 	if err != nil {
 		return nil, err
 	}
@@ -130,8 +154,8 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		if err != nil {
 			return err
 		}
-		apply := !exists || icsRevisionNewer(item.component, old)
-		if apply && exists && e.Status == SyncStatusCancelled {
+		apply := !exists || item.current || icsRevisionNewer(item.component, old)
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err

@@ -698,6 +698,7 @@ type Config struct {
 	Fastmail           []FastmailSource          `toml:"fastmail"`
 	CardDAV            CardDAVConfig             `toml:"carddav"`
 	CardDAVConnections map[string]CardDAVConfig  `toml:"carddav_connections,omitempty"`
+	CalDAV             []CalDAVSource            `toml:"caldav"`
 	Accounts           []AccountSchedule         `toml:"accounts"`
 	EmailPush          EmailPushConfig           `toml:"email_push"`
 	WhatsAppApple      []WhatsAppAppleSource     `toml:"whatsapp_apple"`
@@ -1445,6 +1446,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	_, _, err = cfg.CardDAV.TrustedDestination()
 	cfg.deferDaemonError(err)
 	cfg.deferDaemonError(cfg.validateCardDAVConnections())
+	cfg.deferDaemonError(cfg.validateCalDAV())
 	cfg.deferDaemonError(cfg.EmailPush.Validate())
 	cfg.Integrations.Tasks.ApplyDefaults()
 	cfg.deferDaemonError(cfg.Integrations.Tasks.Validate("tasks"))

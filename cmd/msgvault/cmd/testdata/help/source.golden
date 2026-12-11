@@ -16,6 +16,7 @@ Examples:
 Available Commands:
   beeper             Add and sync beeper sources
   bland              Add and sync bland sources
+  caldav             Archive CalDAV calendars (read-only)
   calendar           Add and sync calendar sources
   carddav            Add and sync carddav sources
   chatwoot           Add and sync chatwoot sources

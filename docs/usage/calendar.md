@@ -1,12 +1,13 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-11"
 title: Calendars
-description: Archive Google Calendar and Microsoft 365 calendar events alongside your email, with full-text and semantic search over meetings, organizers, and attendees.
+description: Archive Google Calendar, Microsoft 365, and CalDAV calendar events alongside your email, with full-text and semantic search over meetings, organizers, and attendees.
 ---
 
-Archive your Google Calendar events, and the calendars of a
+Archive your Google Calendar events, the calendars of a
 [Microsoft 365 or Outlook.com mailbox](#microsoft-365-and-outlookcom-unreleased),
-into the same local database as your email.
+and [CalDAV calendars](#caldav-calendars-unreleased) into the same local
+database as your email.
 You can search events by keyword, and semantically when vector search is
 enabled. Organizers and attendees join the same contact graph as the people you
 email, so a meeting with `alice@example.com` dedupes against the messages you
@@ -164,6 +165,57 @@ events marked deleted.
 - To sync on a schedule, add a `[[gcal]]` entry with the mailbox address as
   `email`, `enabled = true`, and a `schedule`. See
   [Scheduled sync](#scheduled-sync-daemon).
+
+## CalDAV calendars (unreleased)
+
+msgvault can archive the calendars of a CalDAV account, such as Fastmail,
+Nextcloud, or a self-hosted server. Sync is read-only. Discovery stays on the
+server you configure, so a service that moves each account to another host,
+such as iCloud, is not supported yet.
+
+1. Save the account's password, or an app-specific password, in a file on the
+   daemon host that only you can read.
+2. Add a `[[caldav]]` entry to the daemon's `config.toml` (see
+   [Configuration](../configuration.md#caldav-sources)):
+
+    ```toml
+    [[caldav]]
+    name = "work"
+    url = "https://caldav.example.com/"
+    username = "you@example.com"
+    password_file = "caldav-work.password"
+    schedule = "0 */6 * * *"
+    enabled = true
+    ```
+
+3. Register and sync:
+
+```bash
+msgvault source caldav add work
+msgvault source caldav sync work
+```
+
+`source caldav add` discovers the account's calendars and registers one source
+per calendar without reading events. `source caldav sync` reads the events. With
+no name, it syncs every `[[caldav]]` entry.
+
+**Which calendars.** Every calendar in the account's calendar home that can hold
+events is archived. Task lists are left out. To
+archive only some calendars, list their collection URLs in `calendars`.
+
+**What each sync does.** Each sync reads every event of the calendars and stores
+the ones that changed. The server's copy is the current one, so an edit is
+archived even when the event's revision number did not change. An event that a
+complete read no longer returns was deleted on the server: the archive keeps it
+and marks it deleted. When a calendar disappears from the account, all its
+events are marked deleted.
+
+**How events appear.** CalDAV events are stored as iCalendar, like
+[imported `.ics` files](../cli-reference.md#import-ics), so `calendar events`
+lists them with your other calendars and repeating events expand into
+occurrences. A resource that is not valid iCalendar is skipped and counted in
+the sync summary. While any are skipped, the sync does not mark events deleted,
+because a skipped resource might hold one of them.
 
 ## Sync events
 
