@@ -2050,17 +2050,17 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// searchFailure marks the error popup as a failed search's own, so dropping
+// searchError marks the error popup as a failed search's own, so dropping
 // that search clears it and leaves any other popup.
-type searchFailure struct{ error }
+type searchError struct{ error }
 
-func (f searchFailure) Unwrap() error { return f.error }
+func (f searchError) Unwrap() error { return f.error }
 
 // showSearchError shows a failed search in the error modal when the email mode
 // is on screen.
 func (m *Model) showSearchError(active bool, err error) {
 	if active {
-		m.err = searchFailure{query.HintRepairEncoding(err)}
+		m.err = searchError{query.HintRepairEncoding(err)}
 		m.modal = modalError
 		m.modalResult = m.err.Error()
 	}

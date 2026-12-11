@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -859,6 +860,33 @@ func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
 
 	_, retry := sendKey(t, model, key('R'))
 	require.NotNil(t, retry)
+}
+
+func TestSettingsRestartUnconfirmedReloadsBeforeOfferingRestart(t *testing.T) {
+	backend := &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{restartPendingSnapshot()},
+		restartErr: fmt.Errorf("%w after 2 minutes. Run msgvault daemon status to check", ErrRestartUnconfirmed),
+	}
+	model := loadedSettingsModelWithBackend(t, backend)
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.True(t, model.settings.statusIsError)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "msgvault restart not confirmed after 2 minutes. Run msgvault daemon status to check")
+	assert.NotContains(t, view, "msgvault daemon restart")
+	assert.NotContains(t, view, "Press R to")
+	assert.NotContains(t, view, "[R] Restart")
+	assert.Contains(t, view, "[R] Reload settings")
+
+	model, reload := sendKey(t, model, key('R'))
+	require.NotNil(t, reload)
+	model = sendSettingsMsg(t, model, reload())
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.Contains(t, model.renderView(), "[R] Restart")
 }
 
 func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
