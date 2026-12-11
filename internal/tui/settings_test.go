@@ -1059,7 +1059,7 @@ func TestSettingsRecheckDoesNotCallMissingSemanticSearchReady(t *testing.T) {
 		if checks == 1 {
 			return nil, errors.New("stats unavailable")
 		}
-		return nil, nil
+		return nil, nil //nolint:nilnil // The recheck finds no semantic search set up.
 	}
 
 	model, restart := sendKey(t, model, key('R'))

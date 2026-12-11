@@ -217,7 +217,7 @@ func tuiSemanticSearcher(
 	engine query.Engine,
 ) (query.SemanticMessageSearcher, error) {
 	if client == nil || engine == nil {
-		return nil, nil
+		return nil, nil //nolint:nilnil // Without a daemon engine, semantic search is off rather than failed.
 	}
 	available, err := client.VectorSearchAvailableForMessageType(ctx, tuiSemanticMessageType)
 	if err != nil || !available {
