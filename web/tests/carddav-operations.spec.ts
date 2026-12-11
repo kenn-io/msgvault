@@ -5,7 +5,6 @@ import {
   CARD_DAV_FORBIDDEN_MARKERS,
   installCardDAV
 } from './e2e/fixtures/carddav';
-import { installMixedArchive } from './e2e/fixtures/mixed-archive';
 
 // Browser boundary: Playwright proves the built Svelte application's request
 // construction, state transitions, keyboard/focus behavior, responsive UI,
@@ -174,7 +173,7 @@ test('keyboard conflict resolution submits once and returns focus to the queue',
 
 test('keyboard publication ambiguity locks mutation, retries GET only, and repeats a keyed handoff', async ({ page }) => {
   test.slow();
-  await installMixedArchive(page);
+  await installDirectoryPerson42(page);
   const fixture = await installCardDAV(page, { configured: true });
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({
     workspace: 'directory', directoryPersonID: 42
@@ -272,7 +271,7 @@ test('binding conflict list stays with its sentence and separates wrapped items'
 });
 
 test('card review covers the publish pop-up it opens from', async ({ page }) => {
-  await installMixedArchive(page);
+  await installDirectoryPerson42(page);
   await installCardDAV(page, { configured: true });
   await page.route('**/api/v1/carddav/publications/42', (route) => route.request().method() === 'POST'
     ? route.fulfill({ status: 409, json: { error: 'carddav_inference_review_required', message: 'Synthetic review required.' } })
@@ -295,6 +294,35 @@ test('card review covers the publish pop-up it opens from', async ({ page }) => 
     expect(review.y + review.height, `${viewport.width}px: review bottom`).toBeGreaterThanOrEqual(popUp.y + popUp.height);
   }
 });
+
+async function installDirectoryPerson42(page: Page): Promise<void> {
+  const T = '2026-08-28T12:00:00Z';
+  const person = {
+    id: 42, revision: 1, display_name: 'Archive Person',
+    participant_ids: [12], vcard_uid: 'urn:uuid:archive-person',
+    created_at: T, updated_at: T,
+  };
+  await page.route('**/api/v1/explore*', (route) => route.fulfill({ json: { explore: null } }));
+  await page.route('**/api/v1/sources/status', (route) => route.fulfill({ json: { sources: [] } }));
+  await page.route('**/api/v1/people/directory*', (route) => route.fulfill({ json: { people: [
+    { id: 42, revision: 1, display_name: 'Archive Person', primary_channel: 'email', contact_state: 'active', categories: [], organizations: [] },
+  ] } }));
+  await page.route('**/api/v1/people/42', (route) => route.fulfill({ json: person }));
+  await page.route('**/api/v1/people/42/profile', (route) => route.fulfill({ json: {
+    person, names: [{ person_id: 42, name_kind: 'preferred', original_value: 'Archive Person', formatted: 'Archive Person', is_derived: false, envelope: { id: 1, sensitive: false, source: 'synthetic', created_at: T } }],
+    contact_points: [], addresses: [], dates: [], categories: [], media: [],
+  } }));
+  await page.route('**/api/v1/people/42/tracking', (route) => route.fulfill({ json: { person_id: 42, tracked: false, tracked_at: null } }));
+  await page.route('**/api/v1/people/42/contact-state', (route) => route.fulfill({ json: { person_id: 42, cadence_status: 'ok', computed_at: T, interaction_count: 0, stale: false, last_contact_at: null } }));
+  await page.route('**/api/v1/people/42/attributes*', (route) => route.fulfill({ json: { person_id: 42, attributes: [] } }));
+  await page.route('**/api/v1/people/42/employments', (route) => route.fulfill({ json: { employments: [] } }));
+  await page.route('**/api/v1/people/42/relationships', (route) => route.fulfill({ json: { relationships: [] } }));
+  await page.route('**/api/v1/people/42/merges*', (route) => route.fulfill({ json: { merges: [], limit: 100, offset: 0 } }));
+  await page.route('**/api/v1/people/42/network*', (route) => route.fulfill({ json: { root_person_id: 42, depth: 1, truncated: false, nodes: [], edges: [] } }));
+  await page.route('**/api/v1/people/42/days*', (route) => route.fulfill({ json: { person_id: 42, days: [], total_count: 0 } }));
+  await page.route('**/api/v1/people/42/files/search', (route) => route.fulfill({ json: { files: [], total_count: 0, cache_revision: '', search_provenance: {} } }));
+  await page.route('**/api/v1/relationship-types', (route) => route.fulfill({ json: { relationship_types: [] } }));
+}
 
 async function openCardDAVSettings(page: Page): Promise<void> {
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);

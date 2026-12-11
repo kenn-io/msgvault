@@ -231,7 +231,10 @@ export class CardDAVPublicationController {
       const result = await generatedPreviewCardDAVPublication({ personId: personID }, { ...this.client, signal });
       if (!this.currentMutation(context, mutation, personID, signal)) return { kind: 'ignored' };
       const preview = result.data;
-      if (preview?.kind === 'conflict') return await this.reconcileMutation(personID, action, context, mutation);
+      if (preview?.kind === 'conflict') {
+        this.review = undefined;
+        return await this.reconcileMutation(personID, action, context, mutation);
+      }
       if (
         preview?.person_id === personID && (preview.kind === 'current' || preview.kind === 'pending') &&
         typeof preview.vcard === 'string' &&
@@ -244,6 +247,7 @@ export class CardDAVPublicationController {
           addressBookName: preview.address_book.name,
           changed,
         };
+        if (changed) this.announcement = 'The contact card changed. Check it again before publishing.';
         return { kind: 'review' };
       }
       this.error = result.error?.message || 'Unable to load the contact card for review.';

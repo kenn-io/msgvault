@@ -226,6 +226,45 @@ describe('CardDAVPublicationControl', () => {
     expect(approvals).toEqual(['token-1', 'token-2']);
   });
 
+  it('announces when the contact card changes after a stale approval', async () => {
+    const onAnnounce = vi.fn();
+    const { fetchFn } = reviewFetch(({ approval_token }) => approval_token === 'token-1'
+      ? Response.json({ error: 'carddav_review_stale', message: 'stale' }, { status: 409 })
+      : Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7, onAnnounce });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByText(/TITLE:Engineer 1/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    await screen.findByText(/TITLE:Engineer 2/);
+    await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('The contact card changed. Check it again before publishing.'));
+  });
+
+  it('re-announces when the card changes on a second stale approval', async () => {
+    const onAnnounce = vi.fn();
+    let approvalCount = 0;
+    const { fetchFn } = reviewFetch(() => {
+      approvalCount++;
+      return approvalCount < 3
+        ? Response.json({ error: 'carddav_review_stale', message: 'stale' }, { status: 409 })
+        : Response.json(state('published'));
+    });
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7, onAnnounce });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByText(/TITLE:Engineer 1/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    await screen.findByText(/TITLE:Engineer 2/);
+    const countAfterFirstStale = await waitFor(() => {
+      expect(onAnnounce).toHaveBeenCalledWith('The contact card changed. Check it again before publishing.');
+      return onAnnounce.mock.calls.length;
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    await screen.findByText(/TITLE:Engineer 3/);
+    await waitFor(() => expect(onAnnounce.mock.calls.length).toBeGreaterThan(countAfterFirstStale));
+    expect(onAnnounce).toHaveBeenLastCalledWith('The contact card changed. Check it again before publishing.');
+  });
+
   it("shows the server's reason in place of the review when the card can't be previewed", async () => {
     const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
       Response.json({ error: 'carddav_publication_pending', message: 'A CardDAV write for this person is still pending.' }, { status: 409 })

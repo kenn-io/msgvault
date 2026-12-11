@@ -60,6 +60,10 @@
   }
 
   async function settle(outcome: CardDAVPublicationOutcome): Promise<void> {
+    if (outcome.kind === 'review') {
+      if (controller.announcement) onAnnounce(controller.announcement);
+      return;
+    }
     if (outcome.kind !== 'confirmed' && outcome.kind !== 'reconciled') return;
     if (controller.announcement) onAnnounce(controller.announcement);
     if (outcome.kind !== 'confirmed') return;
