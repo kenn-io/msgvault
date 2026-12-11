@@ -38,7 +38,6 @@ export type CardDAVPublicationOutcome =
     }
   | {
       kind: 'review';
-      action: CardDAVPublicationAction;
     }
   | {
       kind: 'ignored';
@@ -47,8 +46,8 @@ export type CardDAVPublicationOutcome =
 export type CardDAVPublicationReview = {
   vcard: string;
   token: string;
-  /** The address book approval publishes to. */
-  addressBook: CardDAVPublicationBook;
+  /** The name of the address book approval publishes to. */
+  addressBookName: string;
   /** The card changed after an earlier preview of it. */
   changed: boolean;
 };
@@ -242,10 +241,10 @@ export class CardDAVPublicationController {
         this.review = {
           vcard: preview.vcard,
           token: preview.approval_token,
-          addressBook: { id: preview.address_book.id, name: preview.address_book.name },
+          addressBookName: preview.address_book.name,
           changed,
         };
-        return { kind: 'review', action };
+        return { kind: 'review' };
       }
       this.error = result.error?.message || 'Unable to load the contact card for review.';
     } catch {

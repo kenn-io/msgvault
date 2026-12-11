@@ -75,11 +75,10 @@
     root?.querySelector<HTMLElement>('input:not(:disabled)')?.focus();
   }
 
-  function workingText(action: NonNullable<typeof controller.pendingAction>): string {
+  function workingText(action: Exclude<typeof controller.pendingAction, 'approve' | undefined>): string {
     switch (action) {
       case 'publish': return 'Publishing this person to CardDAV…';
       case 'unpublish': return 'Removing this person from CardDAV…';
-      case 'approve': return 'Approving contact card…';
       case 'review': return 'Loading contact card…';
     }
   }
@@ -197,7 +196,7 @@
   >
     <div class="review">
       <p>{review.changed ? 'The contact card changed. Check it again before publishing.' : 'Some details were added automatically. Check the card before publishing.'}</p>
-      <p>Publishes to {review.addressBook.name}.</p>
+      <p>Publishes to {review.addressBookName}.</p>
       <pre class="vcard">{#each review.vcard.replace(/\r?\n$/, '').split(/\r?\n/) as line, index (index)}<span>{line}</span>{/each}</pre>
     </div>
   </Dialog>
