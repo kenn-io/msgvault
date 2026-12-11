@@ -194,6 +194,14 @@ func TestMCPMergeRecoverySplitSelections(t *testing.T) {
 	assert.Contains(shown[1], "ambiguous_rows and unrestored_rows")
 	assert.False(moved.ExactReversal)
 	assert.Equal(absorbedParticipants[:1], moved.NewPerson.ParticipantIds)
+
+	// Selecting every remaining participant after an earlier split is still partial.
+	rest := split(partial, absorbedParticipants[1:], "synthetic-second-partial-split")
+	require.Len(shown, 3)
+	assert.Contains(shown[2], "Partial split")
+	assert.Contains(shown[2], "ambiguous_rows and unrestored_rows")
+	assert.False(rest.ExactReversal)
+	assert.Equal(absorbedParticipants[1:], rest.NewPerson.ParticipantIds)
 }
 
 func TestMCPMergeRecoveryPagesMergeRows(t *testing.T) {

@@ -197,11 +197,12 @@ func (b *daemonMCPOperations) mergeRecoveryDisclosure(ctx context.Context, name 
 	return string(data), true, err
 }
 
-// partialSplit reports whether the selection leaves absorbed participants of
-// this merge with the source person. The daemon still validates the selection.
+// partialSplit reports whether the selection restores less than the whole
+// absorbed profile: it leaves absorbed participants with the source person, or
+// an earlier split already took some of them. The daemon validates the selection.
 func partialSplit(participants []generated.PersonMergeParticipant, selected []int64) bool {
 	for _, p := range participants {
-		if p.OriginSide == "absorbed" && p.SplitID == nil && !slices.Contains(selected, p.ParticipantID) {
+		if p.OriginSide == "absorbed" && (p.SplitID != nil || !slices.Contains(selected, p.ParticipantID)) {
 			return true
 		}
 	}
