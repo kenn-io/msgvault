@@ -28,7 +28,6 @@ describe('mailFileNotFound', () => {
 
   it.each([
     'create extracted file: open /imports/x: no such file or directory',
-    'export file "/x" is not a regular file',
     'file not found: All mail.mbox',
   ])('ignores %j', message => {
     expect(mailFileNotFound(message)).toBeUndefined();

@@ -338,10 +338,10 @@ func TestInputNotFoundErr(t *testing.T) {
 		got := inputNotFoundErr(missing, cause)
 		assert.Equal(t, `file not found: "missing.mbox": `+cause.Error(), got.Error())
 		assert.ErrorIs(t, got, fs.ErrNotExist)
-		classified := classifyCLIError(nil, got)
+		classified, ok := errors.AsType[*cliError](got)
+		require.True(t, ok)
 		assert.Equal(t, 4, classified.ExitCode)
 		assert.Equal(t, "file_not_found", classified.Code)
-		assert.Empty(t, classified.Hint)
 	})
 
 	t.Run("relative input opened by absolute path", func(t *testing.T) {

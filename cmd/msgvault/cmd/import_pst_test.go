@@ -336,13 +336,9 @@ func TestImportPstMissingFileIsNotFound(t *testing.T) {
 
 	markDaemonCLISubprocessForTest(t)
 	tmp := t.TempDir()
-	t.Cleanup(saveImportPstState(t))
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(tmp))
-	importPstNoAttachments = true
 	cmd := &cobra.Command{Use: "import-pst"}
 	cmd.SetContext(testCtx)
-	cmd.SetOut(io.Discard)
-	cmd.SetErr(io.Discard)
 
 	err := importPstCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "Outlook.pst")})
 	require.Error(err)

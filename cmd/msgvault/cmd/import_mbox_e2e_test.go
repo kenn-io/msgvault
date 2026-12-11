@@ -514,9 +514,7 @@ func TestImportMboxCmd_MissingFileIsNotFound(t *testing.T) {
 
 	markDaemonCLISubprocessForTest(t)
 	tmp := t.TempDir()
-	t.Cleanup(saveImportMboxState(t))
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(tmp))
-	importMboxNoAttachments = true
 	cmd := &cobra.Command{Use: "import-mbox"}
 	cmd.SetContext(testCtx)
 	cmd.SetOut(io.Discard)
