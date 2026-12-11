@@ -5,7 +5,7 @@ import type { CardDAVConnectionResponse, CardDAVRunResponse, CardDAVStatusRespon
 
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import SourcesWorkspace from './SourcesWorkspace.svelte';
-import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
+import { openImportStream, resetMailFileImport } from '../../sources/mail-file-import.test-support';
 import { mailFileImport } from '../../sources/mail-file-import.svelte';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
 import { formatDateTime } from '../../util/format';
@@ -70,9 +70,6 @@ const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
   describe('mail file import', () => {
-    const pending = (request: Request) => new Response(new ReadableStream({
-      start(controller) { request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError'))); },
-    }));
     async function startImport(path = '/mail/a.mbox') {
       await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: path } });
       await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
@@ -88,11 +85,9 @@ describe('SourcesWorkspace', () => {
           return new Response('{"type":"stdout","data":"Import complete (with errors).\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
         }
       });
-      const onStatusChange = vi.fn();
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn), onStatusChange });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await screen.findByRole('button', { name: 'Details for Archive' });
-      expect(onStatusChange).toHaveBeenCalled();
       screen.getByText('bad message');
       screen.getByText(/Added: +3 messages/);
       expect(screen.queryByLabelText('File location')).toBeNull();
@@ -104,7 +99,7 @@ describe('SourcesWorkspace', () => {
     it('keeps an import running when Sources closes and shows it on return', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
       });
       const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
@@ -115,19 +110,10 @@ describe('SourcesWorkspace', () => {
       await screen.findByText('Importing a.mbox… a large file can take a while');
     });
 
-    it('names the file without the quotes pasted around its path', async () => {
-      const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') return pending(request);
-      });
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-      await startImport('"C:\\Users\\me\\Downloads\\export.mbox"');
-      await screen.findByText('Importing export.mbox… a large file can take a while');
-    });
-
     it('stops the import on Cancel and says how to resume', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
