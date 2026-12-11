@@ -322,6 +322,44 @@ func TestSyncDiscussionRefetchesOnlyWhenUpdated(t *testing.T) {
 	assert.Equal(t, 2, fetches)
 }
 
+func TestSyncDiscussionMissingFromDiscovery(t *testing.T) {
+	listed, updatedAt, comments := true, "2026-01-01T00:00:00Z", ""
+	var fetches int
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/graphql": func(w http.ResponseWriter, r *http.Request) {
+			switch query := graphQLQuery(t, r); {
+			case strings.Contains(query, "repositoryDiscussionComments("):
+				nodes := ""
+				if listed {
+					nodes = fmt.Sprintf(`{"discussion":{"id":"D1","updatedAt":%q}}`, updatedAt)
+				}
+				_, _ = fmt.Fprintf(w, `{"data":{"viewer":{"activity":{"nodes":[%s],"pageInfo":{}}}}}`, nodes)
+			case strings.Contains(query, "repositoryDiscussions("):
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{}}}`)
+			case strings.Contains(query, "nodes(ids:"):
+				_, _ = fmt.Fprintf(w, `{"data":{"nodes":[{"id":"D1","updatedAt":%q}]}}`, updatedAt)
+			default:
+				fetches++
+				_, _ = fmt.Fprintf(w, `{"data":{"node":{"id":"D1","title":"Hello","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Other"},"comments":{"nodes":[%s],"pageInfo":{}}}}}`, comments)
+			}
+		},
+	})
+	st := testutil.NewTestStore(t)
+	syncer := NewSyncer(st, client)
+	_, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	// The account's only comment was deleted, so discovery stops listing D1.
+	listed = false
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, fetches, "an unchanged discussion is not refetched")
+	updatedAt, comments = "2026-01-02T00:00:00Z", `{"id":"C1","body":"Late","createdAt":"2026-01-02T00:00:00Z","author":{"login":"Other"},"replies":{"pageInfo":{}}}`
+	summary, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Added)
+	assert.Equal(t, 2, fetches)
+}
+
 func TestSyncStopsFollowingLongClosedThreads(t *testing.T) {
 	requests := map[int]int{}
 	recent := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)

@@ -124,7 +124,15 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	}{
 		{func(ctx context.Context) ([]threadState, error) { return s.client.discoverEvents(ctx, login) }, &restLimited},
 		{s.client.discoverDiscussions, &graphLimited},
+		// A followed discussion drops out of discovery when the account's only
+		// comment in it is deleted; read its updatedAt directly instead.
+		{func(ctx context.Context) ([]threadState, error) {
+			return s.client.discussionUpdates(ctx, undiscovered(threads))
+		}, &graphLimited},
 	} {
+		if *discovery.limited {
+			continue
+		}
 		found, err := discovery.find(ctx)
 		if addErr := addThreads(ctx, st, source.ID, found, &threads, known); addErr != nil {
 			return summary, addErr
@@ -227,6 +235,17 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		}
 	}
 	return summary, collected
+}
+
+// undiscovered lists followed discussions this run's discovery did not report.
+func undiscovered(threads []threadState) []string {
+	var ids []string
+	for _, thread := range threads {
+		if thread.Discussion && thread.discovered.IsZero() && !thread.Unfollowed && !thread.Malformed && !thread.CheckedAt.IsZero() {
+			ids = append(ids, thread.NodeID)
+		}
+	}
+	return ids
 }
 
 // unfollow stops polling a thread until discovery reports newer activity.

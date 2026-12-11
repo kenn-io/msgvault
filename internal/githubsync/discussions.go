@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/go-github/v88/github"
@@ -66,7 +67,8 @@ type gqlEnvelope struct {
 				PageInfo gqlPage `json:"pageInfo"`
 			} `json:"activity"`
 		} `json:"viewer"`
-		Node *gqlDiscussion `json:"node"`
+		Node  *gqlDiscussion `json:"node"`
+		Nodes []*gqlActivity `json:"nodes"`
 	} `json:"data"`
 	Errors []struct {
 		Message string `json:"message"`
@@ -126,6 +128,26 @@ func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error)
 				return result, errors.New("GitHub discussion page lacks cursor")
 			}
 			after = activity.PageInfo.EndCursor
+		}
+	}
+	return result, nil
+}
+
+const updatesQuery = `query($ids:[ID!]!) { nodes(ids:$ids) { ... on Discussion { id updatedAt } } }`
+
+// discussionUpdates reads updatedAt for discussions by ID, 100 per request.
+// Deleted or inaccessible discussions are left out.
+func (c *Client) discussionUpdates(ctx context.Context, ids []string) ([]threadState, error) {
+	var result []threadState
+	for batch := range slices.Chunk(ids, 100) {
+		response, err := c.query(ctx, updatesQuery, map[string]any{"ids": batch})
+		if err != nil && !errors.Is(err, errDiscussionGone) {
+			return result, err
+		}
+		for _, node := range response.Data.Nodes {
+			if node != nil && node.ID != "" {
+				result = append(result, threadState{NodeID: node.ID, Discussion: true, discovered: node.UpdatedAt})
+			}
 		}
 	}
 	return result, nil

@@ -37,6 +37,10 @@ Events already missing from that feed cannot be recovered by this source. Only
 `opened` issue and pull request events discover a thread; closing, labeling,
 or merging someone else's thread without writing in it does not.
 
+The source syncs one account: the one the token belongs to. After you switch
+to another account's token, the earlier account's threads stay archived but are
+no longer synced.
+
 GitHub participants use lowercased logins, matching GitHub notification email.
 A renamed account starts a new participant; link them through people curation.
 Edits can be reflected when a thread is fetched again. Notifications and
