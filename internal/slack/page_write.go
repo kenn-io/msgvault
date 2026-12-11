@@ -89,6 +89,21 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSu
 	return nil
 }
 
+// canBulkWriteChunkPG reports whether chunk can run through the batched
+// PersistMessagesContext path on PostgreSQL rather than the per-message
+// budget-checked loop (tombstones and large FTS texts fall back per-message).
+func canBulkWriteChunkPG(chunk []Message) bool {
+	if len(chunk) < 2 {
+		return false
+	}
+	for i := range chunk {
+		if chunk[i].Subtype == "tombstone" || len(chunk[i].Text) >= 16384 {
+			return false
+		}
+	}
+	return true
+}
+
 // writePageBatches persists msgs in bounded source write transactions.
 // Participants are resolved once for the page and re-resolved before a later
 // batch only when IdentityRevision advances (such as from a concurrent
@@ -152,7 +167,7 @@ func (imp *Importer) writePageBatches(
 		imp.res.page = resolvedPage
 		err := imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 			next = idx
-			if !imp.store.IsPostgreSQL() {
+			if !imp.store.IsPostgreSQL() || !canBulkWriteChunkPG(msgs[idx:end]) {
 				for next < end {
 					if err := imp.processBatchMessage(ctx, cc, &msgs[next], existing, sum, beforeMsg, afterMsg); err != nil {
 						return err
@@ -170,6 +185,13 @@ func (imp *Importer) writePageBatches(
 				if chunkEnd < end && imp.batchBudgetExceeded(batchStart) {
 					break
 				}
+			}
+			if chunkEnd-idx < 2 {
+				if err := imp.processBatchMessage(ctx, cc, &msgs[idx], existing, sum, beforeMsg, afterMsg); err != nil {
+					return err
+				}
+				next = idx + 1
+				return nil
 			}
 			if err := imp.persistMessageBatch(ctx, cc, msgs[idx:chunkEnd], existing, sum, beforeMsg, afterMsg); err != nil {
 				return err
@@ -213,9 +235,8 @@ func (imp *Importer) processBatchMessage(
 	return nil
 }
 
-// persistMessageBatch writes a batch of Slack messages inside an open source
-// write transaction, batching PersistMessagesContext and auxiliary lookups
-// when no tombstone shortcut is present.
+// persistMessageBatch writes a batch of eligible Slack messages inside an open
+// PostgreSQL source write transaction via PersistMessagesContext.
 func (imp *Importer) persistMessageBatch(
 	ctx context.Context,
 	cc *convScope,
@@ -225,24 +246,6 @@ func (imp *Importer) persistMessageBatch(
 	beforeMsg func(*Message),
 	afterMsg func(*Message),
 ) error {
-	sequential := len(chunk) == 1 || !imp.store.IsPostgreSQL()
-	if !sequential {
-		for i := range chunk {
-			if chunk[i].Subtype == "tombstone" {
-				sequential = true
-				break
-			}
-		}
-	}
-	if sequential {
-		for i := range chunk {
-			if err := imp.processBatchMessage(ctx, cc, &chunk[i], existing, sum, beforeMsg, afterMsg); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
 	prepared := make([]preparedSlackMessage, len(chunk))
 	batchData := make([]*store.MessagePersistData, len(chunk))
 	var existingLiveSMIDs []string

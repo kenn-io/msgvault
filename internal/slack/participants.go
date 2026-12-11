@@ -304,12 +304,12 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 		inputs[i] = p.input
 	}
 	results, err := r.store.ResolveConversationParticipantsContext(ctx, room, inputs)
-	if err == nil {
-		for _, res := range results {
-			if res.MergedParticipantID != 0 {
-				r.recordMerge(res.MergedParticipantID, res.ParticipantID)
-			}
+	for _, res := range results {
+		if res.MergedParticipantID != 0 {
+			r.recordMerge(res.MergedParticipantID, res.ParticipantID)
 		}
+	}
+	if err == nil {
 		for i, p := range pending {
 			pid := r.currentID(results[i].ParticipantID)
 			if p.email != "" {

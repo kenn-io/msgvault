@@ -125,7 +125,9 @@ func (s *Store) ResolveConversationParticipantsContext(
 		}
 		res, err := s.ResolveConversationParticipantContext(ctx, room, input)
 		if err != nil {
-			return nil, err
+			// Return partial results so callers still observe committed merges
+			// from earlier inputs before retrying individually.
+			return results, err
 		}
 		results[i] = res
 		resolved[i] = true

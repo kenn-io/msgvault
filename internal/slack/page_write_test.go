@@ -505,3 +505,98 @@ func TestResolvePageNormalizesCachedIDAfterBatchMerge(t *testing.T) {
 		assert.Equal(t, emailTargetID, senderID, "message %s must reference surviving merged participant", smid)
 	}
 }
+
+func TestResolvePagePreservesCommittedMergeOnPartialConflict(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+
+	mergeTargetID, err := st.EnsureParticipant("merge-target@example.com", "Alice", "example.com")
+	require.NoError(t, err)
+	conflictEmailID, err := st.EnsureParticipant("conflict@example.com", "Bob", "example.com")
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipantContext(t.Context(), conflictEmailID)
+	require.NoError(t, err)
+
+	imp := NewImporter(st, nil, "T01")
+	imp.res.users["UMERGE"] = User{ID: "UMERGE", Profile: UserProfile{DisplayName: "Alice"}}
+	imp.res.users["UCONFLICT"] = User{ID: "UCONFLICT", Profile: UserProfile{DisplayName: "Bob"}}
+	oldMergeID, err := imp.res.resolveID(t.Context(), "UMERGE", conv)
+	require.NoError(t, err)
+	conflictBareID, err := imp.res.resolveID(t.Context(), "UCONFLICT", conv)
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipantContext(t.Context(), conflictBareID)
+	require.NoError(t, err)
+
+	// UMERGE now triggers a committed merge into mergeTargetID, while UCONFLICT
+	// hits ErrPersonBindingConflict against conflictEmailID in the same batch.
+	imp.res.users["UMERGE"] = User{ID: "UMERGE", Profile: UserProfile{Email: "merge-target@example.com", DisplayName: "Alice"}}
+	imp.res.users["UCONFLICT"] = User{ID: "UCONFLICT", Profile: UserProfile{Email: "conflict@example.com", DisplayName: "Bob"}}
+	cc := &convScope{
+		sourceID:  source.ID,
+		convID:    conv,
+		channelID: "C01",
+		// Simulate Slackdump / direct-chat cached recipient without userID refresh.
+		toRecipients: []messageRecipient{{id: oldMergeID, name: "Alice"}},
+		opts:         ImportOptions{NoMedia: true},
+	}
+	msgs := []Message{
+		{Type: "message", TS: "700.000001", User: "UMERGE", Text: "merges first", Raw: []byte(`{"type":"message","ts":"700.000001"}`)},
+		{Type: "message", TS: "701.000001", User: "UCONFLICT", Text: "conflicts second", Raw: []byte(`{"type":"message","ts":"701.000001"}`)},
+	}
+	require.NoError(t, imp.processPage(t.Context(), cc, msgs, &ImportSummary{}))
+	assert.Equal(t, mergeTargetID, imp.res.currentID(oldMergeID), "committed merge must be recorded even when a later batch participant conflicts")
+
+	var toPID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mr.participant_id FROM message_recipients mr
+		JOIN messages m ON m.id = mr.message_id
+		WHERE m.source_id = ? AND m.source_message_id = ? AND mr.recipient_type = 'to'`),
+		source.ID, "C01:701.000001").Scan(&toPID))
+	assert.Equal(t, mergeTargetID, toPID)
+}
+
+func TestProcessPageSequentialFallbackHonorsBatchBudget(t *testing.T) {
+	prevSize := pageWriteBatchSize
+	prevBudget := pageWriteBatchBudget
+	pageWriteBatchSize = 10
+	pageWriteBatchBudget = 100 * time.Millisecond
+	t.Cleanup(func() {
+		pageWriteBatchSize = prevSize
+		pageWriteBatchBudget = prevBudget
+	})
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+	imp := NewImporter(st, nil, "T01")
+	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "ua@example.com", DisplayName: "Alice"}}
+
+	clock := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	imp.now = func() time.Time {
+		now := clock
+		clock = clock.Add(60 * time.Millisecond)
+		return now
+	}
+	releaseFailure := installAttachmentInsertFailure(t, st)
+	defer releaseFailure()
+
+	msgs := []Message{
+		{Type: "message", Subtype: "tombstone", TS: "800.000001", User: "UA", Text: "tombstone triggers sequential", Raw: []byte(`{"type":"message","ts":"800.000001"}`)},
+		{Type: "message", TS: "801.000001", User: "UA", Text: "second in chunk 1", Raw: []byte(`{"type":"message","ts":"801.000001"}`)},
+		{Type: "message", TS: "802.000001", User: "UA", Text: "chunk 2 ok", Raw: []byte(`{"type":"message","ts":"802.000001"}`)},
+		{Type: "message", TS: "803.000001", User: "UA", Text: "chunk 2 bad", Raw: []byte(`{"type":"message","ts":"803.000001"}`), Files: []File{{ID: "F80", URLPrivate: "https://files.slack.com/files-pri/F80"}}},
+	}
+	require.Error(t, imp.processPage(t.Context(), cc, msgs, &ImportSummary{}))
+	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:800.000001", "C01:801.000001", "C01:802.000001", "C01:803.000001"})
+	require.NoError(t, err)
+	assert.Contains(t, ids, "C01:800.000001")
+	assert.Contains(t, ids, "C01:801.000001")
+	assert.NotContains(t, ids, "C01:802.000001")
+	assert.NotContains(t, ids, "C01:803.000001")
+}
