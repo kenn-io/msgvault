@@ -490,6 +490,7 @@ type Model struct {
 	loadRequestID          uint64 // Current request ID for message list
 	detailRequestID        uint64 // Current request ID for message detail
 	searchRequestID        uint64 // Current request ID for search results
+	searchFirstPageID      uint64 // searchRequestID of the first search page awaiting its answer; 0 when none
 	deletionRequestID      uint64 // Current request ID for bulk deletion target resolution
 	presentationGeneration uint64 // Mode activation owning shared presentation
 	textRequestID          uint64 // Latest Text navigation/data request
@@ -2023,12 +2024,11 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 		m.inlineSearchLoading = false
 		m.searchLoadingMore = false
 	}
+	if !msg.append {
+		m.searchFirstPageID = 0
+	}
 	if msg.err != nil {
-		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
-		}
+		m.showSearchError(active, msg.err)
 		return m, nil
 	}
 
@@ -2048,6 +2048,16 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// showSearchError shows a failed search in the error modal when the email mode
+// is on screen.
+func (m *Model) showSearchError(active bool, err error) {
+	if active {
+		m.err = query.HintRepairEncoding(err)
+		m.modal = modalError
+		m.modalResult = m.err.Error()
+	}
 }
 
 // appendSearchResults appends paginated search results to existing results.

@@ -2353,3 +2353,80 @@ func TestDroppedSemanticSearchOffersSearchAgainOnceSemanticIsBack(t *testing.T) 
 	assert.NotContains(t, view, "PgDn for more")
 	assert.NotContains(t, view, "No results found")
 }
+
+// restartWithSemanticOff opens Settings, restarts msgvault with semantic
+// search turned off, and closes Settings.
+func restartWithSemanticOff(t *testing.T, model Model) Model {
+	t.Helper()
+	model.refreshSemantic = func(context.Context) (query.SemanticMessageSearcher, error) {
+		return nil, nil //nolint:nilnil // The restarted daemon has semantic search off.
+	}
+	restarted := restartPendingSnapshot()
+	restarted.PendingRestart = false
+	model.settingsBackend = &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), restarted}}
+	model, load := sendKey(t, model, key(','))
+	model = sendSettingsMsg(t, model, load())
+	model, restart := sendKey(t, model, key('R'))
+	model = sendSettingsMsg(t, model, restart())
+	model, _ = sendKey(t, model, keyEsc())
+	require.Nil(t, model.semanticSearch)
+	return model
+}
+
+// startSemanticSearch submits a semantic search with Enter and returns the
+// search's pending answer.
+func startSemanticSearch(t *testing.T, model Model, queryStr string) (Model, tea.Cmd) {
+	t.Helper()
+	model, _ = sendKey(t, model, key('/'))
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	model, _ = applyInlineSearchKey(t, model, keyTab())
+	require.Equal(t, searchModeSemantic, model.searchMode)
+	model.searchInput.SetValue(queryStr)
+	model, search := applyInlineSearchKey(t, model, keyEnter())
+	require.NotNil(t, search)
+	return model, model.loadSearch(model.searchQuery)
+}
+
+func TestRestartWhileTextsLoadKeepsTheFinishedSearchAndTextsLoad(t *testing.T) {
+	found := query.MessageSummary{ID: 2, Subject: "second in the folder"}
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(query.MessageSummary{ID: 1, Subject: "first in the folder"}).Build()
+	model.textEngine = meetingModeTextEngine{}
+	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{found},
+	}}
+	model, pending := startSemanticSearch(t, model, "find the invoice")
+	model = sendMsg(t, model, pending())
+	require.Equal(t, []query.MessageSummary{found}, model.messages)
+
+	model, texts, handled := model.handleGlobalKeys(key('m'))
+	require.True(t, handled)
+	require.NotNil(t, texts)
+	require.Equal(t, modeTexts, model.mode)
+	require.True(t, model.loading)
+	model = restartWithSemanticOff(t, model)
+
+	assert.True(t, model.loading, "the Texts list still loading keeps its spinner")
+	assert.NotEqual(t, int64(searchTotalDropped), model.searchTotalCount, "the finished email search keeps its result")
+}
+
+func TestRestartWhileTextsLoadDropsTheEmailSearchStillLoading(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(160, 20).
+		WithMessages(query.MessageSummary{ID: 1, Subject: "first in the folder"}).Build()
+	model.textEngine = meetingModeTextEngine{}
+	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{
+		Messages: []query.MessageSummary{{ID: 3, Subject: "from the old daemon"}},
+	}}
+	model, pending := startSemanticSearch(t, model, "find the invoice")
+
+	model, texts, handled := model.handleGlobalKeys(key('m'))
+	require.True(t, handled)
+	require.NotNil(t, texts)
+	require.Equal(t, modeTexts, model.mode)
+	model = restartWithSemanticOff(t, model)
+
+	assert.True(t, model.loading, "the Texts list still loading keeps its spinner")
+	model = sendMsg(t, model, pending())
+	assert.Empty(t, model.messages, "the old daemon's answer is dropped")
+	assert.Equal(t, int64(searchTotalDropped), model.searchTotalCount)
+}

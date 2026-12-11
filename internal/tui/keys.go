@@ -450,7 +450,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.searchQuery != "" {
 			m.syncSearchScope()
 			m.loadRequestID++ // Invalidate stale loadMessages responses
-			m.searchRequestID++
+			m.startFirstSearchPage()
 			return m, m.loadSearch(m.searchQuery)
 		}
 		m.loadRequestID++
@@ -1624,7 +1624,7 @@ func (m Model) enterDrillDown(row query.AggregateRow) (tea.Model, tea.Cmd) {
 	if m.searchQuery != "" {
 		m.syncSearchScope()
 		m.loadRequestID++ // Invalidate stale loadMessages responses
-		m.searchRequestID++
+		m.startFirstSearchPage()
 		return m, m.loadSearch(m.searchQuery)
 	}
 
@@ -1733,15 +1733,22 @@ func (m *Model) clearSearchState() {
 }
 
 // prepareSearchReplacement removes results and presentation state tied to the
-// previous search mode or filter before a non-append search starts.
+// previous search mode or filter before a non-append search starts, and marks
+// that search's first page as awaiting its answer.
 func (m *Model) prepareSearchReplacement() {
 	m.messages = nil
 	m.contextStats = nil
-	m.cursor = 0
-	m.scrollOffset = 0
-	m.searchOffset = 0
-	m.searchTotalCount = 0
+	m.cursor, m.scrollOffset = 0, 0
+	m.searchOffset, m.searchTotalCount = 0, 0
 	m.searchLoadingMore = false
+	m.searchFirstPageID = m.searchRequestID
+}
+
+// startFirstSearchPage invalidates earlier search requests and marks the
+// request about to load as a first page awaiting its answer.
+func (m *Model) startFirstSearchPage() {
+	m.searchRequestID++
+	m.searchFirstPageID = m.searchRequestID
 }
 
 // reloadCurrentView triggers a data reload based on the current level.
