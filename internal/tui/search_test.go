@@ -388,26 +388,30 @@ func TestFailedSearchModeChangeDoesNotMislabelStaleResults(t *testing.T) {
 }
 
 func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
-	searcher := &recordingSemanticSearcher{err: fmt.Errorf("daemon said vector_not_enabled: %w", vector.ErrNotEnabled)}
-	model := NewBuilder().WithLevel(levelMessageList).WithSize(30, 12).Build()
-	model.semanticSearch = searcher
-	model.searchMode = searchModeSemantic
-	model.searchRequestID = 1
+	for _, size := range []struct{ width, height int }{{30, 12}, {40, 8}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			searcher := &recordingSemanticSearcher{err: fmt.Errorf("daemon said vector_not_enabled: %w", vector.ErrNotEnabled)}
+			model := NewBuilder().WithLevel(levelMessageList).WithSize(size.width, size.height).Build()
+			model.semanticSearch = searcher
+			model.searchMode = searchModeSemantic
+			model.searchRequestID = 1
 
-	msg := model.loadSearch("invoice")()
-	result, ok := msg.(searchResultsMsg)
-	require.True(t, ok, "expected searchResultsMsg, got %T", msg)
-	require.ErrorIs(t, result.err, vector.ErrNotEnabled)
-	assert.NotContains(t, result.err.Error(), "daemon said")
+			msg := model.loadSearch("invoice")()
+			result, ok := msg.(searchResultsMsg)
+			require.True(t, ok, "expected searchResultsMsg, got %T", msg)
+			require.ErrorIs(t, result.err, vector.ErrNotEnabled)
+			assert.NotContains(t, result.err.Error(), "daemon said")
 
-	updated, _ := model.Update(result)
-	model = asModel(t, updated)
-	assert.Equal(t, modalError, model.modal)
-	var visible []string
-	for line := range strings.SplitSeq(model.View().Content, "\n") {
-		visible = append(visible, stripANSI(ansi.Truncate(line, 30, "")))
+			updated, _ := model.Update(result)
+			model = asModel(t, updated)
+			assert.Equal(t, modalError, model.modal)
+			var visible []string
+			for line := range strings.SplitSeq(model.View().Content, "\n") {
+				visible = append(visible, stripANSI(ansi.Truncate(line, size.width, "")))
+			}
+			assert.Contains(t, strings.Join(visible, "\n"), "msgvault setup providers")
+		})
 	}
-	assert.Contains(t, strings.Join(visible, "\n"), "msgvault setup providers")
 }
 
 func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
