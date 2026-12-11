@@ -54,10 +54,10 @@ func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.
 	if scope == nil && reader.Folder != "" {
 		return reader.searchFolderAttachments(ctx, remoteCtx, query, mode, limit, resolve)
 	}
-	return reader.searchFencedAttachments(ctx, remoteCtx, query, mode, limit, scope, resolve)
+	return reader.searchFencedAttachments(ctx, remoteCtx, query, mode, limit, scope, resolve, nil)
 }
 
-func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx context.Context, query, mode string, limit int, scope *personscope.Scope, resolve func() (*personscope.Scope, error)) (MediaAttachmentSearch, error) {
+func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx context.Context, query, mode string, limit int, scope *personscope.Scope, resolve func() (*personscope.Scope, error), fallbackHits []docbankmedia.SearchHit) (MediaAttachmentSearch, error) {
 	response := MediaAttachmentSearch{Results: []MediaAttachmentResult{}, RequestedMode: mode, ActualMode: "unavailable", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Degradations: []string{}}
 	fail := func(err error) (MediaAttachmentSearch, error) {
 		response.Error = attachmentSearchError(err)
@@ -95,6 +95,7 @@ func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx co
 	}
 	var hits []docbankmedia.SearchHit
 	batchSucceeded := false
+	batchFailed := false
 	for chunk := range slices.Chunk(versions, maxVersions) {
 		fence.ContentVersionIDs = chunk
 		report, err := reader.Client.SearchDocuments(callCtx, request)
@@ -104,6 +105,7 @@ func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx co
 				return response, err
 			}
 			slog.WarnContext(ctx, "search mirrored attachments", "code", attachmentSearchError(err).Error)
+			batchFailed = true
 			response.Truncated = true
 			response.Partial = true
 			response.Coverage.State = "incomplete"
@@ -113,6 +115,18 @@ func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx co
 		batchSucceeded = true
 		hits = append(hits, report.Results...)
 		response.Truncated = response.Truncated || report.Truncated
+	}
+	if batchFailed && len(fallbackHits) > 0 {
+		seen := make(map[string]bool, len(hits))
+		for _, hit := range hits {
+			seen[hit.ContentVersionID] = true
+		}
+		for _, hit := range fallbackHits {
+			if !seen[hit.ContentVersionID] {
+				seen[hit.ContentVersionID] = true
+				hits = append(hits, hit)
+			}
+		}
 	}
 	if len(versions) > maxVersions {
 		slices.SortStableFunc(hits, func(a, b docbankmedia.SearchHit) int { return cmp.Compare(a.Rank, b.Rank) })
@@ -192,8 +206,8 @@ func (reader *DocbankAttachmentReader) searchFolderAttachments(ctx, remoteCtx co
 		// Excluded or deleted files in the mirror folder may have crowded out
 		// visible matches above Docbank's candidate cap. Fall back to an
 		// eligible-version fence under the remaining remote budget, preserving
-		// the folder-scoped response if the fallback cannot finish.
-		fenced, fallbackErr := reader.searchFencedAttachments(ctx, callCtx, query, mode, limit, nil, resolve)
+		// known folder hits if the fallback stops early or cannot finish.
+		fenced, fallbackErr := reader.searchFencedAttachments(ctx, callCtx, query, mode, limit, nil, resolve, report.Results)
 		if fallbackErr == nil {
 			return fenced, nil
 		}

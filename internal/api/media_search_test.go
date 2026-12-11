@@ -1737,6 +1737,58 @@ func TestMediaSearchDocumentsFolderScope(t *testing.T) {
 		assert.ElementsMatch([]int64{first, second}, []int64{response.Attachments.Results[0].MessageID, response.Attachments.Results[1].MessageID})
 	})
 
+	t.Run("crowded folder partial fallback preserves known matches across failed later batch", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := newMediaSearchFixture(t)
+		f.match(t, "audio")
+		server := f.server(false)
+		first, second := f.document(t, server)
+		server.docbankAttachments.Folder = "/msgvault"
+		server.docbankAttachments.maxSearchVersions = 2
+
+		// Seed two newer PDFs so they fill batch 1, pushing the older known match
+		// ("00000000-0000-4000-8000-000000000001") into batch 2.
+		batch1MsgA := f.message(t, "batch1-a")
+		batch1MsgB := f.message(t, "batch1-b")
+		newerTime := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+		olderTime := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+		_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET sent_at=?,received_at=NULL,internal_date=NULL WHERE id IN (?,?)`), olderTime, first, second)
+		require.NoError(err)
+		for i, mid := range []int64{batch1MsgA, batch1MsgB} {
+			hash := fmt.Sprintf("%064x", 200+i)
+			ver := fmt.Sprintf("00000000-0000-4000-8000-%012x", 200+i)
+			require.NoError(f.f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: fmt.Sprintf("new-%d.pdf", i), StoragePath: hash[:2] + "/" + hash, State: "stored"}))
+			require.NoError(f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: int64(200 + i), VersionID: ver}, ""))
+			_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET sent_at=?,received_at=NULL,internal_date=NULL WHERE id=?`), newerTime.Add(time.Duration(i)*time.Hour), mid)
+			require.NoError(err)
+		}
+
+		// Folder search returns the older match (which lives in batch 2) with Truncated=true.
+		// Fallback batch 1 succeeds with 0 matches; fallback batch 2 fails with 503.
+		knownHit := f.documentReport.Results[0]
+		f.documentReport.Results = []docbankmedia.SearchHit{knownHit}
+		f.documentReport.Truncated = true
+		f.duringDocumentSearch = func() {
+			if len(f.documentRequests) == 3 {
+				f.documentStatus = http.StatusServiceUnavailable
+			}
+		}
+
+		status, response, raw := searchMediaFor(t, server, "q=quartz&limit=5")
+		require.Equal(http.StatusOK, status, raw)
+		require.Len(f.documentRequests, 3, "folder call + batch 1 + failed batch 2")
+		assert.NotContains(f.documentRequests[1].Fence.ContentVersionIDs, knownHit.ContentVersionID, "known match is in batch 2, not batch 1")
+		assert.Contains(f.documentRequests[2].Fence.ContentVersionIDs, knownHit.ContentVersionID, "failed batch 2 holds the known match")
+		require.NotNil(response.Attachments)
+		assert.Nil(response.Attachments.Error)
+		assert.True(response.Attachments.Partial)
+		assert.True(response.Attachments.Truncated)
+		assert.Equal("incomplete", response.Attachments.Coverage.State)
+		require.Len(response.Attachments.Results, 2, "known visible matches from folder search are preserved")
+		assert.Equal("quartz in the PDF", response.Attachments.Results[0].Excerpt)
+	})
+
 	t.Run("person scope keeps explicit version fence", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
