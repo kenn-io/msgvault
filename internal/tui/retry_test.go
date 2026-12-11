@@ -289,7 +289,7 @@ func zipEntryNames(t *testing.T, path string) []string {
 	t.Helper()
 	r, err := zip.OpenReader(path)
 	require.NoError(t, err)
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	var names []string
 	for _, f := range r.File {
 		names = append(names, f.Name)
