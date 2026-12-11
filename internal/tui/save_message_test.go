@@ -74,6 +74,7 @@ func TestSaveMessageKeyDoesNotWriteMissingOrNonEmailRaw(t *testing.T) {
 			require.NoError(err)
 			assert.Empty(entries)
 			if !tc.retry {
+				assert.Nil(result.retry, "a payload that is not an email cannot be saved by retrying")
 				return
 			}
 

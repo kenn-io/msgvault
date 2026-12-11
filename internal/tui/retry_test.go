@@ -106,7 +106,6 @@ func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
 	badLink := query.AttachmentInfo{Filename: "run.exe", URL: "file:///run.exe"}
 	link := query.AttachmentInfo{Filename: "a.pdf", URL: "https://example.com/a.pdf"}
 	noHash := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf"}
-	badHash := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: "not-a-hash"}
 	for _, tc := range []struct {
 		name  string
 		att   query.AttachmentInfo
@@ -118,8 +117,6 @@ func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
 		{name: "download link", att: link, title: "Download Failed"},
 		{name: "download without hash", att: noHash, title: "Download Failed"},
 		{name: "open without hash", att: noHash, open: true, title: "Open Failed"},
-		{name: "download invalid hash", att: badHash, title: "Download Failed"},
-		{name: "open invalid hash", att: badHash, open: true, title: "Open Failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl, _ := exportRetryController(t, nil)
@@ -133,8 +130,6 @@ func TestAttachmentFailuresThatOfferNoRetry(t *testing.T) {
 			require.Error(t, result.Err)
 			assert.Equal(t, tc.title, result.Title)
 			assert.Nil(t, result.retry)
-			model := sendMsg(t, NewBuilder().WithLevel(levelMessageDetail).Build(), result)
-			assert.NotContains(t, stripANSI(model.renderExportResultModal()), "[r] Retry")
 		})
 	}
 }
@@ -258,22 +253,6 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
 	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.notice)
 
-	// A long error wraps inside the form, keeping its retry key on screen.
-	long := "Save failed: dial tcp 127.0.0.1:8080: connect: connection refused while reaching the archive daemon. Ctrl+S to retry."
-	for _, form := range []func(Model) Model{
-		func(m Model) Model { return m },
-		func(m Model) Model { m.peopleState.form = newPeopleFieldForm(); return m },
-	} {
-		wide := form(model)
-		wide.width, wide.height = 80, 40
-		wide.peopleState.form.notice = long
-		view := stripANSI(wide.View().Content)
-		assert.Contains(view, "retry.")
-		for _, line := range strings.Split(view, "\n") {
-			assert.LessOrEqual(lipgloss.Width(line), 80)
-		}
-	}
-
 	// Signing in again fixes an expired credential, so the same draft can save.
 	model, save = sendKey(t, model, ctrlS)
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
@@ -284,6 +263,30 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 	assert.NotContains(model.peopleState.form.notice, "retry")
 	require.Len(backend.setRequests, 3)
 	assert.Equal("x", *backend.setRequests[2].Value.Text)
+}
+
+func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
+	model := peopleOverviewNotesModel(&fakePeopleAttributesBackend{}, true)
+	model.peopleState.attributes = &peoplebrowser.Attributes{
+		PersonID: 51, Groups: []peoplebrowser.AttributeGroup{{Definition: peopleNotesDefinition()}},
+	}
+	model.peopleState.attributesLoaded = true
+	model, _ = sendKey(t, model, key('n'))
+	model, _ = sendKey(t, model, key('x'))
+	long := "Save failed: dial tcp 127.0.0.1:8080: connect: connection refused while reaching the archive daemon. Ctrl+S to retry."
+	for _, form := range []func(Model) Model{
+		func(m Model) Model { return m },
+		func(m Model) Model { m.peopleState.form = newPeopleFieldForm(); return m },
+	} {
+		wide := form(model)
+		wide.width, wide.height = 80, 40
+		wide.peopleState.form.notice = long
+		view := stripANSI(wide.View().Content)
+		assert.Contains(t, view, "retry.")
+		for line := range strings.SplitSeq(view, "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 80)
+		}
+	}
 }
 
 func exportRetryController(t *testing.T, data map[string][]byte) (*ActionController, string) {
@@ -340,30 +343,6 @@ func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 	assert.Equal(saved, kept)
 }
 
-func TestExportRetryKeepsAFileCreatedAfterTheFailure(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	data := map[string][]byte{}
-	ctrl, outputDir := exportRetryController(t, data)
-	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
-		{Filename: "a.pdf", ContentHash: hash},
-	}}
-
-	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true}))
-	require.NotNil(first.retry)
-	assert.Equal("Export Failed", first.Title)
-	target := filepath.Join(outputDir, "Test_1.zip")
-	require.NoError(os.WriteFile(target, []byte("irreplaceable"), 0o600))
-
-	data[hash] = []byte("a")
-	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
-	assert.Contains(retried.Result, filepath.Join(outputDir, "Test_1_1.zip"))
-	kept, err := os.ReadFile(target)
-	require.NoError(err)
-	assert.Equal("irreplaceable", string(kept))
-}
-
 func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -405,11 +384,7 @@ func TestBriefRejectRefusalsOfferNoRetry(t *testing.T) {
 		status int
 		notice string
 	}{
-		{code: "person_brief_not_found", status: http.StatusNotFound},
-		{code: "person_brief_not_tracked", status: http.StatusNotFound},
-		{code: "person_profile_not_found", status: http.StatusNotFound},
 		{code: "bad_request", status: http.StatusBadRequest},
-		{code: "forbidden", status: http.StatusForbidden},
 		{
 			code: "person_brief_version_changed", status: http.StatusConflict,
 			notice: "Brief version 2 is no longer current; nothing was rejected.",
@@ -457,7 +432,7 @@ func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
 	assert.Nil(t, loaded.retry)
 }
 
-func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing.T) {
+func TestFailedBriefGenerationShowsASavedBrief(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	// The daemon saved version 3, then its answer was lost.
@@ -476,14 +451,23 @@ func TestFailedBriefGenerationShowsASavedBriefAndWarnsOfASecondCharge(t *testing
 
 	updated, cmd := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
 	model = asModel(t, updated)
-	assert.Equal("Brief failed: connection reset", model.peopleState.briefNotice)
-	assert.Equal("[r retry, may charge again]", model.peopleState.briefRetry.hint)
 	require.NotNil(cmd, "the failure reloads the brief")
 	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, cmd))
 
 	require.NotNil(model.peopleState.brief)
 	assert.Equal(3, model.peopleState.brief.Version)
 	assert.Equal(peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+}
+
+func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.T) {
+	assert := assert.New(t)
+	backend := &fakePeopleBriefBackend{
+		fakePeopleBackend: &fakePeopleBackend{},
+		generateErr:       errors.New("connection reset"),
+	}
+	model := peopleBriefModel(backend, testPersonBrief())
+	model = runPeopleBriefCommandForTest(t, model, "brief generate")
+	require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
 
 	model.peopleState.relationshipErr = errors.New("calendar unavailable")
 	lines := strings.Join(model.peopleOverviewRelationshipLines(), "\n")

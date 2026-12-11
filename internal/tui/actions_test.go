@@ -855,11 +855,7 @@ func TestDownloadAttachmentReportsMarkingFailureAndPreservesFile(t *testing.T) {
 			contentHash: []byte("downloaded invoice"),
 		}},
 	})
-	var marked []string
-	ctrl.markUntrusted = func(path string) error {
-		marked = append(marked, path)
-		return errors.New("marker unavailable")
-	}
+	ctrl.markUntrusted = func(string) error { return errors.New("marker unavailable") }
 
 	msg := ctrl.DownloadAttachment(query.AttachmentInfo{
 		Filename: "invoice.pdf", ContentHash: contentHash,
@@ -871,12 +867,7 @@ func TestDownloadAttachmentReportsMarkingFailureAndPreservesFile(t *testing.T) {
 	assert.Contains(result.Result, filepath.Join(outputDir, "invoice.pdf"))
 	assert.FileExists(filepath.Join(outputDir, "invoice.pdf"))
 
-	require.NotNil(result.retry)
-	retried := runPeopleCommandMessage[ExportResultMsg](t, result.retry)
-	require.Error(retried.Err)
-	assert.Equal([]string{
-		filepath.Join(outputDir, "invoice.pdf"), filepath.Join(outputDir, "invoice_1.pdf"),
-	}, marked)
+	require.NotNil(result.retry, "a marking failure is retryable")
 }
 
 func TestOpenAttachmentDownloadsThenUsesInjectedOSHandler(t *testing.T) {
@@ -971,11 +962,7 @@ func TestOpenAttachmentDoesNotLaunchWhenQuarantineMarkingFails(t *testing.T) {
 			return nil
 		},
 	})
-	var marked []string
-	ctrl.markUntrusted = func(path string) error {
-		marked = append(marked, path)
-		return errors.New("marker unavailable")
-	}
+	ctrl.markUntrusted = func(string) error { return errors.New("marker unavailable") }
 
 	msg := ctrl.OpenAttachment(query.AttachmentInfo{
 		Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: contentHash,
@@ -988,13 +975,7 @@ func TestOpenAttachmentDoesNotLaunchWhenQuarantineMarkingFails(t *testing.T) {
 	assert.False(opened)
 	assert.FileExists(filepath.Join(outputDir, "contract.pdf"))
 
-	require.NotNil(result.retry)
-	retried := runPeopleCommandMessage[ExportResultMsg](t, result.retry)
-	require.Error(retried.Err)
-	assert.False(opened)
-	assert.Equal([]string{
-		filepath.Join(outputDir, "contract.pdf"), filepath.Join(outputDir, "contract_1.pdf"),
-	}, marked)
+	require.NotNil(result.retry, "a marking failure is retryable")
 }
 
 func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {

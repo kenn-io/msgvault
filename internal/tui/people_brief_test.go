@@ -403,13 +403,17 @@ func TestPeopleBriefCommandOverlayRefusesUnknownAndFailedCommands(t *testing.T) 
 // silently stored nothing. The failures are real daemonclient.APIError values,
 // which is what the daemon client hands the palette. A refusal the daemon
 // explains never ran the model, so only the busy one, which can succeed later,
-// offers r, and none warns of a second charge.
+// offers r. A daemon failure that may come after the model ran offers r with
+// a warning of a second charge.
 func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 	for _, test := range []struct {
-		code   string
-		status int
-		want   string
-		hint   string
+		code    string
+		status  int
+		message string
+		want    string
+		hint    string
+		// fitsEighty checks the whole notice shows on an 80-column info line.
+		fitsEighty bool
 	}{
 		{code: "person_brief_not_enrolled",
 			want: "No brief: this person is not enrolled. Run brief enroll first."},
@@ -422,7 +426,11 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
 		{code: "brief_generation_unavailable", status: http.StatusServiceUnavailable,
-			want: "No brief: brief generation isn't available on the daemon."},
+			want: "No brief: brief generation isn't available on the daemon.", fitsEighty: true},
+		{code: "person_brief_failed", status: http.StatusInternalServerError,
+			message: "Person brief operation failed",
+			want:    "Brief failed: the daemon hit an internal error.",
+			hint:    "[r retry, may charge again]"},
 		{code: "person_brief_busy",
 			want: "No brief: another worker is sweeping this person right now. " +
 				"Retry once it finishes.",
@@ -433,36 +441,27 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 			backend := &fakePeopleBriefBackend{
 				fakePeopleBackend: &fakePeopleBackend{},
 				generateErr: &daemonclient.APIError{
-					Status: status, Code: test.code, Message: "refused",
+					Status: status, Code: test.code, Message: cmp.Or(test.message, "refused"),
 				},
 			}
 			model := peopleBriefModel(backend, testPersonBrief())
+			model.width = 80
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 			assert.Equal(t, test.want, model.peopleState.briefNotice)
 			assert.NotContains(t, model.peopleState.briefNotice, "API error")
 			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
-			line, _ := model.peopleContactStatus()
-			assert.NotContains(t, line, "charge")
+			if test.hint != "" {
+				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+			}
+			if test.fitsEighty {
+				line, _ := model.peopleContactStatus()
+				rendered := stripANSI(model.renderInfoLine(line, false))
+				assert.Equal(t, 80, lipgloss.Width(rendered))
+				assert.Contains(t, rendered, test.want)
+				assert.NotContains(t, rendered, "…")
+			}
 		})
 	}
-}
-
-// TestPeopleBriefGenerationServerErrorWarnsOfASecondCharge pins the warning
-// for a daemon failure that may come after the model ran: the daemon's own
-// code does not say the attempt never started.
-func TestPeopleBriefGenerationServerErrorWarnsOfASecondCharge(t *testing.T) {
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		generateErr: &daemonclient.APIError{
-			Status: http.StatusInternalServerError, Code: "person_brief_failed",
-			Message: "Person brief operation failed",
-		},
-	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-	assert.Equal(t, "Brief failed: the daemon hit an internal error.", model.peopleState.briefNotice)
-	assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-	assert.Equal(t, "[r retry, may charge again]", model.peopleState.briefRetry.hint)
 }
 
 // TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp covers a
@@ -503,27 +502,53 @@ func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.
 }
 
 // TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible checks the
-// info line at a narrow terminal: the reason leads, gives way with an ellipsis
-// when it is too long, and the retry hint ends the line in the flash style so
-// it stands apart from the Overview text above it.
+// info line at 80 columns after a failed generation: the reason leads and
+// shows whole beside the retry hint, or gives way with an ellipsis when it is
+// too long. The hint ends the line in the flash style so it stands apart from
+// the Overview text above it.
 func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T) {
-	assert := assert.New(t)
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		generateErr: errors.New(`API error (503): {"title":"Service Unavailable",` +
-			`"status":503,"detail":"upstream connect error or disconnect/reset before headers"}`),
-	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model.width = 80
-	model = runPeopleBriefCommandForTest(t, model, "brief generate")
+	const hint = "[r retry, may charge again]"
+	for _, test := range []struct {
+		name string
+		err  error
+		// prefix is how the line starts; a non-empty ellipsis marks a reason cut short.
+		prefix   string
+		ellipsis bool
+	}{
+		{name: "long generic error",
+			err: errors.New(`API error (503): {"title":"Service Unavailable",` +
+				`"status":503,"detail":"upstream connect error or disconnect/reset before headers"}`),
+			prefix: "Brief failed: API error (503)", ellipsis: true},
+		{name: "short generic error",
+			err:    errors.New("provider connection reset by peer"),
+			prefix: "Brief failed: provider connection reset by peer"},
+		{name: "daemon internal error",
+			err: &daemonclient.APIError{
+				Status: http.StatusInternalServerError, Code: "person_brief_failed",
+				Message: "Person brief operation failed",
+			},
+			prefix: "Brief failed: the daemon hit an internal error."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert := assert.New(t)
+			backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}, generateErr: test.err}
+			model := peopleBriefModel(backend, testPersonBrief())
+			model.width = 80
+			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 
-	hint := "[r retry, may charge again]"
-	line, _ := model.peopleContactStatus()
-	plain := stripANSI(line)
-	assert.True(strings.HasPrefix(plain, "Brief failed: API error (503)"), plain)
-	assert.True(strings.HasSuffix(plain, "… "+hint), plain)
-	assert.Contains(line, model.styles.flash.Render(hint))
-	assert.Equal(80, lipgloss.Width(model.renderInfoLine(line, false)))
+			line, _ := model.peopleContactStatus()
+			plain := stripANSI(line)
+			assert.True(strings.HasPrefix(plain, test.prefix), plain)
+			assert.True(strings.HasSuffix(plain, hint), plain)
+			assert.Equal(test.ellipsis, strings.HasSuffix(plain, "… "+hint), plain)
+			assert.Equal(test.ellipsis, strings.Contains(plain, "…"), plain)
+			if !strings.Contains(test.prefix, "API error") {
+				assert.NotContains(plain, "API error", plain)
+			}
+			assert.Contains(line, model.styles.flash.Render(hint))
+			assert.Equal(80, lipgloss.Width(model.renderInfoLine(line, false)))
+		})
+	}
 }
 
 // briefAndAttributesBackend serves both Overview lanes so one lane's failure
@@ -831,49 +856,4 @@ func TestPeopleBriefCommandSettlesAnInFlightNotesLoad(t *testing.T) {
 	assert.False(model.peopleState.briefCommandRunning)
 	assert.False(model.peopleState.attributesLoading)
 	assert.False(model.loading, "no lane is left holding the spinner")
-}
-
-// TestPeopleBriefUnavailableGeneratorNoticeFitsAnEightyColumnTerminal checks
-// that the whole reason shows on the info line of an 80-column terminal.
-func TestPeopleBriefUnavailableGeneratorNoticeFitsAnEightyColumnTerminal(t *testing.T) {
-	backend := &fakePeopleBriefBackend{
-		fakePeopleBackend: &fakePeopleBackend{},
-		generateErr: &daemonclient.APIError{
-			Status: http.StatusServiceUnavailable, Code: "brief_generation_unavailable", Message: "refused",
-		},
-	}
-	model := peopleBriefModel(backend, testPersonBrief())
-	model.width = 80
-	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-
-	line, _ := model.peopleContactStatus()
-	rendered := stripANSI(model.renderInfoLine(line, false))
-	assert.Equal(t, 80, lipgloss.Width(rendered))
-	assert.Contains(t, rendered, model.peopleState.briefNotice)
-	assert.NotContains(t, rendered, "…")
-}
-
-// TestPeopleBriefGenerationFailureShowsItsReasonBesideTheChargeWarning checks
-// that at 80 columns the daemon's reason for a failed generation fits whole
-// beside the warning that r may charge again, without the HTTP status line.
-func TestPeopleBriefGenerationFailureShowsItsReasonBesideTheChargeWarning(t *testing.T) {
-	for _, generateErr := range []error{
-		&daemonclient.APIError{
-			Status: http.StatusInternalServerError, Code: "person_brief_failed",
-			Message: "Person brief operation failed",
-		},
-		errors.New("provider connection reset by peer"),
-	} {
-		backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}, generateErr: generateErr}
-		model := peopleBriefModel(backend, testPersonBrief())
-		model.width = 80
-		model = runPeopleBriefCommandForTest(t, model, "brief generate")
-
-		line, _ := model.peopleContactStatus()
-		plain := stripANSI(model.renderInfoLine(line, false))
-		assert.NotContains(t, plain, "…", plain)
-		assert.NotContains(t, plain, "API error", plain)
-		assert.Contains(t, plain, "may charge again]", plain)
-		assert.Equal(t, 80, lipgloss.Width(plain))
-	}
 }

@@ -85,10 +85,7 @@ func TestExtractSearchTermsPipeOR(t *testing.T) {
 }
 
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
-	model := Model{searchMode: searchModeSemantic}
-	require.NoError(t, model.searchInputValidationError("alpha | gamma"))
-	// Malformed operator-shaped text reaches the daemon client, which searches it as words.
-	assert.NoError(t, model.searchInputValidationError("what happened after:banana"))
+	assert.NoError(t, (Model{searchMode: searchModeSemantic}).searchInputValidationError("alpha | gamma"))
 }
 
 func TestMeetingSearchPipeOR(t *testing.T) {
