@@ -32,11 +32,12 @@ func runConfiguredGitHubSync(ctx context.Context, st *store.Store) error {
 		return errors.New("configuration is unavailable")
 	}
 	summary, err := configuredGitHubSync(ctx, state.cfg, st)
-	if err != nil {
-		// A sync that fails before it starts a run still counts toward failing-source alerts.
+	if err != nil && summary.SourceID == 0 {
+		// A sync that fails before it identifies the account starts no run. Count
+		// it toward failing-source alerts only when the account is unambiguous.
 		sources, listErr := st.ListSourcesContext(ctx, githubsync.SourceType)
-		for _, src := range sources {
-			_ = recordSyncAttempt(ctx, githubsync.SourceType, src.Identifier, err)
+		if len(sources) == 1 {
+			_ = recordSyncAttempt(ctx, githubsync.SourceType, sources[0].Identifier, err)
 		}
 		err = errors.Join(err, listErr)
 	}

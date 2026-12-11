@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -70,7 +71,7 @@ func TestGitHubSyncEarlyFailureDoesNotConfirmNumericIdentity(t *testing.T) {
 			cfg.HomeDir = t.TempDir()
 			cfg.Data.DataDir = cfg.HomeDir
 			cfg.GitHub.TokenFile = filepath.Join(cfg.HomeDir, "github-token")
-			require.NoError(t, os.WriteFile(cfg.GitHub.TokenFile, []byte("synthetic\n"), 0o600))
+			require.NoError(t, fileutil.SecureWriteFile(cfg.GitHub.TokenFile, []byte("synthetic\n"), 0o600))
 			cfg.Analytics.AutoBuildCache = false
 			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())

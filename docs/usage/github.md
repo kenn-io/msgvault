@@ -43,6 +43,6 @@ Edits can be reflected when a thread is fetched again. Notifications and
 releases are outside this source. Discussion closes have no recorded actor.
 Discussion reopens are not recorded because GitHub does not provide their time.
 Each sync checks followed issues and pull requests with conditional requests,
-and refetches a discussion only when its `updatedAt` changes. A thread closed
-for more than 30 days, or one GitHub reports deleted or inaccessible, is no
-longer polled; your next activity on it follows it again.
+and refetches a discussion only when its `updatedAt` changes. An issue or pull
+request closed for more than 30 days, or a thread GitHub reports deleted or
+inaccessible, is no longer polled; your next activity on it follows it again.

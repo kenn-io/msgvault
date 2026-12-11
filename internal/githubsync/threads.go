@@ -34,7 +34,8 @@ type threadState struct {
 	discovered time.Time
 }
 
-// closedFollowWindow is how long a closed thread keeps being polled for late replies.
+// closedFollowWindow is how long a closed issue or pull request keeps being
+// polled for late replies.
 const closedFollowWindow = 30 * 24 * time.Hour
 
 // fresh reports discovered activity newer than what the archive handled.

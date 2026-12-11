@@ -266,7 +266,7 @@ func TestSyncGoneAndThreadErrors(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"data":{"viewer":{}}}`)
 				default:
 					fetches++
-					_, _ = fmt.Fprint(w, `{"data":{"node":null}}`)
+					_, _ = fmt.Fprint(w, `{"data":{"node":null},"errors":[{"type":"NOT_FOUND","path":["node"],"message":"Could not resolve to a node with the global id of 'D1'"}]}`)
 				}
 			},
 		})
@@ -293,7 +293,11 @@ func TestSyncDiscussionRefetchesOnlyWhenUpdated(t *testing.T) {
 		"/graphql": func(w http.ResponseWriter, r *http.Request) {
 			switch query := graphQLQuery(t, r); {
 			case strings.Contains(query, "repositoryDiscussionComments("):
-				_, _ = fmt.Fprintf(w, `{"data":{"viewer":{"activity":{"nodes":[{"discussion":{"id":"D1","updatedAt":%q}}],"pageInfo":{}}}}}`, updatedAt)
+				discussion := `{"id":"D1"}`
+				if strings.Contains(query, "discussion { id updatedAt }") {
+					discussion = fmt.Sprintf(`{"id":"D1","updatedAt":%q}`, updatedAt)
+				}
+				_, _ = fmt.Fprintf(w, `{"data":{"viewer":{"activity":{"nodes":[{"discussion":%s}],"pageInfo":{}}}}}`, discussion)
 			case strings.Contains(query, "repositoryDiscussions("):
 				_, _ = fmt.Fprint(w, `{"data":{"viewer":{}}}`)
 			default:

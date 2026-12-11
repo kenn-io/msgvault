@@ -90,8 +90,12 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 		return response, fmt.Errorf("execute GitHub GraphQL request: %w", err)
 	}
 	if len(response.Errors) > 0 {
-		if response.Errors[0].Type == "RATE_LIMITED" {
+		switch response.Errors[0].Type {
+		case "RATE_LIMITED":
 			return response, fmt.Errorf("%w: %s", errGraphQLRateLimit, response.Errors[0].Message)
+		case "NOT_FOUND":
+			// GitHub reports a deleted or inaccessible node as an error beside a null node.
+			return response, fmt.Errorf("%w: %s", errDiscussionGone, response.Errors[0].Message)
 		}
 		return response, fmt.Errorf("GitHub GraphQL: %s", response.Errors[0].Message)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 func TestGitHubToken(t *testing.T) {
@@ -26,7 +27,7 @@ func TestGitHubToken(t *testing.T) {
 	t.Run("file relative to config", func(t *testing.T) {
 		t.Setenv(DefaultGitHubTokenEnv, "ignored")
 		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "github-token"), []byte("from-file\n"), 0o600))
+		require.NoError(t, fileutil.SecureWriteFile(filepath.Join(dir, "github-token"), []byte("from-file\n"), 0o600))
 		path := filepath.Join(dir, "config.toml")
 		require.NoError(t, os.WriteFile(path, []byte("[github]\ntoken_file = \"github-token\"\n"), 0o600))
 		cfg, err := Load(path, "")

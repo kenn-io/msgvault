@@ -162,13 +162,14 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 			continue
 		case thread.CheckedAt.IsZero():
 			// Never archived yet.
+		case thread.Discussion:
+			// Unchanged since the last fetch. Discovery reports every change, so a
+			// closed discussion costs nothing to keep following.
+			continue
 		case !thread.ClosedAt.IsZero() && time.Since(thread.ClosedAt) > closedFollowWindow:
 			if err := unfollow(ctx, st, source.ID, thread); err != nil {
 				return summary, err
 			}
-			continue
-		case thread.Discussion:
-			// Unchanged since the last fetch; discussions have no cheap validator.
 			continue
 		}
 		fetch := s.client.thread
