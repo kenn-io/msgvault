@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,6 +47,31 @@ func TestCardDAVParticipantBindingHTTPPreviewApplyUndo(t *testing.T) {
 	call(`{"undo":true}`)
 	assert.Equal(2, st.refreshCalls)
 	assert.Equal([]store.CardDAVParticipantBindingOptions{{DryRun: true}, {}, {DryRun: true, Undo: true}, {Undo: true}}, st.options)
+}
+
+func TestCardDAVParticipantBindingPreviewRunsWhileGateHeld(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
+	assert := assert.New(t)
+	require := require.New(t)
+	oldLimit := operationGateWaitLimit
+	operationGateWaitLimit = 20 * time.Millisecond
+	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
+	gate := NewSerialOperationGate()
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "sync")
+	require.True(ok)
+	defer release()
+	st := &cardDAVBindingOptionsStore{stubIdentityCacheStore: newStubIdentityCacheStore(testutil.NewTestStore(t))}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger(), OperationGate: gate})
+	preview := personRequest(t, srv, http.MethodPost, "/api/v1/carddav/participant-bindings", []byte(`{"dry_run":true}`), "")
+	require.Equal(http.StatusOK, preview.Code, preview.Body.String())
+	for _, body := range []string{`{}`, `{"undo":true}`} {
+		write := personRequest(t, srv, http.MethodPost, "/api/v1/carddav/participant-bindings", []byte(body), "")
+		require.Equal(http.StatusServiceUnavailable, write.Code, write.Body.String())
+		var failure ErrorResponse
+		require.NoError(json.Unmarshal(write.Body.Bytes(), &failure))
+		assert.Equal("operation_in_progress", failure.Error)
+	}
+	assert.Equal([]store.CardDAVParticipantBindingOptions{{DryRun: true}}, st.options, "apply and undo must not reach the store while the gate is held")
+	assert.Zero(st.refreshCalls)
 }
 
 type cardDAVMutationFixture struct {

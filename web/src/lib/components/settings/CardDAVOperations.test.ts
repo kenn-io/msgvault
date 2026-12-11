@@ -5,11 +5,28 @@ import { createAPIClient } from '../../api/client';
 import { CardDAVController } from '../../carddav/controller.svelte';
 import CardDAVOperations from './CardDAVOperations.svelte';
 
-const conflictWarning = /for details/;
+const conflictWarning = /as of the last manual sync/;
 
 function warningText(): string | undefined {
-  return screen.queryByText(conflictWarning)?.closest('p')?.textContent?.replace(/\s+/g, ' ').trim();
+  return screen.queryByText(conflictWarning)?.textContent?.replace(/\s+/g, ' ').trim();
 }
+
+const configuredStatus = { configured: true, available: true, credential_configured: true, enabled: true, scheduled: false, schedule: '' };
+
+function conflictRun(id: number, state: string) {
+  return {
+    id, account_id: 1, trigger: 'scheduled', full: false, state,
+    started_at: '2026-08-28T09:00:00Z', books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: 2
+  };
+}
+
+const conflictResult = {
+  cards_scanned: 4, participants_bound: 0, participants_unbound: 0, conflicts: 2,
+  conflict_details: [
+    { participant_id: 11, person_ids: [3, 7], reason: 'shared_address' },
+    { participant_id: 12, person_ids: [4], reason: 'existing_person' },
+  ],
+};
 
 describe('CardDAVOperations', () => {
   it('opens normalized CardDAV operation history through its shell callback', async () => {
@@ -200,7 +217,7 @@ describe('CardDAVOperations', () => {
     controller.destroy();
   });
 
-  it('shows binding conflicts and the review command in scheduled run history', async () => {
+  it('shows binding conflicts and Show conflicts in scheduled run history', async () => {
     const client = createAPIClient(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       const path = new URL(request.url).pathname;
@@ -226,7 +243,8 @@ describe('CardDAVOperations', () => {
     const rows = screen.getAllByRole('row');
     expect(rows[1].textContent).toContain('2 binding conflicts archive‑wide as of this run');
     expect(rows[2].textContent).toContain('1 binding conflict archive‑wide as of this run');
-    expect(screen.getAllByText('msgvault carddav bind-participants --dry-run')).toHaveLength(1);
+    expect(screen.getByText('Some syncs found binding conflicts.')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Show conflicts' })).toBeDefined();
     controller.destroy();
   });
 
@@ -246,7 +264,7 @@ describe('CardDAVOperations', () => {
   });
 
   it.each([
-    { name: 'one', count: 1, warning: '1 archive‑wide CardDAV binding conflict. Run msgvault carddav bind-participants --dry-run for details.' },
+    { name: 'one', count: 1, warning: '1 CardDAV binding conflict archive‑wide as of the last manual sync.' },
     { name: 'zero', count: 0, warning: undefined },
     { name: 'absent', count: undefined, warning: undefined },
   ])('shows the binding conflict warning only for a positive count: $name', ({ count, warning }) => {
@@ -255,7 +273,85 @@ describe('CardDAVOperations', () => {
     render(CardDAVOperations, { controller });
 
     expect(warningText()).toBe(warning);
-    if (count === 1) expect(screen.getByText('1 archive‑wide CardDAV binding conflict.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show conflicts' }) !== null).toBe(warning !== undefined);
+    controller.destroy();
+  });
+
+  it('lists binding conflicts from the warning with a dry run, and Sync now closes the list', async () => {
+    const bodies: unknown[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/status')) return Response.json(configuredStatus);
+      if (path.endsWith('/books')) return Response.json({ books: [] });
+      if (path.endsWith('/runs')) return Response.json({ runs: [] });
+      if (path.endsWith('/participant-bindings')) {
+        bodies.push(await request.json());
+        return Response.json(conflictResult);
+      }
+      if (path.endsWith('/sync')) return new Promise<Response>(() => undefined);
+      throw new Error(`Unexpected ${request.method} ${path}`);
+    });
+    const controller = new CardDAVController(createAPIClient(fetchFn));
+    await controller.load();
+    controller.bindingConflicts = 2;
+    render(CardDAVOperations, { controller });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+
+    expect(await screen.findByText('Participant 11: address shared by multiple people, people 3, 7')).toBeDefined();
+    expect(screen.getByText('Participant 12: participant already belongs to another person, people 4')).toBeDefined();
+    expect(bodies).toEqual([{ dry_run: true, undo: false }]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'CardDAV binding conflicts' })).toBeNull());
+    controller.destroy();
+  });
+
+  it('keeps the history conflict list through a retry with the same runs and closes it for a finished run', async () => {
+    let runs = [conflictRun(3, 'running')];
+    const controller = new CardDAVController(createAPIClient(async (input) => {
+      const path = new URL((input as Request).url).pathname;
+      if (path.endsWith('/status')) return Response.json(configuredStatus);
+      if (path.endsWith('/books')) return Response.json({ books: [] });
+      if (path.endsWith('/runs')) return Response.json({ runs });
+      if (path.endsWith('/participant-bindings')) return Response.json(conflictResult);
+      throw new Error(`Unexpected ${path}`);
+    }));
+    await controller.load();
+    render(CardDAVOperations, { controller });
+    const list = () => screen.queryByRole('list', { name: 'CardDAV binding conflicts' });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+    await waitFor(() => expect(list()).not.toBeNull());
+    await controller.refreshRuns();
+    expect(list()).not.toBeNull();
+    runs = [conflictRun(3, 'succeeded')];
+    await controller.refreshRuns();
+    await waitFor(() => expect(list()).toBeNull());
+    expect(screen.getByRole('button', { name: 'Show conflicts' })).toBeDefined();
+    controller.destroy();
+  });
+
+  it('retries a failed conflict load and shows when none remain', async () => {
+    let fail = true;
+    const controller = new CardDAVController(createAPIClient(async (input) => {
+      const path = new URL((input as Request).url).pathname;
+      if (path.endsWith('/participant-bindings')) {
+        if (fail) return Response.json({ error: 'carddav_binding_failed', message: 'failed' }, { status: 500 });
+        return Response.json({ ...conflictResult, conflicts: 0, conflict_details: [] });
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+    controller.bindingConflicts = 1;
+    render(CardDAVOperations, { controller });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+    expect(await screen.findByText('Unable to load CardDAV binding conflicts.')).toBeDefined();
+    fail = false;
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry binding conflicts' }));
+    expect(await screen.findByText('No binding conflicts remain.')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide conflicts' }));
+    expect(screen.queryByText('No binding conflicts remain.')).toBeNull();
     controller.destroy();
   });
 });
