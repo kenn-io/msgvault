@@ -214,14 +214,14 @@ func settingsFieldDetail(field SettingField, width int) string {
 	return ansi.Wrap(strings.TrimSuffix(sb.String(), "\n"), max(width-1, 1), "")
 }
 
-// settingsFieldRows sizes the field list from the tallest detail block in the
-// category so the row count holds steady as the cursor moves. Half the panel
-// is the floor, which keeps very short terminals at their previous count.
+// settingsFieldRows sizes the field list from the selected field's detail
+// block, so the list fills the panel above it. Half the panel is the floor,
+// which keeps very short terminals at their previous count.
 func (m Model) settingsFieldRows(width, height int) int {
 	fields := m.settings.currentFields()
 	detail := 0
-	for _, field := range fields {
-		detail = max(detail, lipgloss.Height(settingsFieldDetail(field, width)))
+	if selected, ok := m.settings.selectedField(); ok {
+		detail = lipgloss.Height(settingsFieldDetail(selected, width))
 	}
 	return max(min(len(fields), max(height-2-detail, height/2)), 1)
 }

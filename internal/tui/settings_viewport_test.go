@@ -366,20 +366,29 @@ func TestSettingsViewportListFillsPanelWithoutNotice(t *testing.T) {
 	assert.Contains(t, screen.String(), "Field 23")
 }
 
-func TestSettingsViewportListHeightSteadyAcrossDetailHeights(t *testing.T) {
-	snapshot := settingsManyFieldsSnapshot(12, false)
+func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
+	snapshot := settingsManyFieldsSnapshot(12, true)
 	snapshot.Fields[3].Validation.Hint = strings.Repeat("example ", 20)
 	model := resizeModel(t, loadedSettingsModel(t, snapshot), 100, 20)
-	screen := uv.NewScreenBuffer(100, 20)
-	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
-	rows := settingsListRows(screen.String())
-	for range 6 {
-		model, _ = sendKey(t, model, key('j'))
+	render := func() string {
 		screen := uv.NewScreenBuffer(100, 20)
 		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
-		assert.Equal(t, rows, settingsListRows(screen.String()))
-		assert.NotContains(t, screen.String(), "[PgUp/PgDn] Scroll")
+		return screen.String()
 	}
+	shortRows := settingsListRows(render())
+	for range 3 {
+		model, _ = sendKey(t, model, key('j'))
+	}
+	longScreen := render()
+	longRows := settingsListRows(longScreen)
+	assert.Contains(t, longScreen, "▶   Field 3")
+	assert.Less(t, longRows, shortRows)
+	for range 4 {
+		model, _ = sendKey(t, model, key('j'))
+	}
+	screen := render()
+	assert.Contains(t, screen, "▶   Field 7")
+	assert.Greater(t, settingsListRows(screen), longRows)
 }
 
 func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
