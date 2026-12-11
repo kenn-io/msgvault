@@ -503,6 +503,7 @@ type Model struct {
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination
 	searchLoadingMore bool            // True when loading additional results
+	searchFailed      bool            // True when the last search errored, so empty results mean "failed", not "no matches"
 
 	// Navigation restoration state
 	restorePosition bool // When true, don't reset cursor/scroll on data load (used by goBack)
@@ -2062,13 +2063,12 @@ func (m Model) withSemanticSetupCommand(err error) error {
 // line instead; Enter reruns the search and shows the box.
 func (m *Model) showSearchError(err error) {
 	err = query.HintRepairEncoding(err)
+	m.searchFailed = true
 	if m.inlineSearchActive {
 		m.inlineSearchError = strings.Join(strings.Fields(err.Error()), " ")
 		return
 	}
-	m.err = err
-	m.modal = modalError
-	m.modalResult = err.Error()
+	m.err, m.modal, m.modalResult = err, modalError, err.Error()
 }
 
 // appendSearchResults appends paginated search results to existing results.

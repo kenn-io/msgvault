@@ -2137,3 +2137,23 @@ func TestSearchLiteralORWarning(t *testing.T) {
 	model.searchMode = searchModeSemantic
 	assert.NotContains(t, model.View().Content, "OR was matched as a literal word")
 }
+func TestFailedSearchDoesNotReportZeroResults(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithSize(100, 24).Build()
+	model.semanticSearch = &recordingSemanticSearcher{err: vector.ErrNotEnabled}
+	model.searchMode = searchModeSemantic
+	model.searchQuery = "trip photos"
+	model.searchRequestID = 1
+
+	updated, _ := model.Update(model.loadSearch("trip photos")())
+	model = asModel(t, updated)
+	require.Equal(t, modalError, model.modal)
+	updated, _ = model.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	model = asModel(t, updated)
+	require.Equal(t, modalNone, model.modal)
+
+	screen := stripANSI(model.View().Content)
+	assert.Contains(t, screen, `"trip photos"`)
+	assert.NotContains(t, screen, "0 results", "the search failed rather than matching nothing")
+	assert.NotContains(t, screen, "No results found", "the search failed rather than matching nothing")
+	assert.Equal(t, 24, strings.Count(screen, "\n")+1, "the screen keeps its height")
+}

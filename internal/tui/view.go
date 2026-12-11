@@ -554,7 +554,7 @@ func (m Model) messageListView() string {
 	endRow := min(m.scrollOffset+m.pageSize-1, len(m.messages))
 
 	// Show "No results" indicator when search returned zero matches
-	if len(m.messages) == 0 && !m.loading {
+	if len(m.messages) == 0 && !m.loading && !m.searchFailed {
 		sb.WriteString(m.styles.normalRow.Render(padRight("   No results found", m.width)))
 		sb.WriteString("\n")
 	}
@@ -649,7 +649,7 @@ func (m Model) messageListView() string {
 	// Fill remaining space (minus 1 for info line).
 	// Account for the "No results found" line when messages is empty.
 	dataRows := endRow - m.scrollOffset
-	if len(m.messages) == 0 && !m.loading {
+	if len(m.messages) == 0 && !m.loading && !m.searchFailed {
 		dataRows = 1 // the "No results found" row
 	}
 	for i := dataRows; i < m.pageSize-1; i++ {
@@ -675,7 +675,7 @@ func (m Model) messageListView() string {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 		if m.searchTotalCount > 0 {
 			infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
-		} else if m.searchTotalCount == 0 {
+		} else if m.searchTotalCount == 0 && !m.searchFailed {
 			infoContent += " (0 results)"
 		} else if m.searchTotalCount == -1 {
 			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))
