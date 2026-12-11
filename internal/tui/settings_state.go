@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -191,6 +192,7 @@ type settingsState struct {
 	saving                bool
 	restarting            bool
 	restartFailed         bool
+	semanticRecheck       bool
 	confirmDiscard        bool
 	narrowFields          bool
 	scrollOffset          int
@@ -311,6 +313,18 @@ type settingsRestartedMsg struct {
 	semanticErr error
 }
 
+// settingsSemanticCheckedMsg carries the result of rechecking semantic search
+// after a restart left it unchecked.
+type settingsSemanticCheckedMsg struct {
+	requestID uint64
+	semantic  query.SemanticMessageSearcher
+	err       error
+}
+
+// settingsRestartCheckTimeout bounds the reload and semantic search check that
+// follow a restart, so a stalled request can't leave Settings waiting.
+const settingsRestartCheckTimeout = 15 * time.Second
+
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settings = newSettingsState()
 	m.settings.active = true
@@ -397,12 +411,7 @@ func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 		if err := backend.RestartDaemon(ctx); err != nil {
 			return settingsRestartedMsg{err: err, requestID: requestID}
 		}
-		msg := settingsRestartedMsg{requestID: requestID}
-		msg.snapshot, msg.reloadErr = backend.LoadSettings(ctx)
-		if refreshSemantic != nil {
-			msg.semantic, msg.semanticErr = refreshSemantic(ctx)
-		}
-		return msg
+		return checkRestartedDaemon(ctx, backend, refreshSemantic, requestID)
 	})
 }
 
@@ -419,17 +428,12 @@ func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea
 		m.settings.statusIsError = true
 		return m, nil
 	}
-	if m.refreshSemantic != nil && msg.semanticErr == nil {
-		m.semanticSearch = msg.semantic
-	}
+	m.applySettingsSemantic(msg.semantic, msg.semanticErr)
 	m.settings.peopleInferenceStatus, m.settings.pendingRestart = nil, false
-	if msg.reloadErr != nil {
-		m.settings.status = "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error()
-		m.settings.statusIsError = true
-		return m, nil
+	if msg.reloadErr == nil {
+		m.applySettingsSnapshot(msg.snapshot, false)
 	}
-	m.applySettingsSnapshot(msg.snapshot, false)
-	m.settings.status = "msgvault restarted."
+	m.settings.status, m.settings.statusIsError = settingsRestartedStatus(msg)
 	return m, nil
 }
 
@@ -835,4 +839,113 @@ func validateSettingNumber(validation SettingValidation, value float64) error {
 		return fmt.Errorf("value must be at most %s", strconv.FormatFloat(*validation.Maximum, 'g', -1, 64))
 	}
 	return nil
+}
+
+// checkRestartedDaemon reloads settings and rechecks semantic search from the
+// restarted daemon, giving up when it takes too long to answer.
+func checkRestartedDaemon(
+	ctx context.Context,
+	backend SettingsBackend,
+	refreshSemantic func(context.Context) (query.SemanticMessageSearcher, error),
+	requestID uint64,
+) settingsRestartedMsg {
+	ctx, cancel := context.WithTimeout(ctx, settingsRestartCheckTimeout)
+	defer cancel()
+	msg := settingsRestartedMsg{requestID: requestID}
+	msg.snapshot, msg.reloadErr = backend.LoadSettings(ctx)
+	msg.reloadErr = settingsCheckError(msg.reloadErr)
+	if refreshSemantic != nil {
+		msg.semantic, msg.semanticErr = refreshSemantic(ctx)
+		msg.semanticErr = settingsCheckError(msg.semanticErr)
+	}
+	return msg
+}
+
+// settingsCheckError puts a timed-out check in plain words.
+func settingsCheckError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("msgvault took too long to answer")
+	}
+	return err
+}
+
+// settingsRestartedStatus is the status line after a restart: what failed
+// first, or that the restart worked.
+func settingsRestartedStatus(msg settingsRestartedMsg) (string, bool) {
+	switch {
+	case msg.reloadErr != nil:
+		return "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error(), true
+	case msg.semanticErr != nil:
+		return "msgvault restarted, but semantic search couldn't be checked: " + msg.semanticErr.Error(), true
+	}
+	return "msgvault restarted.", false
+}
+
+// applySettingsSemantic installs the searcher a check returned and remembers
+// whether the check still needs another try.
+func (m *Model) applySettingsSemantic(semantic query.SemanticMessageSearcher, err error) {
+	if m.refreshSemantic == nil {
+		return
+	}
+	m.settings.semanticRecheck = err != nil
+	if err == nil {
+		m.semanticSearch = semantic
+	}
+}
+
+// settingsRecheckOffered reports whether R reruns the semantic search check
+// that failed after a restart.
+func (m Model) settingsRecheckOffered() bool {
+	s := m.settings
+	return s.semanticRecheck && m.refreshSemantic != nil && !s.restarting &&
+		!s.peopleControls.active && !s.codex.active &&
+		!s.loading && !s.saving && !s.editing && !s.confirmDiscard
+}
+
+// settingsRestartKey handles R: restart the daemon when Settings offers it,
+// otherwise rerun the failed semantic search check.
+func (m Model) settingsRestartKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	switch {
+	case msg.String() != "R":
+	case m.settingsRestartOffered():
+		next, cmd := m.restartSettingsDaemon()
+		return next, cmd, true
+	case m.settingsRecheckOffered():
+		next, cmd := m.recheckSettingsSemantic()
+		return next, cmd, true
+	}
+	return m, nil, false
+}
+
+func (m Model) recheckSettingsSemantic() (tea.Model, tea.Cmd) {
+	m.settings.semanticRecheck = false
+	m.settingsRequestID++
+	m.settings.requestID = m.settingsRequestID
+	requestID, refresh := m.settingsRequestID, m.refreshSemantic
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), settingsRestartCheckTimeout)
+		defer cancel()
+		semantic, err := refresh(ctx)
+		return settingsSemanticCheckedMsg{requestID: requestID, semantic: semantic, err: settingsCheckError(err)}
+	}
+}
+
+func (m Model) handleSettingsSemanticChecked(msg settingsSemanticCheckedMsg) (tea.Model, tea.Cmd) {
+	if !m.settings.active || msg.requestID != m.settings.requestID {
+		return m, nil
+	}
+	m.applySettingsSemantic(msg.semantic, msg.err)
+	m.settings.status, m.settings.statusIsError = "Semantic search is ready.", false
+	if msg.err != nil {
+		m.settings.status, m.settings.statusIsError = "Semantic search still couldn't be checked: "+msg.err.Error(), true
+	}
+	return m, nil
+}
+
+// handleSettingsRestartMsg routes the messages a restart produces.
+func (m Model) handleSettingsRestartMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if checked, ok := msg.(settingsSemanticCheckedMsg); ok {
+		return m.handleSettingsSemanticChecked(checked)
+	}
+	return m.handleSettingsRestarted(msg.(settingsRestartedMsg))
 }

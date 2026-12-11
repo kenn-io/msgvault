@@ -320,5 +320,12 @@ func (m Model) settingsRestartAction() string {
 	if m.settingsRestartOffered() {
 		return "  [R] Restart"
 	}
+	return m.settingsRecheckAction()
+}
+
+func (m Model) settingsRecheckAction() string {
+	if m.settingsRecheckOffered() {
+		return "  [R] Recheck search"
+	}
 	return ""
 }
