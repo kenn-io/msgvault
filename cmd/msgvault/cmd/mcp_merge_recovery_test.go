@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"log/slog"
 	"net/http"
-	"strings"
 	"testing"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -121,31 +120,100 @@ func TestMCPMergeRecoveryAgainstDaemon(t *testing.T) {
 	require.ErrorAs(err, &refusal)
 	assert.Equal("person_merge_candidate_state_changed", refusal.Code)
 
+	// The daemon still refuses an empty selection when the absorbed profile had participants.
+	empty, err := backend.ExecuteOperation(ctx, "split_person_merge", map[string]any{"person_id": survivor, "merge_id": merged.Merge.ID, "participant_ids": []int64{}, "etag": receipt.ETag, "idempotency_key": "synthetic-empty-split"})
+	require.NoError(err)
+	assertLoopRefusal(t, empty, "person_split_invalid_participants", false)
+
 	split := loopToolOutput[mcpserver.MergeSplitReceipt](t, call("split_person_merge", map[string]any{"person_id": survivor, "merge_id": merged.Merge.ID, "participant_ids": []int64{absorbedParticipant}, "etag": receipt.ETag, "idempotency_key": "synthetic-split"}))
 	require.Len(shown, 2)
 	assert.Contains(shown[1], "Retrying the same idempotency key")
+	assert.NotContains(shown[1], "Partial split")
 	assert.Equal(merged.Merge.ID, split.Split.MergeID)
 	assert.Equal(editETag(survivor), split.ETag)
 	assert.NotEqual(survivor, split.NewPerson.ID)
 }
 
+// Profiles without message participants split with an empty selection, and a
+// selection that leaves absorbed participants behind is approved as partial.
+func TestMCPMergeRecoverySplitSelections(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	merge := func(survivor, absorbed *store.Person, key string) *store.PersonMergeResult {
+		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{SurvivorID: survivor.ID, AbsorbedID: absorbed.ID, ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision, IdempotencyKey: key, Actor: "test"})
+		require.NoError(err)
+		return merged
+	}
+	standalone := func(name string) *store.Person {
+		person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: name})
+		require.NoError(err)
+		return person
+	}
+	bare := merge(standalone("Person A"), standalone("Person B"), "synthetic-bare-merge")
+
+	withParticipants := standalone("Person C")
+	absorbed := standalone("Person D")
+	var absorbedParticipants []int64
+	for _, address := range []string{"d1@example.test", "d2@example.test"} {
+		participant, err := st.EnsureParticipant(address, "Person D", "example.test")
+		require.NoError(err)
+		_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO person_participants (person_id, participant_id) VALUES (?, ?)`), absorbed.ID, participant)
+		require.NoError(err)
+		absorbedParticipants = append(absorbedParticipants, participant)
+	}
+	absorbed, err := st.GetPersonContext(ctx, absorbed.ID)
+	require.NoError(err)
+	partial := merge(withParticipants, absorbed, "synthetic-partial-merge")
+
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
+	var shown []string
+	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyPersonMerges}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, request *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+		shown = append(shown, request.Params.Message)
+		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	}})
+	split := func(merged *store.PersonMergeResult, participants []int64, key string) mcpserver.MergeSplitReceipt {
+		r, err := backend.ExecuteOperation(ctx, "get_person_edit_context", map[string]any{"person_id": merged.Person.ID})
+		require.NoError(err)
+		result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: "split_person_merge", Arguments: map[string]any{"person_id": merged.Person.ID, "merge_id": merged.Merge.ID, "participant_ids": participants, "etag": r.ETag, "idempotency_key": key}})
+		require.NoError(err)
+		require.False(result.IsError, key)
+		return loopToolOutput[mcpserver.MergeSplitReceipt](t, result)
+	}
+
+	restored := split(bare, []int64{}, "synthetic-bare-split")
+	require.Len(shown, 1)
+	assert.NotContains(shown[0], "Partial split")
+	assert.Equal(bare.Merge.ID, restored.Split.MergeID)
+	assert.True(restored.ExactReversal)
+	assert.Equal("Person B", *restored.NewPerson.DisplayName)
+
+	moved := split(partial, absorbedParticipants[:1], "synthetic-partial-split")
+	require.Len(shown, 2)
+	assert.Contains(shown[1], "Partial split")
+	assert.Contains(shown[1], "ambiguous_rows and unrestored_rows")
+	assert.False(moved.ExactReversal)
+	assert.Equal(absorbedParticipants[:1], moved.NewPerson.ParticipantIds)
+}
+
 func TestMCPMergeRecoveryPagesMergeRows(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	rows := strings.Repeat(`{"original_row_key":"row"},`, mcpserver.MergeDetailPageRows) + `{"original_row_key":"last"}`
 	client := newMCPDaemonClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"rows":[` + rows + `]}`))
+		_, _ = w.Write([]byte(`{"rows":[{"original_row_key":"a"},{"original_row_key":"b"},{"original_row_key":"last"}]}`))
 	})
-	backend := &daemonMCPOperations{client: client, supported: []string{"get_person_merge"}}
+	backend := &daemonMCPOperations{client: client, supported: []string{"get_person_merge"}, mergeRowPageSize: 2}
 	result, err := backend.ExecuteOperation(t.Context(), "get_person_merge", map[string]any{"merge_id": 1})
 	require.NoError(err)
 	first := operationOutput[mcpserver.MergeDetail](t, result)
-	assert.Equal(mcpserver.MergeDetailPageRows+1, first.RowCount)
-	assert.Len(first.Rows, mcpserver.MergeDetailPageRows)
+	assert.Equal(3, first.RowCount)
+	assert.Len(first.Rows, 2)
 	require.NotNil(first.NextRowOffset)
+	assert.Equal(2, *first.NextRowOffset)
 	result, err = backend.ExecuteOperation(t.Context(), "get_person_merge", map[string]any{"merge_id": 1, "row_offset": *first.NextRowOffset})
 	require.NoError(err)
 	last := operationOutput[mcpserver.MergeDetail](t, result)
+	assert.Equal(3, last.RowCount)
 	require.Len(last.Rows, 1)
 	assert.Equal("last", last.Rows[0].OriginalRowKey)
 	assert.Nil(last.NextRowOffset)

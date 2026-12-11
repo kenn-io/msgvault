@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"net/http"
@@ -99,7 +100,7 @@ func (b *daemonMCPOperations) executeMergeRecovery(ctx context.Context, name str
 		}
 		output := mcpserver.MergeDetail{PersonMergeDetail: *detail, RowCount: len(detail.Rows)}
 		start := min(in.RowOffset, len(detail.Rows))
-		end := min(start+mcpserver.MergeDetailPageRows, len(detail.Rows))
+		end := min(start+cmp.Or(b.mergeRowPageSize, mcpserver.MergeDetailPageRows), len(detail.Rows))
 		output.Rows = detail.Rows[start:end]
 		if end < len(detail.Rows) {
 			output.NextRowOffset = &end
@@ -120,7 +121,7 @@ func (b *daemonMCPOperations) executeMergeRecovery(ctx context.Context, name str
 		return result, true, err
 	case "split_person_merge":
 		in, err := decodeMCPOperationArguments[mergeSplitArgs](args)
-		if err != nil || in.PersonID <= 0 || in.MergeID <= 0 || len(in.ParticipantIDs) == 0 || in.ETag == "" || in.Key == "" {
+		if err != nil || in.PersonID <= 0 || in.MergeID <= 0 || in.ETag == "" || in.Key == "" {
 			return invalid()
 		}
 		result, err := readMCPOperationJSONWithClassifier[generated.PersonSplitResult](ctx, b.client, http.MethodPost, "/api/v1/people/{id}/split", &generated.SplitPersonMergeRequestOptions{PathParams: &generated.SplitPersonMergePath{ID: in.PersonID}, Header: &generated.SplitPersonMergeHeaders{IfMatch: in.ETag, IdempotencyKey: in.Key}, Body: &generated.SplitPersonMergeBody{MergeID: in.MergeID, ParticipantIds: in.ParticipantIDs}}, mergeRecoveryRefusal, http.StatusOK)
@@ -178,18 +179,33 @@ func (b *daemonMCPOperations) mergeRecoveryDisclosure(ctx context.Context, name 
 			return "", true, attributeContextRefusal(failure)
 		}
 		detail.Rows = nil
+		effect := "Move the absorbed profile and its merged records into a new person. Labels are historical. Retrying the same idempotency key returns the saved result."
+		if partialSplit(detail.Participants, in.ParticipantIDs) {
+			effect = "Partial split: move only the records linked to the selected absorbed participants into a new person. Records shared with other participants, or whose owner is ambiguous, may stay with this person; check ambiguous_rows and unrestored_rows in the result. Labels are historical. Retrying the same idempotency key returns the saved result."
+		}
 		shown = struct {
 			Operation      string                      `json:"operation"`
 			PersonID       int64                       `json:"person_id"`
 			ParticipantIDs []int64                     `json:"participant_ids"`
 			Merge          generated.PersonMergeDetail `json:"merge"`
 			Effect         string                      `json:"effect"`
-		}{name, in.PersonID, in.ParticipantIDs, *detail, "Move the selected absorbed participants and their merged rows into a new person. Labels are historical. Retrying the same idempotency key returns the saved result."}
+		}{name, in.PersonID, in.ParticipantIDs, *detail, effect}
 	default:
 		return "", false, nil
 	}
 	data, err := json.Marshal(shown, json.Deterministic(true))
 	return string(data), true, err
+}
+
+// partialSplit reports whether the selection leaves absorbed participants of
+// this merge with the source person. The daemon still validates the selection.
+func partialSplit(participants []generated.PersonMergeParticipant, selected []int64) bool {
+	for _, p := range participants {
+		if p.OriginSide == "absorbed" && p.SplitID == nil && !slices.Contains(selected, p.ParticipantID) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeDecisionValues shows the attribute values a pending decision chooses between.

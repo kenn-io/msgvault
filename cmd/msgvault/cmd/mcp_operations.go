@@ -25,6 +25,8 @@ type daemonMCPOperations struct {
 	client    *daemonclient.Client
 	supported []string
 	delegated bool
+	// mergeRowPageSize overrides mcpserver.MergeDetailPageRows when positive.
+	mergeRowPageSize int
 }
 
 func mcpHasRoute(capabilities *apiprotocol.MCPCapabilities, id, method, path string, query ...string) bool {
