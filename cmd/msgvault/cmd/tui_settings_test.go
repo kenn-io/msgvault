@@ -414,8 +414,12 @@ func TestTUISettingsBackendRestartRefusedReturnsMessage(t *testing.T) {
 }
 
 func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
-	backend, reads, _ := restartTestServer(t, func(read int32) string {
-		if read > 1 {
+	// Read 1 is the baseline before the restart request. Read 2 is the first
+	// poll after the dropped response and must still report the old daemon —
+	// the restart hasn't been confirmed yet. Read 3 is when the new daemon
+	// appears and RestartDaemon can return.
+	backend, reads, restarts := restartTestServer(t, func(read int32) string {
+		if read > 2 {
 			return "new"
 		}
 		return "old"
@@ -427,7 +431,8 @@ func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
 	})
 
 	require.NoError(t, backend.RestartDaemon(t.Context()))
-	assert.GreaterOrEqual(t, reads.Load(), int32(2))
+	assert.Equal(t, int32(1), restarts.Load())
+	assert.Equal(t, int32(3), reads.Load())
 }
 
 func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
