@@ -2314,6 +2314,7 @@ func TestOpeningAMessageDuringRestartKeepsTheFinishedSearchAndDetailLoad(t *test
 	model, detail := sendKey(t, model, keyEnter())
 	require.NotNil(t, detail)
 	require.True(t, model.loading)
+	detailMsg := detail() // capture the in-flight response before restart
 	model, load := sendKey(t, model, key(','))
 	model = sendSettingsMsg(t, model, load())
 	model, restart := sendKey(t, model, key('R'))
@@ -2322,7 +2323,7 @@ func TestOpeningAMessageDuringRestartKeepsTheFinishedSearchAndDetailLoad(t *test
 	require.Nil(t, model.semanticSearch)
 
 	assert.True(t, model.loading, "the message still loading keeps its spinner")
-	model = sendMsg(t, model, model.loadMessageDetail(found.ID)())
+	model = sendMsg(t, model, detailMsg)
 	require.NotNil(t, model.messageDetail)
 	assert.False(t, model.loading)
 	model, _ = sendKey(t, model, keyEsc())
