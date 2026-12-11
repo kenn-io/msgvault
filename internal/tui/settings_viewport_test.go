@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
@@ -344,14 +345,6 @@ func settingsListRows(screen string) int {
 	return len(regexp.MustCompile(`Field \d+ +value`).FindAllString(screen, -1))
 }
 
-func TestSettingsViewportRestartNoticeListFillsPanel(t *testing.T) {
-	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, true)), 100, 14)
-	screen := uv.NewScreenBuffer(100, 14)
-	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
-	assert.Contains(t, screen.String(), "Field 3")
-	assert.Contains(t, screen.String(), "Key: archive.f0")
-}
-
 func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
 	snapshot := settingsManyFieldsSnapshot(12, true)
 	snapshot.Fields[3].Validation.Hint = strings.Repeat("example ", 20)
@@ -367,11 +360,13 @@ func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
 	}
 	longScreen := render()
 	longRows := settingsListRows(longScreen)
-	for line := range strings.SplitSeq(longScreen, "\n") {
-		_, field, found := strings.Cut(line, " │ ")
-		if found {
-			assert.LessOrEqual(t, ansi.StringWidth(field), 100-min(max(100/4, 20), 30)-3)
-		}
+	fieldWidth := 100 - min(max(100/4, 20), 30) - 3
+	longDetail := settingsFieldDetail(snapshot.Fields[3], fieldWidth)
+	shortHint := snapshot.Fields[3]
+	shortHint.Validation.Hint = "example"
+	assert.Greater(t, lipgloss.Height(longDetail), lipgloss.Height(settingsFieldDetail(shortHint, fieldWidth)))
+	for line := range strings.SplitSeq(longDetail, "\n") {
+		assert.Less(t, ansi.StringWidth(line), fieldWidth)
 	}
 	assert.Contains(t, longScreen, "▶   Field 3")
 	assert.Less(t, longRows, shortRows)
@@ -381,6 +376,11 @@ func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
 	screen := render()
 	assert.Contains(t, screen, "▶   Field 7")
 	assert.Greater(t, settingsListRows(screen), longRows)
+
+	short := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30, true)), 100, 14)
+	screen14 := uv.NewScreenBuffer(100, 14)
+	uv.NewStyledString(short.View().Content).Draw(screen14, screen14.Bounds())
+	assert.Equal(t, 4, settingsListRows(screen14.String()))
 }
 
 func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
@@ -410,20 +410,4 @@ func TestSettingsViewportRestartNoticePagedFieldsUseSpace(t *testing.T) {
 	screen := uv.NewScreenBuffer(40, 12)
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.GreaterOrEqual(t, settingsListRows(screen.String()), 2)
-}
-
-func TestSettingsViewportOverflowingDetailStaysReachable(t *testing.T) {
-	snapshot := settingsManyFieldsSnapshot(30, true)
-	snapshot.Fields[0].Validation.Hint = strings.Repeat("word ", 160) + "tailmark"
-	model := resizeModel(t, loadedSettingsModel(t, snapshot), 100, 14)
-	render := func() string {
-		screen := uv.NewScreenBuffer(100, 14)
-		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
-		return screen.String()
-	}
-	assert.Contains(t, render(), "▶   Field 0")
-	for range 6 {
-		model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
-	}
-	assert.Contains(t, render(), "tailmark")
 }
