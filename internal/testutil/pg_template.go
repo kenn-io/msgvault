@@ -95,6 +95,10 @@ var (
 	cloneDrops        = defaultCloneDrops
 	cloneDropMu       sync.Mutex
 	cloneDropDrained  = make(chan struct{})
+
+	outsideBubbleMu       sync.Mutex
+	outsideBubbleRequests = make(chan func())
+	outsideBubbleReplies  = make(chan (<-chan any))
 )
 
 const maxPendingCloneDrops = 24
@@ -150,6 +154,39 @@ func init() {
 			notifyCloneDropped()
 		}
 	}()
+
+	// Spawn a launcher goroutine outside any synctest bubble so shared
+	// PostgreSQL fixture setup (pgAdminDB, template builds, admin DDL, and
+	// net's lazy resolverConfig semaphore) never binds process-wide channels
+	// or goroutines to a caller's bubble. Per-fixture *store.Store handles
+	// still open and close in the caller's bubble so pgx connection timers
+	// stay within the bubble that created them.
+	go func() {
+		for fn := range outsideBubbleRequests {
+			done := make(chan any, 1)
+			outsideBubbleReplies <- done
+			go func() {
+				var panicVal any
+				defer func() { done <- panicVal }()
+				defer func() { panicVal = recover() }()
+				fn()
+			}()
+		}
+	}()
+}
+
+// runOutsideBubble runs fn in a goroutine outside any testing/synctest bubble
+// and waits for it to finish. Only the goroutine launch handoff is serialized;
+// fn runs concurrently and callers must not pass a bubble-owned context whose
+// Done channel fn might select on.
+func runOutsideBubble(fn func()) {
+	outsideBubbleMu.Lock()
+	outsideBubbleRequests <- fn
+	done := <-outsideBubbleReplies
+	outsideBubbleMu.Unlock()
+	if panicVal := <-done; panicVal != nil {
+		panic(panicVal)
+	}
 }
 
 // dropCloneLogged drops one clone within a minute and warns when it fails, so
@@ -182,7 +219,13 @@ func pgAdminDB(dbURL string) (*sql.DB, error) {
 		return db, nil
 	}
 
-	db, err := sql.Open("pgx", dbURL)
+	var (
+		db  *sql.DB
+		err error
+	)
+	runOutsideBubble(func() {
+		db, err = sql.Open("pgx", dbURL)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +291,14 @@ func (p *pgTemplate) ensure() error {
 		return p.unavailable
 	}
 
-	scope, token, owner, err := p.build(p.dbURL)
+	var (
+		scope, token string
+		owner        *sql.Conn
+		err          error
+	)
+	runOutsideBubble(func() {
+		scope, token, owner, err = p.build(p.dbURL)
+	})
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgInsufficientPrivilege {
 		p.unavailable = fmt.Errorf("%w: %w", errTemplateUnavailable, err)
 
@@ -345,7 +395,7 @@ func initTemplate(ctx context.Context, admin *sql.DB, dbURL, name string) error 
 	}
 	for _, extension := range extensions {
 		statement := "CREATE EXTENSION IF NOT EXISTS " + pgx.Identifier{extension}.Sanitize()
-		//nolint:gosec // extension names come from pg_extension and are quoted by pgx.Identifier.
+		// Extension names come from pg_extension and are quoted by pgx.Identifier.
 		if _, err := st.DB().ExecContext(ctx, statement); err != nil {
 			_ = st.Close()
 

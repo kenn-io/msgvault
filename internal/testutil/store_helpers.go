@@ -131,7 +131,16 @@ func cloneTestDatabase(t *testing.T, tmpl *pgTemplate) *store.Store {
 	t.Helper()
 
 	waitForCloneDropBackpressure(t.Context())
-	name, err := tmpl.clone(t.Context())
+	// Setup runs outside any synctest bubble, so it cannot select on a
+	// bubble-owned t.Context().Done() channel.
+	setupCtx := context.WithoutCancel(t.Context())
+	var (
+		name string
+		err  error
+	)
+	runOutsideBubble(func() {
+		name, err = tmpl.clone(setupCtx)
+	})
 	require.NoError(t, err, "clone template database")
 
 	// Register removal before opening, so a failure below does not leak the
@@ -161,20 +170,24 @@ func newSchemaTestStore(t *testing.T, dbURL string) *store.Store {
 	t.Helper()
 
 	schemaName := createTestSchema(t, dbURL)
+	// Cleanup runs outside any synctest bubble, so it cannot select on a
+	// bubble-owned t.Context().Done() channel.
+	cleanupCtx := context.WithoutCancel(t.Context())
 
 	// Register schema cleanup immediately so that any failure below this
 	// point (store.Open, InitSchema) doesn't leak the schema.
 	var st *store.Store
-	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() {
 		if st != nil {
 			_ = st.Close()
 		}
-		cleanupDB, err := pgAdminDB(dbURL)
-		if err != nil {
-			return
-		}
-		dropOwnedSchema(context.WithoutCancel(t.Context()), cleanupDB, schemaName)
+		runOutsideBubble(func() {
+			cleanupDB, err := pgAdminDB(dbURL)
+			if err != nil {
+				return
+			}
+			dropOwnedSchema(cleanupCtx, cleanupDB, schemaName)
+		})
 	})
 
 	st, err := store.Open(schemaURL(dbURL, schemaName))
@@ -196,9 +209,22 @@ func createTestSchema(t *testing.T, dbURL string) string {
 	require.NoError(t, err, "random schema name")
 	schemaName := "msgvault_test_" + hex.EncodeToString(buf)
 
-	setupDB, err := pgAdminDB(dbURL)
-	require.NoError(t, err, "open setup connection")
-	_, schemaErr := setupDB.ExecContext(t.Context(), "CREATE SCHEMA "+schemaName)
+	// Setup runs outside any synctest bubble, so it cannot select on a
+	// bubble-owned t.Context().Done() channel.
+	setupCtx := context.WithoutCancel(t.Context())
+	var (
+		setupErr  error
+		schemaErr error
+	)
+	runOutsideBubble(func() {
+		setupDB, err := pgAdminDB(dbURL)
+		if err != nil {
+			setupErr = err
+			return
+		}
+		_, schemaErr = setupDB.ExecContext(setupCtx, "CREATE SCHEMA "+schemaName)
+	})
+	require.NoError(t, setupErr, "open setup connection")
 	require.NoErrorf(t, schemaErr, "create schema %s", schemaName)
 
 	return schemaName
