@@ -109,23 +109,24 @@ HTTP Mode:
 
 		// Create and run TUI
 		semanticSearch, _ := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
+		refreshSemantic := func(ctx context.Context) (query.SemanticMessageSearcher, error) {
+			return tuiSemanticSearcher(ctx, backend.client, backend.engine)
+		}
 		collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
 		gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
 		localTimezone, _ := resolveLocalTimezone()
 		model := tui.New(backend.engine, tui.Options{
-			DataDir:          currentCfg.Data.DataDir,
-			ExportDir:        currentCfg.ExportDir(),
-			Version:          Version,
-			Distribution:     Distribution,
-			TextEngine:       textEngine,
-			PeopleBackend:    peopleBackend,
-			LocalTimezone:    localTimezone,
-			ManifestSaver:    backend.client,
-			AttachmentReader: tuiAttachmentOpener{client: backend.client},
-			SemanticSearch:   semanticSearch,
-			RefreshSemanticSearch: func(ctx context.Context) (query.SemanticMessageSearcher, error) {
-				return tuiSemanticSearcher(ctx, backend.client, backend.engine)
-			},
+			DataDir:               currentCfg.Data.DataDir,
+			ExportDir:             currentCfg.ExportDir(),
+			Version:               Version,
+			Distribution:          Distribution,
+			TextEngine:            textEngine,
+			PeopleBackend:         peopleBackend,
+			LocalTimezone:         localTimezone,
+			ManifestSaver:         backend.client,
+			AttachmentReader:      tuiAttachmentOpener{client: backend.client},
+			SemanticSearch:        semanticSearch,
+			RefreshSemanticSearch: refreshSemantic,
 			AnalyticsNotice:       notice,
 			SettingsBackend:       backend.settings,
 			CollectionScopeLister: collectionScopes,
