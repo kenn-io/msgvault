@@ -277,7 +277,7 @@
     {#if !controller.runsLoading && controller.runs.length === 0}<p>No CardDAV sync history yet.</p>{/if}
     {#if controller.runs.length > 0}
       {#if controller.runs.some((run) => (run.binding_conflicts ?? 0) > 0)}
-        {#key `${controller.runs[0]?.id}:${controller.runs[0]?.state}`}
+        {#key `${controller.runs[0]?.id}:${controller.runs[0]?.state}:${controller.syncPending}`}
           <CardDAVBindingConflicts {controller}>
             {#snippet sentence()}<p class="helper">Some syncs found binding conflicts.</p>{/snippet}
           </CardDAVBindingConflicts>

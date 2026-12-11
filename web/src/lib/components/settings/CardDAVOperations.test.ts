@@ -332,6 +332,35 @@ describe('CardDAVOperations', () => {
     controller.destroy();
   });
 
+  it('closes the history conflict list after a sync even when the history reload fails', async () => {
+    let failRuns = false;
+    const controller = new CardDAVController(createAPIClient(async (input) => {
+      const path = new URL((input as Request).url).pathname;
+      if (path.endsWith('/status')) return Response.json(configuredStatus);
+      if (path.endsWith('/books')) return Response.json({ books: [] });
+      if (path.endsWith('/runs')) {
+        if (failRuns) return Response.json({ error: 'carddav_read_failed', message: 'failed' }, { status: 503 });
+        return Response.json({ runs: [conflictRun(3, 'succeeded')] });
+      }
+      if (path.endsWith('/participant-bindings')) return Response.json(conflictResult);
+      if (path.endsWith('/sync')) {
+        failRuns = true;
+        return Response.json({ books: 1, created: 0, updated: 0, removed: 0, binding_conflicts: 0 });
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+    await controller.load();
+    render(CardDAVOperations, { controller });
+    const list = () => screen.queryByRole('list', { name: 'CardDAV binding conflicts' });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show conflicts' }));
+    await waitFor(() => expect(list()).not.toBeNull());
+    await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+    await waitFor(() => expect(controller.syncPending).toBe(false));
+    expect(list()).toBeNull();
+    controller.destroy();
+  });
+
   it('retries a failed conflict load and shows when none remain', async () => {
     let fail = true;
     const controller = new CardDAVController(createAPIClient(async (input) => {
