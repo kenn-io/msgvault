@@ -276,6 +276,9 @@ export class PersonBriefController {
       );
       const rejected = data ? safeBrief(data) : undefined;
       if (!this.currentMutation(context, mutation, personID, abort.signal)) {
+        if (response.ok && rejected && this.personID === personID && !this.disposed) {
+          await Promise.all([this.loadBrief(personID), this.refreshVersions(personID)]);
+        }
         return response.ok && rejected ? confirmed : ignored;
       }
       if (!response.ok || !rejected) {

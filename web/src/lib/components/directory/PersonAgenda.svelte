@@ -174,9 +174,12 @@
       if (cleared) listDraft.clearIfSubmitted(submittedList, 'agenda');
       if (personID !== submittedPersonID || client !== submittedClient) return;
       if (cleared) title = '';
-      retryRequestID = '';
-      retryFingerprint = '';
+      if (retryRequestID === requestID) {
+        retryRequestID = '';
+        retryFingerprint = '';
+      }
       onAnnounce('Task added.');
+      if (mutating && token !== mutationToken) return;
       await load();
     } catch (cause) {
       if (current !== generation) return;

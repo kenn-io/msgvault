@@ -687,6 +687,32 @@ it.each([null, 'New reason', 'return'])('clears a sent reason after changing peo
   expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', edit ?? '');
 });
 
+it('reloads a rejected brief after leaving and returning during the rejection', async () => {
+  const pending = deferredResponse();
+  let rejected = false;
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/brief/reject')) return pending.promise;
+    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: Number(path.split('/')[4]) });
+    if (path.endsWith('/brief')) return rejected ? Response.json({ error: 'person_brief_not_found' }, { status: 404 }) : Response.json(brief());
+    if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief(rejected ? { status: 'rejected' } : {})] });
+    throw new Error(`Unexpected ${path}`);
+  });
+  const view = render(PersonBriefCard, { client, personID: 901 });
+  const label = 'Why this brief is wrong (optional)';
+  await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: 'Wrong person' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Reject this brief version' }));
+  await view.rerender({ personID: 902 });
+  await screen.findByRole('textbox', { name: label });
+  await view.rerender({ personID: 901 });
+  await screen.findByRole('textbox', { name: label });
+  rejected = true;
+  await act(async () => { pending.resolve(Response.json(brief({ status: 'rejected' }))); await pending.promise; });
+  await screen.findByText('No current brief.');
+  await waitFor(() => expect(textDraft('brief', '901').read()).toBe(''));
+});
+
 it('keeps a newer reason from another view when an older view rejects a brief', async () => {
   const onAnnounce = vi.fn();
   const client = createAPIClient(async (input, init) => {

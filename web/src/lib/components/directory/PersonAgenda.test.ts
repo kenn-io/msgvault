@@ -494,6 +494,40 @@ it.each(['pending', 'failed'])('reuses an agenda retry key after visiting anothe
   if (outcome === 'pending') await act(async () => { finish(Response.json({ message: 'Response unavailable' }, { status: 503 })); });
 });
 
+it('preserves a newer retry and its failure when an older submission succeeds', async () => {
+  const posts: Request[] = [];
+  const releases: ((response: Response) => void)[] = [];
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') {
+      posts.push(request);
+      if (posts.length <= 2) return new Promise<Response>(resolve => { releases.push(resolve); });
+      return Response.json({ message: 'Still unavailable' }, { status: 503 });
+    }
+    return Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 914 });
+  await openForm();
+  await typeTask('First task');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(releases).toHaveLength(1));
+  await view.rerender({ personID: 915 });
+  await screen.findByText('No tasks yet');
+  await view.rerender({ personID: 914 });
+  await screen.findByLabelText('New task');
+  await typeTask('Edited task');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(releases).toHaveLength(2));
+  await act(async () => { releases[0](Response.json({ item: item('first', 'First task') }, { status: 201 })); });
+  await act(async () => { releases[1](Response.json({ message: 'Newer save failed' }, { status: 503 })); });
+  await screen.findByText('Newer save failed');
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(posts).toHaveLength(3));
+  expect(posts[1].headers.get('Idempotency-Key')).not.toBe(posts[0].headers.get('Idempotency-Key'));
+  expect(posts[2].headers.get('Idempotency-Key')).toBe(posts[1].headers.get('Idempotency-Key'));
+});
+
 it('keeps separate agenda drafts when changing people and remounting', async () => {
   const client = createAPIClient(async (input) => {
     const request = input instanceof Request ? input : new Request(input);
