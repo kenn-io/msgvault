@@ -68,6 +68,17 @@ describe('appearance preferences', () => {
     expect(media.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
   });
 
+  it('keeps the other session override when one field is cleared', () => {
+    sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme: 'dark', density: 'comfortable' }));
+    const preferences = createAppearancePreferences({ theme: 'light', density: 'compact' });
+
+    preferences.clearTemporary('theme');
+
+    expect(sessionStorage.getItem('msgvault.appearance.override')).toBe(JSON.stringify({ density: 'comfortable' }));
+    expect(createAppearancePreferences({ theme: 'light', density: 'compact' }).current)
+      .toEqual({ theme: 'light', density: 'comfortable', overridden: true });
+  });
+
   it('keeps the replacement subscription alive when a superseded instance disposes', () => {
     const unsubscribed = vi.fn();
     let currentListener: ((value: unknown) => void) | undefined;
