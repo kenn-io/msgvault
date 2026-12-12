@@ -1,3 +1,4 @@
+import { Setting } from '@kenn-io/kit-ui';
 import type { ExploreSearchMode } from '../explore/models';
 import type { SearchCoverageResponse as GeneratedSearchCoverageResponse } from '../api/generated/models';
 
@@ -47,11 +48,13 @@ export const SEARCH_MODE_PREFERENCE_KEY = 'msgvault-search-mode';
 export const SEARCH_MODES: readonly ExploreSearchMode[] = ['full_text', 'semantic', 'hybrid'];
 
 export function availableSearchModeStorage(): SearchModeStorage | null {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage;
-  } catch {
-    return null;
-  }
+  return {
+    getItem: (key) => new Setting<ExploreSearchMode | undefined>(key, undefined, { parse: parseSearchMode }).value ?? null,
+    setItem: (key, value) => {
+      const mode = parseSearchMode(value);
+      if (mode) new Setting<ExploreSearchMode | undefined>(key, undefined, { parse: parseSearchMode }).set(mode);
+    }
+  };
 }
 
 export function parseSearchMode(value: unknown): ExploreSearchMode | undefined {

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SEARCH_MODE_PREFERENCE_KEY,
   VisibleLexicalCountCache,
+  availableSearchModeStorage,
   loadRememberedSearchMode,
   parseSearchMode,
   rememberSearchMode,
@@ -19,6 +20,32 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe('search mode preference', () => {
+  it('restores valid browser settings and replaces an invalid value when the user chooses a mode', () => {
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'semantic');
+    const storage = availableSearchModeStorage();
+    expect(loadRememberedSearchMode(storage)).toBe('semantic');
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'invalid');
+    expect(resolveInitialSearchMode(undefined, storage, 'full_text')).toBe('full_text');
+    rememberSearchMode('hybrid', storage);
+    expect(localStorage.getItem(SEARCH_MODE_PREFERENCE_KEY)).toBe('hybrid');
+    expect(loadRememberedSearchMode(storage)).toBe('hybrid');
+  });
+
+  it('uses the default when access to browser storage is blocked', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() { throw new DOMException('denied', 'SecurityError'); }
+    });
+    try {
+      const storage = availableSearchModeStorage();
+      expect(resolveInitialSearchMode(undefined, storage, 'semantic')).toBe('semantic');
+      expect(() => rememberSearchMode('hybrid', storage)).not.toThrow();
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', descriptor);
+    }
+  });
+
   it('validates the generated search coverage contract at runtime', () => {
     expect(parseSearchCoverage({
       status: 'ready', eligible_count: 2, embedded_count: 2, percentage: 100,
