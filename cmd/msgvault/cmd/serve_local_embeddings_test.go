@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1376,4 +1377,52 @@ func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
 			assert.Equal(t, want, got)
 		})
 	}
+}
+
+func TestGraniteInstallationSurvivesComputerRestart(t *testing.T) {
+	f := stockNomicFixture(t)
+	shared, err := localEmbeddingsDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(shared, 0o700))
+	oldServer := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: "1"}))
+	t.Cleanup(oldServer.Close)
+	ep, err := daemon.ParseEndpoint(oldServer.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (daemon.RuntimeStore{Dir: shared, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, "1", ep))
+	require.NoError(t, err)
+	var installed string
+	f.controller.install = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		installed = opts.DataDir
+		bundle := filepath.Join(installed, "bin", "v0.48.2-face.7")
+		if err := os.MkdirAll(bundle, 0o700); err != nil {
+			return embedlocal.Installation{}, err
+		}
+		files := []string{"kennembed", "libonnxruntime.so.1.23.2"}
+		switch runtime.GOOS {
+		case "darwin":
+			files = []string{"kennembed", "libonnxruntime.1.23.2.dylib"}
+		case "windows":
+			files = []string{"kennembed.exe", "onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+		}
+		for _, name := range files {
+			if err := os.WriteFile(filepath.Join(bundle, name), []byte("fixture"), 0o700); err != nil {
+				return embedlocal.Installation{}, err
+			}
+		}
+		return embedlocal.Installation{DataDir: installed}, nil
+	}
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.Equal(t, filepath.Join(shared, "granite"), installed)
+	require.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	status, err := embedlocal.Inspect(f.ctx, embedlocal.Options{DataDir: installed, Model: embedlocal.Granite30MModel, SkipOllama: true})
+	require.NoError(t, err)
+	require.Zero(t, status.DownloadBytes)
+
+	// A computer restart ends both servers but leaves their installation files.
+	oldServer.Close()
+	f.endpoint.Close()
+	dir, err := localEmbeddingsDirFor(f.ctx, embedlocal.Granite30MModel)
+	require.NoError(t, err)
+	assert.Equal(t, installed, dir, "startup should reuse the Granite installation")
 }
