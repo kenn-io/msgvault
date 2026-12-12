@@ -1,3 +1,11 @@
+<script module lang="ts">
+  import { Setting } from '@kenn-io/kit-ui';
+
+  const setupHidden = new Setting('msgvault.tasks.setup-notice-hidden', false, {
+    parse: (text) => text === 'true' ? true : text === 'false' ? false : undefined
+  });
+</script>
+
 <script lang="ts">
   import { getContext } from 'svelte';
   import { conversationTaskStatusKey, type ConversationTaskStatus } from './task-status';
@@ -9,7 +17,7 @@
     searchIntegrationTasks as generatedSearchIntegrationTasks,
     unlinkMessageTask as generatedUnlinkMessageTask,
   } from '../../api/generated/api/api';
-  import { Button, Setting } from '@kenn-io/kit-ui';
+  import { Button } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type {
     TaskLinkLookupResponse as GeneratedTaskLinkLookupResponse,
@@ -53,9 +61,6 @@
     title: string;
     onsettings?: () => void;
   } = $props();
-  const setupHidden = new Setting('msgvault.tasks.setup-notice-hidden', false, {
-    parse: (text) => text === 'true' ? true : text === 'false' ? false : undefined
-  });
   function hideSetup(): void {
     setupHidden.set(true);
   }

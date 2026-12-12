@@ -4,7 +4,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import { getTaskIntegrationStatus } from '../../api/generated/api/api';
 import { conversationTaskStatusKey, type ConversationTaskStatus } from './task-status';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
 import { chooseSelectOption } from '../../../test/kit-ui';
@@ -16,6 +16,10 @@ function expectOneInitialTaskRead(requests: Request[]): void {
 }
 
 describe('TaskLinks', () => {
+  afterEach(() => window.dispatchEvent(Object.assign(new Event('storage'), {
+    key: 'msgvault.tasks.setup-notice-hidden', newValue: null, storageArea: localStorage
+  })));
+
   it('unlinks two tasks from the same message in sequence', async () => {
     let tasks = [{ id: 'one', title: 'First task' }, { id: 'two', title: 'Second task' }];
     const client = createAPIClient(async input => {
@@ -283,6 +287,27 @@ describe('TaskLinks', () => {
       expect(onsettings).toHaveBeenCalledOnce();
     }
   );
+
+  it('keeps the setup notice hidden after remount when storage rejects writes', async () => {
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      const client = createAPIClient(vi.fn(async (input) => {
+        const request = input instanceof Request ? input : new Request(input);
+        return request.url.endsWith('/integrations/tasks/status')
+          ? Response.json({ state: 'disabled', project: 'project', message: 'Task integration is disabled.' })
+          : Response.json(taskLookup({ tasks: [{ id: 'task-1', title: 'Cached task' }] }));
+      }));
+      const first = render(TaskLinks, { client, messageId: 42, title: 'Synthetic' });
+      await fireEvent.click(await screen.findByRole('button', { name: "Don't show again" }));
+      first.unmount();
+
+      render(TaskLinks, { client, messageId: 42, title: 'Synthetic' });
+      expect(await screen.findByText('Cached task')).toBeDefined();
+      expect(screen.queryByRole('button', { name: "Don't show again" })).toBeNull();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
 
   it('hides the disabled setup notice in the reader once asked, and keeps failures and the add dialog', async () => {
     let integrationState = 'disabled';
