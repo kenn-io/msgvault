@@ -197,7 +197,7 @@ func auditGmailEvidence(evidence store.GmailAuditEvidence) (RepairAuditResult, b
 	parsedHashes := make([]string, 0, len(parsed.Attachments))
 	parsedKeys := make([]string, 0, len(parsed.Attachments))
 	parsedPairs := make([][2]string, 0, len(parsed.Attachments))
-	for _, attachment := range parsed.Attachments {
+	for _, attachment := range auditExpectedMIMEAttachments(parsed.Attachments, evidence.Attachments) {
 		if attachment.ContentHash == "" {
 			hashesComplete = false
 		} else {
@@ -244,6 +244,40 @@ func auditGmailEvidence(evidence store.GmailAuditEvidence) (RepairAuditResult, b
 		return result, true
 	}
 	return result, false
+}
+
+// Ordinary sync and retained-MIME repair omit empty parts; authoritative repair
+// may store them. A stored part key (or unkeyed legacy hash) claims an empty
+// occurrence even if its other metadata is missing or wrong. Never filter stored
+// rows: extra or conflicting evidence must still be compared.
+func auditExpectedMIMEAttachments(parsed []mime.Attachment, stored []store.GmailAuditAttachment) []mime.Attachment {
+	available := make(map[[2]string]int, len(stored))
+	for _, attachment := range stored {
+		var key [2]string
+		if attachment.SourcePartKey.Valid && attachment.SourcePartKey.String != "" {
+			key[0] = attachment.SourcePartKey.String
+		} else if attachment.ContentHash.Valid {
+			key[1] = strings.ToLower(attachment.ContentHash.String)
+		} else {
+			continue
+		}
+		available[key]++
+	}
+	expected := make([]mime.Attachment, 0, len(parsed))
+	for _, attachment := range parsed {
+		if len(attachment.Content) == 0 && !attachment.IsApplePlaceholder && attachment.PartKey != "" {
+			key := [2]string{attachment.PartKey, ""}
+			if available[key] == 0 {
+				key = [2]string{"", strings.ToLower(attachment.ContentHash)}
+			}
+			if available[key] == 0 {
+				continue
+			}
+			available[key]--
+		}
+		expected = append(expected, attachment)
+	}
+	return expected
 }
 
 func compareOptionalString(storedValid bool, stored, parsed string) AuditState {
