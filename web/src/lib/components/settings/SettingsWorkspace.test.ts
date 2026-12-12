@@ -1429,6 +1429,20 @@ describe('shared search server', () => {
     expect(locked(screen.getByLabelText('RRF constant'))).toBe(false);
   });
 
+  it('keeps defaulted rows editable, whether or not the shared server is in use', async () => {
+    const doc = sharedSearchDoc(true);
+    for (const candidate of doc.settings as Setting[]) {
+      if (candidate.key === 'vector.search.rrf_k' || candidate.key === 'sync.rate_limit_qps') candidate.inherited = true;
+    }
+    const { client, operationsController, onStatusChange } = fixture(doc);
+    const search = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+    expect(locked(await screen.findByLabelText('RRF constant'))).toBe(false);
+    expect(locked(screen.getByLabelText('Endpoint'))).toBe(true);
+    search.unmount();
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+    expect(locked(await screen.findByLabelText('Requests per second'))).toBe(false);
+  });
+
   it('saves an unrelated setting with one PATCH while the shared server is in use', async () => {
     const { client, operationsController, onStatusChange, seen } = fixture(sharedSearchDoc(true));
     render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
