@@ -7,8 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/embedlocal"
-	"go.kenn.io/msgvault/internal/vector"
 )
 
 func TestChunkText(t *testing.T) {
@@ -225,18 +223,19 @@ func TestChunkText(t *testing.T) {
 	})
 }
 
-// Arctic XS windows hold 510 runes. A message the 2,000-rune windows covered in
-// full stays covered.
-func TestChunkPolicyKeepsLongMessagesIndexedForShortWindows(t *testing.T) {
-	const window = 510
-	policy := ChunkPolicyFor(window, vector.MaxSpansFor(embedlocal.ArcticXSModel, window))
-	// The longest hard-cut text 64 windows of 2,000 runes reach.
-	covered := strings.Repeat("a", 123842)
+// A policy built with a span cap reaches as far as that cap allows: text that
+// fills every window stays covered, and one more rune is dropped.
+func TestChunkPolicyKeepsTextUpToItsSpanCap(t *testing.T) {
+	const window, spanCap = 100, 7
+	policy := ChunkPolicyFor(window, spanCap)
+	covered := strings.Repeat("a", window*spanCap)
 	got, dropped := policy.Chunk(covered)
-	assert.False(t, dropped, "text the 2,000-rune windows covered must stay covered")
-	require.NotEmpty(t, got)
+	assert.False(t, dropped, "text that fills every allowed window must stay covered")
+	require.Len(t, got, spanCap)
 	assert.Equal(t, len(covered), got[len(got)-1].CharEnd, "the last window reaches the end of the text")
 	for _, span := range got {
 		assert.LessOrEqual(t, utf8.RuneCountInString(span.Text), window)
 	}
+	_, dropped = policy.Chunk(covered + "a")
+	assert.True(t, dropped, "text past the cap loses its tail")
 }
