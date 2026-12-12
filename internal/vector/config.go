@@ -97,12 +97,22 @@ func ChunkOverlapRunes(maxRunes int) int {
 // and window, both part of the generation fingerprint, so one fingerprint
 // always names one chunk layout.
 func MaxSpansFor(model string, maxRunes int) int {
-	if model != embedlocal.ArcticXSModel || maxRunes >= 2000 || maxRunes <= 0 {
+	if !IsArcticXS(model) || maxRunes >= 2000 || maxRunes <= 0 {
 		return BaseMaxSpans
 	}
 	step := maxRunes - ChunkOverlapRunes(maxRunes)
 	n := 1 + (nomicReachRunes-maxRunes+step-1)/step
 	return min((n*105+99)/100, maxWindowSpans)
+}
+
+// IsArcticXS reports whether a model name or alias is the built-in Arctic XS
+// model, as the catalog resolves it.
+func IsArcticXS(model string) bool {
+	if model == "" {
+		return false
+	}
+	info, ok := embedlocal.TextInfoFor(model)
+	return ok && info.Name == embedlocal.ArcticXSModel
 }
 
 // MaxSpans returns how many windows one message may use under this recipe.

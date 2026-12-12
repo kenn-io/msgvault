@@ -183,10 +183,10 @@ func refuseNewerGenerations(ctx context.Context, backend vector.Backend, fingerp
 
 // builtinSwitchPending reports whether Settings offers the move to Arctic XS:
 // the config holds the stock Nomic recipe, or it already names Arctic XS while
-// the active index is still the stock Nomic one, or while no index is active
-// after an interrupted switch, so a switch that failed before it created its
-// index keeps the retry. It decides visibility
-// only; the click refuses an index from a newer msgvault.
+// a stock Nomic index, active or unfinished, is what an interrupted switch
+// left behind. A first Arctic XS build leaves no Nomic index, so it is not a
+// switch. It decides visibility only; the click refuses an index from a newer
+// msgvault.
 func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector.Backend) bool {
 	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
 		return false
@@ -194,14 +194,18 @@ func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector
 	if stockBuiltinNomic(cfg.Embeddings) {
 		return true
 	}
-	if backend == nil || cfg.Embeddings.Model != embedlocal.ArcticXSModel {
+	if backend == nil || !vector.IsArcticXS(cfg.Embeddings.Model) {
 		return false
+	}
+	stockNomic := func(fingerprint string) bool {
+		return strings.HasPrefix(fingerprint, setupOllamaTextModel+":768:") && fingerprint != cfg.GenerationFingerprint()
 	}
 	active, err := backend.ActiveGeneration(ctx)
 	if errors.Is(err, vector.ErrNoActiveGeneration) {
-		return true
+		building, err := backend.BuildingGeneration(ctx)
+		return err == nil && building != nil && stockNomic(building.Fingerprint)
 	}
-	return err == nil && strings.HasPrefix(active.Fingerprint, setupOllamaTextModel+":768:") && active.Fingerprint != cfg.GenerationFingerprint()
+	return err == nil && stockNomic(active.Fingerprint)
 }
 
 // embeddingServerLabel names a recorded server by its host and path, so

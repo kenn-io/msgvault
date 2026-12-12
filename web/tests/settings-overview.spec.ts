@@ -73,6 +73,22 @@ for (const width of [1280, 390]) {
   }
 }
 
+test('switch notice and error share one text width at 1280px', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1020 });
+  await installOperations(page);
+  await page.route('**/api/v1/embeddings/status**', route => route.fulfill({ json: { ...embeddingStatus, current: 10, pending: 0 } }));
+  await page.route('**/api/v1/embeddings/local', route => route.fulfill({ json: {
+    host: 'archive.example.test', enabled: true, provider: 'builtin', download_bytes: 45000000, phase: 'idle',
+    done_bytes: 0, total_bytes: 0, upgrade: true, error: 'The embedding server stopped before the index finished building, so the switch stopped part way and left the old index in place'
+  } }));
+  await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);
+  const row = page.locator('[data-feature="message_embedding"]');
+  await expect(row.locator('.row__error')).toBeVisible();
+  const box = await row.locator('.row__error').boundingBox();
+  const notice = await row.locator('.kit-search-by-meaning__warning').boundingBox();
+  expect(notice!.x + notice!.width).toBeGreaterThanOrEqual(box!.x + box!.width - 1);
+});
+
 test('local search hint follows results', async ({ page }) => {
   await installOperations(page);
   await page.route('**/api/v1/embeddings/local', route => route.fulfill({ json: {

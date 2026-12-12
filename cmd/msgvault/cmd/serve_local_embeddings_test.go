@@ -1137,19 +1137,64 @@ func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *test
 	assert.False(t, status.Enabled)
 }
 
-// A switch that failed before it made an index keeps its retry, and the retry
-// builds with --setup-if-needed even though no index is active.
-func TestLocalEmbeddingsSwitchRetriesBeforeAnyIndexExists(t *testing.T) {
+// arcticXSRecipe writes the built-in Arctic XS recipe, under the given model
+// name, to the config.
+func arcticXSRecipe(model string) func(map[string]any) {
+	return func(v map[string]any) {
+		v["model"], v["dimension"], v["document_prefix"], v["query_prefix"], v["max_input_chars"] = model, 384, "", "", 510
+	}
+}
+
+// nomicFingerprint is what a stock Nomic index stores.
+func nomicFingerprint() string {
+	return fmt.Sprintf("%s:%d:p1-111111:c%d:e1", setupOllamaTextModel, setupOllamaTextDim, setupOllamaMaxInput)
+}
+
+// A switch interrupted over an unfinished Nomic build keeps its retry, and the
+// retry builds with --setup-if-needed even though no index is active.
+func TestLocalEmbeddingsSwitchRetriesOverAnUnfinishedNomicBuild(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, func(v map[string]any) {
-		v["model"], v["dimension"], v["document_prefix"], v["query_prefix"], v["max_input_chars"] = embedlocal.ArcticXSModel, 384, "", "", 510
-	})
+	f.useStockNomic(t, false, arcticXSRecipe(embedlocal.ArcticXSModel))
+	_, err := f.handle.vf.Backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomicFingerprint())
+	require.NoError(t, err)
 	status, err := f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
 	assert.True(t, status.Upgrade)
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.Len(t, f.runner.calls, 1)
 	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
+}
+
+// A first build of Arctic XS that failed isn't a switch from anything, with or
+// without the unfinished index it left, so Settings doesn't offer one.
+func TestLocalEmbeddingsFirstArcticXSBuildIsNotASwitch(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		t.Run(fmt.Sprintf("started=%t", started), func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			f.useStockNomic(t, false, arcticXSRecipe(embedlocal.ArcticXSModel))
+			if started {
+				_, err := f.handle.vf.Backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
+				require.NoError(t, err)
+			}
+			status, err := f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.True(t, status.Enabled)
+			assert.False(t, status.Upgrade)
+		})
+	}
+}
+
+// An Arctic XS alias names the same model: the switch retry survives it.
+func TestLocalEmbeddingsSwitchRetryFollowsArcticXSAliases(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, false, arcticXSRecipe("snowflake-arctic-embed:xs"))
+	backend := f.handle.vf.Backend
+	nomic, err := backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomicFingerprint())
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(f.ctx, nomic, true))
+	status, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	assert.True(t, status.Upgrade)
 }
 
 // oldServerFixture makes the built-in server look like one an older kit started:

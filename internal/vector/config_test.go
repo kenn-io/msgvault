@@ -925,3 +925,17 @@ func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
 		})
 	}
 }
+
+// An Arctic XS alias is the same model: it gets the same span cap, a stored
+// fingerprint naming it with that cap is current, and a wrong cap is refused.
+func TestSpanCapFollowsArcticXSAliases(t *testing.T) {
+	const alias = "snowflake-arctic-embed:xs"
+	assert.Equal(t, MaxSpansFor(embedlocal.ArcticXSModel, 510), MaxSpansFor(alias, 510))
+	assert.Greater(t, MaxSpansFor(alias, 510), BaseMaxSpans)
+	cfg := validConfig()
+	cfg.Embeddings.Model, cfg.Embeddings.Dimension, cfg.Embeddings.MaxInputChars = alias, 384, 510
+	fingerprint := cfg.GenerationFingerprint()
+	assert.Contains(t, fingerprint, fmt.Sprintf(":n%d", MaxSpansFor(alias, 510)))
+	assert.False(t, NewerGenerationPolicy(fingerprint))
+	assert.True(t, NewerGenerationPolicy(strings.Replace(fingerprint, fmt.Sprintf(":n%d", MaxSpansFor(alias, 510)), ":n7", 1)))
+}

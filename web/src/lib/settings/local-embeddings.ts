@@ -3,10 +3,14 @@ import type { EmbeddingStatus, LocalEmbeddingsStatus } from '../api/generated/mo
 
 export function localSearchState(status: LocalEmbeddingsStatus, embedding?: EmbeddingStatus): SearchByMeaningState {
   if (status.phase === 'downloading' || (status.running && status.phase === 'idle')) return { kind: 'downloading', doneBytes: status.done_bytes, totalBytes: status.total_bytes || status.download_bytes };
-  if (status.phase === 'indexing') return {
-    kind: 'indexing', done: Number(embedding?.current) || 0, total: Number(embedding?.eligible) || 0,
-    ...(embedding?.eta_seconds ? { etaMs: Number(embedding.eta_seconds) * 1000 } : {}),
-  };
+  if (status.phase === 'indexing') {
+    // Until the daemon starts the new index, the counts describe the old one that still serves.
+    const old = status.upgrade && embedding?.generation.state === 'active';
+    return {
+      kind: 'indexing', done: old ? 0 : Number(embedding?.current) || 0, total: Number(embedding?.eligible) || 0,
+      ...(!old && embedding?.eta_seconds ? { etaMs: Number(embedding.eta_seconds) * 1000 } : {}),
+    };
+  }
   if (status.enabled && status.upgrade) return { kind: 'ollama-other', itemCount: Number(embedding?.eligible) || 0, rebuildMs: 0 };
   if (status.enabled) return { kind: status.provider === 'ollama' ? 'ollama' : 'on' };
   if (status.provider === 'ollama' || status.download_bytes === 0) return { kind: 'downloaded' };

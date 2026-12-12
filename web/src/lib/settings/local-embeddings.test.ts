@@ -27,3 +27,21 @@ describe('local search row', () => {
     for (const key of Object.keys(expectedLabels ?? {}) as (keyof SearchByMeaningLabels)[]) expect(labels[key]).toBe(expectedLabels![key]);
   });
 });
+
+describe('indexing progress during a switch', () => {
+  const switching: LocalEmbeddingsStatus = { ...off, enabled: true, provider: 'builtin', download_bytes: 0, running: true, phase: 'indexing', upgrade: true };
+  const oldIndex = { ...embeddingStatus, current: 600, eligible: 600, pending: 0, eta_seconds: 12 };
+
+  it('does not show the old index as progress of the new one', () => {
+    expect(localSearchState(switching, oldIndex)).toEqual({ kind: 'indexing', done: 0, total: 600 });
+  });
+
+  it('shows the new index once it is being built', () => {
+    const building = { ...oldIndex, current: 168, generation: { ...oldIndex.generation, id: 2, state: 'building' } };
+    expect(localSearchState(switching, building)).toEqual({ kind: 'indexing', done: 168, total: 600, etaMs: 12000 });
+  });
+
+  it('shows an index that already serves as progress outside a switch', () => {
+    expect(localSearchState({ ...switching, upgrade: false }, oldIndex)).toEqual({ kind: 'indexing', done: 600, total: 600, etaMs: 12000 });
+  });
+});
