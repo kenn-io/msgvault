@@ -1,0 +1,335 @@
+package cmd
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calsync"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func TestScheduledCalendarRefreshReusesUnchangedPartitions(t *testing.T) {
+	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			root := t.TempDir()
+			dbPath, dir := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
+			st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+			api := gcal.NewMockAPI()
+			api.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+			start := time.Date(2022, 3, 8, 11, 0, 0, 0, time.UTC)
+			e := gcal.Event{ID: "event", Status: gcal.StatusConfirmed, Summary: "Planning",
+				Organizer: gcal.Person{Email: "owner@example.com", DisplayName: "Owner"},
+				Attendees: []gcal.Attendee{{Email: "guest@example.org", DisplayName: "Guest"}},
+				Start:     gcal.EventDateTime{DateTime: start}, End: gcal.EventDateTime{DateTime: start.Add(time.Hour)}}
+			other := e
+			other.ID = "earlier"
+			other.Start.DateTime = start.AddDate(-1, 0, 0)
+			other.End.DateTime = other.Start.DateTime.Add(time.Hour)
+			api.FullEvents["primary"] = [][]gcal.Event{{e, other}}
+			api.FullSyncToken["primary"] = "0"
+			syncer := calsync.New(api, st, calsync.Options{AccountEmail: "owner@example.com"})
+			_, err := syncer.Full(t.Context())
+			require.NoError(err)
+			_, err = buildCache(t.Context(), dbPath, dir, true)
+			require.NoError(err)
+			original := cacheParquetFiles(t, dir)
+			step := 0
+			refresh := func(events ...gcal.Event) {
+				t.Helper()
+				token := strconv.Itoa(step)
+				step++
+				api.IncEvents[token] = [][]gcal.Event{events}
+				api.IncNextToken[token] = strconv.Itoa(step)
+				r, err := syncer.Incremental(t.Context())
+				require.NoError(err)
+				require.Equal(1, r.CalendarsSynced)
+				_, err = buildCacheScheduled(t.Context(), dbPath, dir, 0, time.Now)
+				require.NoError(err)
+				assert.False(cacheNeedsBuild(dbPath, dir).NeedsBuild)
+				checkCacheAgainstFull(t, dbPath, dir)
+				current := cacheParquetFiles(t, dir)
+				for _, path := range []string{"messages/year=2021/data_0.parquet", "relationship_activity/occurred_year=2021/data_0.parquet"} {
+					require.Contains(original, path)
+					require.Contains(current, path)
+					assert.True(os.SameFile(original[path], current[path]), "unrelated partition %s rewritten at step %d", path, step)
+				}
+			}
+			refresh(e)
+			for name, old := range original {
+				// Relationship scores must reflect the new evaluation time.
+				if filepath.Dir(name) == identityindex.DatasetPeople {
+					continue
+				}
+				updated, err := os.Stat(filepath.Join(dir, name))
+				require.NoError(err)
+				assert.True(os.SameFile(old, updated), "identical redelivery wrote %s", name)
+			}
+			// An ordinary append leaves multiple committed shards in one year.
+			appendEvent := other
+			appendEvent.ID = "same-year"
+			refresh(appendEvent)
+			shards, err := filepath.Glob(filepath.Join(dir, "messages", "year=2021", "*.parquet"))
+			require.NoError(err)
+			require.Len(shards, 2)
+			appended := cacheParquetFiles(t, dir)
+			e.Summary = "Rescheduled"
+			refresh(e)
+			for _, path := range shards {
+				info, err := os.Stat(path)
+				require.NoError(err)
+				assert.True(os.SameFile(appended["messages/year=2021/"+filepath.Base(path)], info))
+			}
+			e.Organizer = gcal.Person{}
+			refresh(e)
+			e.Start.DateTime = start.Add(time.Hour)
+			e.End.DateTime = e.Start.DateTime.Add(time.Hour)
+			refresh(e)
+			e.Attendees = nil
+			refresh(e)
+			e.Start.DateTime = start.AddDate(1, 0, 0)
+			e.End.DateTime = e.Start.DateTime.Add(time.Hour)
+			refresh(e)
+			e.Status = gcal.StatusCancelled
+			added := other
+			added.ID = "added"
+			added.Start.DateTime = start.AddDate(2, 0, 0)
+			added.End.DateTime = added.Start.DateTime.Add(time.Hour)
+			refresh(added, e)
+			added.Status = gcal.StatusCancelled
+			refresh(added)
+			// A write-through edit has no completed sync to invalidate the cache.
+			e.Status = gcal.StatusConfirmed
+			e.Description = "Updated details"
+			_, err = syncer.PersistEvent(t.Context(), api.Calendars[0], e)
+			require.NoError(err)
+			require.True(cacheNeedsBuild(dbPath, dir).NeedsBuild)
+			_, err = buildCacheAuto(t.Context(), dbPath, dir)
+			require.NoError(err)
+			checkCacheAgainstFull(t, dbPath, dir)
+			_, err = buildCache(t.Context(), dbPath, dir, true)
+			require.NoError(err)
+			path := "messages/year=2021/data_0.parquet"
+			assert.False(os.SameFile(original[path], cacheParquetFiles(t, dir)[path]), "explicit rebuild must recreate files")
+		})
+	}
+}
+
+func cacheParquetFiles(tb testing.TB, dir string) map[string]os.FileInfo {
+	tb.Helper()
+	files := map[string]os.FileInfo{}
+	require.NoError(tb, filepath.Walk(dir, func(path string, _ os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if filepath.Ext(path) == ".parquet" {
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return err
+			}
+			// Windows can defer looking up the file ID until SameFile.
+			// Capture it by handle before publication can replace this path.
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			info, statErr := f.Stat()
+			if err := errors.Join(statErr, f.Close()); err != nil {
+				return err
+			}
+			files[filepath.ToSlash(rel)] = info
+		}
+		return nil
+	}))
+	return files
+}
+
+func checkCacheAgainstFull(t *testing.T, dbPath, dir string) {
+	t.Helper()
+	fresh := filepath.Join(t.TempDir(), "fresh")
+	got, err := query.ReadCacheSyncState(dir)
+	require.NoError(t, err)
+	// Compare every column, including time-dependent scores, at one cutoff.
+	now := cacheExportNow
+	cacheExportNow = func() time.Time { return got.LastSyncAt }
+	defer func() { cacheExportNow = now }()
+	_, err = buildCache(t.Context(), dbPath, fresh, true)
+	require.NoError(t, err)
+	want, err := query.ReadCacheSyncState(fresh)
+	require.NoError(t, err)
+	assert.Equal(t, want.Stats, got.Stats)
+	db, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	for _, ds := range query.RequiredParquetDirs {
+		selectRows := func(root string) string {
+			return "SELECT * FROM read_parquet('" + quoteCacheSQL(filepath.Join(root, ds, "**", "*.parquet")) + "',union_by_name=true)"
+		}
+		actual, expected := selectRows(dir), selectRows(fresh)
+		var diff int64
+		err = db.QueryRowContext(t.Context(), "SELECT count(*) FROM (("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+"))").Scan(&diff)
+		require.NoError(t, err, ds)
+		assert.Zero(t, diff, ds)
+	}
+}
+
+func TestCacheReuseInterruptionAndRetry(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	c, st := openTestDaemonAnalyticsStore(t)
+	path, dir := c.DatabaseDSN(), c.AnalyticsDir()
+	_, err := st.DB().ExecContext(t.Context(), `
+ INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','owner@example.com');
+ INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type) VALUES (1,1,'thread','email_thread');
+ INSERT INTO messages (id,source_id,source_message_id,conversation_id,message_type,sent_at,subject)
+ VALUES (1,1,'one',1,'email','2020-02-01 00:00:00','First'),
+ (2,1,'two',1,'email','2022-02-01 00:00:00','Second');`)
+	require.NoError(err)
+	_, err = buildCache(t.Context(), path, dir, true)
+	require.NoError(err)
+	before, err := query.ReadCacheSyncState(dir)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='Updated',hidden_text_present=1 WHERE id=2`)
+	require.NoError(err)
+	require.True(cacheNeedsBuild(path, dir).FullRebuild)
+	interrupted := errors.New("stop before publication")
+	buildCacheBeforePublicationMovesHook = func() error { return interrupted }
+	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil; cachePublicationAfterMoveHook = nil })
+	_, err = buildCacheAuto(t.Context(), path, dir)
+	require.ErrorIs(err, interrupted)
+	buildCacheBeforePublicationMovesHook = nil
+	after, err := query.ReadCacheSyncState(dir)
+	require.NoError(err)
+	assert.Equal(before, after)
+	assert.Empty(cacheStagingPaths(t, dir))
+	ready, err := query.InspectCacheReadiness(dir)
+	require.NoError(err)
+	require.Equal(query.CacheReady, ready)
+	assert.True(cacheNeedsBuild(path, dir).NeedsBuild, "failed publication must retain pending edits")
+	cachePublicationAfterMoveHook = func(dataset string) error {
+		if dataset == tableMessages {
+			return interrupted
+		}
+		return nil
+	}
+	_, err = buildCacheAuto(t.Context(), path, dir)
+	require.ErrorIs(err, interrupted)
+	cachePublicationAfterMoveHook = nil
+	ready, err = query.InspectCacheReadiness(dir)
+	require.NoError(err)
+	assert.NotEqual(query.CacheReady, ready)
+	_, err = buildCacheAuto(t.Context(), path, dir)
+	require.NoError(err)
+	assert.False(cacheNeedsBuild(path, dir).NeedsBuild)
+	checkCacheAgainstFull(t, path, dir)
+}
+
+func TestCacheReuseChecksEnvelopeAndRecoversMissingShard(t *testing.T) {
+	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			root := setupTestSQLite(t)
+			path, dir := filepath.Join(root, "test.db"), filepath.Join(root, "cache")
+			db, err := sql.Open("sqlite3", path)
+			require.NoError(err)
+			defer func() { require.NoError(db.Close()) }()
+			_, err = db.ExecContext(t.Context(), `
+				CREATE TABLE sync_runs(id INTEGER PRIMARY KEY, source_id INTEGER, started_at DATETIME, completed_at DATETIME,
+					status TEXT, sync_type TEXT, messages_added INTEGER, messages_updated INTEGER);
+				INSERT INTO sync_runs VALUES (1,1,datetime('now'),datetime('now'),'completed','incremental',5,0);
+				UPDATE messages SET sender_id = 1 WHERE id IN (2,3);
+				INSERT INTO account_identities(source_id, address) VALUES (1,'alice@example.com');`)
+			require.NoError(err)
+			_, err = buildCache(t.Context(), path, dir, true)
+			require.NoError(err)
+			original := cacheParquetFiles(t, dir)
+			// A confirmed envelope alias must match independently of the current
+			// sender. Invalid but present addresses must still block fallback.
+			_, err = db.ExecContext(t.Context(), `
+				INSERT INTO account_identities(source_id, address) VALUES (1,'ALICE-ENVELOPE@example.com');
+				UPDATE message_recipients SET email_address=CAST(x'ff' AS TEXT) WHERE message_id=2 AND recipient_type='from';
+				UPDATE sync_runs SET messages_updated=2;`)
+			require.NoError(err)
+			_, err = buildCacheAuto(t.Context(), path, dir)
+			require.NoError(err)
+			labels := "labels/data.parquet"
+			current := cacheParquetFiles(t, dir)
+			require.Contains(current, labels)
+			assert.True(os.SameFile(original[labels], current[labels]))
+			checkCacheAgainstFull(t, path, dir)
+
+			// Lose a shard after readiness validation. A fresh source-only retry
+			// must replace the entire generation, including earlier staged links.
+			_, err = db.ExecContext(t.Context(), "UPDATE sync_runs SET messages_updated=3")
+			require.NoError(err)
+			attempts := 0
+			buildCacheBeforeMessagesExportHook = func() error {
+				attempts++
+				if attempts == 1 {
+					return os.Rename(filepath.Join(dir, "messages", "year=2024", "data_0.parquet"), filepath.Join(root, "lost.parquet"))
+				}
+				return nil
+			}
+			t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
+			_, err = buildCacheAuto(t.Context(), path, dir)
+			buildCacheBeforeMessagesExportHook = nil
+			require.NoError(err)
+			require.Equal(2, attempts)
+			assert.False(os.SameFile(current[labels], cacheParquetFiles(t, dir)[labels]))
+			assert.Empty(cacheStagingPaths(t, dir))
+			checkCacheAgainstFull(t, path, dir)
+		})
+	}
+}
+
+func TestCacheReusePolicyReconciliationLeavesPublishedFilesIntact(t *testing.T) {
+	c, st := policyCacheFixture(t)
+	path, dir := c.DatabaseDSN(), c.AnalyticsDir()
+	_, err := buildCache(t.Context(), path, dir, true)
+	require.NoError(t, err)
+	before := snapshotCacheParquet(t, dir)
+	// The snapshot still matches. Change visibility once its files have been
+	// linked, then interrupt after the staged policy correction.
+	require.NoError(t, st.AdvanceDerivedDataRevisionContext(t.Context()))
+	require.True(t, cacheNeedsBuild(path, dir).FullRebuild)
+	interrupted := errors.New("stop after policy reconciliation")
+	attempts := 0
+	buildCacheBeforePublicationMovesHook = func() error {
+		attempts++
+		if attempts == 1 {
+			staging := cacheStagingPaths(t, dir)
+			require.Len(t, staging, 1)
+			file := "messages/year=2024/data_0.parquet"
+			original, staged := cacheParquetFiles(t, dir), cacheParquetFiles(t, staging[0])
+			require.Contains(t, staged, file)
+			require.True(t, os.SameFile(original[file], staged[file]))
+			return st.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold)
+		}
+		return interrupted
+	}
+	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
+	_, err = buildCacheAuto(t.Context(), path, dir)
+	buildCacheBeforePublicationMovesHook = nil
+	require.ErrorIs(t, err, interrupted)
+	require.Equal(t, 2, attempts)
+	assert.Equal(t, before, snapshotCacheParquet(t, dir))
+	require.True(t, cacheNeedsBuild(path, dir).NeedsBuild)
+	_, err = buildCacheAuto(t.Context(), path, dir)
+	require.NoError(t, err)
+	checkCacheAgainstFull(t, path, dir)
+}

@@ -873,6 +873,9 @@ func buildCacheScheduled(
 	}
 	defer func() { _ = buildLock.Unlock() }()
 
+	if err := cleanupStaleCacheStaging(analyticsDir); err != nil {
+		return nil, err
+	}
 	staleness := cacheNeedsBuildLocked(ctx, dbPath, analyticsDir)
 	if !staleness.NeedsBuild {
 		return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
@@ -880,18 +883,7 @@ func buildCacheScheduled(
 	if _, throttle := scheduledCacheBuildDelay(staleness, minRebuildInterval, now()); throttle {
 		return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
 	}
-	return withFullBuildFallback(ctx, func() (*buildResult, error) {
-		if derivedDriftOnly(staleness) {
-			return refreshIdentityDatasetsOnly(ctx, dbPath, analyticsDir,
-				builderOverrides...)
-		}
-		if relatedDriftOnly(staleness) {
-			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
-				true, builderOverrides...)
-		}
-		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, staleness.FullRebuild, false,
-			builderOverrides...)
-	}, dbPath, analyticsDir, builderOverrides...)
+	return buildCacheForDrift(ctx, dbPath, analyticsDir, staleness, builderOverrides...)
 }
 
 func buildCacheImpl(
@@ -1053,71 +1045,65 @@ func buildCacheLocked(
 	fullRebuild, recheckStaleness bool,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
-	return withFullBuildFallback(ctx, func() (*buildResult, error) {
-		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, fullRebuild, recheckStaleness,
-			builderOverrides...)
-	}, dbPath, analyticsDir, builderOverrides...)
-}
-
-// withFullBuildFallback runs build and finishes with a full build when a
-// derived refresh inside it finds changes it cannot repair. A sync can commit
-// after the staleness check selects that refresh. The caller holds the builder
-// lock, and build's own resources are released before the full build starts.
-func withFullBuildFallback(
-	ctx context.Context,
-	build func() (*buildResult, error),
-	dbPath, analyticsDir string,
-	builderOverrides ...duckdbutil.BuilderOverrides,
-) (*buildResult, error) {
-	result, err := build()
-	if !errors.Is(err, ErrDerivedRefreshRequiresFullBuild) {
-		return result, err
-	}
-	fmt.Printf("%v. Forcing full rebuild...\n", err)
-	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, true, false, builderOverrides...)
-}
-
-func buildCacheLockedAttempt(
-	ctx context.Context,
-	dbPath, analyticsDir string,
-	fullRebuild, recheckStaleness bool,
-	builderOverrides ...duckdbutil.BuilderOverrides,
-) (result *buildResult, buildErr error) {
-	// Callers pass the configured DSN, which may be a file: URI; everything
-	// below (read-only sqlite opens, the DuckDB attach, filepath.Dir for the
-	// staging dir) needs a plain filesystem path.
-	var err error
-	dbPath, err = resolveCacheSQLitePath(dbPath)
+	// Both the staleness checks and the export require a plain path.
+	// Repair commands may pass the configured file: URI directly.
+	dbPath, err := resolveCacheSQLitePath(dbPath)
 	if err != nil {
 		return nil, err
 	}
 	if err := cleanupStaleCacheStaging(analyticsDir); err != nil {
 		return nil, err
 	}
-	if recheckStaleness {
-		staleness := cacheNeedsBuildLocked(ctx, dbPath, analyticsDir)
-		if !staleness.NeedsBuild {
-			return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
-		}
-		if derivedDriftOnly(staleness) {
-			return refreshIdentityDatasetsOnly(ctx, dbPath, analyticsDir, builderOverrides...)
-		}
-		if relatedDriftOnly(staleness) {
-			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
-				true, builderOverrides...)
-		}
-		fullRebuild = staleness.FullRebuild
+	if !recheckStaleness {
+		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, cacheStaleness{FullRebuild: fullRebuild}, builderOverrides...)
 	}
+	return buildCacheForDrift(ctx, dbPath, analyticsDir, cacheNeedsBuildLocked(ctx, dbPath, analyticsDir), builderOverrides...)
+}
 
+// buildCacheForDrift handles both scheduled and on-demand inspections under
+// the builder lock. Explicit rebuilds bypass comparison with prior files.
+func buildCacheForDrift(ctx context.Context, dbPath, analyticsDir string, drift cacheStaleness,
+	builderOverrides ...duckdbutil.BuilderOverrides,
+) (*buildResult, error) {
+	if !drift.NeedsBuild {
+		return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
+	}
+	var result *buildResult
+	var err error
+	switch {
+	case derivedDriftOnly(drift):
+		result, err = refreshIdentityDatasetsOnly(ctx, dbPath, analyticsDir, builderOverrides...)
+	case relatedDriftOnly(drift):
+		result, err = refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir, true, builderOverrides...)
+	default:
+		result, err = buildCacheLockedAttempt(ctx, dbPath, analyticsDir, drift, builderOverrides...)
+	}
+	// Only pre-publication failures may opt into this retry. Discard the old
+	// snapshot and staging tree before taking a new one.
+	if !errors.Is(err, ErrDerivedRefreshRequiresFullBuild) || ctx.Err() != nil {
+		return result, err
+	}
+	slog.WarnContext(ctx, "retrying analytics cache build from source", "reason", "prior cache could not be reused")
+	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, cacheStaleness{FullRebuild: true}, builderOverrides...)
+}
+
+func buildCacheLockedAttempt(
+	ctx context.Context,
+	dbPath, analyticsDir string,
+	drift cacheStaleness,
+	builderOverrides ...duckdbutil.BuilderOverrides,
+) (result *buildResult, buildErr error) {
+	fullRebuild := drift.FullRebuild
 	// Load sync state for incremental updates
 	var lastMessageID int64
 	var previousState syncState
 	var hasPreviousState bool
+	var reuseRoot string
 	readiness, err := query.InspectCacheReadiness(analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect analytics cache before build: %w", err)
 	}
-	if !fullRebuild && readiness == query.CacheReady {
+	if (!fullRebuild || drift.HasUsablePublication) && readiness == query.CacheReady {
 		state, err := query.ReadCacheSyncState(analyticsDir)
 		if err != nil {
 			return nil, fmt.Errorf("read analytics cache state before build: %w", err)
@@ -1129,6 +1115,10 @@ func buildCacheLockedAttempt(
 		} else if state.FullRebuildRequired {
 			fmt.Println("Previous build published a partial snapshot. Forcing full rebuild...")
 			fullRebuild = true
+		} else if fullRebuild {
+			// A verified generation can supply immutable files, never the
+			// source watermark or population of the new snapshot.
+			reuseRoot = analyticsDir
 		} else {
 			previousState = state
 			hasPreviousState = true
@@ -1504,7 +1494,9 @@ func buildCacheLockedAttempt(
 		}
 	}
 
-	if replaceAll {
+	if reuseRoot != "" {
+		slog.InfoContext(ctx, "refreshing analytics cache from snapshot", "reuse_unchanged", true)
+	} else if replaceAll {
 		fmt.Println("Building analytics cache...")
 	} else {
 		fmt.Println("Updating analytics cache...")
@@ -1532,12 +1524,13 @@ func buildCacheLockedAttempt(
 	// Export each table separately - this is MUCH faster than joining during export
 	// because DuckDB can use SQLite indexes efficiently for simple queries
 
+	export := cacheExport{root: staging.root, committed: reuseRoot}
 	if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
-		maxID, staging.root, afterMessageIDs); err != nil {
+		maxID, export, afterMessageIDs); err != nil {
 		return nil, err
 	}
 	if err := runExport(tableMessageRecords, func() error {
-		return exportMailRecords(ctx, sourceSnapshot, staging.root)
+		return exportMailRecords(ctx, sourceSnapshot, export)
 	}); err != nil {
 		return nil, fmt.Errorf("export message records: %w", err)
 	}
@@ -1545,7 +1538,7 @@ func buildCacheLockedAttempt(
 	// 4. Export participants
 	copyDataset := func(table, selectSQL string) func() error {
 		return func() error {
-			return copyParquet(ctx, exportDB, filepath.Join(staging.root, table), table+".parquet", selectSQL)
+			return export.dataset(ctx, exportDB, table, table+".parquet", selectSQL)
 		}
 	}
 	if err := runExport(tableParticipants, copyDataset(tableParticipants, sourceSnapshot.participantsExportSelectSQL())); err != nil {
@@ -1610,7 +1603,6 @@ func buildCacheLockedAttempt(
 
 	// 8. Export messages (partitioned by year) into staging.
 	messagesDir := filepath.Join(staging.root, tableMessages)
-	escapedMessagesDir := strings.ReplaceAll(messagesDir, "'", "''")
 
 	messagesRelation, err := sourceSnapshot.messageSliceRelation(ctx, "messages", "id", lastMessageID, maxID)
 	if err != nil {
@@ -1630,21 +1622,24 @@ func buildCacheLockedAttempt(
 
 	columns := messageExportColumns(sourceSnapshot, messageOwnerParticipant, messageAttribution)
 	if err := runExport(tableMessages, func() error {
-		_, err := exportDB.Exec(fmt.Sprintf(`
-	COPY (
-		SELECT %s,
-			CAST(EXTRACT(YEAR FROM m.sent_at) AS INTEGER) as year,
-			CAST(EXTRACT(MONTH FROM m.sent_at) AS INTEGER) as month
-		FROM %s m
-		WHERE `+exportableMessageWhere("m")+`%s
-	) TO '%s' (
-		FORMAT PARQUET,
-		PARTITION_BY (year),
-		OVERWRITE_OR_IGNORE,
-		COMPRESSION 'zstd'
-	)
-	`, columns, messagesRelation, idFilter, escapedMessagesDir))
-		return err
+		filter := exportableMessageWhere("m") + idFilter
+		prefix, from, fields := "", messagesRelation+" m", columns
+		if reuseRoot != "" {
+			// Resolve the same ownership predicates on narrow rows. Carrying
+			// every snippet and header through the correlated identity joins
+			// can spill many times the size of the finished cache.
+			prefix = fmt.Sprintf(`WITH attribution AS MATERIALIZED (
+				SELECT m.id, %s AS owner_participant_id, %s AS is_from_me
+				FROM %s m WHERE %s
+			) `, messageOwnerParticipant, messageAttribution, messagesRelation, filter)
+			fields = messageExportColumns(sourceSnapshot, "a.owner_participant_id", "a.is_from_me")
+			from += " JOIN attribution a ON a.id = m.id"
+		}
+		projection := prefix + fmt.Sprintf(`SELECT %s,
+			CAST(EXTRACT(YEAR FROM m.sent_at) AS INTEGER) AS year,
+			CAST(EXTRACT(MONTH FROM m.sent_at) AS INTEGER) AS month
+			FROM %s WHERE %s`, fields, from, filter)
+		return export.messages(ctx, exportDB, projection)
 	}); err != nil {
 		return nil, fmt.Errorf("export messages: %w", err)
 	}
@@ -1680,6 +1675,7 @@ func buildCacheLockedAttempt(
 		UnsentMessages:       "tmp_unsent_messages",
 		MeetingGroups:        "tmp_meeting_groups",
 		Mode:                 buildMode,
+		ReuseUnchanged:       reuseRoot != "",
 		CommittedRoot:        analyticsDir,
 		StagedBaseRoot:       staging.root,
 		ReplacedBaseDatasets: publicationPlan.Replace,
@@ -1688,7 +1684,7 @@ func buildCacheLockedAttempt(
 		Progress:             reportIdentityBuildProgress,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("build identity index: %w", err)
+		return nil, export.retryWithoutReuse(ctx, fmt.Errorf("build identity index: %w", err))
 	}
 	reportRelationshipActivityStats(derived.Activity)
 

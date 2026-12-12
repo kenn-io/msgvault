@@ -326,3 +326,21 @@ func drawDate(rt *rapid.T, lo, hi time.Time) time.Time {
 	n := rapid.Int64Range(lo.Unix()/day, hi.Unix()/day).Draw(rt, "day")
 	return time.Unix(n*day, 0).UTC()
 }
+
+func TestRelationshipTemperatureTiesSurviveReorderedContributions(t *testing.T) {
+	_, db := writeRelationshipBaseFixture(t, true)
+	// Appended and reused files can store the same days in different orders.
+	// A tiny rounding difference can split an exact tie into scores of 0 and 100.
+	query := `WITH ` + temperatureBuildRelation + ` AS (
+		SELECT person AS canonical_id, DATE '2026-01-01' + i::INTEGER AS event_date,
+		       1::BIGINT AS sent_count, 0::BIGINT AS received_count, 0::BIGINT AS meeting_count,
+		       1::UTINYINT AS modality_mask
+		FROM range(1, 8) d(i), range(1, 3) p(person)
+		ORDER BY person, IF(person=1, i, -i)
+	)` + relationshipTemperatureCTEs(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)) + `
+		SELECT count(*) FILTER (WHERE score_rank=1 AND temperature=100)
+		FROM current_ranked`
+	var tied int
+	require.NoError(t, db.QueryRowContext(t.Context(), query).Scan(&tied))
+	assert.Equal(t, 2, tied)
+}

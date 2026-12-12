@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-12"
 title: Data Storage
 description: Database schema, Parquet analytics cache, content-addressed attachments, and token storage.
 ---
@@ -460,6 +460,14 @@ until the cache becomes ready; terminal unavailable states retain the explicit
 rebuild action. Set `auto_build_cache = false` to skip automatic startup
 maintenance and its live Messages path; scheduled syncs, ingest commands, and
 `msgvault build-cache` can refresh or build the cache explicitly.
+
+An edit or deletion can require checking the entire SQLite archive. When a
+compatible cache is available, the refresh compares the exported rows with
+the previous cache and hard-links unchanged datasets and yearly partitions
+into staging. A change can still rewrite a whole year or dataset. Relationship
+scores are recalculated for the new refresh time. If reuse fails, the builder
+can retry from the archive. An explicit `--full-rebuild` always writes fresh
+files.
 
 Each build writes and verifies a same-filesystem staging tree before publishing
 under the exclusive cache lock. `_last_sync.json` is the commit marker: it is

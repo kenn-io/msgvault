@@ -258,7 +258,7 @@ func messageRecordValue(column string, value any) any {
 	return value
 }
 
-func exportMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, root string) error {
-	return copyParquet(ctx, snapshot.DuckDB(), filepath.Join(root, tableMessageRecords),
+func exportMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, export cacheExport) error {
+	return export.dataset(ctx, snapshot.DuckDB(), tableMessageRecords,
 		tableMessageRecords+".parquet", "SELECT * FROM tmp_message_records ORDER BY message_id")
 }
