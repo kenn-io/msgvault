@@ -27,6 +27,17 @@ describe('search mode preference', () => {
     expect(resolveInitialSearchMode('hybrid')).toBe('hybrid');
   });
 
+  it('uses a search mode saved in another tab when resolving another view', async () => {
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'full_text');
+    const { resolveInitialSearchMode } = await import('./modes');
+    expect(resolveInitialSearchMode(undefined)).toBe('full_text');
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'semantic');
+    window.dispatchEvent(Object.assign(new Event('storage'), {
+      key: SEARCH_MODE_PREFERENCE_KEY, newValue: 'semantic', storageArea: localStorage
+    }));
+    expect(resolveInitialSearchMode(undefined)).toBe('semantic');
+  });
+
   it('keeps a selected mode when storage rejects writes', async () => {
     localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'semantic');
     const { rememberSearchMode, resolveInitialSearchMode } = await import('./modes');

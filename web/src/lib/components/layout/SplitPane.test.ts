@@ -45,6 +45,18 @@ function reportWidth(target: Element, width: number): void {
 }
 
 describe('SplitPane', () => {
+  it('uses a pane width saved in another tab when reopened', () => {
+    localStorage.setItem('archive:cross-tab', '380');
+    const first = render(SplitPane, { props: { storageKey: 'archive:cross-tab', ariaLabel: 'Resize', initialSize: 360 } });
+    expect((first.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('380px');
+    first.unmount();
+    localStorage.setItem('archive:cross-tab', '450');
+    window.dispatchEvent(Object.assign(new Event('storage'), {
+      key: 'archive:cross-tab', newValue: '450', storageArea: localStorage
+    }));
+    const second = render(SplitPane, { props: { storageKey: 'archive:cross-tab', ariaLabel: 'Resize', initialSize: 360 } });
+    expect((second.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('450px');
+  });
   it('keeps each pane width when storage is full and the orientation changes', async () => {
     const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
     try {
