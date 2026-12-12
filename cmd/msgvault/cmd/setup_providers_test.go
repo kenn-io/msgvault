@@ -2032,3 +2032,125 @@ func TestEmbeddingServerRerunRepeatsRestartAndTextStep(t *testing.T) {
 	assert.Equal(t, saved, f.readConfig(t))
 	assert.Equal(t, []string{"restart", "text"}, steps.calls)
 }
+
+func embeddingsEdit(t *testing.T, lane setupLanePlan) map[string]any {
+	t.Helper()
+	for _, edit := range lane.edits {
+		if slices.Equal(edit.Path, []string{tomlTableVector, tomlTableEmbeddings}) {
+			return edit.Values
+		}
+	}
+	require.Fail(t, "no embeddings edit")
+	return nil
+}
+
+func nomicBuiltinConfig(enabled bool, mutate func(*vector.EmbeddingsConfig)) *config.Config {
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Enabled = enabled
+	cfg.Vector.Embeddings = vector.EmbeddingsConfig{
+		APIFormat: vector.APIFormatOpenAI, LocalOnly: true, Model: setupOllamaTextModel, Dimension: setupOllamaTextDim,
+		DocumentPrefix: setupOllamaDocPrefix, QueryPrefix: setupOllamaQueryPrefix, MaxInputChars: setupOllamaMaxInput,
+	}
+	if mutate != nil {
+		mutate(&cfg.Vector.Embeddings)
+	}
+	return cfg
+}
+
+func TestPlanTextSearchBuiltinUsesArcticXS(t *testing.T) {
+	info, ok := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+	require.True(t, ok)
+	for _, tc := range []struct {
+		name string
+		cfg  *config.Config
+	}{
+		{"fresh setup", config.NewDefaultConfig()},
+		{"saved disabled stock Nomic", nomicBuiltinConfig(false, nil)},
+		{"enabled stock Nomic", nomicBuiltinConfig(true, nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lane := planTextSearch(tc.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: true})
+			require.Equal(t, planActionEnable, lane.Action)
+			assert.True(t, lane.local)
+			assert.Equal(t, info.Name, lane.Model)
+			values := embeddingsEdit(t, lane)
+			assert.Equal(t, true, values["local_only"])
+			assert.Equal(t, info.Name, values["model"])
+			assert.Equal(t, info.Dimensions, values["dimension"])
+			assert.Equal(t, info.DocumentPrefix, values["document_prefix"])
+			assert.Equal(t, info.QueryPrefix, values["query_prefix"])
+			assert.Equal(t, info.MaxTokens-2, values["max_input_chars"])
+			if tc.cfg.Vector.Enabled {
+				assert.Equal(t, gateLocal, lane.Gate)
+				assert.Equal(t, "msgvault embeddings build --full-rebuild --yes", lane.next[0])
+			}
+		})
+	}
+}
+
+func TestPlanTextSearchOllamaLaneKeepsNomic(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	lane := planTextSearch(cfg, setupDetection{backend: "sqlite-vec", ollamaEndpoint: "http://127.0.0.1:11434/v1", embeddingEndpoint: "http://127.0.0.1:11434/v1"})
+	require.Equal(t, planActionEnable, lane.Action)
+	assert.False(t, lane.local)
+	values := embeddingsEdit(t, lane)
+	assert.Equal(t, false, values["local_only"])
+	assert.Equal(t, setupOllamaTextModel, values["model"])
+	assert.Equal(t, setupOllamaTextDim, values["dimension"])
+	assert.Equal(t, setupOllamaDocPrefix, values["document_prefix"])
+	assert.Equal(t, setupOllamaMaxInput, values["max_input_chars"])
+}
+
+func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
+	ollamaNomic := config.NewDefaultConfig()
+	ollamaNomic.Vector.Enabled = true
+	ollamaNomic.Vector.Embeddings = vector.EmbeddingsConfig{
+		APIFormat: vector.APIFormatOpenAI, Endpoint: "http://127.0.0.1:11434/v1", Model: "nomic-embed-text:latest", Dimension: 768,
+		DocumentPrefix: "doc: ", QueryPrefix: "q: ", MaxInputChars: 3000,
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  *config.Config
+	}{
+		{"Ollama Nomic", ollamaNomic},
+		{"latest spelling", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" })},
+		{"custom prefix", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " })},
+		{"custom window", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 })},
+		{"Arctic XS", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) {
+			e.Model, e.Dimension, e.DocumentPrefix, e.MaxInputChars = embedlocal.ArcticXSModel, 384, "", 510
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := tc.cfg.Vector.Embeddings
+			assert.False(t, stockBuiltinNomic(before))
+			lane := planTextSearch(tc.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: true})
+			require.Equal(t, planActionEnable, lane.Action)
+			assert.Empty(t, lane.Gate)
+			assert.Equal(t, before.Model, builtinTextModel(before))
+			values := embeddingsEdit(t, lane)
+			assert.Equal(t, before.Model, values["model"])
+			assert.Equal(t, before.Dimension, values["dimension"])
+			assert.Equal(t, before.DocumentPrefix, values["document_prefix"])
+			assert.Equal(t, before.QueryPrefix, values["query_prefix"])
+			assert.Equal(t, before.MaxInputChars, values["max_input_chars"])
+			assert.Equal(t, "msgvault embeddings build --yes", lane.next[0], "no --full-rebuild")
+		})
+	}
+}
+
+func TestStockBuiltinNomic(t *testing.T) {
+	assert.True(t, stockBuiltinNomic(nomicBuiltinConfig(true, nil).Vector.Embeddings))
+	assert.Equal(t, embedlocal.ArcticXSModel, builtinTextModel(nomicBuiltinConfig(true, nil).Vector.Embeddings))
+	assert.Equal(t, embedlocal.ArcticXSModel, builtinTextModel(vector.EmbeddingsConfig{}))
+	for name, mutate := range map[string]func(*vector.EmbeddingsConfig){
+		"spelling":        func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" },
+		"document prefix": func(e *vector.EmbeddingsConfig) { e.DocumentPrefix = "doc: " },
+		"query prefix":    func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "q: " },
+		"window":          func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 },
+		"not built in":    func(e *vector.EmbeddingsConfig) { e.LocalOnly = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.False(t, stockBuiltinNomic(nomicBuiltinConfig(true, mutate).Vector.Embeddings))
+		})
+	}
+}

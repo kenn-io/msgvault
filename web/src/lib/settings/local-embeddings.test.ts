@@ -16,6 +16,8 @@ describe('local search row', () => {
     { name: 'Ollama', labels: { keepsIndex: '' }, status: { ...off, enabled: true, provider: 'ollama' }, state: { kind: 'ollama' } },
     { name: 'custom path on a shared host', labels: { on: 'On · embed.example.test/team-a' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0 }, state: { kind: 'on' } },
     { name: 'one of several servers on a host', labels: { on: 'On · alpha' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test:4600/api/v1/servers/alpha', download_bytes: 0 }, state: { kind: 'on' } },
+    { name: 'built-in Nomic with a smaller model ready', labels: { ollama: 'On', useBuiltIn: 'Switch' }, status: { ...off, enabled: true, provider: 'builtin', download_bytes: 45000000, upgrade: true }, state: { kind: 'ollama-other', itemCount: 10, rebuildMs: 0 } },
+    { name: 'built-in Arctic XS', status: { ...off, enabled: true, provider: 'builtin', download_bytes: 0, upgrade: false }, state: { kind: 'on' } },
     { name: 'on', status: { ...off, enabled: true, provider: 'builtin', download_bytes: 0 }, state: { kind: 'on' } },
     { name: 'waiting for setup', labels: { downloading: 'Preparing' }, status: { ...off, running: true }, state: { kind: 'downloading', doneBytes: 0, totalBytes: 290000000 } },
     { name: 'downloading', labels: { downloading: undefined }, status: { ...off, phase: 'downloading', running: true, done_bytes: 1000000, total_bytes: 290000000 }, state: { kind: 'downloading', doneBytes: 1000000, totalBytes: 290000000 } },

@@ -7,6 +7,7 @@ export function localSearchState(status: LocalEmbeddingsStatus, embedding?: Embe
     kind: 'indexing', done: Number(embedding?.current) || 0, total: Number(embedding?.eligible) || 0,
     ...(embedding?.eta_seconds ? { etaMs: Number(embedding.eta_seconds) * 1000 } : {}),
   };
+  if (status.enabled && status.upgrade) return { kind: 'ollama-other', itemCount: Number(embedding?.eligible) || 0, rebuildMs: 0 };
   if (status.enabled) return { kind: status.provider === 'ollama' ? 'ollama' : 'on' };
   if (status.provider === 'ollama' || status.download_bytes === 0) return { kind: 'downloaded' };
   return { kind: 'off', downloadBytes: status.download_bytes, ...(status.host ? { host: status.host } : {}) };
@@ -19,6 +20,11 @@ export function localSearchLabels(status: LocalEmbeddingsStatus): Partial<Search
     ...(status.running && status.phase === 'idle' ? { downloading: 'Preparing' } : {}),
     ...(!status.enabled && downloaded ? { downloaded } : {}),
     ...(status.provider === 'server' && status.server ? { on: `On · ${serverName(status.server)}` } : {}),
+    ...(status.enabled && status.upgrade ? {
+      ollama: 'On',
+      rebuild: 'A smaller built-in model is ready. Switching downloads it and rebuilds the index for {count} {items}; keyword search works meanwhile',
+      useBuiltIn: 'Switch',
+    } : {}),
     keepsIndex: '',
   };
 }

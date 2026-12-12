@@ -217,15 +217,11 @@ func (f EmbeddingAPIFormat) PerMessage() bool {
 
 // LocalCompatible reports whether the shared local server supports this recipe.
 func (e EmbeddingsConfig) LocalCompatible() bool {
-	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Dimension != 768 {
+	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Model == "" {
 		return false
 	}
-	switch e.Model {
-	case "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5":
-		return true
-	default:
-		return false
-	}
+	info, ok := embedlocal.TextInfoFor(e.Model)
+	return ok && info.Dimensions == e.Dimension
 }
 
 // IdentityDestination names the provider independently of a local server's port.
@@ -251,7 +247,7 @@ func (e EmbeddingsConfig) Validate() error {
 			APIFormatVoyageContextual, "voyage-context-4", e.Model)
 	}
 	if e.LocalOnly && !e.LocalCompatible() {
-		return errors.New("vector.embeddings.local_only: requires openai format, nomic-embed-text, and 768 dimensions")
+		return errors.New("vector.embeddings.local_only: requires openai format and a built-in text model at its width")
 	}
 	if e.EffectiveAPIFormat() == APIFormatKit {
 		if err := ValidateKitBaseURL(e.Endpoint); err != nil {

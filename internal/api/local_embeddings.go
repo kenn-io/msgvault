@@ -27,6 +27,8 @@ type LocalEmbeddingsStatus struct {
 	TotalBytes    int64  `json:"total_bytes"`
 	Error         string `json:"error,omitempty"`
 	Running       bool   `json:"running,omitempty"`
+	// Upgrade marks an enabled built-in Nomic setup that can move to Arctic XS.
+	Upgrade bool `json:"upgrade,omitempty"`
 }
 
 func (s *Server) SetLocalEmbeddings(controller LocalEmbeddingsController) {

@@ -851,3 +851,26 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
 	}
 }
+
+func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		model     string
+		dimension int
+		want      bool
+	}{
+		{"Arctic XS", "snowflake-arctic-embed-xs", 384, true},
+		{"Nomic", "nomic-embed-text", 768, true},
+		{"Nomic latest", "nomic-embed-text:latest", 768, true},
+		{"Nomic v1.5", "nomic-embed-text:v1.5", 768, true},
+		{"Arctic at the Nomic width", "snowflake-arctic-embed-xs", 768, false},
+		{"Nomic at the Arctic width", "nomic-embed-text", 384, false},
+		{"empty model", "", 768, false},
+		{"unknown model", "text-embedding-3-small", 1536, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := EmbeddingsConfig{Model: tc.model, Dimension: tc.dimension}
+			assert.Equal(t, tc.want, e.LocalCompatible())
+		})
+	}
+}

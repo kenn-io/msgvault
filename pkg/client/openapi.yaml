@@ -7955,6 +7955,8 @@ components:
         total_bytes:
           format: int64
           type: integer
+        upgrade:
+          type: boolean
       required:
         - host
         - enabled
@@ -18432,7 +18434,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.92.0
+  version: 5.93.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

@@ -69,6 +69,15 @@ that server in place of the built-in one under the same conditions, and
 **Settings** shows the server's address. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
 
+The built-in server uses Arctic XS, a 45 MB model that embeds about 15 times
+faster than Nomic on a computer without a GPU. A setup that already uses the
+built-in Nomic model shows "A smaller built-in model is ready" in **Settings**.
+Click **Switch** to download Arctic XS and rebuild the index in the background
+while keyword search keeps answering. If the build fails or stops, the row
+offers **Retry**. A built-in setup with a changed model name, prefix, or
+`max_input_chars`, and every Ollama, OpenAI, Voyage, and named-server setup,
+keeps its model.
+
 If Ollama already serves `nomic-embed-text`, **Turn on** uses it, and an
 existing Ollama configuration stays on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click

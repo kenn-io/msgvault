@@ -879,7 +879,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 		// and have materially worse semantic recall.
 		body := BodyTextForEmbedding(bodyText, bodyHTML)
 		// Sized to give Preprocess a generous-but-bounded budget: the
-		// chunker emits at most maxSpansPerMessage * MaxInputChars
+		// chunker emits at most chunkSpanCap(MaxInputChars) * MaxInputChars
 		// runes of *post-sanitize* output, and sanitize routinely
 		// strips 10x of HTML/base64 noise from polluted bodies; the
 		// rawBodyMultiplier covers the worst case. Preprocess applies
@@ -1682,6 +1682,26 @@ const rawBodyMultiplier = 16
 // knob users are expected to touch.
 const maxSpansPerMessage = 64
 
+// nomicReachRunes is the distinct text 64 hard-cut windows of 2,000 runes reach
+// through their overlap: 2,000 + 63 × (2,000 − 66).
+const nomicReachRunes = 123842
+
+// maxChunkSpans bounds the span cap of small windows.
+const maxChunkSpans = 320
+
+// chunkSpanCap returns how many windows a message may use. Windows of 2,000
+// runes and above keep the base cap. Smaller windows get as many as reach the
+// same text, plus 5% because soft breaks end a window early, so a model with a
+// short input still indexes as much of a long message as Nomic did.
+func chunkSpanCap(maxRunes int) int {
+	if maxRunes >= 2000 || maxRunes <= 0 {
+		return maxSpansPerMessage
+	}
+	step := maxRunes - chunkOverlapFor(maxRunes)
+	n := 1 + (nomicReachRunes-maxRunes+step-1)/step
+	return min((n*105+99)/100, maxChunkSpans)
+}
+
 // ChunkPolicy is the production message chunking boundary shared by the
 // Worker and controlled evaluation adapters.
 type ChunkPolicy struct {
@@ -1694,8 +1714,8 @@ type ChunkPolicy struct {
 // EmbeddingChunkPolicy returns the current production message chunk policy.
 func EmbeddingChunkPolicy(maxRunes int) ChunkPolicy {
 	return ChunkPolicy{
-		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: maxSpansPerMessage,
-		MaxBodyRunes: maxRunes * maxSpansPerMessage * rawBodyMultiplier,
+		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: chunkSpanCap(maxRunes),
+		MaxBodyRunes: maxRunes * chunkSpanCap(maxRunes) * rawBodyMultiplier,
 	}
 }
 

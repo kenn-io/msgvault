@@ -7769,6 +7769,7 @@ type LocalEmbeddingsStatus struct {
 	Running       *bool                      `json:"running,omitempty"`
 	Server        *string                    `json:"server,omitzero"`
 	TotalBytes    int64                      `json:"total_bytes"`
+	Upgrade       *bool                      `json:"upgrade,omitempty"`
 }
 
 func (l LocalEmbeddingsStatus) Validate() error {

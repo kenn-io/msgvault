@@ -73,9 +73,10 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	c.handle.mu.Lock()
 	var cfg vector.Config
+	var backend vector.Backend
 	missingRuntime := c.handle.vf == nil
 	if c.handle.vf != nil {
-		cfg = c.handle.vf.Cfg
+		cfg, backend = c.handle.vf.Cfg, c.handle.vf.Backend
 	}
 	followed, followedURL := c.followed, c.followedURL
 	c.handle.mu.Unlock()
@@ -98,7 +99,13 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
-	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, SkipOllama: configured})
+	// A built-in Nomic setup that an Arctic XS switch hasn't finished offers the switch.
+	upgrade := !missingRuntime && builtinSwitchPending(ctx, cfg, backend)
+	model := builtinTextModel(cfg.Embeddings)
+	if upgrade {
+		model = embedlocal.ArcticXSModel
+	}
+	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: configured})
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
@@ -119,7 +126,26 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		provider = "ollama"
 	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
-		DownloadBytes: status.DownloadBytes, Phase: "idle"}, nil
+		DownloadBytes: status.DownloadBytes, Upgrade: upgrade, Phase: "idle"}, nil
+}
+
+// builtinSwitchPending reports a built-in Nomic setup waiting to move to Arctic
+// XS: the config still holds the stock Nomic recipe, or it already names Arctic
+// while the active index is still the stock Nomic one because the build failed
+// or stopped. A config with no active index has nothing to rebuild, so the
+// overview's Build index button recovers it.
+func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector.Backend) bool {
+	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
+		return false
+	}
+	if stockBuiltinNomic(cfg.Embeddings) {
+		return true
+	}
+	if backend == nil || cfg.Embeddings.Model != embedlocal.ArcticXSModel {
+		return false
+	}
+	active, err := backend.ActiveGeneration(ctx)
+	return err == nil && strings.HasPrefix(active.Fingerprint, setupOllamaTextModel+":768:") && active.Fingerprint != cfg.GenerationFingerprint()
 }
 
 // embeddingServerLabel names a recorded server by its host and path, so
@@ -177,7 +203,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true})
+	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: builtinTextModel(loaded.Vector.Embeddings), SkipOllama: true})
 	if err != nil || status.DownloadBytes != 0 {
 		return err
 	}
@@ -222,13 +248,17 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	deps := defaultSetupProvidersDeps(ctx)
 	deps.lookupEnv = func(string) (string, bool) { return "", false }
-	deps.localEndpoint = localEmbeddingEndpoint
+	deps.localEndpoint = localEmbeddingEndpointRestarting
 	var detection setupDetection
 	if named != nil {
 		detection.server = named
 		detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
 	} else {
-		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+		switching := stockBuiltinNomic(loaded.Vector.Embeddings) && loaded.Vector.Enabled
+		if live != nil {
+			switching = builtinSwitchPending(ctx, loaded.Vector, live.Backend)
+		}
+		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || switching || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
 	}
 	detection.configKeys = configKeys
 	lane := planTextSearch(loaded, detection)
@@ -254,7 +284,8 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	var builtinEndpoint string
 	if lane.local && !startup {
-		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir,
+		model := nextConfig.Vector.Embeddings.Model
+		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 			Progress: func(done, total int64) {
 				if done == 0 {
@@ -266,7 +297,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return err
 		}
-		builtinEndpoint, err = localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: installation.DataDir, Executable: installation.Executable, SkipOllama: true})
+		builtinEndpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: installation.DataDir, Executable: installation.Executable, Model: model, SkipOllama: true})
 		if err != nil {
 			return err
 		}

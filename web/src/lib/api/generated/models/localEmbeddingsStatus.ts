@@ -14,5 +14,6 @@ export interface LocalEmbeddingsStatus {
   running?: boolean;
   server?: string;
   total_bytes: number;
+  upgrade?: boolean;
   [key: string]: unknown;
 }
