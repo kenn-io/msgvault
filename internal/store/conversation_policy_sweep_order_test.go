@@ -175,6 +175,8 @@ func TestPostgresPolicyPeopleRebuildLocksDefinitionsBeforePeople(t *testing.T) {
 	holder, err := s.DB().BeginTx(ctx, nil)
 	requirements.NoError(err)
 	defer func() { _ = holder.Rollback() }()
+	var holderPID int
+	requirements.NoError(holder.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID))
 	_, err = holder.ExecContext(ctx, `LOCK TABLE attribute_definitions IN EXCLUSIVE MODE`)
 	requirements.NoError(err)
 
@@ -184,23 +186,32 @@ func TestPostgresPolicyPeopleRebuildLocksDefinitionsBeforePeople(t *testing.T) {
 	peer.DB().SetMaxOpenConns(1)
 	requirements.NoError(peer.SetConversationPolicyOverride(ctx, source, "policy-room", conversationpolicy.Cold),
 		"the tier change commits while a definition change holds its lock")
+	gate, err := s.db.BeginTx(ctx, nil)
+	requirements.NoError(err)
+	defer func() { _ = gate.Rollback() }()
+	var gatePID int
+	requirements.NoError(gate.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID))
+	requirements.NoError(s.lockProfileIdentityKeyTxContext(ctx, gate, "person-fact-generation", person))
 	var peerPID int
 	requirements.NoError(peer.DB().QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&peerPID))
 	rebuilt := make(chan error, 1)
 	go func() { rebuilt <- peer.RefreshConversationPolicyPeopleContext(ctx) }()
-	var waiting string
-	for waiting == "" {
-		select {
-		case err := <-rebuilt:
-			requirements.NoError(err)
-			requirements.FailNow("the people rebuild finished without waiting for the definition lock")
-		default:
+	waitForBlocker := func(blocker int) {
+		var waiting bool
+		for !waiting {
+			select {
+			case err := <-rebuilt:
+				requirements.NoError(err)
+				requirements.FailNow("the people rebuild finished without waiting for its locks")
+			default:
+			}
+			requirements.NoError(ctx.Err())
+			requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT $1 = ANY(pg_blocking_pids($2))`, blocker, peerPID).Scan(&waiting))
 		}
-		requirements.NoError(ctx.Err())
-		requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT COALESCE(MIN(query), '')
-			FROM pg_stat_activity WHERE pid = $1 AND cardinality(pg_blocking_pids(pid)) > 0`, peerPID).Scan(&waiting))
 	}
-	requirements.Contains(waiting, "attribute_definitions", "the rebuild waits on the definition lock")
+	waitForBlocker(gatePID)
+	requirements.NoError(gate.Rollback())
+	waitForBlocker(holderPID)
 	var locked int64
 	requirements.NoError(s.DB().QueryRowContext(ctx, `SELECT id FROM persons WHERE id = $1 FOR UPDATE NOWAIT`, person).Scan(&locked),
 		"the waiting rebuild holds no person row")
