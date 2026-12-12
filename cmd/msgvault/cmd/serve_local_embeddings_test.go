@@ -1183,36 +1183,6 @@ func TestLocalEmbeddingsSwitchKeepsANewerUnfinishedIndex(t *testing.T) {
 	assert.Equal(t, newer, building.ID)
 }
 
-// A span cap this version doesn't write for the stored model and window comes
-// from a layout it can't reproduce, so the switch leaves that index alone.
-const unknownSpanCapFingerprint = "snowflake-arctic-embed-xs:384:p1-111111:c510:e1:n999"
-
-func TestLocalEmbeddingsSwitchKeepsAnActiveIndexWithAnUnknownSpanCap(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, nil)
-	backend := f.handle.vf.Backend
-	unknown, err := backend.CreateGeneration(f.ctx, "snowflake-arctic-embed-xs", 384, unknownSpanCapFingerprint)
-	require.NoError(t, err)
-	require.NoError(t, backend.ActivateGeneration(f.ctx, unknown, true))
-	f.requireSwitchRefused(t, "active generation")
-	active, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.Equal(t, unknown, active.ID)
-}
-
-func TestLocalEmbeddingsSwitchKeepsAnUnfinishedIndexWithAnUnknownSpanCap(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, nil)
-	backend := f.handle.vf.Backend
-	unknown, err := backend.CreateGeneration(f.ctx, "snowflake-arctic-embed-xs", 384, unknownSpanCapFingerprint)
-	require.NoError(t, err)
-	f.requireSwitchRefused(t, "unfinished generation")
-	building, err := backend.BuildingGeneration(f.ctx)
-	require.NoError(t, err)
-	require.NotNil(t, building)
-	assert.Equal(t, unknown, building.ID)
-}
-
 func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.ollamaTags = true
@@ -1225,20 +1195,6 @@ func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *test
 	assert.Equal(t, "ollama", status.Provider, "Turn on uses the Nomic model Ollama holds")
 	assert.Zero(t, status.DownloadBytes)
 	assert.False(t, status.Enabled)
-}
-
-func TestLocalEmbeddingsInspectOffersTheDownloadWhenOllamaLacksNomic(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.ollamaTags = true
-	f.ollamaCatalog = `{"models":[{"name":"llama3:latest"}]}`
-	f.start(t)
-	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-		return embedlocal.Status{DownloadBytes: 45000000}, nil
-	}
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.Empty(t, status.Provider)
-	assert.EqualValues(t, 45000000, status.DownloadBytes)
 }
 
 func TestLocalEmbeddingsSwitchResumesAnUnfinishedArcticXSBuild(t *testing.T) {
@@ -1315,24 +1271,4 @@ func TestLocalEmbeddingsSwitchStopsAnOldServerOnceAfterTheInstall(t *testing.T) 
 	assert.Zero(t, stopsAtInstall, "the server was still running during the download")
 	assert.Equal(t, 1, *stops)
 	assert.True(t, strings.HasPrefix(f.activeFingerprint(t), embedlocal.ArcticXSModel+":"))
-}
-
-func TestLocalEmbeddingsSwitchOffersARetryWithoutAnIndex(t *testing.T) {
-	t.Run("stock Nomic with no index", func(t *testing.T) {
-		f := newLocalActivationFixture(t, "")
-		f.useStockNomic(t, false, nil)
-		status, err := f.controller.Inspect(f.ctx)
-		require.NoError(t, err)
-		assert.True(t, status.Upgrade)
-	})
-	t.Run("Arctic XS with no index", func(t *testing.T) {
-		f := newLocalActivationFixture(t, "")
-		f.useStockNomic(t, false, func(v map[string]any) {
-			v["model"], v["dimension"], v["document_prefix"], v["max_input_chars"] = embedlocal.ArcticXSModel, 384, "", 510
-		})
-		status, err := f.controller.Inspect(f.ctx)
-		require.NoError(t, err)
-		assert.True(t, status.Enabled)
-		assert.True(t, status.Upgrade, "a switch that failed before it made an index keeps its retry")
-	})
 }

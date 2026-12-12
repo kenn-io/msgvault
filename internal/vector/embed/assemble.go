@@ -30,21 +30,12 @@ var ErrSourceSnapshotClosed = errors.New("embedding source snapshot is closed")
 // activation-path filter; it is evaluated before an ordinary or meeting
 // document is rendered.
 type AssemblyPolicy struct {
-	MaxChunkRunes int
-	// MaxSpans caps the windows one message may use. Zero means BaseMaxSpans.
-	MaxSpans                int
+	MaxChunkRunes           int
 	MaxDocumentUTF8Bytes    int
 	DocumentPrefixUTF8Bytes int
 	ChatGap                 time.Duration
 	Preprocess              PreprocessConfig
 	SkipMessage             func(AssemblyMessage) bool
-}
-
-func (p AssemblyPolicy) maxSpans() int {
-	if p.MaxSpans <= 0 {
-		return maxSpansPerMessage
-	}
-	return p.MaxSpans
 }
 
 // AssemblyMessage is the source row used by the deterministic assemblers.
@@ -781,7 +772,7 @@ func assembleOrdinaryDocument(row AssemblyMessage, policy AssemblyPolicy) (Docum
 		return Document{}, false
 	}
 	spans, tailDropped := ChunkText(text, policy.MaxChunkRunes,
-		chunkOverlapFor(policy.MaxChunkRunes), policy.maxSpans())
+		chunkOverlapFor(policy.MaxChunkRunes), maxSpansPerMessage)
 	chunks := make([]OwnedChunk, 0, len(spans))
 	for i, span := range spans {
 		chunks = append(chunks, OwnedChunk{

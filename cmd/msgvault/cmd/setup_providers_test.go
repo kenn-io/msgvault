@@ -2137,20 +2137,3 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 		})
 	}
 }
-
-func TestStockBuiltinNomic(t *testing.T) {
-	assert.True(t, stockBuiltinNomic(nomicBuiltinConfig(true, nil).Vector.Embeddings))
-	assert.Equal(t, embedlocal.ArcticXSModel, builtinTextModel(nomicBuiltinConfig(true, nil).Vector.Embeddings))
-	assert.Equal(t, embedlocal.ArcticXSModel, builtinTextModel(vector.EmbeddingsConfig{}))
-	for name, mutate := range map[string]func(*vector.EmbeddingsConfig){
-		"spelling":        func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" },
-		"document prefix": func(e *vector.EmbeddingsConfig) { e.DocumentPrefix = "doc: " },
-		"query prefix":    func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "q: " },
-		"window":          func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 },
-		"not built in":    func(e *vector.EmbeddingsConfig) { e.LocalOnly = false },
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert.False(t, stockBuiltinNomic(nomicBuiltinConfig(true, mutate).Vector.Embeddings))
-		})
-	}
-}

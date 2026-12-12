@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"regexp"
 	"runtime"
@@ -607,12 +606,11 @@ func (c *Config) GenerationFingerprint() string {
 // GeminiQueryPrefix is the search query prefix for Gemini embedding models.
 const GeminiQueryPrefix = "task: search result | query: "
 
-var generationPolicyPattern = regexp.MustCompile(`^(.+):([0-9]+):p([0-9]+)-[01]{6}:c([0-9]+):e([0-9]+)(?::n([0-9]+))?(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
+var generationPolicyPattern = regexp.MustCompile(`^(.+):[0-9]+:p([0-9]+)-[01]{6}:c([0-9]+):e([0-9]+)(?::n([0-9]+))?(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
 
 // NewerGenerationPolicy reports whether a fingerprint has an unknown or newer
-// policy: a version above this one's, a numeric field that doesn't parse, or a
-// span cap other than the one this version writes for the stored model and
-// window.
+// policy: a version above this one's, or a span cap other than the one this
+// version writes for the stored model and window.
 func NewerGenerationPolicy(fingerprint string) bool {
 	match := generationPolicyPattern.FindStringSubmatch(fingerprint)
 	if match == nil {
@@ -626,20 +624,14 @@ func NewerGenerationPolicy(fingerprint string) bool {
 		version, ok := number(value)
 		return !ok || version > current
 	}
-	if _, ok := number(match[2]); !ok {
-		return true
-	}
-	window, ok := number(match[4])
-	if !ok || window > math.MaxInt32 {
-		return true
-	}
-	if match[6] != "" {
-		spans, ok := number(match[6])
-		if !ok || spans != uint64(MaxSpansFor(match[1], int(window))) || spans == BaseMaxSpans {
+	if match[5] != "" {
+		window, windowOK := number(match[3])
+		spans, ok := number(match[5])
+		if !windowOK || !ok || spans != uint64(MaxSpansFor(match[1], int(window))) || spans == BaseMaxSpans {
 			return true
 		}
 	}
-	return newer(match[3], preprocessVersion) || newer(match[5], embedPolicyVersion) || (match[9] != "" && newer(match[9], contextPolicyVersion))
+	return newer(match[2], preprocessVersion) || newer(match[4], embedPolicyVersion) || (match[8] != "" && newer(match[8], contextPolicyVersion))
 }
 
 // destinationFingerprint hashes the normalized embedding destination so

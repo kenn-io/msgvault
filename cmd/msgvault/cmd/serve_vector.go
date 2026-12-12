@@ -275,7 +275,6 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 		personClient := embed.NewVoyageClient(clientConfig)
 		policy := embed.AssemblyPolicy{
 			MaxChunkRunes:           vectorCfg.Embeddings.MaxInputChars,
-			MaxSpans:                vectorCfg.Embeddings.MaxSpans(),
 			MaxDocumentUTF8Bytes:    contextualDocumentUTF8Limit,
 			DocumentPrefixUTF8Bytes: len(vectorCfg.Embeddings.DocumentPrefix),
 			Preprocess:              embed.PreprocessConfigFor(vectorCfg),

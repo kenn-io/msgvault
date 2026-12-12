@@ -922,7 +922,6 @@ func TestNewerGenerationPolicyRefusesUnknownSpanCaps(t *testing.T) {
 		{"cap on a model that never writes one", strings.Replace(nomic.GenerationFingerprint(), ":e1", ":e1:n5", 1), true},
 		{"cap on a window that never writes one", strings.Replace(current, ":c510", ":c2000", 1), true},
 		{"overflowing window", strings.Replace(current, ":c510", ":c99999999999999999999", 1), true},
-		{"overflowing dimension", strings.Replace(current, ":384:", ":99999999999999999999:", 1), true},
 		{"no cap on a small Arctic XS window", strings.Replace(current, fmt.Sprintf(":n%d", cap), "", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })

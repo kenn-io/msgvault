@@ -129,7 +129,7 @@ func (a ChatWindowAssembler) members(rows []AssemblyMessage) []chatMember {
 		// exact rune-prefix of what search-time hydration recomputes from the
 		// full source, so stored offsets keep slicing identical excerpt text.
 		body, capCut := canonicalRunePrefix(body, chatMessageBodyMaxChars)
-		spans, tailCut := ChunkText(body, a.Policy.MaxChunkRunes, 0, a.Policy.maxSpans())
+		spans, tailCut := ChunkText(body, a.Policy.MaxChunkRunes, 0, maxSpansPerMessage)
 		members = append(members, chatMember{
 			row: row, chunks: spans, cut: row.BodyTruncated || bodyCut || capCut || tailCut,
 		})

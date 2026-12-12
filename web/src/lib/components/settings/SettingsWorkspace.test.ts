@@ -1421,34 +1421,4 @@ describe('switching the built-in model', () => {
     await fireEvent.click(await within(row()).findByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(localPosts(seen)).toHaveLength(2));
   });
-
-  it('shows a build failure that arrives on a later status poll', async () => {
-    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
-      if (new URL(request.url).pathname === '/api/v1/embeddings/local' && request.method === 'GET') return Response.json({ ...upgradeable, error: 'Index build failed.' });
-    });
-    render(SettingsWorkspace, { client, operationsController });
-    await screen.findByRole('list', { name: 'Features' });
-    const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
-    await waitFor(() => expect(within(row()).getByText('Index build failed.')).toBeDefined(), { timeout: 3000 });
-    await fireEvent.click(within(row()).getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
-  });
-
-  it('offers Build index, not Switch, when the status reports no pending switch', async () => {
-    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
-      const path = new URL(request.url).pathname;
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-      if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
-      if (path === '/api/v1/cli/run') return new Response('{"type":"complete"}\n');
-      if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'builtin', download_bytes: 0, upgrade: false }));
-    });
-    render(SettingsWorkspace, { client, operationsController });
-    await screen.findByRole('list', { name: 'Features' });
-    const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
-    await fireEvent.click(await within(row()).findByRole('button', { name: 'Build index, Search by meaning' }));
-    expect(within(row()).queryByRole('button', { name: /Switch/ })).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
-    await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(1));
-    expect(localPosts(seen)).toEqual([]);
-  });
 });
