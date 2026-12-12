@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -335,6 +337,31 @@ func (m Model) handlePeopleDirectoryDrift() (tea.Model, tea.Cmd) {
 	m.peopleState.loadingMore = false
 	m.loading = true
 	return m, m.loadPeopleDirectory("", false)
+}
+
+// retryableAPIError reports whether sending the same request again can
+// succeed. It cannot when the daemon refused the request itself, with any 4xx
+// answer other than an expired credential, a timeout, or rate limiting, which
+// signing in again or waiting fixes.
+func retryableAPIError(err error) bool {
+	apiErr, ok := errors.AsType[*daemonclient.APIError](err)
+	if !ok || apiErr.Status < 400 || apiErr.Status >= 500 {
+		return true
+	}
+	switch apiErr.Status {
+	case http.StatusUnauthorized, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
+// peopleFormRetryHint names the key that submits the form again, unless the
+// daemon refused the draft and it must change first.
+func peopleFormRetryHint(err error, saveKey string) string {
+	if !retryableAPIError(err) {
+		return ""
+	}
+	return " " + saveKey + " to retry."
 }
 
 func isPeopleRevisionChange(err error) bool {
@@ -1081,7 +1108,16 @@ func (m Model) handlePeopleFileExported(msg peopleFileExportedMsg) (tea.Model, t
 	}
 	m.peopleState.fileOpening = false
 	m.updatePeopleLoading()
-	return m.handleExportResult(msg.result)
+	result := msg.result
+	if result.retry != nil {
+		// A retry result must pass the same selection checks as the first one.
+		result.retry = tagPeopleFileExport(result.retry, msg)
+	}
+	return m.showExportResult(result, func(m *Model) tea.Cmd {
+		m.peopleState.fileOpening = true
+		m.updatePeopleLoading()
+		return m.startSpinner()
+	})
 }
 
 func (m Model) handlePeopleActivityLoaded(
@@ -1551,11 +1587,11 @@ func (m Model) handlePeopleFieldCreated(msg peopleFieldCreatedMsg) (tea.Model, t
 	}
 	m.peopleState.form.submitting = false
 	if msg.err != nil {
-		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v", msg.err)
+		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v.", msg.err) + peopleFormRetryHint(msg.err, "Enter")
 		return m, nil
 	}
 	if msg.definition == nil {
-		m.peopleState.form.notice = "Create field failed: empty response"
+		m.peopleState.form.notice = "Create field failed: empty response. Enter to retry."
 		return m, nil
 	}
 	m.peopleState.form = newPeopleValueForm(*msg.definition, nil, 0)
@@ -1585,7 +1621,11 @@ func (m Model) handlePeopleAttributeSet(msg peopleAttributeSetMsg) (tea.Model, t
 			m.loading = true
 			return m, m.loadPeopleAttributes(msg.personID, msg.tab)
 		}
-		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v", msg.err)
+		saveKey := "Enter"
+		if m.peopleState.form.longText {
+			saveKey = "Ctrl+S"
+		}
+		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v.", msg.err) + peopleFormRetryHint(msg.err, saveKey)
 		return m, nil
 	}
 	// The write response is intentionally not copied into loaded values. The

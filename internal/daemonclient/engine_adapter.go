@@ -89,19 +89,19 @@ func (e *Engine) SearchSemanticMessages(
 ) (*query.SemanticMessageSearchResult, error) {
 	filter := request.Filter
 	if filter.SourceIDs != nil {
-		return nil, errors.New("semantic TUI search does not support multi-account source scope")
+		return nil, fmt.Errorf("%w: semantic TUI search does not support multi-account source scope", query.ErrSemanticSearchRefused)
 	}
 	if !query.SemanticMessageSearchSupportsFilter(filter) {
-		return nil, errors.New("semantic TUI search cannot preserve the current display-name or empty-value scope")
+		return nil, fmt.Errorf("%w: semantic TUI search cannot preserve the current display-name or empty-value scope", query.ErrSemanticSearchRefused)
 	}
 	transportQuery := strings.TrimSpace(request.Query)
 	if transportQuery == "" {
-		return nil, errors.New("semantic search requires a query")
+		return nil, fmt.Errorf("%w: semantic search requires a query", query.ErrSemanticSearchRefused)
 	}
 
 	parsedQuery := search.Parse(transportQuery)
 	if parsedQuery.IncludeCold {
-		return nil, errors.New("use Fast or Deep search with include:cold")
+		return nil, fmt.Errorf("%w: use Fast or Deep search with include:cold", query.ErrSemanticSearchRefused)
 	}
 	parseErr := parsedQuery.Err()
 	queryMessageTypes := parsedQuery.MessageTypes
@@ -118,7 +118,7 @@ func (e *Engine) SearchSemanticMessages(
 		return &query.SemanticMessageSearchResult{}, nil
 	}
 	if parseErr == nil && len(parsedQuery.TextTerms) == 0 {
-		return nil, errors.New("semantic search requires free text")
+		return nil, fmt.Errorf("%w: semantic search requires free text", query.ErrSemanticSearchRefused)
 	}
 	if parseErr == nil {
 		// Carry message types through the structured API parameter after

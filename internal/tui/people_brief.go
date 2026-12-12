@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -45,8 +47,21 @@ type peopleBriefLoadedMsg struct {
 	presentationGeneration uint64
 }
 
+// peopleBriefRetry is the failed command r repeats; the zero value means none.
+// version is the brief a reject named, so a retry never rejects a version
+// generated after the owner looked.
+type peopleBriefRetry struct {
+	command peopleBriefCommand
+	reason  string
+	version int
+	// hint names what r does, shown after the failure's reason.
+	hint string
+}
+
 type peopleBriefCommandMsg struct {
 	command                peopleBriefCommand
+	reason                 string
+	version                int
 	enrollment             *peoplebrowser.PersonBriefEnrollment
 	run                    *peoplebrowser.PersonBriefRun
 	brief                  *peoplebrowser.PersonBrief
@@ -158,7 +173,7 @@ func (m Model) handlePeopleBriefLoaded(msg peopleBriefLoadedMsg) (tea.Model, tea
 }
 
 func (m Model) runPeopleBriefCommand(
-	command peopleBriefCommand, personID int64, reason string,
+	command peopleBriefCommand, personID int64, reason string, version int,
 ) tea.Cmd {
 	writer, ok := m.peopleBriefWriter()
 	if !ok {
@@ -169,8 +184,9 @@ func (m Model) runPeopleBriefCommand(
 	presentationGeneration := m.presentationGeneration
 	result := func() peopleBriefCommandMsg {
 		msg := peopleBriefCommandMsg{
-			command: command, requestID: requestID, participantID: participantID,
-			personID: personID, presentationGeneration: presentationGeneration,
+			command: command, reason: reason, version: version, requestID: requestID,
+			participantID: participantID, personID: personID,
+			presentationGeneration: presentationGeneration,
 		}
 		switch command {
 		case peopleBriefCommandEnroll:
@@ -181,7 +197,7 @@ func (m Model) runPeopleBriefCommand(
 		case peopleBriefCommandGenerate:
 			msg.run, msg.err = writer.GeneratePersonBrief(context.Background(), personID)
 		case peopleBriefCommandReject:
-			msg.brief, msg.err = writer.RejectPersonBrief(context.Background(), personID, reason)
+			msg.brief, msg.err = writer.RejectPersonBrief(context.Background(), personID, version, reason)
 		case peopleBriefCommandNone:
 			msg.err = errors.New("unknown brief command")
 		}
@@ -191,7 +207,8 @@ func (m Model) runPeopleBriefCommand(
 		func() tea.Msg { return result() },
 		func(r any) tea.Msg {
 			return peopleBriefCommandMsg{
-				command: command, err: fmt.Errorf("people brief command panic: %v", r),
+				command: command, reason: reason, version: version,
+				err:       fmt.Errorf("people brief command panic: %v", r),
 				requestID: requestID, participantID: participantID, personID: personID,
 				presentationGeneration: presentationGeneration,
 			}
@@ -207,29 +224,43 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 		return m, nil
 	}
 	m.peopleState.briefCommandRunning = false
-	if msg.err != nil {
-		m.peopleState.briefNotice = peopleBriefCommandFailureNotice(msg.err)
-		m.updatePeopleLoading()
-		return m, nil
+	var retryable bool
+	switch {
+	case peopleBriefVersionChanged(msg.err):
+		// The reject named a version a newer one replaced, and the daemon
+		// rejected nothing. Show the newer version instead of offering a retry
+		// that would keep failing.
+		m.peopleState.briefNotice = "Brief version " + strconv.Itoa(msg.version) +
+			" is no longer current; nothing was rejected."
+	case msg.err != nil:
+		m.peopleState.briefNotice, retryable = peopleBriefCommandFailureNotice(msg.err)
+	default:
+		switch msg.command {
+		case peopleBriefCommandEnroll:
+			m.peopleState.briefNotice = "Person enrolled for briefs; tracking is on."
+		case peopleBriefCommandGenerate:
+			m.peopleState.briefNotice, retryable = peopleBriefRunNotice(msg.run)
+		case peopleBriefCommandReject:
+			m.peopleState.briefNotice = peopleBriefRejectNotice(msg.brief)
+		case peopleBriefCommandNone:
+			m.peopleState.briefNotice = ""
+		}
 	}
-	switch msg.command {
-	case peopleBriefCommandEnroll:
-		m.peopleState.briefNotice = "Person enrolled for briefs; tracking is on."
-	case peopleBriefCommandGenerate:
-		m.peopleState.briefNotice = peopleBriefRunNotice(msg.run)
-	case peopleBriefCommandReject:
-		m.peopleState.briefNotice = peopleBriefRejectNotice(msg.brief)
-	case peopleBriefCommandNone:
-		m.peopleState.briefNotice = ""
+	if retryable {
+		m.peopleState.briefRetry = peopleBriefRetry{
+			command: msg.command, reason: msg.reason, version: msg.version,
+			hint: peopleBriefRetryHint(msg.command, msg.err),
+		}
 	}
 	if msg.command == peopleBriefCommandNone {
 		m.updatePeopleLoading()
 		return m, nil
 	}
-	// Every mutation can change the current version, so re-read it rather than
-	// projecting the daemon's answer onto the cached brief. The re-read takes a
-	// fresh request ID, which supersedes a notes load still in flight, so
-	// bumpRequestID settles that one instead of stranding the spinner on it.
+	// Every mutation, even one whose answer failed, can change the current
+	// version, so re-read it rather than projecting the daemon's answer onto
+	// the cached brief. The re-read takes a fresh request ID, which supersedes
+	// a notes load still in flight, so bumpRequestID settles that one instead
+	// of stranding the spinner on it.
 	m.peopleState.bumpRequestID()
 	if cmd := m.beginPeopleBriefLoad(); cmd != nil {
 		m.loading = true
@@ -242,47 +273,88 @@ func (m Model) handlePeopleBriefCommand(msg peopleBriefCommandMsg) (tea.Model, t
 // peopleBriefCommandFailureNotice turns a refused brief command into the
 // sentence the owner can act on. The daemon answers each gate a manual
 // generation can hit with its own stable code, so the palette says what stands
-// in the way instead of echoing an HTTP status line.
-func peopleBriefCommandFailureNotice(err error) string {
+// in the way instead of echoing an HTTP status line. retryable reports whether
+// running the command again unchanged can succeed.
+func peopleBriefCommandFailureNotice(err error) (notice string, retryable bool) {
 	var coded interface{ APIErrorCode() string }
 	if errors.As(err, &coded) {
 		switch coded.APIErrorCode() {
 		case "person_brief_not_enrolled":
-			return "No brief: this person is not enrolled. Run brief enroll first."
+			return "No brief: this person is not enrolled. Run brief enroll first.", false
 		case "person_brief_lane_disabled":
-			return "No brief: brief generation is turned off in the daemon configuration."
+			return "No brief: brief generation is turned off in the daemon configuration.", false
 		case "person_brief_policy_refused":
 			return "No brief: the people inference profile does not allow sensitive " +
-				"content, which every brief carries."
+				"content, which every brief carries.", false
 		case "person_brief_no_supported_lane":
 			return "No brief: the people inference profile does not allow conversation " +
-				"text, the only source a brief reads in this version."
+				"text, the only source a brief reads in this version.", false
+		case "brief_generation_unavailable":
+			return "No brief: brief generation isn't available on the daemon.", false
 		case "person_brief_busy":
 			return "No brief: another worker is sweeping this person right now. " +
-				"Retry once it finishes."
+				"Retry once it finishes.", true
+		case "person_brief_failed":
+			return "Brief failed: the daemon hit an internal error.", retryableAPIError(err)
 		}
 	}
-	return "Brief command failed: " + textutil.SanitizeTerminal(err.Error())
+	return "Brief failed: " + textutil.SanitizeTerminal(peopleBriefFailureReason(err)), retryableAPIError(err)
 }
 
-func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) string {
-	if run == nil {
-		return "Brief generation returned no run."
+// peopleBriefFailureReason gives the daemon's own message for a failure it
+// answered, without the HTTP status line, so the reason fits beside the hint.
+func peopleBriefFailureReason(err error) string {
+	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok {
+		return apiErr.Message
 	}
-	attempt := run.AttemptID
-	if attempt == "" {
-		attempt = "none"
+	return err.Error()
+}
+
+// peopleBriefRetryHint names what r does after a retryable failure. A
+// generation that failed without a refusal the daemon explained may have
+// already run the model, so its hint warns that r can charge a second time.
+func peopleBriefRetryHint(command peopleBriefCommand, err error) string {
+	var coded interface{ APIErrorCode() string }
+	refused := errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_busy"
+	if command == peopleBriefCommandGenerate && !refused {
+		return "[r retry, may charge again]"
+	}
+	return "[r retry]"
+}
+
+// peopleBriefVersionChanged reports the daemon's answer to a reject whose
+// version a newer one replaced.
+func peopleBriefVersionChanged(err error) bool {
+	var coded interface{ APIErrorCode() string }
+	return errors.As(err, &coded) && coded.APIErrorCode() == "person_brief_version_changed"
+}
+
+// peopleBriefTransientFailures words each failure class a provider or daemon
+// hiccup causes, which running the generation again can clear.
+var peopleBriefTransientFailures = map[string]string{
+	"rate_limited":  "No brief: the provider hit its rate limit.",
+	"timeout":       "No brief: the provider timed out.",
+	"provider_http": "No brief: the provider returned an error.",
+	"internal":      "No brief: the daemon hit an internal error.",
+}
+
+// peopleBriefRunNotice words a finished generation. A failure gives only its
+// reason, leaving out the attempt ID so the reason and the retry hint fit on
+// one line. retryable reports a run that ended without a version for a reason
+// a second try can clear.
+func peopleBriefRunNotice(run *peoplebrowser.PersonBriefRun) (notice string, retryable bool) {
+	if run == nil {
+		return "Brief generation returned no run.", false
 	}
 	if run.BriefVersion > 0 {
-		return "Brief attempt " + textutil.SanitizeTerminal(attempt) +
-			": version " + strconv.Itoa(run.BriefVersion) + "."
+		return "Brief attempt " + textutil.SanitizeTerminal(cmp.Or(run.AttemptID, "none")) +
+			": version " + strconv.Itoa(run.BriefVersion) + ".", false
 	}
-	failure := run.BriefFailureClass
-	if failure == "" {
-		failure = "no reason reported"
+	reason, retryable := peopleBriefTransientFailures[run.BriefFailureClass]
+	if !retryable {
+		reason = "No brief (" + textutil.SanitizeTerminal(cmp.Or(run.BriefFailureClass, "no reason reported")) + ")."
 	}
-	return "Brief attempt " + textutil.SanitizeTerminal(attempt) +
-		": no new version (" + textutil.SanitizeTerminal(failure) + ")."
+	return reason, retryable
 }
 
 func peopleBriefRejectNotice(brief *peoplebrowser.PersonBrief) string {
@@ -358,6 +430,7 @@ func (m Model) handlePeopleBriefKey(msg tea.KeyPressMsg) (Model, bool) {
 			return m, false
 		}
 		m.peopleState.briefNotice = ""
+		m.peopleState.briefRetry = peopleBriefRetry{}
 		m.peopleState.form = newPeopleBriefCommandForm()
 		return m, true
 	}
@@ -403,14 +476,31 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 		form.notice = "Brief commands are unavailable on this backend."
 		return m, nil
 	}
+	// Bind a reject to the version on screen, so a generation landing first
+	// cannot redirect it to a version the owner never saw.
+	version := 0
+	if command == peopleBriefCommandReject {
+		if m.peopleState.brief == nil {
+			form.notice = "No brief on screen to reject."
+			return m, nil
+		}
+		version = m.peopleState.brief.Version
+	}
 	form.close()
+	return m.startPeopleBriefCommand(command, personID, reason, version)
+}
+
+func (m Model) startPeopleBriefCommand(
+	command peopleBriefCommand, personID int64, reason string, version int,
+) (tea.Model, tea.Cmd) {
 	// The command captures the request ID its answer is matched against, so
 	// bump it first: an answer that arrives after the contact moved on is
 	// dropped by peopleAsyncContextMatches. The same bump supersedes a notes
 	// load still in flight, which bumpRequestID settles rather than strands.
 	m.peopleState.bumpRequestID()
-	cmd := m.runPeopleBriefCommand(command, personID, reason)
+	cmd := m.runPeopleBriefCommand(command, personID, reason, version)
 	m.peopleState.briefCommandRunning = true
+	m.peopleState.briefRetry = peopleBriefRetry{}
 	m.peopleState.briefNotice = peopleBriefRunningNotice(command)
 	m.loading = true
 	return m, tea.Batch(m.startSpinner(), cmd)
@@ -454,11 +544,11 @@ func (m Model) peopleOverviewBriefLines() []string {
 	}
 	switch {
 	case m.peopleState.briefErr != nil:
-		return append(heading, " Brief is unavailable. Press r to retry.")
+		return append(heading, " Brief is unavailable."+m.reloadHint(" Press r to retry."))
 	case m.peopleState.briefLoading && m.peopleState.brief == nil:
 		return append(heading, " "+m.spinnerIndicator()+" Loading brief...")
 	case !m.peopleState.briefLoaded:
-		return append(heading, " The brief has not loaded. Press r to retry.")
+		return append(heading, " The brief has not loaded."+m.reloadHint(" Press r to retry."))
 	case m.peopleState.brief == nil:
 		return append(heading, " No brief yet. Press : to run "+briefCommandUsage)
 	}

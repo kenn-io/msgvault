@@ -103,6 +103,28 @@ func TestPathTraversalInContentHash(t *testing.T) {
 	assert.True(found, "expected 'invalid content hash' error, got errors: %v", stats.Errors)
 }
 
+func TestAttachmentsWithOpenerNeverReplacesAnExistingZip(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "export.zip")
+	require.NoError(os.WriteFile(zipPath, []byte("someone else's file"), 0o600))
+	open := func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("data")), nil
+	}
+
+	stats := AttachmentsWithOpener(zipPath, []query.AttachmentInfo{
+		{Filename: "a.pdf", ContentHash: hash},
+	}, open)
+
+	assert.Equal(1, stats.Count)
+	assert.Equal(filepath.Join(dir, "export_1.zip"), stats.ZipPath)
+	kept, err := os.ReadFile(zipPath)
+	require.NoError(err)
+	assert.Equal("someone else's file", string(kept))
+}
+
 func TestContentHashValidation(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -141,6 +163,7 @@ func TestAttachmentsToDir(t *testing.T) {
 		setup      func(t *testing.T, attachDir string) []query.AttachmentInfo
 		wantFiles  int
 		wantErrors int
+		wantSkips  int
 		wantNames  []string // basenames of expected output files
 	}{
 		{
@@ -173,6 +196,7 @@ func TestAttachmentsToDir(t *testing.T) {
 				return []query.AttachmentInfo{{Filename: "bad.txt", ContentHash: "short"}}
 			},
 			wantErrors: 1,
+			wantSkips:  1,
 		},
 		{
 			name: "url backed attachment is reported as link",
@@ -180,6 +204,7 @@ func TestAttachmentsToDir(t *testing.T) {
 				return []query.AttachmentInfo{{Filename: "deck.pptx", URL: "https://sp/deck.pptx"}}
 			},
 			wantErrors: 1,
+			wantSkips:  1,
 		},
 		{
 			name: "missing content file is reported",
@@ -203,6 +228,7 @@ func TestAttachmentsToDir(t *testing.T) {
 			},
 			wantFiles:  1,
 			wantErrors: 1,
+			wantSkips:  1,
 			wantNames:  []string{"good.txt"},
 		},
 		{
@@ -248,6 +274,7 @@ func TestAttachmentsToDir(t *testing.T) {
 
 			require.Len(result.Files, tt.wantFiles, "files; errors: %v", result.Errors)
 			require.Len(result.Errors, tt.wantErrors, "errors: %v", result.Errors)
+			assert.Equal(tt.wantSkips, result.Skipped, "skipped")
 
 			// Verify expected filenames
 			for i, wantName := range tt.wantNames {
@@ -432,6 +459,7 @@ func TestAttachments(t *testing.T) {
 		name           string
 		setup          func(t *testing.T, attachDir string) []query.AttachmentInfo
 		wantCount      int
+		wantSkips      int
 		wantSubstrings []string
 		wantFiles      []string // files expected in the zip
 	}{
@@ -466,6 +494,7 @@ func TestAttachments(t *testing.T) {
 			setup: func(_ *testing.T, _ string) []query.AttachmentInfo {
 				return []query.AttachmentInfo{{Filename: "file.txt", ContentHash: ""}}
 			},
+			wantSkips:      1,
 			wantSubstrings: []string{"file.txt: invalid content hash"},
 		},
 		{
@@ -473,6 +502,7 @@ func TestAttachments(t *testing.T) {
 			setup: func(_ *testing.T, _ string) []query.AttachmentInfo {
 				return []query.AttachmentInfo{{Filename: "deck.pptx", URL: "https://sp/deck.pptx"}}
 			},
+			wantSkips:      1,
 			wantSubstrings: []string{"deck.pptx: URL-backed attachment is available at https://sp/deck.pptx"},
 		},
 		{
@@ -480,6 +510,7 @@ func TestAttachments(t *testing.T) {
 			setup: func(_ *testing.T, _ string) []query.AttachmentInfo {
 				return []query.AttachmentInfo{{Filename: "file2.txt", ContentHash: "a"}}
 			},
+			wantSkips:      1,
 			wantSubstrings: []string{"file2.txt: invalid content hash"},
 		},
 		{
@@ -490,6 +521,7 @@ func TestAttachments(t *testing.T) {
 					{Filename: "file2.txt", ContentHash: "a"},
 				}
 			},
+			wantSkips: 2,
 			wantSubstrings: []string{
 				"No attachments exported",
 				"file.txt: invalid content hash",
@@ -514,6 +546,7 @@ func TestAttachments(t *testing.T) {
 				}
 			},
 			wantCount:      1,
+			wantSkips:      1,
 			wantSubstrings: []string{"Exported 1 attachment(s)", "bad.txt: invalid content hash"},
 			wantFiles:      []string{"good.txt"},
 		},
@@ -530,6 +563,7 @@ func TestAttachments(t *testing.T) {
 			stats := Attachments(zipPath, attachDir, inputs)
 
 			require.Equal(tt.wantCount, stats.Count, "Attachments() count")
+			assert.Equal(tt.wantSkips, stats.Skipped, "Attachments() skipped")
 
 			formatted := FormatExportResult(stats)
 			for _, sub := range tt.wantSubstrings {

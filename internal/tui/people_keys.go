@@ -191,6 +191,7 @@ func (m Model) activatePeopleTab(tab peopleTab) (Model, tea.Cmd) {
 	m.peopleState.tab = tab
 	m.peopleState.attributesNotice = ""
 	m.peopleState.briefNotice = ""
+	m.peopleState.briefRetry = peopleBriefRetry{}
 	m.peopleState.briefStructured = false
 	m.peopleState.inboxErr = nil
 	m.peopleState.level = peopleLevelContact
@@ -320,10 +321,31 @@ func (m Model) handlePeopleOverviewKey(
 		if m.peopleState.err != nil {
 			return m, nil, false
 		}
+		// A reload now would take a fresh request ID and drop the running
+		// brief command's result.
+		if m.peopleState.briefCommandRunning {
+			return m, nil, true
+		}
+		if m.peopleBriefRetryOwnsR() {
+			retry := m.peopleState.briefRetry
+			updated, cmd := m.startPeopleBriefCommand(
+				retry.command, m.peopleBriefPersonID(), retry.reason, retry.version)
+			return updated, cmd, true
+		}
 		return m.retryPeopleOverviewLoads(*contact)
 	default:
 		return m, nil, false
 	}
+}
+
+// peopleBriefRetryOwnsR reports whether r on the Overview reruns the failed
+// brief command. r answers whichever failure the info line shows; an Overview
+// notes error or notice takes that line ahead of the brief's.
+func (m Model) peopleBriefRetryOwnsR() bool {
+	notesErrShown := m.peopleState.attributesLoadErr != nil &&
+		m.peopleState.attributesLoadErrTab == peopleTabOverview
+	return m.peopleState.briefRetry.command != peopleBriefCommandNone &&
+		!notesErrShown && m.peopleState.attributesNotice == "" && !m.peopleState.attributesLoading
 }
 
 // retryPeopleOverviewLoads restarts whatever the Overview still owes the

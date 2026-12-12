@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
@@ -583,6 +584,55 @@ func TestPeopleFileExportCompletionRequiresCurrentPeopleSelection(t *testing.T) 
 		updated := sendMsg(t, base, failed)
 		assert.Equal(t, modalExportResult, updated.modal)
 		assert.Contains(t, updated.modalResult, "disk full")
+	})
+}
+
+func TestPeopleFileExportRetryKeepsTheSelectionChecks(t *testing.T) {
+	contact := contentTestContact()
+	base := peopleContentModel(
+		&fakePeopleContentBackend{fakePeopleBackend: &fakePeopleBackend{}}, &contact,
+	)
+	base.peopleState.tab = peopleTabFiles
+	base.peopleState.files = []query.FileRow{{ID: 80, MessageID: 880, Filename: "first.txt"}}
+	base.peopleState.filesLoaded = true
+	base.peopleState.selectedContentFile = 80
+	base.peopleState.selectedContentMessage = 880
+	base.peopleState.fileOpening = true
+	base.loading = true
+	retried := false
+	failed := peopleFileExportedMsg{
+		result: ExportResultMsg{
+			Err: errors.New("disk full"),
+			retry: func() tea.Msg {
+				retried = true
+				return ExportResultMsg{Result: "Exported first.txt"}
+			},
+		},
+		requestID: base.peopleState.requestID, participantID: contact.ID,
+		tab: peopleTabFiles, fileID: 80, messageID: 880,
+		presentationGeneration: base.presentationGeneration,
+	}
+
+	model := sendMsg(t, base, failed)
+	require.Equal(t, modalExportResult, model.modal)
+	require.NotNil(t, model.modalRetry)
+	cmd := model.modalRetry(&model)
+	require.True(t, model.peopleState.fileOpening)
+	require.True(t, model.loading)
+	var retryMsg tea.Msg
+	for _, msg := range runBatchCommand(t, cmd) {
+		if typed, ok := msg.(peopleFileExportedMsg); ok {
+			retryMsg = typed
+		}
+	}
+	require.True(t, retried)
+	require.NotNil(t, retryMsg, "retry result must be tagged with the People export context")
+
+	t.Run("still current", func(t *testing.T) {
+		updated := sendMsg(t, model, retryMsg)
+		require.Equal(t, modalExportResult, updated.modal)
+		require.Equal(t, "Exported first.txt", updated.modalResult)
+		require.False(t, updated.peopleState.fileOpening)
 	})
 }
 

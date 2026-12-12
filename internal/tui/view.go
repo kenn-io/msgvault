@@ -1426,7 +1426,15 @@ func (m Model) renderDeleteConfirmModal() string {
 func (m Model) renderDeleteResultModal() string {
 	return m.styles.modalTitle.Render("Result") + "\n\n" +
 		m.modalResult + "\n\n" +
-		"Press any key to continue"
+		m.modalHint("Dismiss", "Press any key to continue")
+}
+
+// modalHint is the key line of a result or error box.
+func (m Model) modalHint(otherKeys, noRetry string) string {
+	if m.modalRetry == nil {
+		return noRetry
+	}
+	return "[r] Retry  [Any other key] " + otherKeys
 }
 
 // renderQuitConfirmModal renders the quit confirmation modal content.
@@ -1555,8 +1563,12 @@ func (m Model) renderExportAttachmentsModal() string {
 
 // renderErrorModal renders the error modal content.
 func (m Model) renderErrorModal() string {
-	return m.styles.modalTitle.Render("Error (any key dismisses)") + "\n" +
-		m.modalResult
+	title := "Error (any key dismisses)"
+	if m.modalRetry != nil {
+		title = "[r] Retry  Other: dismiss"
+	}
+	return m.styles.modalTitle.Render(title) + "\n" +
+		ansi.Wrap(m.modalResult, max(m.width-4, 20), "")
 }
 
 // renderExportResultModal renders the export result modal content.
@@ -1567,7 +1579,7 @@ func (m Model) renderExportResultModal() string {
 	}
 	return m.styles.modalTitle.Render(title) + "\n\n" +
 		textutil.SanitizeTerminalMultiline(m.modalResult) + "\n\n" +
-		"Press any key to close"
+		m.modalHint("Close", "Press any key to close")
 }
 
 func (m Model) overlayModal(background string) string {
@@ -1601,7 +1613,11 @@ func (m Model) overlayModal(background string) string {
 	}
 
 	// Render modal box
-	modal := m.styles.modal.Render(modalContent)
+	modalStyle := m.styles.modal
+	if m.modal == modalError {
+		modalStyle = modalStyle.Padding(0, 1)
+	}
+	modal := modalStyle.Render(modalContent)
 
 	// Split background and modal into lines
 	bgLines := strings.Split(background, "\n")

@@ -1,14 +1,17 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -31,6 +34,7 @@ type fakePeopleBriefBackend struct {
 	run              *peoplebrowser.PersonBriefRun
 	generateErr      error
 	rejectRequests   []string
+	rejectVersions   []int
 	rejected         *peoplebrowser.PersonBrief
 	rejectErr        error
 }
@@ -76,9 +80,10 @@ func (b *fakePeopleBriefBackend) GeneratePersonBrief(
 }
 
 func (b *fakePeopleBriefBackend) RejectPersonBrief(
-	_ context.Context, _ int64, reason string,
+	_ context.Context, _ int64, version int, reason string,
 ) (*peoplebrowser.PersonBrief, error) {
 	b.rejectRequests = append(b.rejectRequests, reason)
+	b.rejectVersions = append(b.rejectVersions, version)
 	if b.rejectErr != nil {
 		return nil, b.rejectErr
 	}
@@ -393,15 +398,21 @@ func TestPeopleBriefCommandOverlayRefusesUnknownAndFailedCommands(t *testing.T) 
 	assert.Contains(stripANSI(model.renderView()), "provider budget exhausted")
 }
 
-// TestPeopleBriefCommandReportsARefusedGenerationInPlainWords covers the four
-// gates a manual generation can hit. Each one used to reach the owner as an
-// HTTP status line, or, before the daemon refused them at all, as a run that
+// TestPeopleBriefCommandReportsARefusedGenerationInPlainWords covers the gates
+// a manual generation can hit. Each one used to reach the owner as an HTTP
+// status line, or, before the daemon refused them at all, as a run that
 // silently stored nothing. The failures are real daemonclient.APIError values,
-// which is what the daemon client hands the palette for a 409.
+// which is what the daemon client hands the palette. A refusal the daemon
+// explains never ran the model, so only the busy one, which can succeed later,
+// offers r. A daemon failure that may come after the model ran offers r with
+// a warning of a second charge.
 func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 	for _, test := range []struct {
-		code string
-		want string
+		code    string
+		status  int
+		message string
+		want    string
+		hint    string
 	}{
 		{code: "person_brief_not_enrolled",
 			want: "No brief: this person is not enrolled. Run brief enroll first."},
@@ -413,21 +424,126 @@ func TestPeopleBriefCommandReportsARefusedGenerationInPlainWords(t *testing.T) {
 		{code: "person_brief_no_supported_lane",
 			want: "No brief: the people inference profile does not allow conversation " +
 				"text, the only source a brief reads in this version."},
+		{code: "brief_generation_unavailable", status: http.StatusServiceUnavailable,
+			want: "No brief: brief generation isn't available on the daemon."},
+		{code: "person_brief_failed", status: http.StatusInternalServerError,
+			message: "Person brief operation failed",
+			want:    "Brief failed: the daemon hit an internal error.",
+			hint:    "[r retry, may charge again]"},
 		{code: "person_brief_busy",
 			want: "No brief: another worker is sweeping this person right now. " +
-				"Retry once it finishes."},
+				"Retry once it finishes.",
+			hint: "[r retry]"},
 	} {
 		t.Run(test.code, func(t *testing.T) {
+			status := cmp.Or(test.status, http.StatusConflict)
 			backend := &fakePeopleBriefBackend{
 				fakePeopleBackend: &fakePeopleBackend{},
 				generateErr: &daemonclient.APIError{
-					Status: http.StatusConflict, Code: test.code, Message: "refused",
+					Status: status, Code: test.code, Message: cmp.Or(test.message, "refused"),
 				},
 			}
 			model := peopleBriefModel(backend, testPersonBrief())
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 			assert.Equal(t, test.want, model.peopleState.briefNotice)
 			assert.NotContains(t, model.peopleState.briefNotice, "API error")
+			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
+			if test.hint != "" {
+				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+			}
+		})
+	}
+}
+
+// TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp covers a
+// generation the daemon finished without a new version. A provider hiccup can
+// clear on a second try, which may charge again; a policy or budget refusal
+// cannot, so it gets no retry. The line leaves out the attempt ID.
+func TestPeopleBriefRunWithoutAVersionOffersARetryOnlyWhenOneCanHelp(t *testing.T) {
+	const attempt = "7c9e6679-7425-40de-944b-e07fc1f099a1"
+	for _, test := range []struct {
+		class  string
+		reason string
+		hint   string
+	}{
+		{class: "rate_limited", reason: "No brief: the provider hit its rate limit.",
+			hint: "[r retry, may charge again]"},
+		{class: "timeout", reason: "No brief: the provider timed out.",
+			hint: "[r retry, may charge again]"},
+		{class: "provider_http", reason: "No brief: the provider returned an error.",
+			hint: "[r retry, may charge again]"},
+		{class: "internal", reason: "No brief: the daemon hit an internal error.",
+			hint: "[r retry, may charge again]"},
+		{class: "policy", reason: "No brief (policy)."},
+	} {
+		t.Run(test.class, func(t *testing.T) {
+			backend := &fakePeopleBriefBackend{
+				fakePeopleBackend: &fakePeopleBackend{},
+				run: &peoplebrowser.PersonBriefRun{
+					RunID: "run-1", AttemptID: attempt, BriefFailureClass: test.class,
+				},
+			}
+			model := peopleBriefModel(backend, testPersonBrief())
+			model = runPeopleBriefCommandForTest(t, model, "brief generate")
+			assert.Equal(t, test.reason, model.peopleState.briefNotice)
+			assert.NotContains(t, model.peopleState.briefNotice, attempt)
+			assert.Equal(t, test.hint, model.peopleState.briefRetry.hint)
+			if test.hint != "" {
+				assert.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
+			}
+		})
+	}
+}
+
+// TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible checks the
+// info line at 80 columns after a failed generation: the reason leads and
+// shows whole beside the retry hint, or gives way with an ellipsis when it is
+// too long. The hint ends the line in the flash style so it stands apart from
+// the Overview text above it.
+func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T) {
+	const hint = "[r retry, may charge again]"
+	for _, test := range []struct {
+		name string
+		err  error
+		// prefix is how the line starts; a non-empty ellipsis marks a reason cut short.
+		prefix   string
+		ellipsis bool
+		// noHint marks a refusal the line shows whole, with no retry hint.
+		noHint bool
+	}{
+		{name: "long generic error",
+			err: fmt.Errorf("generate brief: %w", errors.New(
+				`Post "http://127.0.0.1:8080/api/v1/people/1/brief/generate": `+
+					`dial tcp 127.0.0.1:8080: connect: connection refused`)),
+			prefix: "Brief failed: generate brief: Post", ellipsis: true},
+		{name: "short generic error",
+			err:    errors.New("provider connection reset by peer"),
+			prefix: "Brief failed: provider connection reset by peer"},
+		{name: "refusal without a retry hint",
+			err: &daemonclient.APIError{
+				Status: http.StatusServiceUnavailable, Code: "brief_generation_unavailable", Message: "refused",
+			},
+			prefix: "No brief: brief generation isn't available on the daemon.", noHint: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert := assert.New(t)
+			backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}, generateErr: test.err}
+			model := peopleBriefModel(backend, testPersonBrief())
+			model.width = 80
+			model = runPeopleBriefCommandForTest(t, model, "brief generate")
+
+			line, _ := model.peopleContactStatus()
+			plain := stripANSI(line)
+			assert.True(strings.HasPrefix(plain, test.prefix), plain)
+			assert.Equal(!test.noHint, strings.HasSuffix(plain, hint), plain)
+			assert.Equal(test.ellipsis, strings.HasSuffix(plain, "… "+hint), plain)
+			assert.Equal(test.ellipsis, strings.Contains(plain, "…"), plain)
+			assert.Equal(!test.noHint, strings.Contains(line, model.styles.flash.Render(hint)))
+			rendered := model.renderInfoLine(line, false)
+			assert.Equal(80, lipgloss.Width(rendered))
+			final := strings.TrimSpace(stripANSI(rendered))
+			assert.True(strings.HasPrefix(final, test.prefix), final)
+			assert.Equal(!test.noHint, strings.HasSuffix(final, hint), final)
 		})
 	}
 }
@@ -518,7 +634,7 @@ func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
 		assert := assert.New(t)
 		model, pending := settledModel(t, func(m *Model) tea.Cmd {
 			m.peopleState.requestID++
-			cmd := m.runPeopleBriefCommand(peopleBriefCommandGenerate, 51, "")
+			cmd := m.runPeopleBriefCommand(peopleBriefCommandGenerate, 51, "", 0)
 			m.peopleState.briefCommandRunning = true
 			m.loading = true
 			return cmd

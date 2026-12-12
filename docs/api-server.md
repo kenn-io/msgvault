@@ -1264,6 +1264,12 @@ person has no current version, this endpoint returns `404` /
 `person_brief_not_found`, and `GET /api/v1/people/{id}/brief` does the same
 after a rejection until a replacement version is generated.
 
+`version` is optional and binds the rejection to the version the client
+showed. If a newer version replaced it first, the endpoint rejects nothing and
+returns `409` / `person_brief_version_changed`. If that version is already
+rejected, the endpoint returns it unchanged, so retrying after a lost response
+never rejects a newer version.
+
 ---
 
 ### Generate a person brief {#post-apiv1peopleidbriefgenerate}

@@ -25,20 +25,25 @@ func (c *ActionController) SaveMessage(detail *query.MessageDetail) tea.Cmd {
 	}
 	id, messageType := detail.ID, detail.MessageType
 	dir, dirErr := os.Getwd()
-	return func() tea.Msg {
-		fail := func(err error) saveMessageResultMsg {
-			return saveMessageResultMsg{Title: "Save Failed", Err: err}
+	return retryableAction(func() ExportResultMsg {
+		fail := func(err error) ExportResultMsg {
+			return ExportResultMsg{Title: "Save Failed", Err: err}
+		}
+		unsaveable := func(reason string) ExportResultMsg {
+			return ExportResultMsg{Title: "Save Failed", Err: errors.New(reason), permanent: true}
 		}
 		if dirErr != nil {
 			return fail(fmt.Errorf("get current directory: %w", dirErr))
 		}
 		if messageType != "" && messageType != "email" {
-			return fail(errors.New("saving as .eml is only available for email messages"))
+			return unsaveable("saving as .eml is only available for email messages")
 		}
 		raw, err := c.queries.GetMessageRaw(context.Background(), id)
 		if err != nil {
 			return fail(fmt.Errorf("read message: %w", err))
 		}
+		// A later sync or duplicate merge can supply the raw email, so a
+		// retry can succeed.
 		if len(raw) == 0 {
 			return fail(errors.New("raw email is not available in the archive"))
 		}
@@ -53,6 +58,6 @@ func (c *ActionController) SaveMessage(detail *query.MessageDetail) tea.Cmd {
 			removeErr := os.Remove(path)
 			return fail(fmt.Errorf("write message file: %w", errors.Join(err, removeErr)))
 		}
-		return saveMessageResultMsg{Title: "Message Saved", Result: "Saved to:\n" + path}
-	}
+		return ExportResultMsg{Title: "Message Saved", Result: "Saved to:\n" + path}
+	}, func(result ExportResultMsg) tea.Msg { return saveMessageResultMsg(result) })
 }

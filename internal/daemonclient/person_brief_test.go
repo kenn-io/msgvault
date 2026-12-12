@@ -304,7 +304,7 @@ func TestPeopleBrowserPersonBriefMutations(t *testing.T) {
 		RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3,
 	}, *run)
 
-	rejected, err := engine.RejectPersonBrief(t.Context(), 51, "wrong thread")
+	rejected, err := engine.RejectPersonBrief(t.Context(), 51, 2, "wrong thread")
 	require.NoError(err)
 	require.NotNil(rejected)
 	assert.Equal(2, rejected.Version)
@@ -316,12 +316,12 @@ func TestPeopleBrowserPersonBriefMutations(t *testing.T) {
 	}, requests)
 	require.Len(bodies, 2)
 	assert.Equal(map[string]any{"enrolled": true, "track": true}, bodies[0])
-	assert.Equal(map[string]any{"reason": "wrong thread"}, bodies[1])
+	assert.Equal(map[string]any{"reason": "wrong thread", "version": float64(2)}, bodies[1])
 
 	for _, err := range []error{
 		mutationError(engine.SetPersonBriefEnrollment(t.Context(), 0, true, false)),
 		mutationError(engine.GeneratePersonBrief(t.Context(), 0)),
-		mutationError(engine.RejectPersonBrief(t.Context(), 0, "")),
+		mutationError(engine.RejectPersonBrief(t.Context(), 0, 0, "")),
 	} {
 		require.Error(err, "a non-positive ID never reaches the daemon")
 	}

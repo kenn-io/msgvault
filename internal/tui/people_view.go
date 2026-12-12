@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -350,6 +351,18 @@ func (m Model) peopleContactView() string {
 	return sb.String()
 }
 
+// peopleBriefNoticeLine ends a retryable brief failure with its r hint in the
+// flash style, cutting the reason short so the hint always fits on the line.
+func (m Model) peopleBriefNoticeLine() string {
+	hint := m.peopleState.briefRetry.hint
+	if hint == "" {
+		return m.peopleState.briefNotice
+	}
+	// The info line pads its content by one cell on each side.
+	room := max(m.width-3-lipgloss.Width(hint), 1)
+	return ansi.Truncate(m.peopleState.briefNotice, room, "…") + " " + m.styles.flash.Render(hint)
+}
+
 func (m Model) peopleContactStatus() (string, bool) {
 	if m.peopleState.err != nil {
 		return m.peopleState.err.Error() + " [r retry]", false
@@ -376,7 +389,7 @@ func (m Model) peopleContactStatus() (string, bool) {
 			return m.peopleState.briefNotice, true
 		}
 		if m.peopleState.briefNotice != "" {
-			return m.peopleState.briefNotice, false
+			return m.peopleBriefNoticeLine(), false
 		}
 		if m.peopleState.briefLoading {
 			return "Loading brief...", true
@@ -526,9 +539,9 @@ func (m Model) peopleOverviewRelationshipLines() []string {
 	case m.peopleState.relationshipLoading && m.peopleState.relationshipCalendar == nil:
 		return []string{"", heading, m.spinnerIndicator() + " Loading relationship activity..."}
 	case m.peopleState.relationshipErr != nil:
-		return []string{"", heading, m.peopleState.relationshipErr.Error() + " [r retry]"}
+		return []string{"", heading, m.peopleState.relationshipErr.Error() + m.reloadHint(" [r retry]")}
 	case m.peopleState.relationshipCalendar == nil:
-		return []string{"", heading, "Relationship activity has not loaded. Press r to retry."}
+		return []string{"", heading, "Relationship activity has not loaded." + m.reloadHint(" Press r to retry.")}
 	default:
 		return append([]string{""}, relationshipHeatmapLines(
 			m.peopleState.relationshipCalendar,
@@ -537,6 +550,15 @@ func (m Model) peopleOverviewRelationshipLines() []string {
 			noColorRequested(),
 		)...)
 	}
+}
+
+// reloadHint returns hint unless r belongs to the brief retry, which can spend
+// money and reloads nothing, or a brief command is running, when r does nothing.
+func (m Model) reloadHint(hint string) string {
+	if m.peopleBriefRetryOwnsR() || m.peopleState.briefCommandRunning {
+		return ""
+	}
+	return hint
 }
 
 func (m Model) peopleOverviewNotesLines() []string {
@@ -548,15 +570,15 @@ func (m Model) peopleOverviewNotesLines() []string {
 		return []string{"", " Notes", " " + m.spinnerIndicator() + " Loading notes..."}
 	}
 	if !m.peopleState.attributesLoaded || m.peopleState.attributes == nil {
-		return []string{"", " Notes", " Notes have not loaded. Press r to retry."}
+		return []string{"", " Notes", " Notes have not loaded." + m.reloadHint(" Press r to retry.")}
 	}
 	if m.peopleState.attributesLoadErr != nil &&
 		m.peopleState.attributesLoadErrTab == peopleTabOverview {
-		return []string{"", " Notes", " Notes are unavailable. Press r to retry."}
+		return []string{"", " Notes", " Notes are unavailable." + m.reloadHint(" Press r to retry.")}
 	}
 	_, current, ok := m.peopleNotesAttribute()
 	if !ok {
-		return []string{"", " Notes", " Notes are unavailable. Press r to retry."}
+		return []string{"", " Notes", " Notes are unavailable." + m.reloadHint(" Press r to retry.")}
 	}
 	if current == nil {
 		return []string{"", " Notes", " No notes yet"}

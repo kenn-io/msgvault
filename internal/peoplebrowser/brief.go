@@ -14,14 +14,16 @@ type PersonBriefReader interface {
 
 // PersonBriefWriter is the optional brief mutation surface: the enrollment
 // opt-in that sits on top of tracking, a manual generation, and the owner's
-// rejection of the current version. Every mutation spends the same consented
-// provider profile the people sweep uses.
+// rejection of a version. Every mutation spends the same consented provider
+// profile the people sweep uses.
 type PersonBriefWriter interface {
 	SetPersonBriefEnrollment(
 		ctx context.Context, personID int64, enrolled, track bool,
 	) (*PersonBriefEnrollment, error)
 	GeneratePersonBrief(ctx context.Context, personID int64) (*PersonBriefRun, error)
-	RejectPersonBrief(ctx context.Context, personID int64, reason string) (*PersonBrief, error)
+	// RejectPersonBrief rejects version, or the current version when version
+	// is zero. A named version a newer one replaced rejects nothing.
+	RejectPersonBrief(ctx context.Context, personID int64, version int, reason string) (*PersonBrief, error)
 }
 
 // PersonBriefItemKind names the structured item one rendered sentence came
