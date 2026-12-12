@@ -141,6 +141,10 @@ func auditGmailEvidence(evidence store.GmailAuditEvidence) (RepairAuditResult, b
 	}
 	parsed.OmitNULIdentities()
 	result.Fields[AuditFieldRawMIME] = AuditMatch
+	if parsed.Incomplete {
+		result.Fields[AuditFieldRawMIME] = AuditInconclusive
+		result.Error = "stored raw MIME parsing is incomplete"
+	}
 	result.Fields[AuditFieldRFC822MessageID] = compareOptionalString(
 		evidence.RFC822MessageID.Valid, evidence.RFC822MessageID.String, parsed.MessageID,
 	)
