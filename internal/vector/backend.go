@@ -587,6 +587,8 @@ type FusedHit struct {
 	BM25Score      float64 // math.NaN() if missing
 	VectorScore    float64 // math.NaN() if missing
 	SubjectBoosted bool
+	// RerankScore is the reranker's relevance probability; nil when not rescored.
+	RerankScore *float64
 }
 
 // ScopePublicationMessageIDs includes preserved members as well as new chunks.

@@ -470,6 +470,7 @@ export * from "./hexRemoteRequestAction";
 export * from "./hexRemoteResult";
 export * from "./hexRemoteResultStatus";
 export * from "./hybridGenerationSummary";
+export * from "./hybridRerankSummary";
 export * from "./hybridSearchItem";
 export * from "./hybridSearchMatch";
 export * from "./hybridSearchResponse";

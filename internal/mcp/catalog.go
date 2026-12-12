@@ -730,6 +730,9 @@ func semanticSearchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDef
 			toolArgMode:     mode,
 			"explain":       booleanSchema("Include per-signal scores in the response (for debugging or ranking inspection)"),
 			toolArgMinScore: scoreSchema("Minimum chunk similarity score for included match excerpts (default 0); does not filter ranked messages"),
+			toolArgRerank: booleanSchema("Rescore top hits with the server's configured [vector.rerank] provider. " +
+				"Omit to use the server default. Sends the query and top candidates' text to the configured provider. " +
+				"Returns rerank_unavailable if no reranker is configured; rerank.fallback reports a provider failure while keeping retrieval order."),
 		}, toolArgQuery),
 		outputSchemaFor[searchMessageBodiesResponse](),
 		(*handlers).semanticSearchMessages,

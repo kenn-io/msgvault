@@ -48,6 +48,15 @@ export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
         'vector.multimodal.api_key',
       ],
     },
+    {
+      section: 'rerank',
+      rows: [
+        'vector.rerank.enabled',
+        ['vector.rerank.endpoint', 'vector.rerank.model'],
+        'vector.rerank.api_key',
+        'vector.rerank.default',
+      ],
+    },
   ],
   people_catalog: [{ title: 'People lookups', rows: ['people.enrichment.enabled', 'people.enrichment.schedule'] }],
   tasks: [
