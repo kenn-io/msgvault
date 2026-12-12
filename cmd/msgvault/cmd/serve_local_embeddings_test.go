@@ -1183,6 +1183,34 @@ func TestLocalEmbeddingsSwitchKeepsANewerUnfinishedIndex(t *testing.T) {
 	assert.Equal(t, newer, building.ID)
 }
 
+func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.ollamaTags = true
+	f.start(t)
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{DownloadBytes: 45000000}, nil
+	}
+	status, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "ollama", status.Provider, "Turn on uses the Nomic model Ollama holds")
+	assert.Zero(t, status.DownloadBytes)
+	assert.False(t, status.Enabled)
+}
+
+func TestLocalEmbeddingsInspectOffersTheDownloadWhenOllamaLacksNomic(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.ollamaTags = true
+	f.ollamaCatalog = `{"models":[{"name":"llama3:latest"}]}`
+	f.start(t)
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{DownloadBytes: 45000000}, nil
+	}
+	status, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	assert.Empty(t, status.Provider)
+	assert.EqualValues(t, 45000000, status.DownloadBytes)
+}
+
 func TestLocalEmbeddingsSwitchResumesAnUnfinishedArcticXSBuild(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.useStockNomic(t, false, func(v map[string]any) {
@@ -1191,7 +1219,7 @@ func TestLocalEmbeddingsSwitchResumesAnUnfinishedArcticXSBuild(t *testing.T) {
 	backend := f.handle.vf.Backend
 	status, err := f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
-	assert.False(t, status.Upgrade, "no unfinished build yet")
+	assert.True(t, status.Upgrade, "a switch that failed before it made an index keeps its retry")
 	unfinished, err := backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
 	require.NoError(t, err)
 	status, err = f.controller.Inspect(f.ctx)
@@ -1259,7 +1287,7 @@ func TestLocalEmbeddingsSwitchStopsAnOldServerOnceAfterTheInstall(t *testing.T) 
 	assert.True(t, strings.HasPrefix(f.activeFingerprint(t), embedlocal.ArcticXSModel+":"))
 }
 
-func TestLocalEmbeddingsSwitchNeedsAnIndexOnlyForTheStockRecipe(t *testing.T) {
+func TestLocalEmbeddingsSwitchOffersARetryWithoutAnIndex(t *testing.T) {
 	t.Run("stock Nomic with no index", func(t *testing.T) {
 		f := newLocalActivationFixture(t, "")
 		f.useStockNomic(t, false, nil)
@@ -1275,6 +1303,6 @@ func TestLocalEmbeddingsSwitchNeedsAnIndexOnlyForTheStockRecipe(t *testing.T) {
 		status, err := f.controller.Inspect(f.ctx)
 		require.NoError(t, err)
 		assert.True(t, status.Enabled)
-		assert.False(t, status.Upgrade, "Build index recovers it")
+		assert.True(t, status.Upgrade, "a switch that failed before it made an index keeps its retry")
 	})
 }

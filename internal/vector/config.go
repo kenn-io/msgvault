@@ -67,6 +67,42 @@ const preprocessVersion = 1
 // splits the result into MaxInputChars-bounded chunks via ChunkText).
 const embedPolicyVersion = 1
 
+// BaseMaxSpans is how many windows one message may use when the window is 2,000
+// runes or longer.
+const BaseMaxSpans = 64
+
+// nomicReachRunes is the distinct text BaseMaxSpans hard-cut windows of 2,000
+// runes reach through their overlap: 2,000 + 63 × (2,000 − 66).
+const nomicReachRunes = 123842
+
+// maxWindowSpans bounds the span cap of small windows.
+const maxWindowSpans = 320
+
+// ChunkOverlapRunes returns the rune overlap between consecutive windows of
+// maxRunes: about 3%, and none under 200 runes, where that is too little to
+// recover a sentence.
+func ChunkOverlapRunes(maxRunes int) int {
+	if maxRunes < 200 {
+		return 0
+	}
+	return maxRunes / 30
+}
+
+// MaxSpansFor returns how many windows one message may use. Windows of 2,000
+// runes and above keep BaseMaxSpans. Smaller windows get as many as reach the
+// same text, plus 5% because soft breaks end a window early, so a model with a
+// short input still indexes as much of a long message as a 2,000-rune one.
+// The cap follows the window alone, and the window is part of the generation
+// fingerprint, so one fingerprint always names one chunk layout.
+func MaxSpansFor(maxRunes int) int {
+	if maxRunes >= 2000 || maxRunes <= 0 {
+		return BaseMaxSpans
+	}
+	step := maxRunes - ChunkOverlapRunes(maxRunes)
+	n := 1 + (nomicReachRunes-maxRunes+step-1)/step
+	return min((n*105+99)/100, maxWindowSpans)
+}
+
 const (
 	defaultMultimodalEndpoint           = "https://api.voyageai.com/v1"
 	multimodalProviderAPIVersion        = 1
@@ -537,6 +573,11 @@ func (c *Config) GenerationFingerprint() string {
 	fp := fmt.Sprintf("%s:%s:c%d:e%d",
 		c.Embeddings.Fingerprint(), c.Preprocess.Fingerprint(), c.Embeddings.MaxInputChars,
 		embedPolicyVersion)
+	// A window under 2,000 runes spans more windows than it once did; the segment
+	// stales an index laid out under the old cap of 64.
+	if spans := MaxSpansFor(c.Embeddings.MaxInputChars); spans != BaseMaxSpans {
+		fp += ":n" + strconv.Itoa(spans)
+	}
 	if c.Embeddings.VectorIdentity != "" {
 		digest := sha256.Sum256([]byte(c.Embeddings.VectorIdentity))
 		fp += ":k" + hex.EncodeToString(digest[:])
@@ -558,7 +599,7 @@ func (c *Config) GenerationFingerprint() string {
 // GeminiQueryPrefix is the search query prefix for Gemini embedding models.
 const GeminiQueryPrefix = "task: search result | query: "
 
-var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c[0-9]+:e([0-9]+)(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
+var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c[0-9]+:e([0-9]+)(?::n[0-9]+)?(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
 
 // NewerGenerationPolicy reports whether a fingerprint has an unknown or newer policy.
 func NewerGenerationPolicy(fingerprint string) bool {

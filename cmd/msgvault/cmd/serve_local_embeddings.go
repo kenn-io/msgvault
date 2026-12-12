@@ -125,8 +125,25 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
+	// Turning on uses the Nomic model the local Ollama already holds before it
+	// downloads the built-in one, so report the same provider and no download.
+	if !configured && provider != "ollama" && c.ollamaHoldsText(ctx) {
+		provider, status.DownloadBytes = "ollama", 0
+	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
 		DownloadBytes: status.DownloadBytes, Upgrade: upgrade, Phase: "idle"}, nil
+}
+
+// ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
+// on this machine and holds the Nomic text model, which setup prefers for an
+// unconfigured install.
+func (c *localEmbeddingsController) ollamaHoldsText(ctx context.Context) bool {
+	server := strings.TrimRight(strings.TrimSpace(c.state.cfg.Chat.Server), "/")
+	if embeddingProviderName(server) != "local" {
+		return false
+	}
+	probe := probeOllamaServer(ctx, server)
+	return probe.Reachable && probe.hasModel(setupOllamaTextModel)
 }
 
 // refuseNewerActiveGeneration fails when the active index differs from the
@@ -166,8 +183,9 @@ func refuseNewerGenerations(ctx context.Context, backend vector.Backend, fingerp
 
 // builtinSwitchPending reports whether Settings offers the move to Arctic XS:
 // the config holds the stock Nomic recipe, or it already names Arctic XS while
-// the active index is still the stock Nomic one, or while no index is active and
-// an unfinished build waits after an interrupted switch. It decides visibility
+// the active index is still the stock Nomic one, or while no index is active
+// after an interrupted switch, so a switch that failed before it created its
+// index keeps the retry. It decides visibility
 // only; the click refuses an index from a newer msgvault.
 func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector.Backend) bool {
 	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
@@ -181,8 +199,7 @@ func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector
 	}
 	active, err := backend.ActiveGeneration(ctx)
 	if errors.Is(err, vector.ErrNoActiveGeneration) {
-		building, err := backend.BuildingGeneration(ctx)
-		return err == nil && building != nil
+		return true
 	}
 	return err == nil && strings.HasPrefix(active.Fingerprint, setupOllamaTextModel+":768:") && active.Fingerprint != cfg.GenerationFingerprint()
 }

@@ -852,6 +852,33 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 	}
 }
 
+func TestMaxSpansForScalesShortWindows(t *testing.T) {
+	assert.Equal(t, BaseMaxSpans, MaxSpansFor(0))
+	assert.Equal(t, BaseMaxSpans, MaxSpansFor(2000))
+	assert.Equal(t, BaseMaxSpans, MaxSpansFor(32768))
+	assert.Equal(t, maxWindowSpans, MaxSpansFor(100))
+	// A window reaches as much text as 64 windows of 2,000 runes, with 5% extra.
+	for _, window := range []int{400, 510, 1000, 1999} {
+		step := window - ChunkOverlapRunes(window)
+		assert.GreaterOrEqual(t, window+(MaxSpansFor(window)-1)*step, nomicReachRunes, "window %d", window)
+		assert.Greater(t, MaxSpansFor(window), BaseMaxSpans, "window %d", window)
+	}
+}
+
+// One fingerprint names one chunk layout: a window under 2,000 runes carries its
+// span cap, and a window of 2,000 runes or more keeps its legacy bytes.
+func TestGenerationFingerprintNamesTheSpanCap(t *testing.T) {
+	cfg := validConfig()
+	cfg.Embeddings.MaxInputChars = 2000
+	assert.NotContains(t, cfg.GenerationFingerprint(), ":n")
+	cfg.Embeddings.MaxInputChars = 510
+	fp := cfg.GenerationFingerprint()
+	assert.Contains(t, fp, fmt.Sprintf(":e%d:n%d", embedPolicyVersion, MaxSpansFor(510)))
+	assert.False(t, NewerGenerationPolicy(fp))
+	cfg.Embeddings.MaxInputChars = 1000
+	assert.NotEqual(t, fp, cfg.GenerationFingerprint())
+}
+
 func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

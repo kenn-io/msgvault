@@ -1680,7 +1680,7 @@ const rawBodyMultiplier = 16
 // statically rather than via config because the failure mode it
 // addresses is universal across embedding backends, not a tuning
 // knob users are expected to touch.
-const maxSpansPerMessage = 64
+const maxSpansPerMessage = vector.BaseMaxSpans
 
 // ChunkPolicy is the production message chunking boundary shared by the
 // Worker and controlled evaluation adapters.
@@ -1694,8 +1694,8 @@ type ChunkPolicy struct {
 // EmbeddingChunkPolicy returns the current production message chunk policy.
 func EmbeddingChunkPolicy(maxRunes int) ChunkPolicy {
 	return ChunkPolicy{
-		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: maxSpansPerMessage,
-		MaxBodyRunes: maxRunes * maxSpansPerMessage * rawBodyMultiplier,
+		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: vector.MaxSpansFor(maxRunes),
+		MaxBodyRunes: maxRunes * vector.MaxSpansFor(maxRunes) * rawBodyMultiplier,
 	}
 }
 
@@ -1716,18 +1716,7 @@ func (p ChunkPolicy) Chunk(text string) ([]ChunkSpan, bool) {
 // of how chunks recover boundary content — making it tunable would let
 // users degrade recall in exchange for marginal storage savings, and
 // nobody has asked for that knob yet.
-func chunkOverlapFor(maxRunes int) int {
-	if maxRunes <= 0 {
-		return 0
-	}
-	if maxRunes < 200 {
-		// For very small windows the proportional overlap (~3%) is
-		// under a couple of dozen runes — not enough to recover a
-		// sentence — so fall back to "no overlap" rather than pretend.
-		return 0
-	}
-	return maxRunes / 30
-}
+func chunkOverlapFor(maxRunes int) int { return vector.ChunkOverlapRunes(maxRunes) }
 
 func messageOwner(id int64) string { return "message:" + strconv.FormatInt(id, 10) }
 
