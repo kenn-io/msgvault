@@ -482,6 +482,69 @@ it('keeps separate agenda drafts when changing people and remounting', async () 
   expect(screen.getByLabelText('New task')).toHaveProperty('value', 'Second person');
 });
 
+it('restores each person’s selected list with the task and clears it after saving or cancelling', async () => {
+  const posts: Request[] = [];
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') {
+      posts.push(request);
+      return Response.json({ item: item('created', 'Follow up') }, { status: 201 });
+    }
+    return Response.json({ project: 'example', items: [{ ...item('existing', 'Existing'), list: 'waiting' }] });
+  });
+  const view = render(PersonAgenda, { client, personID: 910 });
+  await openForm();
+  await typeTask('Follow up');
+  await openTypeahead('List');
+  await fireEvent.mouseDown(screen.getByRole('option', { name: 'waiting' }));
+  await view.rerender({ personID: 911 });
+  await openForm();
+  expect(screen.getByRole('button', { name: 'List: agenda' })).toBeDefined();
+  await view.rerender({ personID: 910 });
+  expect(await screen.findByRole('button', { name: 'List: waiting' })).toBeDefined();
+  view.unmount();
+  const reopened = render(PersonAgenda, { client, personID: 910 });
+  expect(await screen.findByRole('button', { name: 'List: waiting' })).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(await posts[0].clone().json()).toMatchObject({ title: 'Follow up', list: 'waiting' });
+  await waitFor(() => expect(textDraft('agenda-list', '910').read()).toBe(''));
+  await waitFor(() => expect(screen.getByLabelText('New task')).toHaveProperty('disabled', false));
+  await typeTask('Another task');
+  reopened.unmount();
+  const again = render(PersonAgenda, { client, personID: 910 });
+  expect(await screen.findByRole('button', { name: 'List: waiting' })).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  again.unmount();
+  render(PersonAgenda, { client, personID: 910 });
+  await openForm();
+  expect(screen.getByRole('button', { name: 'List: agenda' })).toBeDefined();
+});
+
+it('refreshes the person returned to while their task is being saved', async () => {
+  let finish!: (response: Response) => void;
+  let created = false;
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') return new Promise<Response>(resolve => { finish = resolve; });
+    return Response.json({ project: 'example', items: created ? [item('created', 'Follow up')] : [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 912 });
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  await view.rerender({ personID: 913 });
+  await screen.findByText('No tasks yet');
+  await view.rerender({ personID: 912 });
+  await screen.findByText('No tasks yet');
+  created = true;
+  await act(async () => { finish(Response.json({ item: item('created', 'Follow up') }, { status: 201 })); });
+  expect(await screen.findByText('Follow up')).toBeDefined();
+});
+
 it.each([null, 'Newer task', 'return'])('clears a submitted agenda draft after switching people, preserving newer text=%s', async (edit) => {
   let finish!: (response: Response) => void;
   const client = createAPIClient(async (input, init) => {

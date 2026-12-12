@@ -72,6 +72,7 @@
         retryRequestID = '';
         retryFingerprint = '';
         title = textDraft('agenda', String(nextPersonID)).read();
+        listName = textDraft('agenda-list', String(nextPersonID)).read('agenda');
         adding = title !== '';
         // Release the new person's controls while the prior person's write
         // settles. Its token can no longer change this selection's state.
@@ -141,7 +142,10 @@
   async function createItem(): Promise<void> {
     const submittedTitle = title;
     const submittedPersonID = personID;
+    const submittedClient = client;
     const draft = textDraft('agenda', String(submittedPersonID));
+    const listDraft = textDraft('agenda-list', String(submittedPersonID));
+    const submittedList = listName;
     const trimmedTitle = submittedTitle.trim();
     const effectiveList = canonicalList(listName);
     if (!trimmedTitle || mutating || !mutationReady) return;
@@ -155,11 +159,8 @@
       retryFingerprint = fingerprint;
     }
     const requestID = retryRequestID;
-    // Mutation requests carry no abort signal, so the selection can change
-    // while one is in flight. Pin the submission to the current load
-    // generation: when that generation moves on, drop every outcome — error,
-    // title reset, retry-key reset, announcement, reload — so the prior
-    // person's result is never written into the new person's view.
+    // Drop stale errors when the selection changes, but refresh the submitted
+    // person if the user returns before the write finishes.
     const current = generation;
     const token = ++mutationToken;
     mutating = true;
@@ -172,8 +173,9 @@
       );
       if (!data) throw new Error(messageFor(responseError, ''));
       const cleared = draft.clearIfSubmitted(submittedTitle);
-      if (cleared && personID === submittedPersonID) title = '';
-      if (current !== generation) return;
+      if (cleared) listDraft.clearIfSubmitted(submittedList, 'agenda');
+      if (personID !== submittedPersonID || client !== submittedClient) return;
+      if (cleared) title = '';
       retryRequestID = '';
       retryFingerprint = '';
       onAnnounce('Task added.');
@@ -249,10 +251,10 @@
   </div>{/if}
   {#if mutationReady && adding}
     <form data-form onsubmit={(event) => { event.preventDefault(); void createItem(); }}>
-      <TextInput bind:value={() => title, (value) => { title = value; textDraft('agenda', String(personID)).write(value); }} ariaLabel="New task" placeholder="Task" block size="lg" autofocus disabled={mutating}>
+      <TextInput bind:value={() => title, (value) => { title = value; textDraft('agenda', String(personID)).write(value); if (value) textDraft('agenda-list', String(personID)).write(listName === 'agenda' ? '' : listName); }} ariaLabel="New task" placeholder="Task" block size="lg" autofocus disabled={mutating}>
         {#snippet suffix()}
           <div class="list-picker">
-            <Typeahead options={listOptions} value={listName} fallbackLabel="agenda" placeholder="List" allowCustom disabled={mutating} onselect={(value) => { listName = canonicalList(value); }}>
+            <Typeahead options={listOptions} value={listName} fallbackLabel="agenda" placeholder="List" allowCustom disabled={mutating} onselect={(value) => { listName = canonicalList(value); textDraft('agenda-list', String(personID)).write(listName === 'agenda' ? '' : listName); }}>
               {#snippet trigger({ attachment })}
                 <button {@attach attachment} type="button" class="list-trigger" aria-label={`List: ${listName}`}><span class="trigger-label">{listName}</span><span aria-hidden="true">▾</span></button>
               {/snippet}
@@ -262,7 +264,7 @@
       </TextInput>
       <div class="form-actions">
         <Button type="submit" label="Add task" disabled={mutating || !title.trim()} />
-        <Button label="Cancel" disabled={mutating} onclick={() => { adding = false; title = ''; textDraft('agenda', String(personID)).clear(); failure = null; }} />
+        <Button label="Cancel" disabled={mutating} onclick={() => { adding = false; title = ''; listName = 'agenda'; textDraft('agenda', String(personID)).clear(); textDraft('agenda-list', String(personID)).clear(); failure = null; }} />
       </div>
     </form>
   {/if}
