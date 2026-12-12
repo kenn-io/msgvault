@@ -25,3 +25,27 @@ export function textDraft(...parts: string[]) {
     clear(): void { drafts.discard(key); },
   };
 }
+
+export interface RetryIdentity { id: string; addedAt: string; fingerprint: string }
+export function retryDraft(...parts: string[]) {
+  const key = draftKey('retry', ...parts);
+  return {
+    read(): RetryIdentity | undefined {
+      try {
+        const value = JSON.parse(drafts.get(key) ?? 'null');
+        return [value?.id, value?.addedAt, value?.fingerprint].every((field) => typeof field === 'string') ? value : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    write(identity: RetryIdentity): void { drafts.set(key, JSON.stringify(identity)); },
+    identity(fingerprint: string, makeID: () => string): RetryIdentity {
+      const saved = this.read();
+      if (saved?.fingerprint === fingerprint) return saved;
+      const fresh = { id: makeID(), addedAt: new Date().toISOString(), fingerprint };
+      this.write(fresh);
+      return fresh;
+    },
+    clear(): void { drafts.discard(key); },
+  };
+}

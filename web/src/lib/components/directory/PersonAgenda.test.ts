@@ -531,6 +531,30 @@ it('removes a draft entry when its agenda text is erased', async () => {
   expect(Object.keys(localStorage).some(key => key.includes('agenda%3A905'))).toBe(false);
 });
 
+it('retries the same uncertain agenda task after reopening with its original request identity', async () => {
+  const posts: Request[] = [];
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') {
+      posts.push(request);
+      return posts.length === 1 ? Response.json({ message: 'Response unavailable' }, { status: 503 }) : Response.json({ item: item('one', 'Follow up') }, { status: 201 });
+    }
+    return Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 908 });
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await screen.findByText('Response unavailable');
+  view.unmount();
+  render(PersonAgenda, { client, personID: 908 });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add task' })).toHaveProperty('disabled', false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1].headers.get('Idempotency-Key')).toBe(posts[0].headers.get('Idempotency-Key'));
+  expect(await posts[1].clone().json()).toEqual(await posts[0].clone().json());
+});
 
 it('keeps a newer agenda draft from another view when an older view adds a task', async () => {
   const onAnnounce = vi.fn();

@@ -180,3 +180,23 @@ it('keeps another open view’s newer draft when an older view submits', async (
   const reopened = render(CreateTaskDialog, props);
   expect(within(reopened.container).getByLabelText('Description')).toHaveProperty('value', 'Newer notes');
 });
+
+it('retries the same uncertain task after reopening with its original request identity', async () => {
+  const requests: Request[] = [];
+  const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+    requests.push(input instanceof Request ? input : new Request(input, init));
+    return requests.length === 1 ? Response.json({ message: 'Response unavailable' }, { status: 503 }) : Response.json({ task: { id: 'one', title: 'Follow up' } }, { status: 201 });
+  });
+  const props = { client: createAPIClient(fetchFn), messageId: 908, project: 'example', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7, sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: '' };
+  const first = render(CreateTaskDialog, props);
+  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Follow up' } });
+  await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Remember this' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
+  await screen.findByRole('alert');
+  first.unmount();
+  render(CreateTaskDialog, props);
+  await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[1].headers.get('X-Request-Id')).toBe(requests[0].headers.get('X-Request-Id'));
+  expect(await requests[1].clone().json()).toEqual(await requests[0].clone().json());
+});

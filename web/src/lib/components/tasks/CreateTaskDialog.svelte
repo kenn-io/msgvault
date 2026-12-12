@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { textDraft } from '../../drafts';
+  import { retryDraft, textDraft } from '../../drafts';
   import { createBrowserRequestID } from '../../api/request-id';
   import { createOrLinkMessageTask as generatedCreateOrLinkMessageTask } from '../../api/generated/api/api';
   import { Chip, Button, SelectDropdown, TextInput } from '@kenn-io/kit-ui';
@@ -49,9 +49,11 @@
   let priority = $state('');
   let labels = $state('');
   let error = $state('');
-  let browserRequestID = createBrowserRequestID();
-  let addedAt = $state(new Date().toISOString());
-  let lastAttemptFingerprint = $state<string>();
+  const retry = retryDraft('task', untrack(() => archiveUID), String(untrack(() => messageId)));
+  const saved = retry.read();
+  let browserRequestID = saved?.id ?? createBrowserRequestID();
+  let addedAt = $state(saved?.addedAt ?? new Date().toISOString());
+  let lastAttemptFingerprint = $state<string | undefined>(saved?.fingerprint);
   const messageURL = $derived(`${location.origin}/messages/${messageId}`);
   const contextParts = $derived([subject.trim(), from.trim(), sentAt.trim() ? formatShortDate(sentAt) : ''].filter(Boolean));
   const fullContext = $derived(contextParts.join(' · ') || defaultTitle);
@@ -73,16 +75,15 @@
     if (!title.trim() || pending || disabled) return;
     const submittedTitle = title;
     const submittedDescription = description;
-    const payload = currentPayload();
-    const fingerprint = JSON.stringify(payload);
-    lastAttemptFingerprint = fingerprint;
+    lastAttemptFingerprint = payloadFingerprint;
+    retry.write({ id: browserRequestID, addedAt, fingerprint: lastAttemptFingerprint });
     pending = true;
     error = '';
     try {
       const { data, error: responseError } = await generatedCreateOrLinkMessageTask(
         { id: messageId },
         {
-          ...payload,
+          ...currentPayload(),
           added_at: addedAt,
         },
         {
@@ -91,6 +92,7 @@
         },
       );
       if (!data) throw new Error(messageFor(responseError));
+      retry.clear();
       titleDraft.clearIfSubmitted(submittedTitle, defaultTitle);
       descriptionDraft.clearIfSubmitted(submittedDescription);
       oncreated();
