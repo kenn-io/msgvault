@@ -607,6 +607,15 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
+	_, _, runtimeConfig := s.vectorComponents()
+	if sharedTextProvider(current, runtimeConfig) {
+		for _, update := range request.Updates {
+			if sharedTextProviderSetting(update.Key) {
+				writeError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
+				return
+			}
+		}
+	}
 	credentials, err := providercredentials.Read(current.TokensDir())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
@@ -743,6 +752,14 @@ func (s *Server) readPersistedSettings() (config.ConfigFile, *config.Config, err
 	return snapshot, loaded, nil
 }
 
+func sharedTextProvider(cfg *config.Config, runtimeConfig vector.Config) bool {
+	return runtimeConfig.Enabled && !cfg.Vector.TextProviderConfigured()
+}
+
+func sharedTextProviderSetting(key string) bool {
+	return key == "vector.enabled" || strings.HasPrefix(key, "vector.embeddings.")
+}
+
 func (s *Server) buildSettingsResponse(
 	ctx context.Context,
 	cfg *config.Config,
@@ -750,7 +767,7 @@ func (s *Server) buildSettingsResponse(
 	pendingRestart bool,
 ) (SettingsResponse, error) {
 	_, _, runtimeConfig := s.vectorComponents()
-	shared := runtimeConfig.Enabled && !cfg.Vector.TextProviderConfigured()
+	shared := sharedTextProvider(cfg, runtimeConfig)
 	settings := make([]Setting, 0, len(settingsCatalog))
 	for _, definition := range settingsCatalog {
 		metadata := metadataForSetting(definition.key)
@@ -795,10 +812,10 @@ func (s *Server) buildSettingsResponse(
 		} else {
 			setting.Value = settingValue(definition.kind, definition.read(cfg))
 		}
-		if shared && (definition.key == "vector.enabled" || strings.HasPrefix(definition.key, "vector.embeddings.")) {
+		if shared && sharedTextProviderSetting(definition.key) {
 			setting.Inherited = true
-			if definition.key == "vector.enabled" {
-				setting.Value = settingValue(definition.kind, true)
+			if setting.Secret == nil {
+				setting.Value = settingValue(definition.kind, definition.read(&config.Config{Vector: runtimeConfig}))
 			}
 		}
 		settings = append(settings, setting)

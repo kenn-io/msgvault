@@ -37,7 +37,7 @@ func TestSettingsSharedSearch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := newSettingsTestServer(t, tc.config)
-			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true})
+			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://shared.example.test/v1", Model: "shared-model"}})
 			resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 			var body SettingsResponse
@@ -49,9 +49,32 @@ func TestSettingsSharedSearch(t *testing.T) {
 			if tc.shared {
 				require.NotNil(t, settings["vector.enabled"].Value.Boolean)
 				assert.True(t, *settings["vector.enabled"].Value.Boolean)
+				require.NotNil(t, settings["vector.embeddings.endpoint"].Value.String)
+				assert.Equal(t, "https://shared.example.test/v1", *settings["vector.embeddings.endpoint"].Value.String)
+				require.NotNil(t, settings["vector.embeddings.model"].Value.String)
+				assert.Equal(t, "shared-model", *settings["vector.embeddings.model"].Value.String)
 			}
 		})
 	}
+}
+
+func TestSettingsSharedSearchRejectsStaleUpdates(t *testing.T) {
+	t.Parallel()
+	srv, _ := newSettingsTestServer(t, "")
+	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code)
+	srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true})
+	for _, body := range []string{
+		`{"updates":[{"key":"vector.enabled","value":{"boolean":true}}]}`,
+		`{"updates":[{"key":"vector.embeddings.model","value":{"string":"draft"}}]}`,
+		`{"updates":[{"key":"web.theme","value":{"string":"dark"}},{"key":"vector.embeddings.endpoint","value":{"string":"https://example.test"}}]}`,
+	} {
+		resp := performSettingsRequest(t, srv, http.MethodPatch, settingsPath, []byte(body), get.Header().Get("ETag"), "")
+		assert.Equal(t, http.StatusPreconditionFailed, resp.Code, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), "settings_conflict")
+	}
+	resp := performSettingsRequest(t, srv, http.MethodPatch, settingsPath, []byte(`{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`), get.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 }
 
 func TestSettingsMissingEmbeddingFields(t *testing.T) {
