@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { textDraft } from '../../drafts';
   import { Button, Chip, IconButton, TextInput, Typeahead } from '@kenn-io/kit-ui';
   import X from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
@@ -70,7 +71,8 @@
         selectedClient = nextClient;
         retryRequestID = '';
         retryFingerprint = '';
-        adding = false;
+        title = textDraft('agenda', String(nextPersonID)).read();
+        adding = title !== '';
         // Release the new person's controls while the prior person's write
         // settles. Its token can no longer change this selection's state.
         mutationToken++;
@@ -137,6 +139,7 @@
   }
 
   async function createItem(): Promise<void> {
+    const draft = textDraft('agenda', String(personID));
     const trimmedTitle = title.trim();
     const effectiveList = canonicalList(listName);
     if (!trimmedTitle || mutating || !mutationReady) return;
@@ -164,6 +167,7 @@
         { title: trimmedTitle, list: effectiveList },
         { ...client, headers: { 'Idempotency-Key': retryRequestID } },
       );
+      if (data) draft.clear();
       if (current !== generation) return;
       if (!data) throw new Error(messageFor(responseError, ''));
       title = '';
@@ -242,7 +246,7 @@
   </div>{/if}
   {#if mutationReady && adding}
     <form data-form onsubmit={(event) => { event.preventDefault(); void createItem(); }}>
-      <TextInput bind:value={title} ariaLabel="New task" placeholder="Task" block size="lg" autofocus disabled={mutating}>
+      <TextInput bind:value={() => title, (value) => { title = value; textDraft('agenda', String(personID)).write(value); }} ariaLabel="New task" placeholder="Task" block size="lg" autofocus disabled={mutating}>
         {#snippet suffix()}
           <div class="list-picker">
             <Typeahead options={listOptions} value={listName} fallbackLabel="agenda" placeholder="List" allowCustom disabled={mutating} onselect={(value) => { listName = canonicalList(value); }}>
@@ -255,7 +259,7 @@
       </TextInput>
       <div class="form-actions">
         <Button type="submit" label="Add task" disabled={mutating || !title.trim()} />
-        <Button label="Cancel" disabled={mutating} onclick={() => { adding = false; title = ''; failure = null; }} />
+        <Button label="Cancel" disabled={mutating} onclick={() => { adding = false; title = ''; textDraft('agenda', String(personID)).clear(); failure = null; }} />
       </div>
     </form>
   {/if}

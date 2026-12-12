@@ -215,3 +215,24 @@ describe('KataEvidenceDialog', () => {
     } finally { view.unmount(); readiness.dispose(); }
   });
 });
+
+it('restores an issue draft after closing and clears it after filing', async () => {
+  const h = harness();
+  const props = { client: h.client, selector: { ...selector, message_id: 902 }, defaultTitle: 'Original', defaultBrief: 'Link' };
+  const first = render(KataEvidenceDialog, props);
+  await screen.findByText('Opening passage');
+  await fireEvent.input(screen.getByLabelText('Issue title'), { target: { value: 'Draft title' } });
+  await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Draft description' } });
+  first.unmount();
+  const second = render(KataEvidenceDialog, props);
+  await screen.findByText('Opening passage');
+  expect(screen.getByLabelText('Issue title')).toHaveProperty('value', 'Draft title');
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Draft description');
+  await fireEvent.click(screen.getByRole('button', { name: 'Create issue' }));
+  await screen.findByText('example#abcd');
+  second.unmount();
+  render(KataEvidenceDialog, props);
+  await screen.findByText('Opening passage');
+  expect(screen.getByLabelText('Issue title')).toHaveProperty('value', 'Original');
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Link');
+});

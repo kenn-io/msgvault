@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/svelte
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
+import { textDraft } from '../../drafts';
 import PersonAgenda from './PersonAgenda.svelte';
 
 const STATUS_PATH = '/api/v1/integrations/kata/status';
@@ -460,3 +461,45 @@ function item(ref: string, title: string) {
     state: 'open',
   };
 }
+
+it('keeps separate agenda drafts when changing people and remounting', async () => {
+  const client = createAPIClient(async (input) => {
+    const request = input instanceof Request ? input : new Request(input);
+    return isStatus(request) ? readyStatus() : Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 901 });
+  await openForm();
+  await typeTask('First person');
+  await view.rerender({ personID: 902 });
+  await openForm();
+  expect(screen.getByLabelText('New task')).toHaveProperty('value', '');
+  await typeTask('Second person');
+  await view.rerender({ personID: 901 });
+  expect(await screen.findByLabelText('New task')).toHaveProperty('value', 'First person');
+  view.unmount();
+  render(PersonAgenda, { client, personID: 902 });
+  await screen.findByLabelText('New task');
+  expect(screen.getByLabelText('New task')).toHaveProperty('value', 'Second person');
+});
+
+it('clears the saved title after a task is added', async () => {
+  let finish!: (response: Response) => void;
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') return new Promise<Response>(resolve => { finish = resolve; });
+    return Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 921 });
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  await view.rerender({ personID: 922 });
+  await screen.findByText('No tasks yet');
+  await act(async () => { finish(Response.json({ item: item('created', 'Follow up') }, { status: 201 })); });
+  await waitFor(() => expect(textDraft('agenda', '921').read()).toBe(''));
+  await view.rerender({ personID: 921 });
+  await openForm();
+  expect(screen.getByLabelText('New task')).toHaveProperty('value', '');
+});
