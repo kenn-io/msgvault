@@ -128,6 +128,7 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 		"beeper.media", "beeper.media_scope", "beeper.media_max_participants", "beeper.max_media_mb",
 		"slack.enabled", "slack.schedule", "slack.channels", "slack.exclude_channels",
 		"slack.dms", "slack.group_dms",
+		"telegram.enabled", "telegram.schedule", "telegram.chats", "telegram.exclude_chats", "telegram.channels",
 		"inline.enabled", "inline.schedule", "inline.media", "inline.media_scope", "inline.media_max_participants", "inline.max_media_mb",
 		"slack.media", "slack.media_scope", "slack.media_max_participants", "slack.max_media_mb",
 		"discord.media", "discord.media_scope", "discord.media_max_participants", "discord.max_media_mb",
@@ -383,6 +384,11 @@ func TestPatchSettingsPersistsSafeScalarAndAttachmentPolicies(t *testing.T) {
 		{"key": "slack.media_scope", "value": map[string]any{"string": "none"}},
 		{"key": "slack.media_max_participants", "value": map[string]any{"integer": 0}},
 		{"key": "slack.max_media_mb", "value": map[string]any{"integer": 90}},
+		{"key": "telegram.enabled", "value": map[string]any{"boolean": true}},
+		{"key": "telegram.schedule", "value": map[string]any{"string": "*/30 * * * *"}},
+		{"key": "telegram.chats", "value": map[string]any{"strings": []string{"user123", "chat456"}}},
+		{"key": "telegram.exclude_chats", "value": map[string]any{"strings": []string{"channel789"}}},
+		{"key": "telegram.channels", "value": map[string]any{"boolean": true}},
 		{"key": "inline.enabled", "value": map[string]any{"boolean": true}},
 		{"key": "inline.schedule", "value": map[string]any{"string": "*/15 * * * *"}},
 		{"key": "inline.media", "value": map[string]any{"boolean": false}},
@@ -427,6 +433,11 @@ func TestPatchSettingsPersistsSafeScalarAndAttachmentPolicies(t *testing.T) {
 	assertions.Equal("direct", loaded.Beeper.MediaScope)
 	assertions.Equal(5, loaded.Beeper.MediaMaxParticipants)
 	assertions.Equal(80, loaded.Beeper.MaxMediaMB)
+	assertions.True(loaded.Telegram.Enabled)
+	assertions.Equal("*/30 * * * *", loaded.Telegram.Schedule)
+	assertions.Equal([]string{"user123", "chat456"}, loaded.Telegram.Chats)
+	assertions.Equal([]string{"channel789"}, loaded.Telegram.ExcludeChats)
+	assertions.True(loaded.Telegram.Channels)
 	assertions.Equal("none", loaded.Slack.MediaScope)
 	assertions.Equal(90, loaded.Slack.MaxMediaMB)
 	assertions.True(loaded.Inline.Enabled)

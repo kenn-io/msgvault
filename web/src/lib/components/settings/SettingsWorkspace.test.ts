@@ -1400,3 +1400,89 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);
 });
+
+it('clears a Telegram chat save block when Discard runs from another category', async () => {
+  const doc = settingsDoc();
+  doc.settings.push(
+    setting('telegram.chats', 'sources', 'string_array', ['chat22'], { label: 'Telegram chats' }),
+    setting('telegram.exclude_chats', 'sources', 'string_array', [], { label: 'Telegram excluded chats' }),
+  );
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (new URL(request.url).pathname === '/api/v1/telegram/chats') return Response.json({ chats: [], errors: [] });
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await fireEvent.click(await screen.findByRole('button', { name: /Choose chats/ }));
+  const row = (await screen.findAllByRole('button', { name: /chat22/ })).find(button => button.hasAttribute('aria-pressed'))!;
+  await fireEvent.click(row);
+  await screen.findByText(/Choose at least one of the chats to sync/, { selector: '[role="alert"]' });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', true));
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+  expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', false);
+});
+
+it('offers Discard after switching empty Telegram chat lists to only mode', async () => {
+  const doc = settingsDoc();
+  doc.settings.push(
+    setting('telegram.chats', 'sources', 'string_array', [], { label: 'Telegram chats' }),
+    setting('telegram.exclude_chats', 'sources', 'string_array', [], { label: 'Telegram excluded chats' }),
+  );
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (new URL(request.url).pathname === '/api/v1/telegram/chats') return Response.json({ chats: [], errors: [] });
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await fireEvent.click(await screen.findByRole('radio', { name: 'Only selected chats' }));
+  expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', true);
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  expect(screen.getByRole('radio', { name: 'All chats except selected' })).toHaveProperty('checked', true);
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+});
+
+function telegramConflictFixture(changeLists: boolean) {
+  const doc = settingsDoc();
+  doc.settings.push(
+    setting('telegram.chats', 'sources', 'string_array', [], { label: 'Telegram chats' }),
+    setting('telegram.exclude_chats', 'sources', 'string_array', [], { label: 'Telegram excluded chats' }),
+  );
+  const chats = [{ account: 'user1', key: 'chat22', type: 'group', title: 'Book Club' }];
+  let conflicts = 1;
+  return fixture(doc, request => {
+    if (new URL(request.url).pathname === '/api/v1/telegram/chats') return Response.json({ chats, errors: [] });
+    if (request.method === 'PATCH' && conflicts-- > 0) {
+      if (changeLists) doc.settings.find(item => item.key === 'telegram.chats')!.value = { strings: ['user33'] };
+      return Response.json({ error: 'conflict' }, { status: 412 });
+    }
+    return undefined;
+  });
+}
+
+async function excludeBookClubAndSave() {
+  await fireEvent.click(await screen.findByRole('button', { name: /Choose exceptions/ }));
+  const row = (await screen.findAllByRole('button', { name: /Book Club/ })).find(button => button.hasAttribute('aria-pressed'))!;
+  await fireEvent.click(row);
+  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/The settings changed on disk/);
+}
+
+it('keeps a Telegram chat selection when a reload leaves the chat lists unchanged', async () => {
+  const { client, operationsController, onStatusChange, seen } = telegramConflictFixture(false);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await excludeBookClubAndSave();
+  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(seen.filter(entry => entry.method === 'PATCH')).toHaveLength(2));
+  expect(seen.filter(entry => entry.method === 'PATCH').at(-1)!.body).toEqual({ updates: [
+    { key: 'telegram.exclude_chats', value: { strings: ['chat22'] } },
+  ] });
+});
+
+it('drops a Telegram chat selection when a reload changes the chat lists', async () => {
+  const { client, operationsController, onStatusChange } = telegramConflictFixture(true);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await excludeBookClubAndSave();
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
+  expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
+});

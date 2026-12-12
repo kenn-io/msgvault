@@ -69,9 +69,18 @@ Copy the values of the `KEY` column to `config.toml`:
 chats = ["user123456", "chat789012"]
 ```
 
+You can also choose chats in the Web UI, in **Settings > Sources > Telegram**.
+Select **All chats except selected** to skip some chats, or **Only selected
+chats** to sync only the chats that you select. The list shows the chats that msgvault already archived. To add the other
+chats of your accounts, click **Refresh chat list**: only then does msgvault
+ask Telegram. While a sync uses an account, the refresh cannot list its
+chats; try again when the sync ends.
+
 An empty `chats` means every chat. `exclude_chats` skips chats and wins over
-`chats`. A supergroup has a `channel` key but `TYPE` `group`; only `TYPE`
-`channel` (a broadcast channel) needs `channels = true`. See
+`chats`. A broadcast channel (`TYPE` `channel`) that `chats` lists always
+syncs. With an empty `chats`, broadcast channels sync only with
+`channels = true`. A supergroup has a `channel` key but `TYPE` `group`, and
+syncs like other groups. See
 [`[telegram]`](../configuration.md#telegram).
 
 ## Sync messages
@@ -112,8 +121,10 @@ enabled = true
 schedule = "*/30 * * * *"
 ```
 
-Restart a running daemon after you change `[telegram]`. Each run syncs every
-Telegram account, one after the other, with the same chat selection as
+You can also set these keys in **Settings > Sources > Telegram** in the Web
+UI. Restart a running daemon after you change
+`[telegram]`. Each run syncs every Telegram account, one after the other,
+with the same chat selection as
 `sync-telegram`. A scheduled run has no `--after` or `--limit`: a chat with no
 stored messages downloads its whole history. If Telegram asks an account to
 wait more than five minutes, that account pauses until the wait ends; the

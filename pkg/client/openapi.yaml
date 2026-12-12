@@ -17678,6 +17678,65 @@ components:
         - id
         - title
       type: object
+    TelegramChat:
+      properties:
+        account:
+          description: Identifier of the Telegram account, such as user123
+          type: string
+        key:
+          description: Chat key for telegram.chats and telegram.exclude_chats
+          type: string
+        title:
+          type: string
+        type:
+          enum:
+            - private
+            - bot
+            - saved
+            - group
+            - channel
+          type: string
+        username:
+          description: Public Telegram username, without @
+          type: string
+      required:
+        - account
+        - key
+        - type
+        - title
+      type: object
+    TelegramChatsAccountError:
+      properties:
+        account:
+          type: string
+        code:
+          description: "busy: a sync or another command holds the session; timeout: the refresh ran out of time; unavailable: Telegram or the session failed"
+          enum:
+            - busy
+            - timeout
+            - unavailable
+          type: string
+        message:
+          type: string
+      required:
+        - account
+        - code
+        - message
+      type: object
+    TelegramChatsResponse:
+      properties:
+        chats:
+          items:
+            $ref: "#/components/schemas/TelegramChat"
+          type: array
+        errors:
+          items:
+            $ref: "#/components/schemas/TelegramChatsAccountError"
+          type: array
+      required:
+        - chats
+        - errors
+      type: object
     TelemetryEventRequest:
       additionalProperties: false
       properties:
@@ -18432,7 +18491,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.92.0
+  version: 5.93.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -37014,6 +37073,60 @@ paths:
       security:
         - apiKey: []
       summary: Trigger account sync
+      tags:
+        - API
+  /api/v1/telegram/chats:
+    get:
+      operationId: listTelegramChats
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelegramChatsResponse"
+          description: OK
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: List the Telegram chats known locally, without contacting Telegram
+      tags:
+        - API
+  /api/v1/telegram/chats/refresh:
+    post:
+      operationId: refreshTelegramChats
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelegramChatsResponse"
+          description: OK
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: List the chats of Telegram accounts from Telegram
       tags:
         - API
   /api/v1/telemetry/events:

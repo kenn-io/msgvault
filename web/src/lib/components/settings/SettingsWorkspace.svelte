@@ -45,6 +45,7 @@
   import { localSearchState, localSearchLabels } from '../../settings/local-embeddings';
   import { overviewRows, type OverviewAction } from '../../settings/overview';
   import {
+    EDITED_WITH,
     LABELS,
     OPTION_LABELS,
     RAIL,
@@ -60,6 +61,8 @@
   import SecretField from './SecretField.svelte';
   import ProviderCredentialControl from './ProviderCredentialControl.svelte';
   import SettingField from './SettingField.svelte';
+  import TelegramChatPicker from './TelegramChatPicker.svelte';
+  import type { SelectionMode } from './SyncSelection.svelte';
   import type { OperationStatusAuthority } from '../../explore/models';
   import SettingsOverview from './SettingsOverview.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
@@ -198,7 +201,7 @@
   const categories: SettingsCategory[] = RAIL.map(({ id, label }) => ({ id, label }));
   const label = $derived(categories.find((candidate) => candidate.id === activeCategory)?.label ?? '');
   const layout = $derived(layoutCategory(activeCategory as CategoryID, settings, groups));
-  const dirtyCount = $derived(Object.keys(drafts).length + Object.keys(secretUpdates).length);
+  const dirtyCount = $derived(Object.keys(drafts).length + Object.keys(secretUpdates).length + blockedOnlyCount());
   const draftNeedsRestart = $derived(settings.some(setting => setting.restart_required && isDirty(setting.key)));
   const unsavedForms = provideUnsavedForms();
   const unsaved = $derived(dirtyCount > 0 || unsavedForms.any);
@@ -226,6 +229,21 @@
   }
   // An emptied number field is a draft in progress, not a value: it keeps the
   // row on, cannot be saved, and never stands in for the off value.
+  // Fields that cannot be saved yet, with the reason the save bar shows.
+  let saveBlocks = $state<Record<string, string>>({});
+  let selectionModes = $state<Record<string, SelectionMode | undefined>>({});
+  const saveBlock = $derived(Object.values(saveBlocks)[0]);
+  /** A blocked field with no draft, such as a mode switch on empty lists, still counts as a change so Discard shows. */
+  function blockedOnlyCount(): number {
+    return Object.keys(saveBlocks).filter((key) => !isFieldDirty(key)).length;
+  }
+  function blockSave(key: string, reason: string | undefined) {
+    if (saveBlocks[key] === reason) return;
+    const next = { ...saveBlocks };
+    if (reason) next[key] = reason;
+    else delete next[key];
+    saveBlocks = next;
+  }
   const incompleteDrafts = $derived(Object.entries(drafts).filter(([key, value]) => isIncompleteNumber(find(key), value)).length);
   const features = $derived(overviewRows(lanes, embeddingStatus, visualStatus, coverage));
 
@@ -355,7 +373,7 @@
       const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings({ ...client, signal }), inference.load(signal)]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
-      settings = document.settings;
+      adoptSettings(document.settings);
       groups = document.groups;
       providers = document.person_enrichment_providers ?? [];
       pendingRestart = document.pending_restart;
@@ -387,6 +405,24 @@
     }
     drafts = { ...drafts, [key]: value };
   }
+  // A chat selection is one edit of both lists and its mode. When the stored
+  // lists change under it, the edit no longer applies, so it is dropped and the
+  // picker shows the stored selection.
+  const SELECTION_KEYS = ['telegram.chats', 'telegram.exclude_chats'];
+  function storedSelection(list: readonly SettingState[]): string {
+    return JSON.stringify(SELECTION_KEYS.map((key) => {
+      const setting = list.find((candidate) => candidate.key === key);
+      return setting ? persistedValue(setting) : undefined;
+    }));
+  }
+  function adoptSettings(next: SettingState[]) {
+    if (storedSelection(settings) !== storedSelection(next)) {
+      drafts = Object.fromEntries(Object.entries(drafts).filter(([key]) => !SELECTION_KEYS.includes(key)));
+      selectionModes = {};
+      blockSave('telegram.chats', undefined);
+    }
+    settings = next;
+  }
   // After a reload that keeps local edits, drop the ones the daemon already
   // holds: a draft equal to the new persisted value, or a clear for a secret
   // that is no longer configured.
@@ -407,6 +443,8 @@
   }
   function discardChanges() {
     drafts = {};
+    selectionModes = {};
+    saveBlocks = {};
     secretUpdates = {};
   }
   // The save bar takes the focused button with it, so focus moves to the
@@ -421,6 +459,10 @@
   }
   function isDirty(key: string): boolean {
     return key in drafts || key in secretUpdates;
+  }
+  /** A field is changed when its setting, or a setting it also edits, is. */
+  function isFieldDirty(key: string): boolean {
+    return isDirty(key) || Object.entries(EDITED_WITH).some(([other, owner]) => owner === key && isDirty(other));
   }
 
   const APPEARANCE_FIELDS: Readonly<Record<string, keyof SavedAppearance>> = {
@@ -502,7 +544,7 @@
     return Object.hasOwn(drafts, `${credentialID}.endpoint`) ? 'Save endpoint settings first before changing this credential.' : '';
   }
   function providerSaved(document: SettingsDocument, nextETag: string) {
-    settings = document.settings;
+    adoptSettings(document.settings);
     providers = document.person_enrichment_providers ?? providers;
     pendingRestart = document.pending_restart;
     [etag, credentialETag] = [nextETag, document.credential_etag || credentialETag];
@@ -526,7 +568,10 @@
   function rowFields(row: string | readonly string[]): SettingState[] {
     return (typeof row === 'string' ? [row] : [...row])
       .map(find)
-      .filter((setting): setting is SettingState => setting !== undefined && !setting.read_only && visible(setting));
+      .filter((setting): setting is SettingState => setting !== undefined && !setting.read_only && visible(setting) && !Object.hasOwn(EDITED_WITH, setting.key));
+  }
+  function stringList(value: unknown): string[] {
+    return Array.isArray(value) ? value.map(String) : [];
   }
   function isSwitch(setting: SettingState): boolean {
     return setting.kind === 'boolean' && !(setting.options && setting.options.length > 0);
@@ -544,12 +589,12 @@
     <Button label="Discard and leave" tone="info" surface="solid" onclick={discardAndLeave} />
   {:else}
     <span class="unsaved" role="status">
-      {`${dirtyCount} unsaved ${dirtyCount === 1 ? 'change' : 'changes'}${incompleteDrafts > 0 ? '. Enter a number to save.' : draftNeedsRestart ? '.' : ''}`}
+      {`${dirtyCount} unsaved ${dirtyCount === 1 ? 'change' : 'changes'}${incompleteDrafts > 0 ? '. Enter a number to save.' : saveBlock ? `. ${saveBlock}` : draftNeedsRestart ? '.' : ''}`}
       {#if draftNeedsRestart}<span>Restart required after saving.</span>{/if}
     </span>
     <Button label="Discard" disabled={saving} onclick={discard} />
     <Button
-      disabled={saving || inference.busy || incompleteDrafts > 0}
+      disabled={saving || inference.busy || incompleteDrafts > 0 || saveBlock !== undefined}
       tone="info"
       surface="solid"
       label={saving ? 'Saving…' : 'Save changes'}
@@ -565,7 +610,7 @@
   <div
     class="setting"
     class:setting--switch={isSwitch(setting)}
-    class:setting--changed={isDirty(setting.key)}
+    class:setting--changed={isFieldDirty(setting.key)}
     data-setting-key={setting.key}
     tabindex="-1"
   >
@@ -605,6 +650,19 @@
               : undefined}
           />
           {/if}
+        {:else if setting.key === 'telegram.chats'}
+          {@const excludeSetting = find('telegram.exclude_chats')}
+          <TelegramChatPicker
+            {client}
+            included={stringList(currentValue(setting))}
+            excluded={excludeSetting ? stringList(currentValue(excludeSetting)) : []}
+            bind:mode={selectionModes[setting.key]}
+            onchange={(included, excluded) => {
+              setDraft('telegram.chats', included);
+              if (excludeSetting) setDraft('telegram.exclude_chats', excluded);
+            }}
+            onblock={(reason) => blockSave(setting.key, reason)}
+          />
         {:else}
           <SettingField
             {setting}
@@ -617,7 +675,7 @@
       </div>
       {#if setting.validation?.hint}<small class="setting__hint">{setting.validation.hint}</small>{/if}
     {/if}
-    {#if isDirty(setting.key)}<span class="kit-sr-only"> (unsaved)</span>{/if}
+    {#if isFieldDirty(setting.key)}<span class="kit-sr-only"> (unsaved)</span>{/if}
   </div>
 {/snippet}
 

@@ -2,6 +2,7 @@ package telegramsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -33,12 +34,34 @@ type Dialog struct {
 	usernameKnown bool
 }
 
+// ErrSessionBusy reports that another operation, such as a sync, holds the
+// session of the account.
+var ErrSessionBusy = errors.New("another operation is using the Telegram session")
+
 func WithSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
 	return WithSessionLock(ctx, tokensDir, userID, func() error {
 		return withCooldown(tokensDir, userID, time.Now, func() error {
 			return runSession(ctx, tokensDir, userID, appVersion, fn)
 		})
 	})
+}
+
+// WithSessionWithin is WithSession that waits at most wait for the session
+// lock and then returns ErrSessionBusy.
+func WithSessionWithin(ctx context.Context, wait time.Duration, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
+	lockCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	entered := false
+	err := WithSessionLock(lockCtx, tokensDir, userID, func() error {
+		entered = true
+		return withCooldown(tokensDir, userID, time.Now, func() error {
+			return runSession(ctx, tokensDir, userID, appVersion, fn)
+		})
+	})
+	if !entered && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return ErrSessionBusy
+	}
+	return err
 }
 
 func runSession(ctx context.Context, tokensDir string, userID int64, appVersion string, fn func(context.Context, *tg.Client) error) error {
@@ -174,7 +197,7 @@ func selectDialogs(all []Dialog, chats, exclude []string, channels bool) []Dialo
 		switch {
 		case skip[d.Key]:
 		case len(include) > 0 && !include[d.Key]:
-		case d.Type == DialogChannel && !channels:
+		case d.Type == DialogChannel && !channels && !include[d.Key]:
 		default:
 			out = append(out, d)
 		}

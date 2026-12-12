@@ -4365,6 +4365,18 @@ type TriggerSyncResponseJSON = TriggerSyncResponse
 
 type TriggerSyncErrorResponse = ErrorResponse
 
+type ListTelegramChatsResponse = TelegramChatsResponse
+
+type ListTelegramChatsErrorResponse = ErrorResponse
+
+type ListTelegramChatsErrorResponseJSON = ErrorResponse
+
+type RefreshTelegramChatsResponse = TelegramChatsResponse
+
+type RefreshTelegramChatsErrorResponse = ErrorResponse
+
+type RefreshTelegramChatsErrorResponseJSON = ErrorResponse
+
 type CaptureTelemetryEventResponse = TelemetryEventResponse
 
 type GetTextAggregatesResponse = AggregateResponse
@@ -8451,6 +8463,24 @@ type TriggerSyncResp struct {
 	StatusCode   int
 	JSON202      *TriggerSyncResponseJSON
 	JSONDefault  *TriggerSyncErrorResponse
+}
+
+type ListTelegramChatsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ListTelegramChatsResponse
+	JSON503      *ListTelegramChatsErrorResponse
+	JSONDefault  *ListTelegramChatsErrorResponseJSON
+}
+
+type RefreshTelegramChatsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *RefreshTelegramChatsResponse
+	JSON503      *RefreshTelegramChatsErrorResponse
+	JSONDefault  *RefreshTelegramChatsErrorResponseJSON
 }
 
 type CaptureTelemetryEventResp struct {

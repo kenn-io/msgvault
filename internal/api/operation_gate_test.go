@@ -807,6 +807,25 @@ func TestOperationGateMessageTagsExactRoute(t *testing.T) {
 	}
 }
 
+func TestOperationGateMiddlewareSkipsTelegramChatsRefreshWhileGateHeld(t *testing.T) {
+	t.Parallel()
+	gate := NewSerialOperationGate()
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault sync-telegram")
+	require.True(t, ok, "occupy operation gate")
+	defer release()
+
+	called := false
+	handler := operationGateMiddleware(gate, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodPost, telegramChatsRefreshPath, http.NoBody))
+
+	assert.True(t, called, "Telegram chat refresh should bypass the held operation gate")
+	assert.Equal(t, http.StatusOK, resp.Code)
+}
+
 func TestOperationGateMiddlewareSkipsCardDAVAccountTestWhileGateHeld(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
 	require := require.New(t)
 	assert := assert.New(t)
@@ -868,7 +887,7 @@ func TestReadOnlyPostRoutePatternsMatchExplorationRoutes(t *testing.T) {
 	meetingContextPath := "/api/v1/meetings/context"
 	meetingMetricsPath := "/api/v1/meetings/metrics"
 
-	expected := []string{remoteImagePath, cardDAVAccountTestPath, completionPath, kataEvidencePreparePath, "/api/v1/saved-views/{id}/run", messageTagsPath, "/api/v1/people/delivery-policy/read", meetingActionsPath, meetingContextPath, meetingMetricsPath, "/api/v1/sources/{source_id}/account-attribution/repair", "/api/v1/messages/{id}/archive"}
+	expected := []string{remoteImagePath, cardDAVAccountTestPath, telegramChatsRefreshPath, completionPath, kataEvidencePreparePath, "/api/v1/saved-views/{id}/run", messageTagsPath, "/api/v1/people/delivery-policy/read", meetingActionsPath, meetingContextPath, meetingMetricsPath, "/api/v1/sources/{source_id}/account-attribution/repair", "/api/v1/messages/{id}/archive"}
 	for path, item := range doc.Paths {
 		if item.Post != nil && slices.Contains(item.Post.Tags, "Exploration") {
 			expected = append(expected, path)
