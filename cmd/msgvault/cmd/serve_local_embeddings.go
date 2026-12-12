@@ -129,11 +129,46 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		DownloadBytes: status.DownloadBytes, Upgrade: upgrade, Phase: "idle"}, nil
 }
 
-// builtinSwitchPending reports a built-in Nomic setup waiting to move to Arctic
-// XS: the config still holds the stock Nomic recipe, or it already names Arctic
-// while the active index is still the stock Nomic one because the build failed
-// or stopped. A config with no active index has nothing to rebuild, so the
-// overview's Build index button recovers it.
+// refuseNewerActiveGeneration fails when the active index differs from the
+// fingerprint and uses an unknown or newer embedding policy.
+func refuseNewerActiveGeneration(ctx context.Context, backend vector.Backend, fingerprint string) error {
+	active, err := backend.ActiveGeneration(ctx)
+	if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
+		return fmt.Errorf("lookup active generation: %w", err)
+	}
+	if err == nil && active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
+		return fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+	}
+	return nil
+}
+
+// refuseNewerBuilding fails when an unfinished index differs from the
+// fingerprint and uses an unknown or newer embedding policy.
+func refuseNewerBuilding(building *vector.Generation, fingerprint string) error {
+	if building != nil && building.Fingerprint != fingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
+		return fmt.Errorf("unfinished generation %d uses an unknown or newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
+	}
+	return nil
+}
+
+// refuseNewerGenerations applies both checks the setup-if-needed build makes,
+// so a caller can refuse before it changes anything.
+func refuseNewerGenerations(ctx context.Context, backend vector.Backend, fingerprint string) error {
+	if err := refuseNewerActiveGeneration(ctx, backend, fingerprint); err != nil {
+		return err
+	}
+	building, err := backend.BuildingGeneration(ctx)
+	if err != nil {
+		return fmt.Errorf("lookup building generation: %w", err)
+	}
+	return refuseNewerBuilding(building, fingerprint)
+}
+
+// builtinSwitchPending reports whether Settings offers the move to Arctic XS:
+// the config holds the stock Nomic recipe, or it already names Arctic XS while
+// the active index is still the stock Nomic one, or while no index is active and
+// an unfinished build waits after an interrupted switch. It decides visibility
+// only; the click refuses an index from a newer msgvault.
 func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector.Backend) bool {
 	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
 		return false
@@ -145,6 +180,10 @@ func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector
 		return false
 	}
 	active, err := backend.ActiveGeneration(ctx)
+	if errors.Is(err, vector.ErrNoActiveGeneration) {
+		building, err := backend.BuildingGeneration(ctx)
+		return err == nil && building != nil
+	}
 	return err == nil && strings.HasPrefix(active.Fingerprint, setupOllamaTextModel+":768:") && active.Fingerprint != cfg.GenerationFingerprint()
 }
 
@@ -248,7 +287,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	deps := defaultSetupProvidersDeps(ctx)
 	deps.lookupEnv = func(string) (string, bool) { return "", false }
-	deps.localEndpoint = localEmbeddingEndpointRestarting
+	deps.localEndpoint = localEmbeddingEndpoint
 	var detection setupDetection
 	if named != nil {
 		detection.server = named
@@ -284,6 +323,12 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	var builtinEndpoint string
 	if lane.local && !startup {
+		// Refuse before downloading or saving anything.
+		if live != nil {
+			if err := refuseNewerGenerations(ctx, live.Backend, nextConfig.Vector.GenerationFingerprint()); err != nil {
+				return err
+			}
+		}
 		model := nextConfig.Vector.Embeddings.Model
 		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
@@ -434,7 +479,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	case !startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint):
 		// A switch keeps a newer msgvault's active index, retires an unfinished
 		// build of another model, and resumes a matching one.
-		args = append(args, "--full-rebuild", "--setup-if-needed")
+		args = append(args, "--setup-if-needed")
 	}
 	return run(args...)
 }

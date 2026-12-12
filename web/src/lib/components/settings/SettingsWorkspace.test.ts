@@ -1434,7 +1434,7 @@ describe('switching the built-in model', () => {
     await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
   });
 
-  it('offers Build index, not Switch, once the config names the new model but no index exists', async () => {
+  it('offers Build index, not Switch, when the status reports no pending switch', async () => {
     const { client, operationsController, seen } = fixture(settingsDoc(), request => {
       const path = new URL(request.url).pathname;
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });

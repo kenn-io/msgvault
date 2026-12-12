@@ -874,3 +874,14 @@ func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
 		})
 	}
 }
+
+// A remote Arctic XS server and the built-in one hold the same index when the recipe matches.
+func TestGenerationFingerprintIgnoresWhereArcticXSRuns(t *testing.T) {
+	recipe := func(localOnly bool, endpoint string) *Config {
+		return &Config{Embeddings: EmbeddingsConfig{
+			Model: "snowflake-arctic-embed-xs", Dimension: 384, MaxInputChars: 510,
+			QueryPrefix: "Represent this sentence for searching relevant passages: ", LocalOnly: localOnly, Endpoint: endpoint,
+		}}
+	}
+	assert.Equal(t, recipe(false, "http://127.0.0.1:4600/v1").GenerationFingerprint(), recipe(true, "").GenerationFingerprint())
+}

@@ -222,3 +222,40 @@ func TestChunkText(t *testing.T) {
 		}
 	})
 }
+
+// Arctic XS windows hold 510 runes, so the 64-window cap reaches a limited part of a long message.
+func TestChunkTextReachOfArcticXSWindows(t *testing.T) {
+	const window, spans = 510, 64
+	overlap := chunkOverlapFor(window)
+	// A paragraph break at the start of each window's back quarter is the worst
+	// case: every window advances 367 runes.
+	softBreaks := func(n int) string {
+		text := []rune(strings.Repeat("a", n))
+		for at := window * 3 / 4; at+2 <= n; at += 367 {
+			text[at], text[at+1] = '\n', '\n'
+		}
+		return string(text)
+	}
+	for _, tc := range []struct {
+		name    string
+		text    string
+		dropped bool
+	}{
+		{"soft breaks inside the reach", softBreaks(23000), false},
+		{"soft breaks past the reach", softBreaks(24000), true},
+		{"hard cuts inside the reach", strings.Repeat("a", 31500), false},
+		{"hard cuts past the reach", strings.Repeat("a", 31700), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, dropped := ChunkText(tc.text, window, overlap, spans)
+			assert.Equal(t, tc.dropped, dropped)
+			assert.LessOrEqual(t, len(got), spans)
+			for _, span := range got {
+				assert.LessOrEqual(t, utf8.RuneCountInString(span.Text), window)
+			}
+			if tc.dropped {
+				assert.Len(t, got, spans)
+			}
+		})
+	}
+}

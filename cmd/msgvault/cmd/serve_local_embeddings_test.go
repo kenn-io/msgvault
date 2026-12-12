@@ -1061,7 +1061,7 @@ func TestLocalEmbeddingsSwitchesStockNomicToArcticXS(t *testing.T) {
 	assert.Equal(t, []string{embedlocal.ArcticXSModel}, f.installed)
 	assert.Equal(t, nomic, duringBuild, "the Nomic index keeps answering until the swap")
 	require.Len(t, f.runner.calls, builds+1)
-	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--full-rebuild", "--setup-if-needed"}, f.runner.calls[builds])
+	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[builds])
 	assert.Contains(t, f.models, embedlocal.ArcticXSModel)
 
 	info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
@@ -1112,7 +1112,7 @@ func TestLocalEmbeddingsResumesAFailedSwitch(t *testing.T) {
 	assert.Equal(t, string(before), string(after))
 	assert.Equal(t, []string{embedlocal.ArcticXSModel}, f.installed)
 	require.Len(t, f.runner.calls, 1)
-	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--full-rebuild", "--setup-if-needed"}, f.runner.calls[0])
+	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
 	assert.Equal(t, loaded.Vector.GenerationFingerprint(), f.activeFingerprint(t))
 	status, err = f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
@@ -1136,6 +1136,24 @@ func TestLocalEmbeddingsSwitchRetiresAnUnfinishedNomicBuild(t *testing.T) {
 	assert.Nil(t, building)
 }
 
+// requireSwitchRefused clicks Switch and checks it fails with the newer-policy
+// message before it downloads, saves, or builds anything.
+func (f *localActivationFixture) requireSwitchRefused(t *testing.T, message string) {
+	t.Helper()
+	status, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	assert.True(t, status.Upgrade, "the row still offers Switch")
+	before, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	builds := len(f.runner.calls)
+	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), message)
+	after, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Zero(t, f.installs)
+	assert.Len(t, f.runner.calls, builds)
+}
+
 func TestLocalEmbeddingsSwitchKeepsANewerActiveIndex(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.useStockNomic(t, false, nil)
@@ -1143,13 +1161,102 @@ func TestLocalEmbeddingsSwitchKeepsANewerActiveIndex(t *testing.T) {
 	newer, err := backend.CreateGeneration(f.ctx, "future", 4, "future:4:p99-111111:c100:e99")
 	require.NoError(t, err)
 	require.NoError(t, backend.ActivateGeneration(f.ctx, newer, true))
-	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "unknown or newer embedding policy")
+	f.requireSwitchRefused(t, "active generation")
 	active, err := backend.ActiveGeneration(f.ctx)
 	require.NoError(t, err)
 	assert.Equal(t, newer, active.ID)
 	building, err := backend.BuildingGeneration(f.ctx)
 	require.NoError(t, err)
 	assert.Nil(t, building)
+}
+
+func TestLocalEmbeddingsSwitchKeepsANewerUnfinishedIndex(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, false, nil)
+	backend := f.handle.vf.Backend
+	newer, err := backend.CreateGeneration(f.ctx, "future", 4, "future:4:p99-111111:c100:e99")
+	require.NoError(t, err)
+	f.requireSwitchRefused(t, "unfinished generation")
+	building, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	assert.Equal(t, newer, building.ID)
+}
+
+func TestLocalEmbeddingsSwitchResumesAnUnfinishedArcticXSBuild(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, false, func(v map[string]any) {
+		v["model"], v["dimension"], v["document_prefix"], v["query_prefix"], v["max_input_chars"] = embedlocal.ArcticXSModel, 384, "", "", 510
+	})
+	backend := f.handle.vf.Backend
+	status, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	assert.False(t, status.Upgrade, "no unfinished build yet")
+	unfinished, err := backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
+	require.NoError(t, err)
+	status, err = f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	assert.True(t, status.Upgrade, "an interrupted build offers Switch")
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.Len(t, f.runner.calls, 1)
+	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, unfinished, active.ID, "the unfinished build was resumed, not replaced")
+}
+
+// oldServerFixture makes the built-in server look like one an older kit started:
+// every lookup fails with RestartRequiredError until the stop function runs.
+func (f *localActivationFixture) oldServerFixture(t *testing.T) (stops *int) {
+	t.Helper()
+	inner, stopped := localEmbeddingEndpoint, false
+	stops = new(int)
+	localEmbeddingEndpoint = func(ctx context.Context, opts embedlocal.Options) (string, error) {
+		if !stopped {
+			return "", &embedlocal.RestartRequiredError{PID: 42}
+		}
+		return inner(ctx, opts)
+	}
+	oldStop := stopLocalEmbeddingServer
+	stopLocalEmbeddingServer = func(context.Context, string, int) error {
+		*stops++
+		stopped = true
+		return nil
+	}
+	t.Cleanup(func() { stopLocalEmbeddingServer = oldStop })
+	return stops
+}
+
+func TestLocalEmbeddingsSwitchLeavesAnOldServerAloneWhenTheDownloadFails(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, true, nil)
+	stops := f.oldServerFixture(t)
+	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		return embedlocal.Installation{}, errors.New("download interrupted")
+	}
+	before, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "download interrupted")
+	after, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Zero(t, *stops, "detection and a failed install never stop the shared server")
+}
+
+func TestLocalEmbeddingsSwitchStopsAnOldServerOnceAfterTheInstall(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, true, nil)
+	stops := f.oldServerFixture(t)
+	installed := f.controller.install
+	var stopsAtInstall = -1
+	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		stopsAtInstall = *stops
+		return installed(ctx, opts)
+	}
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Zero(t, stopsAtInstall, "the server was still running during the download")
+	assert.Equal(t, 1, *stops)
+	assert.True(t, strings.HasPrefix(f.activeFingerprint(t), embedlocal.ArcticXSModel+":"))
 }
 
 func TestLocalEmbeddingsSwitchNeedsAnIndexOnlyForTheStockRecipe(t *testing.T) {

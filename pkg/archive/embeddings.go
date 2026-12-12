@@ -155,7 +155,7 @@ func openEmbeddings(ctx context.Context, st *store.Store, settings *Embeddings, 
 		return unavailable(errors.New("embedding storage is missing"))
 	}
 	client := embed.NewClient(embed.Config{Kit: settings.Client, Model: cfg.Embeddings.Model, Dimension: cfg.Embeddings.Dimension})
-	worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: st.DB(), MainDB: st.DB(), Store: st, Client: client, Preprocess: embed.PreprocessConfigFor(cfg), MaxInputChars: cfg.Embeddings.MaxInputChars, MaxSpans: embed.EmbeddingChunkPolicyFor(cfg.Embeddings).MaxSpans, BatchSize: cfg.Embeddings.BatchSize, Rebind: st.Rebind, LastModifiedExpr: "m.last_modified", Recorder: st, Diagnostics: st})
+	worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: st.DB(), MainDB: st.DB(), Store: st, Client: client, Preprocess: embed.PreprocessConfigFor(cfg), MaxInputChars: cfg.Embeddings.MaxInputChars, BatchSize: cfg.Embeddings.BatchSize, Rebind: st.Rebind, LastModifiedExpr: "m.last_modified", Recorder: st, Diagnostics: st})
 	engine := hybrid.NewEngine(backend, st.DB(), client, hybrid.Config{ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: cfg.Search.RRFK, KPerSignal: cfg.Search.KPerSignal, SubjectBoost: cfg.Search.SubjectBoost, Rebind: st.Rebind})
 	return &embeddingRuntime{backend: backend, config: cfg, engine: engine, worker: worker}, nil
 }

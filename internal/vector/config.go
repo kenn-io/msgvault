@@ -215,11 +215,6 @@ func (f EmbeddingAPIFormat) PerMessage() bool {
 	return f == APIFormatOpenAI || f == APIFormatKit
 }
 
-// BuiltinArcticXS reports whether the recipe uses Arctic XS on the shared local server.
-func (e EmbeddingsConfig) BuiltinArcticXS() bool {
-	return e.LocalOnly && e.Model == embedlocal.ArcticXSModel
-}
-
 // LocalCompatible reports whether the shared local server supports this recipe.
 func (e EmbeddingsConfig) LocalCompatible() bool {
 	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Model == "" {

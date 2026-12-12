@@ -611,7 +611,7 @@ func TestWorker_SkipsInvisibleOnlyContent(t *testing.T) {
 		},
 		{
 			name:          "only blank windows retained",
-			messages:      []message{{text: strings.Repeat(blankWindow, chunkSpanCap(8)+1) + "visible tail"}},
+			messages:      []message{{text: strings.Repeat(blankWindow, maxSpansPerMessage+1) + "visible tail"}},
 			maxInputChars: 8,
 			want:          [][]string{},
 			wantSucceeded: 0,
