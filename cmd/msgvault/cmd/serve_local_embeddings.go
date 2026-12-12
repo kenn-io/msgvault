@@ -67,20 +67,6 @@ func (e localEmbeddingsConflictError) Unwrap() error {
 	return e.cause
 }
 
-func (c *localEmbeddingsController) loadSavedConfig(retry bool) (config.ConfigFile, *config.Config, error) {
-	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
-	if err != nil {
-		return snapshot, nil, err
-	}
-	loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
-	if err == nil && retry && !loaded.Vector.Enabled {
-		err = errors.New("Search by meaning is disabled in the saved settings.") //nolint:revive,staticcheck // Displayed in Settings.
-	} else if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
-		err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
-	}
-	return snapshot, loaded, err
-}
-
 func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbeddingsStatus, error) {
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return api.LocalEmbeddingsStatus{}, errors.New(unavailable)
@@ -94,18 +80,15 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	followed, followedURL := c.followed, c.followedURL
 	c.handle.mu.Unlock()
 	if missingRuntime {
-		cfg = c.state.cfg.Vector
-		if !cfg.Enabled {
-			snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
-			if err != nil {
-				return api.LocalEmbeddingsStatus{}, err
-			}
-			loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
-			if err != nil {
-				return api.LocalEmbeddingsStatus{}, err
-			}
-			cfg = loaded.Vector
+		snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+		if err != nil {
+			return api.LocalEmbeddingsStatus{}, err
 		}
+		loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
+		if err != nil {
+			return api.LocalEmbeddingsStatus{}, err
+		}
+		cfg = loaded.Vector
 	}
 	configured := textProviderConfigured(cfg)
 	var running bool
@@ -243,7 +226,16 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		copy.Vector = live.Cfg
 		loaded = &copy
 	} else {
-		snapshot, loaded, err = c.loadSavedConfig(retry)
+		snapshot, err = config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+		if err != nil {
+			return err
+		}
+		loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
+		if err == nil && retry && !loaded.Vector.Enabled {
+			err = errors.New("Search by meaning is disabled in the saved settings.") //nolint:revive,staticcheck // Displayed in Settings.
+		} else if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
+			err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
+		}
 		if err != nil {
 			return err
 		}

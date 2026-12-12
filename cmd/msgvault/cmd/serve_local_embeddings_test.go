@@ -66,10 +66,6 @@ func (r *localBuildTestRunner) RunCLICommand(ctx context.Context, req api.CLIRun
 	if err != nil {
 		return err
 	}
-	if published, ok := api.PublishedVectorConfig(ctx); ok && published.Enabled && !textProviderConfigured(cfg.Vector) {
-		cfg.Vector.Enabled = published.Enabled
-		cfg.Vector.Embeddings = published.Embeddings
-	}
 	if !assert.Equal(r.t, r.home, cfg.HomeDir) {
 		return errors.New("unexpected test config home")
 	}
