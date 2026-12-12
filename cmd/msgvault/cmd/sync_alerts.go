@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
@@ -40,11 +41,15 @@ type syncAttemptState struct {
 }
 
 func isSyncAttemptFailure(ctx context.Context, err error) bool {
-	return err != nil &&
-		ctx.Err() == nil &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, jobctx.ErrYieldedToWaiter) &&
-		!errors.Is(err, jobctx.ErrRunBudgetExceeded)
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	err = jobctx.ErrorAfterYield(ctx, err,
+		scheduler.ErrReschedule,
+		scheduler.ErrDeferUntilNextTrigger,
+		jobctx.ErrRunBudgetExceeded,
+	)
+	return err != nil && !errors.Is(err, context.Canceled)
 }
 
 // newSyncAttempts builds the daemon's failing-source monitor. The monitor's
