@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -86,6 +87,7 @@ func (r *localBuildTestRunner) RunCLICommand(ctx context.Context, req api.CLIRun
 }
 
 type localActivationFixture struct {
+	endpoint      *httptest.Server
 	cfg           *config.Config
 	store         *store.Store
 	state         *invocation
@@ -163,6 +165,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
 	}))
 	t.Cleanup(endpoint.Close)
+	f.endpoint = endpoint
 	oldEndpoint, oldDir := localEmbeddingEndpoint, localEmbeddingsDir
 	localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
 		if !opts.SkipOllama && !f.ollamaTags {
@@ -1210,4 +1213,97 @@ func TestGraniteMigrationWithoutActiveIndexPublishesBeforeBuild(t *testing.T) {
 		return failure
 	})
 	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
+}
+
+func TestReviewSearchSurvivesOldServerRestart(t *testing.T) {
+	f := stockNomicFixture(t)
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear orchard.")
+	require.NoError(t, err)
+	dir, err := localEmbeddingsDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	ping := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: "1"}))
+	t.Cleanup(ping.Close)
+	ep, err := daemon.ParseEndpoint(ping.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, "1", ep))
+	require.NoError(t, err)
+	replacement := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []string `json:"input"`
+		}
+		_ = json.UnmarshalRead(r.Body, &body)
+		_ = writeFakeEmbeddingResponse(w, len(body.Input), 384)
+	}))
+	t.Cleanup(replacement.Close)
+	oldStop, oldInspect, oldEndpoint := stopLocalEmbeddingServer, inspectLocalEmbeddingInstallation, localEmbeddingEndpoint
+	t.Cleanup(func() {
+		stopLocalEmbeddingServer, inspectLocalEmbeddingInstallation, localEmbeddingEndpoint = oldStop, oldInspect, oldEndpoint
+	})
+	stopped := false
+	stopLocalEmbeddingServer = func(context.Context, string, int) error { stopped = true; f.endpoint.Close(); return nil }
+	inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return replacement.URL + "/v1", nil }
+	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		return embedlocal.Installation{DataDir: dir, Executable: "installed"}, nil
+	}
+	failure := errors.New("stop test build")
+	f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
+		assert.False(t, stopped, "the Nomic server should keep running during the build")
+		_, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+		assert.NoError(t, err, "Nomic search during Granite build")
+		return failure
+	})
+	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
+}
+
+func TestGraniteMigrationPreservesConcurrentEmbeddingConfig(t *testing.T) {
+	f := stockNomicFixture(t)
+	old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	var saved []byte
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"query_prefix": "user query: "}}})
+		require.NoError(t, err)
+		saved, err = os.ReadFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		return runner.RunCLICommand(ctx, req, emit)
+	})
+	err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	require.ErrorIs(t, err, config.ErrConfigConflict)
+	current, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, old.ID, current.ID, "the Nomic index should remain active")
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, saved, contents, "the user's saved configuration should remain untouched")
+}
+
+func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
+	f := stockNomicFixture(t)
+	backend := f.handle.vf.Backend
+	old, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	scoped := f.handle.vf.Cfg
+	scoped.Embed.Scope.SourceIDs = []int64{123}
+	id, err := backend.CreateGeneration(f.ctx, scoped.Embeddings.Model, scoped.Embeddings.Dimension, scoped.GenerationFingerprint())
+	require.NoError(t, err)
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	_ = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	building, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	if assert.NotNil(t, building, "the user's scoped rebuild should remain available") {
+		assert.Equal(t, id, building.ID)
+	}
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, old.ID, active.ID, "the Nomic index should remain active")
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	assert.NoError(t, err)
+	assert.NotEmpty(t, results)
 }
