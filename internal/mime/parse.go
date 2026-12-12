@@ -363,6 +363,12 @@ func parseMediaTypeLenient(value string) (
 ) {
 	mediaType, params, invalidParams, err = mediatype.Parse(value)
 	if err == nil {
+		// HTML is a leaf even with a stray boundary parameter. enmime decodes
+		// it as such but otherwise reports content loss on its parent. Ignore
+		// only this unused parsed parameter; RAW and decoding errors are intact.
+		if mediaType == "text/html" {
+			delete(params, "boundary")
+		}
 		return mediaType, params, invalidParams, nil
 	}
 
