@@ -42,47 +42,24 @@ export function parseSearchCoverage(value: unknown): SearchCoverageValue | undef
   return candidate as SearchCoverageValue;
 }
 
-export type SearchModeStorage = Pick<Storage, 'getItem' | 'setItem'>;
-
 export const SEARCH_MODE_PREFERENCE_KEY = 'msgvault-search-mode';
 export const SEARCH_MODES: readonly ExploreSearchMode[] = ['full_text', 'semantic', 'hybrid'];
-
-export function availableSearchModeStorage(): SearchModeStorage | null {
-  return {
-    getItem: (key) => new Setting<ExploreSearchMode | undefined>(key, undefined, { parse: parseSearchMode }).value ?? null,
-    setItem: (key, value) => {
-      const mode = parseSearchMode(value);
-      if (mode) new Setting<ExploreSearchMode | undefined>(key, undefined, { parse: parseSearchMode }).set(mode);
-    }
-  };
-}
 
 export function parseSearchMode(value: unknown): ExploreSearchMode | undefined {
   return SEARCH_MODES.includes(value as ExploreSearchMode) ? (value as ExploreSearchMode) : undefined;
 }
 
-export function loadRememberedSearchMode(storage: SearchModeStorage | null): ExploreSearchMode | undefined {
-  try {
-    return parseSearchMode(storage?.getItem(SEARCH_MODE_PREFERENCE_KEY));
-  } catch {
-    return undefined;
-  }
-}
+export const searchModePreference = new Setting<ExploreSearchMode | undefined>(SEARCH_MODE_PREFERENCE_KEY, undefined, { parse: parseSearchMode });
 
-export function rememberSearchMode(mode: ExploreSearchMode, storage: SearchModeStorage | null): void {
-  try {
-    storage?.setItem(SEARCH_MODE_PREFERENCE_KEY, mode);
-  } catch {
-    // Storage may be disabled. URL state remains authoritative for this view.
-  }
+export function rememberSearchMode(mode: ExploreSearchMode): void {
+  searchModePreference.set(mode);
 }
 
 export function resolveInitialSearchMode(
   explicitURLMode: ExploreSearchMode | undefined,
-  storage: SearchModeStorage | null,
   configuredDefault?: ExploreSearchMode,
 ): ExploreSearchMode {
-  return explicitURLMode ?? loadRememberedSearchMode(storage) ?? configuredDefault ?? 'full_text';
+  return explicitURLMode ?? searchModePreference.value ?? configuredDefault ?? 'full_text';
 }
 
 export function explicitSearchModeFromURL(search: string, parameter = 'explore'): ExploreSearchMode | undefined {

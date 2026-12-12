@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import SplitPane from './SplitPane.svelte';
 import { splitHandleSize } from './split-handle';
+import { savedSplitSizes } from './split-size.svelte';
 
 const observers = new Map<Element, ResizeObserverCallback>();
 
@@ -26,6 +27,7 @@ vi.stubGlobal('ResizeObserver', ResizeObserverMock);
 
 afterEach(() => {
   localStorage.clear();
+  savedSplitSizes.clear();
   observers.clear();
 });
 
@@ -43,6 +45,22 @@ function reportWidth(target: Element, width: number): void {
 }
 
 describe('SplitPane', () => {
+  it('keeps each pane width when storage is full and the orientation changes', async () => {
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      const pane = render(SplitPane, { props: { storageKey: 'test:right', ariaLabel: 'Resize', initialSize: 360 } });
+      await fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize' }), { key: 'ArrowRight' });
+      expect((pane.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('384px');
+      await pane.rerender({ storageKey: 'test:below', ariaLabel: 'Resize', orientation: 'vertical', initialSize: 360 });
+      await pane.rerender({ storageKey: 'test:right', ariaLabel: 'Resize', orientation: 'horizontal', initialSize: 360 });
+      expect((pane.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('384px');
+      pane.unmount();
+      const reopened = render(SplitPane, { props: { storageKey: 'test:right', ariaLabel: 'Resize', initialSize: 360 } });
+      expect((reopened.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('384px');
+    } finally {
+      setItem.mockRestore();
+    }
+  });
   it('uses the default size for an empty saved size', () => {
     localStorage.setItem('archive:test-split', '');
     const { container } = render(SplitPane, {

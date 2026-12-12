@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { overlayScrollbars, Setting, SplitResizeHandle, type SplitResizeEvent } from '@kenn-io/kit-ui';
+  import { overlayScrollbars, SplitResizeHandle, type SplitResizeEvent } from '@kenn-io/kit-ui';
   import { untrack, type Snippet } from 'svelte';
   import { splitHandleSize } from './split-handle';
+  import { savedSplitSize } from './split-size.svelte';
 
   interface Props {
     ariaLabel: string;
@@ -52,14 +53,7 @@
   const minSized = $derived(vertical ? minSecondary ?? 160 : minPrimary);
   const minOther = $derived(vertical ? minPrimary : minSecondary ?? 320);
 
-  let savedSize: Setting<number | undefined>;
-  const sizeCodec = {
-    parse(text: string): number | undefined {
-      if (!text.trim()) return undefined;
-      const size = Number(text);
-      return Number.isFinite(size) && size >= 0 ? size : undefined;
-    }
-  };
+  let savedSize = untrack(() => savedSplitSize(storageKey));
 
   let host = $state<HTMLDivElement>();
   let sizedSize = $state(untrack(() => initialSize));
@@ -122,7 +116,7 @@
     void storageKey;
     if (!target) return;
     untrack(() => {
-      savedSize = new Setting<number | undefined>(storageKey, undefined, sizeCodec);
+      savedSize = savedSplitSize(storageKey);
       const stored = savedSize.value;
       userSized = stored !== undefined;
       sizedSize = stored ?? initialSize;
