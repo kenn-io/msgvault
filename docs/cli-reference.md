@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-11"
+last_edited: "2026-12-12"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -6989,8 +6989,11 @@ parts with identical bytes still count separately, whereas older rows without
 part keys cannot verify duplicate occurrence counts.
 
 An `inconclusive` raw MIME result means stored MIME is missing, empty,
-undecodable, unparseable, or larger than the 64 MiB decompression limit. Repair
-fetches fresh MIME from Gmail and requires it to parse cleanly; if fetching,
+undecodable, unparseable, parsed with content loss, or larger than the 64 MiB
+decompression limit. A partial parse cannot certify consistency even when the
+stored projections match it; demonstrated field mismatches still take precedence
+over parsing uncertainty. Repair fetches fresh MIME from Gmail and requires it
+to parse without content loss; if fetching,
 parsing, writing attachment bytes, or replacing the snapshot fails, the existing
 snapshot stays unchanged. A later cache-refresh error can occur after the
 snapshot has been committed; re-audit to verify that snapshot. If a message
