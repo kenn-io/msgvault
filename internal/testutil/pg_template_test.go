@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -444,4 +446,47 @@ func TestDropOwnedDatabaseIgnoresForeignNames(t *testing.T) {
 
 	assert.True(databaseExists(t, admin, configured), "the configured database can never be a target")
 	assert.True(databaseExists(t, admin, lookalike), "a name outside the generated shape is never dropped")
+}
+
+const synctestFirstStoreChildEnv = "MSGVAULT_TEST_SYNCTEST_FIRST_STORE_CHILD"
+
+// TestPostgresNewTestStoreInsideSynctestBubble proves the first PostgreSQL
+// fixture in a fresh test binary can open inside a synctest bubble without
+// binding pgAdminDB's connectionOpener or net's lazy resolverConfig semaphore
+// to that bubble.
+func TestPostgresNewTestStoreInsideSynctestBubble(t *testing.T) {
+	dbURL := requirePostgresTestURL(t)
+	if os.Getenv(synctestFirstStoreChildEnv) == "" {
+		executable, err := os.Executable()
+		require.NoError(t, err, "locate test binary")
+		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestPostgresNewTestStoreInsideSynctestBubble$", "-test.count=1")
+		cmd.Env = append(os.Environ(), synctestFirstStoreChildEnv+"=1")
+		output, err := cmd.CombinedOutput()
+		require.NoErrorf(t, err, "fresh-process synctest fixture failed:\n%s", output)
+		return
+	}
+
+	var firstDB string
+	synctest.Test(t, func(t *testing.T) {
+		st := NewTestStore(t)
+		_, err := st.GetOrCreateSource("gmail", "synctest-bubble@example.com")
+		require.NoError(t, err)
+		firstDB = currentDatabaseOf(t, st)
+	})
+
+	// Follow with an outside-bubble fixture and wait for the background clone
+	// dropper to dial and drop the first clone, exercising both pgAdminDB and
+	// net's resolverConfig from outside the exited bubble.
+	second := NewTestStore(t)
+	_, err := second.GetOrCreateSource("gmail", "outside-bubble@example.com")
+	require.NoError(t, err)
+
+	if _, _, ok := ownedDatabaseParts(firstDB); !ok {
+		return
+	}
+	admin, err := pgAdminDB(dbURL)
+	require.NoError(t, err, "open admin connection")
+	require.Eventually(t, func() bool {
+		return !databaseExists(t, admin, firstDB)
+	}, time.Minute, 100*time.Millisecond, "background dropper removes the bubble fixture's clone")
 }
