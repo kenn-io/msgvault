@@ -217,13 +217,13 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 
 	retry := !startup && named == nil && followed == "" && ((live == nil && c.state.cfg.Vector.Enabled) || (live != nil && live.Cfg.Enabled))
-	loaded := c.state.cfg
+	var loaded *config.Config
 	var snapshot config.ConfigFile
 	var err error
 	if retry && live != nil {
-		copy := *c.state.cfg
-		copy.Vector = live.Cfg
-		loaded = &copy
+		liveConfig := *c.state.cfg
+		liveConfig.Vector = live.Cfg
+		loaded = &liveConfig
 	} else {
 		snapshot, err = config.ReadConfigFile(c.state.cfg.ConfigFilePath())
 		if err != nil {
