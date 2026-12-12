@@ -14,19 +14,27 @@ import (
 // stopLocalEmbeddingServer is replaced in tests.
 var stopLocalEmbeddingServer = stopLocalEmbeddingServerInDir
 
+func findLocalEmbeddingServer(ctx context.Context, dir string) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+	manager := daemon.Manager{Store: daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}, Discover: daemon.DiscoverOptions{RequirePIDAlive: true, Probe: daemon.ProbeOptions{ExpectedService: embedlocal.Service}}}
+	return manager.Find(ctx)
+}
+
 const localEmbeddingStopGrace = 10 * time.Second
 
 // localEmbeddingEndpointRestarting resolves the built-in server's endpoint. A
 // server started by an older kit lists only Nomic and never exits on its own,
 // so it is stopped once and started again.
 func localEmbeddingEndpointRestarting(ctx context.Context, opts embedlocal.Options) (string, error) {
-	endpoint, err := localEmbeddingEndpoint(ctx, opts)
-	var old *embedlocal.RestartRequiredError
-	if !errors.As(err, &old) {
-		return endpoint, err
-	}
-	if err := stopLocalEmbeddingServer(ctx, opts.DataDir, old.PID); err != nil {
-		return "", err
+	if opts.Executable != "" {
+		rec, info, ok, err := findLocalEmbeddingServer(ctx, opts.DataDir)
+		if err != nil {
+			return "", err
+		}
+		if ok && info.Version != embedlocal.Version {
+			if err := stopLocalEmbeddingServer(ctx, opts.DataDir, rec.PID); err != nil {
+				return "", err
+			}
+		}
 	}
 	return localEmbeddingEndpoint(ctx, opts)
 }

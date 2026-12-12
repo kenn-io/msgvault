@@ -73,10 +73,9 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	c.handle.mu.Lock()
 	var cfg vector.Config
-	var backend vector.Backend
 	missingRuntime := c.handle.vf == nil
 	if c.handle.vf != nil {
-		cfg, backend = c.handle.vf.Cfg, c.handle.vf.Backend
+		cfg = c.handle.vf.Cfg
 	}
 	followed, followedURL := c.followed, c.followedURL
 	c.handle.mu.Unlock()
@@ -99,13 +98,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
-	// A built-in Nomic setup that an Arctic XS switch hasn't finished offers the switch.
-	upgrade := !missingRuntime && builtinSwitchPending(ctx, cfg, backend)
-	needsIndex := !missingRuntime && !upgrade && builtinIndexMissing(ctx, cfg, backend)
 	model := builtinTextModel(cfg.Embeddings)
-	if upgrade {
-		model = embedlocal.ArcticXSModel
-	}
 	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: configured})
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
@@ -132,7 +125,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		provider, status.DownloadBytes = "ollama", 0
 	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
-		DownloadBytes: status.DownloadBytes, Upgrade: upgrade, NeedsIndex: needsIndex, Phase: "idle"}, nil
+		DownloadBytes: status.DownloadBytes, Phase: "idle"}, nil
 }
 
 // ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
@@ -182,44 +175,6 @@ func refuseNewerGenerations(ctx context.Context, backend vector.Backend, fingerp
 	return refuseNewerBuilding(building, fingerprint)
 }
 
-// builtinSwitchPending reports whether Settings offers the move to Arctic XS:
-// the config holds the stock Nomic recipe, or it already names Arctic XS while
-// a stock Nomic index, active or unfinished, is what an interrupted switch
-// left behind. A first Arctic XS build leaves no Nomic index, so it is not a
-// switch. It decides visibility only; the click refuses an index from a newer
-// msgvault.
-func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector.Backend) bool {
-	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
-		return false
-	}
-	if stockBuiltinNomic(cfg.Embeddings) {
-		return true
-	}
-	if backend == nil || !vector.IsArcticXS(cfg.Embeddings.Model) {
-		return false
-	}
-	stockNomic := func(fingerprint string) bool {
-		return strings.HasPrefix(fingerprint, setupOllamaTextModel+":768:") && fingerprint != cfg.GenerationFingerprint()
-	}
-	active, err := backend.ActiveGeneration(ctx)
-	if errors.Is(err, vector.ErrNoActiveGeneration) {
-		building, err := backend.BuildingGeneration(ctx)
-		return err == nil && building != nil && stockNomic(building.Fingerprint)
-	}
-	return err == nil && stockNomic(active.Fingerprint)
-}
-
-// builtinIndexMissing reports whether an enabled built-in Arctic XS setup has
-// no active index, because its first build failed before it created one or
-// stopped before it finished. A move off Nomic is a switch, not a missing index.
-func builtinIndexMissing(ctx context.Context, cfg vector.Config, backend vector.Backend) bool {
-	if backend == nil || !cfg.Enabled || !cfg.Embeddings.LocalOnly || !vector.IsArcticXS(cfg.Embeddings.Model) {
-		return false
-	}
-	_, err := backend.ActiveGeneration(ctx)
-	return errors.Is(err, vector.ErrNoActiveGeneration) && !builtinSwitchPending(ctx, cfg, backend)
-}
-
 // embeddingServerLabel names a recorded server by its host and path, so
 // servers sharing a host stay distinct.
 func embeddingServerLabel(server string) string {
@@ -249,14 +204,6 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return nil
 	}
-	// msgvault's own provider wins, then the named server, then the built-in choice.
-	named := c.namedServer(ctx)
-	if named == nil {
-		chosen, err := c.choice()
-		if err != nil || !chosen {
-			return err
-		}
-	}
 	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
 	if err != nil {
 		return err
@@ -264,6 +211,21 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
 	if err != nil {
 		return err
+	}
+	if loaded.Vector.Enabled && stockBuiltinNomic(loaded.Vector.Embeddings) {
+		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded)
+		if err != nil {
+			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
+		}
+		return err
+	}
+	// msgvault's own provider wins, then the named server, then the built-in choice.
+	named := c.namedServer(ctx)
+	if named == nil {
+		chosen, err := c.choice()
+		if err != nil || !chosen {
+			return err
+		}
 	}
 	if textProviderConfigured(loaded.Vector) {
 		return nil
@@ -326,12 +288,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		detection.server = named
 		detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
 	} else {
-		switching := stockBuiltinNomic(loaded.Vector.Embeddings) && loaded.Vector.Enabled
-		if live != nil {
-			// A missing index retries through the same path, with --setup-if-needed.
-			switching = builtinSwitchPending(ctx, loaded.Vector, live.Backend) || builtinIndexMissing(ctx, loaded.Vector, live.Backend)
-		}
-		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || switching || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
 	}
 	detection.configKeys = configKeys
 	lane := planTextSearch(loaded, detection)
@@ -508,12 +465,8 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		// Resume or top up a matching index, retire an older unfinished one,
 		// and keep one from a newer msgvault, as setup does.
 		args = append(args, "--setup-if-needed")
-	case startup && !activeExists && !buildingExists:
+	case (startup && !activeExists && !buildingExists) || (!startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint)):
 		args = append(args, "--full-rebuild")
-	case !startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint):
-		// A switch keeps a newer msgvault's active index, retires an unfinished
-		// build of another model, and resumes a matching one.
-		args = append(args, "--setup-if-needed")
 	}
 	return run(args...)
 }

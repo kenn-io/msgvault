@@ -2057,8 +2057,8 @@ func nomicBuiltinConfig(enabled bool, mutate func(*vector.EmbeddingsConfig)) *co
 	return cfg
 }
 
-func TestPlanTextSearchBuiltinUsesArcticXS(t *testing.T) {
-	info, ok := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+func TestPlanTextSearchBuiltinUsesGranite30M(t *testing.T) {
+	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
 	for _, tc := range []struct {
 		name string
@@ -2115,8 +2115,8 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 		{"latest spelling", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" })},
 		{"custom prefix", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " })},
 		{"custom window", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 })},
-		{"Arctic XS", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) {
-			e.Model, e.Dimension, e.DocumentPrefix, e.MaxInputChars = embedlocal.ArcticXSModel, 384, "", 510
+		{"Granite 30M", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) {
+			e.Model, e.Dimension, e.DocumentPrefix, e.MaxInputChars = embedlocal.Granite30MModel, 384, "", 510
 		})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

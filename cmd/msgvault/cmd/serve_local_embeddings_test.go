@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedlocal"
@@ -73,9 +74,12 @@ func (r *localBuildTestRunner) RunCLICommand(ctx context.Context, req api.CLIRun
 	defer func() {
 		embedYes, embedFullRebuild, embedBackstop = oldYes, oldRebuild, oldBackstop
 	}()
-	// Run the build through the daemon's own command registration.
-	daemon := &storeAPIAdapter{}
-	if err := daemon.runCLIEmbeddingsBuild(withInvocation(ctx, &state), api.CLIRunRequest{Args: append(slices.Clone(req.Args[:2]), args...)}, nil); err != nil {
+	command := newEmbeddingsBuildCmd("build")
+	command.RunE = func(cmd *cobra.Command, _ []string) error { return runEmbeddingsBuildLocal(cmd) }
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	command.SetArgs(args)
+	if err := command.ExecuteContext(withInvocation(ctx, &state)); err != nil {
 		return fmt.Errorf("build test index: %w", err)
 	}
 	return nil
@@ -93,9 +97,6 @@ type localActivationFixture struct {
 	runner        *localBuildTestRunner
 	inputs        atomic.Int32
 	kitInputs     atomic.Int32
-	dimension     atomic.Int32 // width the fake server returns, set by the model last asked for
-	models        []string     // Options.Model of each endpoint lookup
-	installed     []string     // InstallOptions.Model of each install
 	installs      int
 	ollamaTags    bool
 	ollamaCatalog string
@@ -115,7 +116,6 @@ func writeFakeEmbeddingResponse(w http.ResponseWriter, inputs, dimension int) er
 func newLocalActivationFixture(t *testing.T, model string) *localActivationFixture {
 	t.Helper()
 	f := &localActivationFixture{ollamaTags: model != ""}
-	f.dimension.Store(768)
 	dir := t.TempDir()
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/tags" {
@@ -145,6 +145,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		var body struct {
 			Input  []string         `json:"input"`
 			Inputs []map[string]any `json:"inputs"`
+			Model  string           `json:"model"`
 		}
 		if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
 			http.Error(w, "invalid embedding request", http.StatusBadRequest)
@@ -155,15 +156,15 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			f.kitInputs.Add(int32(count))
 		}
 		f.inputs.Add(int32(count))
-		assert.NoError(t, writeFakeEmbeddingResponse(w, count, int(f.dimension.Load())))
+		dimension := 768
+		if body.Model == embedlocal.Granite30MModel {
+			dimension = 384
+		}
+		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
 	}))
 	t.Cleanup(endpoint.Close)
 	oldEndpoint, oldDir := localEmbeddingEndpoint, localEmbeddingsDir
 	localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
-		f.models = append(f.models, opts.Model)
-		if info, ok := embedlocal.TextInfoFor(opts.Model); ok {
-			f.dimension.Store(int32(info.Dimensions))
-		}
 		if !opts.SkipOllama && !f.ollamaTags {
 			return "", embedlocal.ErrNotFound
 		}
@@ -206,9 +207,8 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		inspect: func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
 			return embedlocal.Status{DownloadBytes: 290000000}, nil
 		},
-		install: func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		install: func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 			f.installs++
-			f.installed = append(f.installed, opts.Model)
 			return embedlocal.Installation{DataDir: dir}, nil
 		},
 		serverFor: func(string) (embedlocal.Server, bool, error) { return embedlocal.Server{}, false, nil },
@@ -276,7 +276,7 @@ func TestLocalEmbeddingsPreservesConfiguredLocalProvider(t *testing.T) {
 		{name: "local without Ollama API", wantProvider: "configured", wantError: "already configured; switching the embedding policy requires `msgvault embeddings build --full-rebuild`"},
 		{name: "enabled Ollama", catalog: `{"models":[]}`, wantProvider: "ollama"},
 		{name: "local without catalog", catalog: `{}`, wantProvider: "configured", wantError: "already configured; switching the embedding policy requires `msgvault embeddings build --full-rebuild`"},
-		{name: "saved disabled builtin model", savedOnly: true, savedBuiltin: true, wantProvider: "builtin", wantError: "vector.embeddings.local_only: requires openai format and a built-in text model at its width"},
+		{name: "saved disabled builtin model", savedOnly: true, savedBuiltin: true, wantProvider: "builtin", wantError: "vector.embeddings.local_only: requires openai format, nomic-embed-text, and 768 dimensions"},
 		{name: "saved remote after startup", savedOnly: true, wantProvider: "configured"},
 		{name: "saved enabled Ollama after startup", catalog: `{"models":[]}`, savedOnly: true, savedEnabled: true, wantProvider: "configured"},
 	} {
@@ -356,34 +356,54 @@ func TestLocalEmbeddingsPreservesConfiguredLocalProvider(t *testing.T) {
 	}
 }
 
-func TestLocalEmbeddingsReusesMatchingMessageGeneration(t *testing.T) {
-	f := newLocalActivationFixture(t, "nomic-embed-text")
-	f.useBuiltin(t)
-	require.NoError(t, f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}}, nil))
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-	require.NoError(t, err)
-	f.cfg.Vector.Enabled = false
-	f.start(t)
-	require.NoError(t, sqlitevec.RegisterExtension())
-	options := sqlitevec.Options{Path: filepath.Join(f.cfg.Data.DataDir, "vectors.db"), MainPath: f.cfg.DatabaseDSN(), MainDB: f.store.DB(), Dimension: 768}
-	backend, err := sqlitevec.Open(f.ctx, options)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, backend.Close()) })
-	old, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	// Leave a pending message below the saved watermark.
-	_, err = f.store.DB().ExecContext(t.Context(), "UPDATE messages SET embed_gen = NULL WHERE embed_gen = ?", old.ID)
-	require.NoError(t, err)
-	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear tree is growing.")
-	require.NoError(t, err)
-	before := f.inputs.Load()
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	active, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.Equal(t, old.ID, active.ID)
-	assert.Equal(t, int32(2), f.inputs.Load()-before)
+func TestLocalEmbeddingsReusesOrReplacesMessageGeneration(t *testing.T) {
+	for _, name := range []string{"matching active", "different build"} {
+		t.Run(name, func(t *testing.T) {
+			model := ""
+			if name == "matching active" {
+				model = "nomic-embed-text"
+			}
+			f := newLocalActivationFixture(t, model)
+			if model != "" {
+				f.useBuiltin(t)
+				require.NoError(t, f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}}, nil))
+				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
+				require.NoError(t, err)
+				f.cfg.Vector.Enabled = false
+			}
+			f.start(t)
+			require.NoError(t, sqlitevec.RegisterExtension())
+			options := sqlitevec.Options{Path: filepath.Join(f.cfg.Data.DataDir, "vectors.db"), MainPath: f.cfg.DatabaseDSN(), MainDB: f.store.DB(), Dimension: 768}
+			backend, err := sqlitevec.Open(f.ctx, options)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, backend.Close()) })
+			if name == "different build" {
+				buildingID, err := backend.CreateGeneration(f.ctx, "another-model", 768, "another-recipe")
+				require.NoError(t, err)
+				require.ErrorIs(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), vector.ErrBuildingInProgress)
+				building, err := backend.BuildingGeneration(f.ctx)
+				require.NoError(t, err)
+				require.NotNil(t, building)
+				assert.Equal(t, buildingID, building.ID)
+				return
+			}
+			old, err := backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			// Leave a pending message below the saved watermark.
+			_, err = f.store.DB().ExecContext(t.Context(), "UPDATE messages SET embed_gen = NULL WHERE embed_gen = ?", old.ID)
+			require.NoError(t, err)
+			_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear tree is growing.")
+			require.NoError(t, err)
+			before := f.inputs.Load()
+			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			active, err := backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, old.ID, active.ID)
+			assert.Equal(t, int32(2), f.inputs.Load()-before)
+		})
+	}
 }
 
 func TestLocalEmbeddingsCLIUsesPublishedRecipe(t *testing.T) {
@@ -774,6 +794,38 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 	}
 }
 
+func stockNomicFixture(t *testing.T) *localActivationFixture {
+	t.Helper()
+	f := newLocalActivationFixture(t, setupOllamaTextModel)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	edits := []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
+		"local_only": true, "endpoint": "", "document_prefix": setupOllamaDocPrefix,
+		"query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
+	}}}
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, edits)
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	f.state.cfg = f.cfg
+	f.start(t)
+	return f
+}
+
+func TestStockNomicMigratesAtStartup(t *testing.T) {
+	f := stockNomicFixture(t)
+	f.controller.choice = func() (bool, error) { return true, nil }
+	want := errors.New("download failed")
+	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		return embedlocal.Installation{}, want
+	}
+	err := f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	require.ErrorIs(t, err, want)
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+}
+
 func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	const older, newer = "old-model:768:p1-111111:c1000:e1", "old-model:768:p999999-111111:c1000:e1"
 	for _, tc := range []struct {
@@ -912,396 +964,198 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
 }
 
-// useStockNomic writes the config the built-in setup wrote before Arctic XS, or
-// a variant of it, and reloads it. With build set it also builds the Nomic index.
-func (f *localActivationFixture) useStockNomic(t *testing.T, build bool, mutate func(map[string]any)) {
-	t.Helper()
-	values := map[string]any{
-		"api_format": "openai", "local_only": true, "endpoint": "", "model": setupOllamaTextModel, "dimension": setupOllamaTextDim,
-		"document_prefix": setupOllamaDocPrefix, "query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
-	}
-	if mutate != nil {
-		mutate(values)
-	}
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	written, err := config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{
-		{Path: []string{"vector"}, Values: map[string]any{"enabled": true}},
-		{Path: []string{"vector", "embeddings"}, Values: values},
+type migrationTestRunner struct {
+	run    api.CLIRunner
+	before func(context.Context)
+}
+
+func (r migrationTestRunner) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+	r.before(ctx)
+	return r.run.RunCLICommand(ctx, req, emit)
+}
+
+func TestNomicSearchDuringGraniteMigration(t *testing.T) {
+	f := stockNomicFixture(t)
+	started := make(chan context.Context, 1)
+	release := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	t.Cleanup(func() {
+		select {
+		case release <- struct{}{}:
+		default:
+		}
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			assert.Fail(t, "migration did not stop")
+		}
 	})
-	require.NoError(t, err)
-	saved, err := f.cfg.ReloadConfigFile(written)
-	require.NoError(t, err)
-	*f.cfg = *saved
-	if build {
-		f.start(t)
-		return
+	f.controller.runner = migrationTestRunner{
+		run: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate},
+		before: func(ctx context.Context) {
+			started <- ctx
+			<-release
+		},
 	}
-	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
-	require.True(t, f.handle.WaitTimeout(5*time.Second))
-	f.controller.handle = f.handle
+	go func() { done <- f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }()
+	var buildCtx context.Context
+	select {
+	case buildCtx = <-started:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "migration did not start its build")
+	}
+	candidate, ok := api.PublishedVectorConfig(buildCtx)
+	require.True(t, ok)
+	assert.Equal(t, embedlocal.Granite30MModel, candidate.Embeddings.Model)
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	current, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(current), setupOllamaTextModel)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
+	release <- struct{}{}
+	select {
+	case err := <-done:
+		done <- err
+		require.NoError(t, err)
+	case <-time.After(time.Minute):
+		require.FailNow(t, "migration did not finish")
+	}
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	current, err = os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(current), embedlocal.Granite30MModel)
+	results, _, err = f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
 }
 
-// recordInspect makes the controller's inspect report a download and note the model it was asked for.
-func (f *localActivationFixture) recordInspect(models *[]string) {
-	f.controller.inspect = func(_ context.Context, opts embedlocal.Options) (embedlocal.Status, error) {
-		*models = append(*models, opts.Model)
-		return embedlocal.Status{DownloadBytes: 45000000}, nil
-	}
+type migrationRunnerFunc func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error
+
+func (fn migrationRunnerFunc) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+	return fn(ctx, req, emit)
 }
 
-func (f *localActivationFixture) activeFingerprint(t *testing.T) string {
-	t.Helper()
+func TestGraniteMigrationResumesAfterBuildFailure(t *testing.T) {
+	f := stockNomicFixture(t)
+	old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	failure := errors.New("build interrupted")
+	var buildingID vector.GenerationID
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+		cfg, ok := api.PublishedVectorConfig(ctx)
+		require.True(t, ok)
+		buildingID, err = f.handle.vf.Backend.CreateGeneration(ctx, cfg.Embeddings.Model, cfg.Embeddings.Dimension, cfg.GenerationFingerprint())
+		require.NoError(t, err)
+		return failure
+	})
+	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
 	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 	require.NoError(t, err)
-	return active.Fingerprint
-}
-
-// failingBuildRunner fails the embeddings build while fail is set.
-type failingBuildRunner struct {
-	api.CLIRunner
-	fail bool
-}
-
-func (r *failingBuildRunner) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-	if r.fail {
-		return errors.New("embedding server stopped")
-	}
-	return r.CLIRunner.RunCLICommand(ctx, req, emit)
-}
-
-// A chosen model spelling is not the stock recipe: Inspect asks for that model
-// and Enable leaves the saved settings alone.
-func TestLocalEmbeddingsInspectKeepsChosenModel(t *testing.T) {
-	const model = "nomic-embed-text:latest"
-	var models []string
-	f := newLocalActivationFixture(t, "")
-	f.recordInspect(&models)
-	f.useStockNomic(t, true, func(v map[string]any) { v["model"] = model })
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, status.Enabled)
-	assert.False(t, status.Upgrade)
-	assert.Equal(t, []string{model}, models)
+	assert.Equal(t, old.ID, active.ID)
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 	before, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
-	builds := len(f.runner.calls)
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	after, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
-	assert.Zero(t, f.installs)
-	assert.Len(t, f.runner.calls, builds)
+	assert.Contains(t, string(before), setupOllamaTextModel)
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+		building, err := f.handle.vf.Backend.BuildingGeneration(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, building)
+		assert.Equal(t, buildingID, building.ID)
+		return f.handle.vf.Backend.ActivateGeneration(ctx, building.ID, true)
+	})
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 }
 
-func TestLocalEmbeddingsSwitchesStockNomicToArcticXS(t *testing.T) {
-	var inspected []string
-	f := newLocalActivationFixture(t, "")
-	f.recordInspect(&inspected)
-	f.useStockNomic(t, true, nil)
-	offer, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, offer.Enabled)
-	assert.True(t, offer.Upgrade)
-	assert.Equal(t, "builtin", offer.Provider)
-	assert.EqualValues(t, 45000000, offer.DownloadBytes)
-	assert.Equal(t, []string{embedlocal.ArcticXSModel}, inspected)
-	nomic := f.activeFingerprint(t)
-	require.True(t, strings.HasPrefix(nomic, "nomic-embed-text:768:"))
-	f.models = nil
-	var duringBuild string
-	f.runner.beforeBuild = func() { duringBuild = f.activeFingerprint(t) }
-	builds := len(f.runner.calls)
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	assert.Equal(t, []string{embedlocal.ArcticXSModel}, f.installed)
-	assert.Equal(t, nomic, duringBuild, "the Nomic index keeps answering until the swap")
-	require.Len(t, f.runner.calls, builds+1)
-	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[builds])
-	assert.Contains(t, f.models, embedlocal.ArcticXSModel)
-
-	info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	loaded, err := f.cfg.ReloadConfigFile(snapshot)
-	require.NoError(t, err)
-	embeddings := loaded.Vector.Embeddings
-	assert.True(t, embeddings.LocalOnly)
-	assert.Equal(t, info.Name, embeddings.Model)
-	assert.Equal(t, info.Dimensions, embeddings.Dimension)
-	assert.Equal(t, info.QueryPrefix, embeddings.QueryPrefix)
-	assert.Equal(t, info.DocumentPrefix, embeddings.DocumentPrefix)
-	assert.Equal(t, 510, embeddings.MaxInputChars)
-	assert.Equal(t, loaded.Vector.GenerationFingerprint(), f.activeFingerprint(t))
-
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, status.Enabled)
-	assert.False(t, status.Upgrade)
-}
-
-func TestLocalEmbeddingsResumesAFailedSwitch(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, true, nil)
-	nomic := f.activeFingerprint(t)
-	runner := &failingBuildRunner{CLIRunner: f.controller.runner, fail: true}
-	f.controller.runner = runner
-	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "embedding server stopped")
-
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	loaded, err := f.cfg.ReloadConfigFile(snapshot)
-	require.NoError(t, err)
-	assert.Equal(t, embedlocal.ArcticXSModel, loaded.Vector.Embeddings.Model, "the config already names the new model")
-	assert.Equal(t, nomic, f.activeFingerprint(t), "the old index stays active")
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, status.Upgrade, "Settings still offers the switch")
-
-	// Retry installs the new model again, rewrites nothing, and rebuilds.
-	runner.fail = false
-	before := snapshot.Content
-	f.installed, f.runner.calls = nil, nil
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	after, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	assert.Equal(t, string(before), string(after))
-	assert.Equal(t, []string{embedlocal.ArcticXSModel}, f.installed)
-	require.Len(t, f.runner.calls, 1)
-	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
-	assert.Equal(t, loaded.Vector.GenerationFingerprint(), f.activeFingerprint(t))
-}
-
-// requireSwitchRefused clicks Switch and checks it fails with the newer-policy
-// message before it downloads, saves, or builds anything.
-func (f *localActivationFixture) requireSwitchRefused(t *testing.T, message string) {
-	t.Helper()
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, status.Upgrade, "the row still offers Switch")
-	before, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	builds := len(f.runner.calls)
-	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), message)
-	after, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
-	assert.Zero(t, f.installs)
-	assert.Len(t, f.runner.calls, builds)
-}
-
-func TestLocalEmbeddingsSwitchKeepsANewerIndex(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		activate bool
-		message  string
-	}{
-		{"active", true, "active generation"},
-		{"unfinished", false, "unfinished generation"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newLocalActivationFixture(t, "")
-			f.useStockNomic(t, false, nil)
-			backend := f.handle.vf.Backend
-			newer, err := backend.CreateGeneration(f.ctx, "future", 4, "future:4:p99-111111:c100:e99")
-			require.NoError(t, err)
-			if tc.activate {
-				require.NoError(t, backend.ActivateGeneration(f.ctx, newer, true))
-			}
-			f.requireSwitchRefused(t, tc.message)
-			building, err := backend.BuildingGeneration(f.ctx)
-			require.NoError(t, err)
-			if tc.activate {
-				active, err := backend.ActiveGeneration(f.ctx)
-				require.NoError(t, err)
-				assert.Equal(t, newer, active.ID)
-				assert.Nil(t, building)
-				return
-			}
-			require.NotNil(t, building)
-			assert.Equal(t, newer, building.ID)
-		})
-	}
-}
-
-func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.ollamaTags = true
-	f.start(t)
-	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-		return embedlocal.Status{DownloadBytes: 45000000}, nil
-	}
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.Equal(t, "ollama", status.Provider, "Turn on uses the Nomic model Ollama holds")
-	assert.Zero(t, status.DownloadBytes)
-	assert.False(t, status.Enabled)
-}
-
-// arcticXSRecipe writes the built-in Arctic XS recipe, under the given model
-// name, to the config.
-func arcticXSRecipe(model string) func(map[string]any) {
-	return func(v map[string]any) {
-		v["model"], v["dimension"], v["document_prefix"], v["query_prefix"], v["max_input_chars"] = model, 384, "", "", 510
-	}
-}
-
-// nomicFingerprint is what a stock Nomic index stores.
-func nomicFingerprint() string {
-	return fmt.Sprintf("%s:%d:p1-111111:c%d:e1", setupOllamaTextModel, setupOllamaTextDim, setupOllamaMaxInput)
-}
-
-// A switch interrupted over an unfinished Nomic build keeps its retry, and the
-// retry builds with --setup-if-needed even though no index is active.
-func TestLocalEmbeddingsSwitchRetriesOverAnUnfinishedNomicBuild(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, arcticXSRecipe(embedlocal.ArcticXSModel))
-	_, err := f.handle.vf.Backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomicFingerprint())
-	require.NoError(t, err)
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, status.Upgrade)
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	require.Len(t, f.runner.calls, 1)
-	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
-}
-
-// A first build of Arctic XS that failed isn't a switch from anything, with or
-// without the unfinished index it left, so Settings doesn't offer one.
-func TestLocalEmbeddingsFirstArcticXSBuildIsNotASwitch(t *testing.T) {
-	for _, started := range []bool{false, true} {
-		t.Run(fmt.Sprintf("started=%t", started), func(t *testing.T) {
-			f := newLocalActivationFixture(t, "")
-			f.useStockNomic(t, false, arcticXSRecipe(embedlocal.ArcticXSModel))
-			if started {
-				_, err := f.handle.vf.Backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
-				require.NoError(t, err)
-			}
-			status, err := f.controller.Inspect(f.ctx)
-			require.NoError(t, err)
-			assert.True(t, status.Enabled)
-			assert.False(t, status.Upgrade)
-		})
-	}
-}
-
-// An Arctic XS alias names the same model: the switch retry survives it.
-func TestLocalEmbeddingsSwitchRetryFollowsArcticXSAliases(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, arcticXSRecipe("snowflake-arctic-embed:xs"))
+func TestGraniteMigrationRefusesNewerIndex(t *testing.T) {
+	f := stockNomicFixture(t)
 	backend := f.handle.vf.Backend
-	nomic, err := backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomicFingerprint())
+	id, err := backend.CreateGeneration(f.ctx, "newer", 768, "newer:768:p999-000000:c2000:e999")
 	require.NoError(t, err)
-	require.NoError(t, backend.ActivateGeneration(f.ctx, nomic, true))
-	status, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, backend.ActivateGeneration(f.ctx, id, true))
+	before, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
-	assert.True(t, status.Upgrade)
+	err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	require.ErrorContains(t, err, "newer embedding policy")
+	assert.Zero(t, f.installs)
+	after, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 }
 
-// oldServerFixture makes the built-in server look like one an older kit started:
-// every lookup fails with RestartRequiredError until the stop function runs.
-func (f *localActivationFixture) oldServerFixture(t *testing.T) (stops *int) {
-	t.Helper()
-	inner, stopped := localEmbeddingEndpoint, false
-	stops = new(int)
-	localEmbeddingEndpoint = func(ctx context.Context, opts embedlocal.Options) (string, error) {
-		if !stopped {
-			return "", &embedlocal.RestartRequiredError{PID: 42}
-		}
-		return inner(ctx, opts)
-	}
-	oldStop := stopLocalEmbeddingServer
-	stopLocalEmbeddingServer = func(context.Context, string, int) error {
-		*stops++
-		stopped = true
+func TestGraniteMigrationRecoversAfterActivation(t *testing.T) {
+	f := stockNomicFixture(t)
+	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
+	require.True(t, ok)
+	next := f.cfg.Vector
+	next.Embeddings.Model, next.Embeddings.Dimension = info.Name, info.Dimensions
+	next.Embeddings.DocumentPrefix, next.Embeddings.QueryPrefix = info.DocumentPrefix, info.QueryPrefix
+	next.Embeddings.MaxInputChars = info.MaxTokens - 2
+	id, err := f.handle.vf.Backend.CreateGeneration(f.ctx, info.Name, info.Dimensions, next.GenerationFingerprint())
+	require.NoError(t, err)
+	require.NoError(t, f.handle.vf.Backend.ActivateGeneration(f.ctx, id, true))
+	f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
+		require.FailNow(t, "active Granite generation must not be rebuilt")
 		return nil
-	}
-	t.Cleanup(func() { stopLocalEmbeddingServer = oldStop })
-	return stops
+	})
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Zero(t, f.installs)
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), embedlocal.Granite30MModel)
 }
 
-func TestLocalEmbeddingsSwitchStopsAnOldServerOnlyAfterTheInstall(t *testing.T) {
+func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		installErr error
+		name   string
+		values map[string]any
 	}{
-		{"download fails", errors.New("download interrupted")},
-		{"download succeeds", nil},
+		{"custom prefix", map[string]any{"query_prefix": "find: "}},
+		{"custom window", map[string]any{"max_input_chars": 1000}},
+		{"Ollama", map[string]any{"local_only": false, "endpoint": "http://127.0.0.1:11434/v1"}},
+		{"OpenAI", map[string]any{"local_only": false, "endpoint": "https://api.openai.com/v1", "model": "text-embedding-3-small", "dimension": 1536}},
+		{"Voyage", map[string]any{"local_only": false, "endpoint": "https://api.voyageai.com/v1", "model": "voyage-3", "dimension": 1024}},
+		{"named server", map[string]any{"local_only": false, "endpoint": "https://example.test/v1", "model": "custom", "dimension": 768}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newLocalActivationFixture(t, "")
-			f.useStockNomic(t, true, nil)
-			stops := f.oldServerFixture(t)
-			installed := f.controller.install
-			stopsAtInstall := -1
-			f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
-				stopsAtInstall = *stops
-				if tc.installErr != nil {
-					return embedlocal.Installation{}, tc.installErr
-				}
-				return installed(ctx, opts)
-			}
+			f := stockNomicFixture(t)
+			f.controller.choice = func() (bool, error) { return true, nil }
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: tc.values}})
+			require.NoError(t, err)
 			before, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
-			err = f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
-			if tc.installErr != nil {
-				require.ErrorContains(t, err, tc.installErr.Error())
-				after, err := os.ReadFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				assert.Equal(t, before, after)
-				assert.Zero(t, *stops, "detection and a failed install never stop the shared server")
-				return
-			}
+			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
-			assert.Zero(t, stopsAtInstall, "the server was still running during the download")
-			assert.Equal(t, 1, *stops)
-			assert.True(t, strings.HasPrefix(f.activeFingerprint(t), embedlocal.ArcticXSModel+":"))
+			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			after, err := os.ReadFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			now, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, active.ID, now.ID)
+			assert.Zero(t, f.installs)
 		})
 	}
 }
 
-// An enabled built-in Arctic XS setup with no active index offers a build, and
-// the click runs it instead of returning early. A failed switch keeps its
-// Nomic notice, and a working index offers nothing.
-func TestLocalEmbeddingsOffersABuildWhenArcticXSHasNoIndex(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, f *localActivationFixture)
-		want  bool
-	}{
-		{"nothing was created", func(*testing.T, *localActivationFixture) {}, true},
-		{"unfinished Arctic XS build", func(t *testing.T, f *localActivationFixture) {
-			_, err := f.handle.vf.Backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
-			require.NoError(t, err)
-		}, true},
-		{"active Arctic XS index", func(t *testing.T, f *localActivationFixture) {
-			id, err := f.handle.vf.Backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
-			require.NoError(t, err)
-			require.NoError(t, f.handle.vf.Backend.ActivateGeneration(f.ctx, id, true))
-		}, false},
-		{"failed switch from Nomic", func(t *testing.T, f *localActivationFixture) {
-			id, err := f.handle.vf.Backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomicFingerprint())
-			require.NoError(t, err)
-			require.NoError(t, f.handle.vf.Backend.ActivateGeneration(f.ctx, id, true))
-		}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newLocalActivationFixture(t, "")
-			f.useStockNomic(t, false, arcticXSRecipe(embedlocal.ArcticXSModel))
-			tc.setup(t, f)
-			status, err := f.controller.Inspect(f.ctx)
-			require.NoError(t, err)
-			assert.True(t, status.Enabled)
-			assert.Equal(t, tc.want, status.NeedsIndex)
-			if !tc.want {
-				return
-			}
-			assert.False(t, status.Upgrade, "a first build is not a switch")
-			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-			require.Len(t, f.runner.calls, 1)
-			assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
-			status, err = f.controller.Inspect(f.ctx)
-			require.NoError(t, err)
-			assert.False(t, status.NeedsIndex)
-		})
-	}
+func TestGraniteMigrationWithoutActiveIndexPublishesBeforeBuild(t *testing.T) {
+	f := stockNomicFixture(t)
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.handle.vf.Backend.RetireGeneration(f.ctx, active.ID, true))
+	failure := errors.New("build failed")
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+		assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+		contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		assert.Contains(t, string(contents), embedlocal.Granite30MModel)
+		return failure
+	})
+	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
 }

@@ -65,7 +65,7 @@ require (
 	github.com/teambition/rrule-go v1.8.2
 	go.kenn.io/docbank v0.20.0
 	go.kenn.io/kata v0.26.0
-	go.kenn.io/kit v0.66.1-0.20261212001701-bb0b546299e0
+	go.kenn.io/kit v0.66.1-0.20261212222524-ec7097dd6e28
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
@@ -210,6 +210,7 @@ require (
 	go.duckdb.org/libduckdb/linux-amd64 v0.20001.0 // indirect
 	go.duckdb.org/libduckdb/linux-arm64 v0.20001.0 // indirect
 	go.duckdb.org/libduckdb/windows-amd64 v0.20001.0 // indirect
+	go.kenn.io/kit/kennembed v0.0.0-20261212222524-ec7097dd6e28 // indirect
 	go.mau.fi/util v0.11.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect

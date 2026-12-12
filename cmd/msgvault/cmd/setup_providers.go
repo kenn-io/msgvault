@@ -557,7 +557,7 @@ func setupScheduleEdits(keys toml.MetaData, lane string) []config.TableEdit {
 }
 
 // stockBuiltinNomic reports whether the built-in server config is exactly what
-// setup wrote before Arctic XS became the default. Any other value is a recipe
+// setup wrote before Granite 30M became the default. Any other value is a recipe
 // someone chose.
 func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
 	return e.LocalOnly && e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
@@ -572,12 +572,12 @@ func keepBuiltinRecipe(e vector.EmbeddingsConfig) bool {
 }
 
 // builtinTextModel is the model the built-in server serves for this config:
-// the configured one when setup keeps it, Arctic XS otherwise.
+// the configured one when setup keeps it, Granite 30M otherwise.
 func builtinTextModel(e vector.EmbeddingsConfig) string {
-	if keepBuiltinRecipe(e) {
+	if e.LocalCompatible() {
 		return e.Model
 	}
-	return embedlocal.ArcticXSModel
+	return embedlocal.Granite30MModel
 }
 
 func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePlan {
@@ -638,8 +638,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			},
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:
-		var restart *embedlocal.RestartRequiredError
-		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) && !errors.As(detection.embeddingError, &restart) {
+		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) {
 			lane.Action, lane.Reason = planActionPending, detection.embeddingError.Error()
 			return lane
 		}
@@ -652,7 +651,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		}
 		model, dimension, docPrefix, queryPrefix, maxInput := setupOllamaTextModel, setupOllamaTextDim, setupOllamaDocPrefix, setupOllamaQueryPrefix, setupOllamaMaxInput
 		if localOnly {
-			info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+			info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 			// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
 			model, dimension, docPrefix, queryPrefix, maxInput = info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
 		}
@@ -1148,7 +1147,7 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 		if !lane.local || lane.Action != planActionEnable || (detection.embeddingError == nil && detection.embeddingEndpoint != "") {
 			continue
 		}
-		err := installSetupLocalEmbeddings(command, deps, options, reader, builtinTextModel(loaded.Vector.Embeddings))
+		err := installSetupLocalEmbeddings(command, deps, options, reader, lane.Model)
 		if err != nil {
 			plan.Lanes[i].Action, plan.Lanes[i].Reason = planActionPending, err.Error()
 			plan.Lanes[i].edits = nil

@@ -459,6 +459,7 @@ func (s *Server) vectorHealthPublic() *VectorHealth {
 }
 
 type publishedVectorConfigKey struct{}
+type explicitVectorConfigKey struct{}
 
 // WithPublishedVectorConfig carries the running text vector recipe into store
 // calls, which otherwise see the daemon's startup configuration.
@@ -468,6 +469,18 @@ func (s *Server) WithPublishedVectorConfig(ctx context.Context) context.Context 
 		return ctx
 	}
 	return context.WithValue(ctx, publishedVectorConfigKey{}, cfg)
+}
+
+// WithVectorConfig supplies an explicit text vector recipe to a managed command.
+func WithVectorConfig(ctx context.Context, cfg vector.Config) context.Context {
+	ctx = context.WithValue(ctx, publishedVectorConfigKey{}, cfg)
+	return context.WithValue(ctx, explicitVectorConfigKey{}, true)
+}
+
+// ExplicitVectorConfig reports whether a managed command supplied a candidate recipe.
+func ExplicitVectorConfig(ctx context.Context) bool {
+	explicit, _ := ctx.Value(explicitVectorConfigKey{}).(bool)
+	return explicit
 }
 
 // PublishedVectorConfig reports the text vector recipe the serving daemon

@@ -69,16 +69,9 @@ that server in place of the built-in one under the same conditions, and
 **Settings** shows the server's address. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
 
-The built-in server uses Arctic XS, a 45 MB model. On a computer without a GPU,
-a full index of 400 test messages took 7.7 times less time than Nomic on the
-same server, and 1.5 times less than the Nomic server MsgVault shipped before,
-while using 26 times less CPU. A setup that already uses the
-built-in Nomic model shows "A smaller built-in model is ready" in **Settings**.
-Click **Switch** to download Arctic XS and rebuild the index in the background
-while keyword search keeps answering. If the build fails or stops, the row
-offers **Retry**. A built-in setup with a changed model name, prefix, or
-`max_input_chars`, and every Ollama, OpenAI, Voyage, and named-server setup,
-keeps its model.
+The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
+
+The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
 If Ollama already serves `nomic-embed-text`, **Turn on** uses it, and an
 existing Ollama configuration stays on Ollama. When you open the Web UI from
