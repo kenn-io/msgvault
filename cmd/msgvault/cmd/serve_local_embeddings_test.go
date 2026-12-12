@@ -66,13 +66,9 @@ func (r *localBuildTestRunner) RunCLICommand(ctx context.Context, req api.CLIRun
 	if err != nil {
 		return err
 	}
-	if published, ok := api.PublishedVectorConfig(ctx); ok && published.Enabled {
-		if ctx.Value(setupRetryConfigKey{}) == true {
-			cfg.Vector = published
-		} else if !textProviderConfigured(cfg.Vector) {
-			cfg.Vector.Enabled = published.Enabled
-			cfg.Vector.Embeddings = published.Embeddings
-		}
+	if published, ok := api.PublishedVectorConfig(ctx); ok && published.Enabled && !textProviderConfigured(cfg.Vector) {
+		cfg.Vector.Enabled = published.Enabled
+		cfg.Vector.Embeddings = published.Embeddings
 	}
 	if !assert.Equal(r.t, r.home, cfg.HomeDir) {
 		return errors.New("unexpected test config home")
@@ -685,11 +681,36 @@ func TestLocalEmbeddingsRetriesSavedProviderAfterCredentialRepair(t *testing.T) 
 	require.NoError(t, err)
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	assert.Zero(t, f.installs)
-	assert.Equal(t, "custom-model", f.handle.vf.Cfg.Embeddings.Model)
+	assert.Equal(t, "pending-model", f.handle.vf.Cfg.Embeddings.Model)
 	after, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	assert.Equal(t, written.Content, after)
 	assert.Contains(t, f.runner.calls[len(f.runner.calls)-1], "--setup-if-needed")
+}
+
+func TestLocalEmbeddingsRetryRespectsSavedDisable(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	credentials, err := providercredentials.Read(f.cfg.TokensDir())
+	require.NoError(t, err)
+	credentials, err = providercredentials.Put(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID, "https://previous.example.test/v1", "synthetic-key")
+	require.NoError(t, err)
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	status, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, status.Error)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	written, err := config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
+	require.NoError(t, err)
+	_, err = providercredentials.Delete(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID)
+	require.NoError(t, err)
+	require.Error(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Nil(t, f.handle.vf)
+	after, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, written.Content, after)
 }
 
 func TestLocalEmbeddingsReportsStartupProgress(t *testing.T) {

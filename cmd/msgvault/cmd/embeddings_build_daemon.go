@@ -29,34 +29,28 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 				}
 				defer closeLogs()
 				state := invocationFromCommand(cmd)
-				if state != nil && state.cfg != nil {
+				if state != nil && state.cfg != nil && cmd.Context().Value(setupRetryConfigKey{}) != true {
 					published, hasPublished := api.PublishedVectorConfig(cmd.Context())
-					if hasPublished && published.Enabled && cmd.Context().Value(setupRetryConfigKey{}) == true {
-						running := *state.cfg
-						running.Vector = published
-						state.cfg = &running
-					} else {
-						snapshot, err := config.ReadConfigFile(state.cfg.ConfigFilePath())
+					snapshot, err := config.ReadConfigFile(state.cfg.ConfigFilePath())
+					if err != nil {
+						return fmt.Errorf("read embedding configuration: %w", err)
+					}
+					if snapshot.Exists {
+						saved, err := state.cfg.ReloadConfigFile(snapshot)
 						if err != nil {
-							return fmt.Errorf("read embedding configuration: %w", err)
+							return fmt.Errorf("load embedding configuration: %w", err)
 						}
-						if snapshot.Exists {
-							saved, err := state.cfg.ReloadConfigFile(snapshot)
-							if err != nil {
-								return fmt.Errorf("load embedding configuration: %w", err)
-							}
-							running := *state.cfg
-							saved.Vector.DBPath = running.Vector.DBPath
-							saved.Vector.Backend = running.Vector.Backend
-							saved.Vector.SkipExtensionCreate = running.Vector.SkipExtensionCreate
-							// Adopt settings the daemon applied from the shared choice.
-							if hasPublished && published.Enabled && !textProviderConfigured(saved.Vector) {
-								saved.Vector.Enabled = published.Enabled
-								saved.Vector.Embeddings = published.Embeddings
-							}
-							running.Vector = saved.Vector
-							state.cfg = &running
+						running := *state.cfg
+						saved.Vector.DBPath = running.Vector.DBPath
+						saved.Vector.Backend = running.Vector.Backend
+						saved.Vector.SkipExtensionCreate = running.Vector.SkipExtensionCreate
+						// Adopt settings the daemon applied from the shared choice.
+						if hasPublished && published.Enabled && !textProviderConfigured(saved.Vector) {
+							saved.Vector.Enabled = published.Enabled
+							saved.Vector.Embeddings = published.Embeddings
 						}
+						running.Vector = saved.Vector
+						state.cfg = &running
 					}
 				}
 				if err := validateEmbeddingBuildConfig(invocationFromCommand(cmd)); err != nil {
