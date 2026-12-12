@@ -671,11 +671,86 @@ func TestLocalEmbeddingsRetryRespectsSavedDisable(t *testing.T) {
 	require.NoError(t, err)
 	_, err = providercredentials.Delete(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID)
 	require.NoError(t, err)
-	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "disabled in the saved settings")
+	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "configured but disabled")
 	assert.Nil(t, f.handle.vf)
 	after, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	assert.Equal(t, written.Content, after)
+}
+
+func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) {
+	f := newLocalActivationFixture(t, "nomic-embed-text")
+	f.useBuiltin(t)
+	endpoint := localEmbeddingEndpoint
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	require.Nil(t, f.handle.vf)
+	localEmbeddingEndpoint = endpoint
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
+	require.NoError(t, err)
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.NotNil(t, f.handle.vf)
+	assert.True(t, f.handle.vf.Cfg.Embeddings.LocalOnly)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	loaded, err := f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	assert.True(t, loaded.Vector.Enabled)
+
+	t.Run("preserves a disabled custom local model", func(t *testing.T) {
+		f := newLocalActivationFixture(t, "nomic-embed-text")
+		f.useBuiltin(t)
+		endpoint := localEmbeddingEndpoint
+		localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+		f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+		require.True(t, f.handle.WaitContext(t.Context()))
+		f.controller.handle = f.handle
+		localEmbeddingEndpoint = endpoint
+		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		written, err := config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
+		require.NoError(t, err)
+		before := strings.Replace(string(written.Content), "nomic-embed-text", "custom-model", 1)
+		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte(before), 0o600))
+		require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "requires openai format, nomic-embed-text")
+		assert.Nil(t, f.handle.vf)
+		after, err := os.ReadFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		assert.Equal(t, before, string(after))
+	})
+}
+
+func TestLocalEmbeddingsRetryRespectsDisableDuringDownload(t *testing.T) {
+	f := newLocalActivationFixture(t, "nomic-embed-text")
+	f.useBuiltin(t)
+	endpoint := localEmbeddingEndpoint
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	require.Nil(t, f.handle.vf)
+	localEmbeddingEndpoint = endpoint
+	install := f.controller.install
+	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
+		require.NoError(t, err)
+		return install(ctx, opts)
+	}
+	err := f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	var conflict localEmbeddingsConflictError
+	require.ErrorAs(t, err, &conflict)
+	assert.Nil(t, f.handle.vf)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	loaded, err := f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	assert.False(t, loaded.Vector.Enabled)
 }
 
 func TestLocalEmbeddingsReportsStartupProgress(t *testing.T) {
