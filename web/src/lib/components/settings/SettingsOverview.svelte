@@ -47,7 +47,7 @@
 </script>
 
 {#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false, setupFailed = false)}
-      {@const rebuilds = failed && buildFailed && action?.kind === 'start' && action.id === 'messages'}
+      {@const rebuilds = failed && buildFailed && !setupFailed && action?.kind === 'start' && action.id === 'messages'}
       {@const retries = rebuilds || (action?.kind === 'start' && action.id === failedBuild)}
       <span class="row__action">
         {#if failed && !rebuilds}
@@ -89,7 +89,7 @@
     {@const buildRetry = row.id === 'message_embedding' && (failedBuild === 'messages' || Boolean(working.messages))}
     {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && (row.chip.text !== 'On' || !followedServer))) ? sentence(localError) : ''}
     {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority || Boolean(error))}
-    {@const setupFailed = enabled && row.chip.text === 'On' && Boolean(error) && !buildRetry}
+    {@const setupFailed = enabled && !followedServer && Boolean(error) && !buildRetry}
     <li class="row" data-feature={row.id}>
       {#if local}
         <div class="row__local">

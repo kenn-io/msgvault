@@ -1302,31 +1302,24 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
 });
 
 it.each([
-  { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--backstop', '--yes'] },
-  { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--full-rebuild', '--yes'] },
-] as const)('retries a failed local search build with a $coverage index', async ({ coverage, counts, actions, retry, args }) => {
-  let built = false;
+  { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [] },
+  { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'] },
+] as const)('retries a failed local search setup with a $coverage index', async ({ coverage, counts, actions }) => {
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    if (path === '/api/v1/search/coverage') return Response.json(built ? { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] } : { ...counts, cache_revision: 'cache-1', status: coverage, actions });
-    if (path === '/api/v1/cli/run') {
-      built = true;
-      return new Response('{"type":"complete"}\n');
-    }
-    // The daemon keeps a failed setup's error after a later build succeeds.
+    if (path === '/api/v1/search/coverage') return Response.json({ ...counts, cache_revision: 'cache-1', status: coverage, actions });
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') return Response.json(localStatus({ enabled: true, provider: 'builtin', running: true }), { status: 202 });
     if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'builtin', error: 'Index build failed.' }));
   });
   render(SettingsWorkspace, { client, operationsController });
   await screen.findByRole('list', { name: 'Features' });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await waitFor(() => expect(within(row()).getByText('Index build failed.')).toBeDefined(), { timeout: 3000 });
-  expect(within(row()).getAllByRole('button', { name: retry })).toHaveLength(1);
-  await fireEvent.click(within(row()).getByRole('button', { name: retry }));
-  if (actions.length) await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
-  await waitFor(() => expect(within(row()).queryByRole('alert')).toBeNull());
-  expect(seen.filter(request => request.path === '/api/v1/cli/run').map(request => request.body)).toEqual([{ args }]);
-  expect(localPosts(seen)).toEqual([]);
+  expect(within(row()).getAllByRole('button', { name: 'Retry, Search by meaning' })).toHaveLength(1);
+  await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  expect(seen.filter(request => request.path === '/api/v1/cli/run')).toEqual([]);
 });
 
 it('builds the index after a failed local status read without turning on local search', async () => {
@@ -1487,6 +1480,37 @@ it('shows a failed provider setup and retries it through Turn on while an older 
   await waitFor(() => expect(within(searchRow()).queryByRole('alert')).toBeNull(), { timeout: 4000 });
   await waitFor(() => expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull(), { timeout: 4000 });
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toEqual([]);
+});
+
+it('retries a failed provider setup through Turn on while the index is incomplete', async () => {
+  let failed = true;
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: 'incomplete', actions: [] });
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') { failed = false; return Response.json(localStatus({ ...savedCustom, enabled: true, running: true }), { status: 202 }); }
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ ...savedCustom, enabled: true, ...(failed ? { error: 'Index publication failed.' } : {}) }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Index publication failed.');
+  await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  expect(seen.filter(request => request.path === '/api/v1/cli/run')).toEqual([]);
+});
+
+it('keeps a followed server with an incomplete index retrying its build', async () => {
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: 'incomplete', actions: [] });
+    if (path === '/api/v1/cli/run') return new Response('{"type":"complete"}\n');
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0, error: 'Index build failed.' }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Index build failed.');
+  await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(1));
+  expect(localPosts(seen)).toEqual([]);
 });
 
 it('keeps a followed server whose index chip says On free of the setup error and Retry', async () => {
