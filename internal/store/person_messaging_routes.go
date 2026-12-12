@@ -314,6 +314,7 @@ var nativeRouteNetworks = map[string]string{
 	"google_chat":       "google-chat",
 	"whatsapp":          "whatsapp",
 	"signal":            "signal",
+	"signal_export":     "signal",
 	sourceTypeSlack:     sourceTypeSlack,
 	sourceTypeSlackdump: sourceTypeSlack,
 	sourceTypeDiscord:   sourceTypeDiscord,
