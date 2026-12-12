@@ -249,7 +249,7 @@ func (e *FieldError) Error() string { return e.Key + ": " + e.Err.Error() }
 func (e *FieldError) Unwrap() error { return e.Err }
 
 // TextProviderConfigured reports whether the user configured text embeddings.
-func (c Config) TextProviderConfigured() bool {
+func (c *Config) TextProviderConfigured() bool {
 	return c.Enabled || c.Embeddings.LocalOnly || c.Embeddings.Endpoint != "" || c.Embeddings.Model != ""
 }
 

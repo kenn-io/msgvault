@@ -44,13 +44,18 @@ func TestSettingsSharedSearch(t *testing.T) {
 		shared       bool
 	}{
 		{"shared", "", true},
+		{"built-in shared", "", true},
 		{"own provider", "[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'model'\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := newSettingsTestServer(t, tc.config)
 			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://shared.example.test/v1", Model: "shared-model"}})
 			if tc.shared {
-				srv.SetLocalEmbeddings(sharedProviderController{provider: "server"})
+				provider := "server"
+				if tc.name == "built-in shared" {
+					provider = "builtin"
+				}
+				srv.SetLocalEmbeddings(sharedProviderController{provider: provider})
 			}
 			resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
