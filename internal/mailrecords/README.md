@@ -1,4 +1,11 @@
-# Transactional mail claims
+# Transactional mail and import claims
+
+`ProjectImported` checks explicit importer claims against the same type and
+field allowlists as the HTML extractor. Invalid claims fail the import.
+The normalized message carries the evidence. Its metadata envelope carries
+the same claims so readers can project them without opening raw payloads.
+An import has source `import` and field origin `importer`. The importer
+cannot set trust. Explicit claims take precedence over HTML.
 
 `Extract(Input)` reads local schema.org JSON-LD from HTML. It supports
 `Order`, `ParcelDelivery`, `Invoice`, `FlightReservation`, `LodgingReservation`

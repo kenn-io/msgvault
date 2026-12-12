@@ -67,3 +67,44 @@ func TestHandleSourceStatusReportsQueuedAccountSync(t *testing.T) {
 	assert.False(status.SchedulerPending)
 	assert.Nil(status.SchedulerStartedAt)
 }
+
+func TestParcelSourceStatusAndTriggerFollowConfiguredAccount(t *testing.T) {
+	t.Parallel()
+	const (
+		configuredAccount = "current@example.test"
+		previousAccount   = "previous@example.test"
+		configuredJob     = "parcel:" + configuredAccount
+	)
+	st := testutil.NewTestStore(t)
+	for _, account := range []string{configuredAccount, previousAccount} {
+		_, err := st.GetOrCreateSourceContext(t.Context(), "parcel", account)
+		require.NoError(t, err)
+	}
+	sched := newMockScheduler()
+	sched.scheduledJobs = map[string]bool{configuredJob: true}
+	sched.jobStatuses = []JobStatus{{Name: configuredJob, Schedule: "*/30 * * * *"}}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, sched, testLogger())
+
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var response SourceStatusResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.Len(t, response.Sources, 2)
+	for _, status := range response.Sources {
+		if status.Identifier == configuredAccount {
+			assert.True(t, status.Scheduled)
+			assert.Equal(t, "*/30 * * * *", status.Schedule)
+			assert.True(t, status.CanSync)
+		} else {
+			assert.Equal(t, previousAccount, status.Identifier)
+			assert.False(t, status.Scheduled)
+			assert.False(t, status.CanSync)
+		}
+	}
+	w = servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/"+previousAccount+"?source_type=parcel")
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	w = servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/"+configuredAccount+"?source_type=parcel")
+	assert.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	assert.Equal(t, []string{configuredJob}, sched.startedJobs)
+}

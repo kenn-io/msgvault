@@ -30,12 +30,12 @@ var fields = map[string][]fieldSpec{
 	},
 	"ParcelDelivery": {
 		{"tracking_number", "trackingNumber", fieldText},
-		{"carrier", "carrier.name|carrier", fieldText},
+		{"carrier", "carrier.name|carrier|provider.name|provider", fieldText},
 		{"tracking_url", "trackingUrl", fieldText},
 		{"order_number", "partOfOrder.orderNumber", fieldText},
 		{"expected_arrival_after", "expectedArrivalFrom", fieldDate},
 		{"expected_arrival_before", "expectedArrivalUntil", fieldDate},
-		{fieldStatus, "deliveryStatus", fieldStatus},
+		{fieldStatus, "deliveryStatus.name|deliveryStatus", fieldStatus},
 	},
 	"Invoice": {
 		{"invoice_number", "confirmationNumber", fieldText},

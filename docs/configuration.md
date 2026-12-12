@@ -2241,6 +2241,20 @@ token_file = "github-token"
 | `token_file` | Empty | Owner-only file holding the token; relative paths resolve against `config.toml` |
 | `token_env` | `MSGVAULT_GITHUB_TOKEN` | Daemon environment variable holding the token; set either this or `token_file` |
 
+### `[parcel]` {#parcel}
+
+Archive recent deliveries from one Parcel Premium account. See
+[Parcel deliveries](usage/parcel.md) for setup and mail-based enrollment.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `account_email` | Empty | Email address that identifies this Parcel account in the archive. Required for sync. |
+| `enabled` | `false` | Run daemon syncs on the configured schedule. |
+| `schedule` | Empty | Five-field cron expression. Leave empty to sync only from the CLI. |
+| `api_key_file` | Empty | Owner-only file holding the Parcel API key. Relative paths resolve against `config.toml`. |
+| `api_key_env` | `MSGVAULT_PARCEL_API_KEY` | Daemon environment variable holding the key. Choose either this or `api_key_file`. |
+| `enroll_from_mail_source_id` | `0` | Numeric ID of the archived mail source whose verified dispatch details may be sent to Parcel. Requires [sender authentication](#sender-authentication) for that source. Zero keeps enrollment off. |
+
 ### `[feeds]` {#feeds}
 
 Schedule fetches for the RSS, Atom, and JSON feeds you follow with

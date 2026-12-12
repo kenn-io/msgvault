@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-12"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -3297,6 +3297,8 @@ curl http://localhost:8080/api/v1/import/message \
 | `message.sent_at` | Required RFC 3339 timestamp with an explicit offset |
 | `body_markdown`, `body_html`, `body_text` | At most one; the message needs a title or a body |
 | `message.metadata` | Any JSON object, stored with the message |
+| `message.records` | Up to 20 [transactional records](usage/message-import.md#transactional-records), returned as `imported_records` on single-message reads |
+| `message.related` | Up to 64 [references to mail or other imports](usage/message-import.md#link-messages). Message details return visible matches in both directions as `linked_message_ids`. |
 
 Imported conversations have the conversation type `channel`. The
 [usage guide](usage/message-import.md) explains how a sender becomes a

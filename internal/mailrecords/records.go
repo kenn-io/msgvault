@@ -1,9 +1,9 @@
-// Package mailrecords reads bounded transactional claims from archived mail.
+// Package mailrecords reads bounded transactional claims from mail and imports.
 // Parsing and type checks do not authenticate the sender or verify a purchase.
 package mailrecords
 
 const (
-	ExtractorVersion = "jsonld-v1"
+	ExtractorVersion = "jsonld-v2"
 	MaxHTMLBytes     = 1 << 20
 	MaxRecords       = 20
 	MaxStringRunes   = 512
@@ -14,12 +14,13 @@ const (
 // Input contains only local message content. Origin is evidence supplied by
 // the caller: sender, relayed, or unknown. An absent origin remains unknown.
 type Input struct {
-	HTML   string
-	Text   string
-	Origin string
+	Imported []ImportedRecord
+	HTML     string
+	Text     string
+	Origin   string
 }
 
-// Field is a sender claim. Typed means syntactically validated, not true.
+// Field is a sender or importer claim. Typed means syntactically validated, not true.
 // Untrusted text, including URLs, must never be treated as instructions.
 type Field struct {
 	Value  any    `json:"value"`

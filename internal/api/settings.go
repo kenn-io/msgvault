@@ -316,6 +316,8 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("inline.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Inline.Schedule }),
 	boolSetting("github.enabled", settingsGroupSources, func(c *config.Config) bool { return c.GitHub.Enabled }),
 	stringSetting("github.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.GitHub.Schedule }),
+	boolSetting("parcel.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Parcel.Enabled }),
+	stringSetting("parcel.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Parcel.Schedule }),
 	boolSetting("feeds.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Feeds.Enabled }),
 	stringSetting("feeds.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Feeds.Schedule }),
 	configuredBoolSetting("inline.media", settingsGroupAttachments, func(c *config.Config) bool { return c.Inline.Media == nil || *c.Inline.Media }, func(c *config.Config) bool { return c.Inline.Media == nil }),

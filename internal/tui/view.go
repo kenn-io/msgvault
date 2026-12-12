@@ -730,6 +730,9 @@ func (m Model) buildDetailLines() []string {
 	if msg.RelatedMessageID != nil {
 		lines = append(lines, fmt.Sprintf("Related message: %d", *msg.RelatedMessageID))
 	}
+	for _, id := range msg.LinkedMessageIDs {
+		lines = append(lines, fmt.Sprintf("Linked message: %d", id))
+	}
 	// From
 	if len(msg.From) > 0 {
 		from := formatAddresses(msg.From)

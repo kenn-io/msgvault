@@ -11,10 +11,86 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestImportedRecordsCache(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	path, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	importer := messageimport.NewImporter(st, messageimport.Hooks{})
+	fields := map[string]string{"tracking_number": "00123", "carrier": "Example", "status": "in_transit", "expected_arrival_before": "2026-12-16"}
+	req := messageimport.Request{
+		Source: messageimport.MessageImportSource{Identifier: "dispatch", AccountEmail: "reader@example.test"},
+		Message: messageimport.ImportedMessage{
+			ExternalID: "status", MessageType: "shipment", Title: "Delivery",
+			Conversation: messageimport.MessageImportConversation{ExternalID: "box"},
+			Sender:       messageimport.MessageImportSender{Name: "Example"}, SentAt: "2026-12-12T14:00:00Z",
+			Records: []mailrecords.ImportedRecord{{Type: "ParcelDelivery", Fields: fields}},
+		},
+	}
+	snapshot, err := importer.Import(ctx, req)
+	require.NoError(t, err)
+	// A completed import run advances the general update counter and forces
+	// a full rebuild. Exercise the journal independently, before that counter
+	// advances, as when a connector is interrupted after committing a write.
+	source, err := st.GetSourceByIDContext(ctx, snapshot.SourceID)
+	require.NoError(t, err)
+	writer := messageimport.NewWriter(st, source)
+	read := func() [][]any {
+		t.Helper()
+		engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, engine.Close()) }()
+		result, err := engine.QuerySQL(ctx, `SELECT message_id, basis, carrier, tracking_number, status,
+			extra->>'$.fields.expected_arrival_before.value', extra->>'$.fields.carrier.origin'
+			FROM message_records WHERE kind = 'shipment'`)
+		require.NoError(t, err)
+		return result.Rows
+	}
+	refresh := func() {
+		t.Helper()
+		stale := cacheNeedsBuild(path, analytics)
+		require.False(t, stale.FullRebuild, stale.Reason)
+		require.True(t, stale.HasRelatedRowDrift, stale.Reason)
+		_, err := buildCacheAuto(ctx, path, analytics)
+		require.NoError(t, err)
+	}
+	_, err = buildCache(ctx, path, analytics, true)
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{snapshot.MessageID, "import", "Example", "00123", "in_transit", "2026-12-16", "importer"}}, read())
+
+	// No change to title, body or event history. An ETA correction still
+	// has to replace the published record, even across a timestamp race.
+	fields["expected_arrival_before"] = "2026-12-18"
+	fields["status"] = "out_for_delivery"
+	updated, err := writer.Write(ctx, req.Message)
+	require.NoError(t, err)
+	require.Equal(t, snapshot.MessageID, updated.MessageID)
+	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET last_modified = '2000-01-01 00:00:00' WHERE id = ?", updated.MessageID)
+	require.NoError(t, err)
+	refresh()
+	want := [][]any{{snapshot.MessageID, "import", "Example", "00123", "out_for_delivery", "2026-12-18", "importer"}}
+	assert.Equal(t, want, read())
+	_, err = buildCache(ctx, path, analytics, true)
+	require.NoError(t, err)
+	assert.Equal(t, want, read())
+	require.NoError(t, st.UpsertMessageBody(snapshot.MessageID, sql.NullString{String: "Your sign-in verification code is 654321", Valid: true}, sql.NullString{}))
+	refresh()
+	assert.Empty(t, read())
+	require.NoError(t, st.UpsertMessageBody(snapshot.MessageID, sql.NullString{}, sql.NullString{}))
+	refresh()
+	assert.Equal(t, want, read())
+	req.Message.Records = nil
+	_, err = writer.Write(ctx, req.Message)
+	require.NoError(t, err)
+	refresh()
+	assert.Empty(t, read())
+}
 
 func TestMailRecordsCache(t *testing.T) {
 	for _, mode := range []string{"platform", "csv"} {

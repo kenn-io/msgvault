@@ -2174,6 +2174,13 @@ Run `msgvault source github sync` to discover and follow GitHub threads your
 account has participated in. Configure the token and schedule as described in
 [GitHub activity](usage/github.md).
 
+## source parcel sync
+
+Run `msgvault source parcel sync` to archive recent deliveries and carrier scans
+from the configured Parcel account. The daemon reads the API key and applies any
+mail-based enrollment you enabled. Use `--build-cache` to request an analytics
+cache refresh or `--no-build-cache` to skip it. [Parcel deliveries](usage/parcel.md).
+
 ## source feeds add
 
 Follow RSS 2.0, Atom, or JSON feeds and archive their items. See

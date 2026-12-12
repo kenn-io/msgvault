@@ -819,6 +819,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if err := registerScheduledParcelJob(sched, s, state); err != nil {
+		logger.Error("failed to schedule Parcel sync", "error", err)
+	}
+
 	if cfg.Feeds.Enabled && cfg.Feeds.Schedule == "" {
 		logger.Warn("feeds are enabled but have no schedule; set [feeds].schedule to fetch them automatically")
 	}

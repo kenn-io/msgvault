@@ -60,6 +60,7 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   recipientParticipants?: { display: string; participantID: number }[];
   messageType?: string;
   relatedMessageId?: number;
+  linkedMessageIds?: number[];
   body: string;
   bodyHtml?: string;
   attachments: ArchiveAttachment[];

@@ -75,6 +75,7 @@ var settingsGroups = []SettingGroup{
 			{ID: sourceTypeSlack, Label: "Slack"},
 			{ID: sourceTypeInline, Label: "Inline"},
 			{ID: "github", Label: "GitHub", Description: "Archive threads touched by your GitHub account."},
+			{ID: "parcel", Label: "Parcel", Description: "Set the Parcel account address and API key in config.toml before scheduling sync."},
 			{ID: feeds.SourceType, Label: "Feeds", Description: "Follow feeds with msgvault source feeds add."},
 			{ID: "carddav", Label: "CardDAV", Description: "Change these in the CardDAV account category."},
 		},
@@ -210,6 +211,8 @@ var settingsMetadata = map[string]settingMetadata{
 	"inline.schedule":               {"Inline schedule", "When Inline sync runs.", sourceTypeInline},
 	"github.enabled":                {"Scheduled GitHub sync", "Follow GitHub threads on the schedule below.", "github"},
 	"github.schedule":               {"GitHub schedule", "When GitHub activity is fetched.", "github"},
+	"parcel.enabled":                {"Scheduled Parcel sync", "Fetch recent deliveries from the configured Parcel account on the schedule below.", "parcel"},
+	"parcel.schedule":               {"Parcel schedule", "When Parcel deliveries are fetched.", "parcel"},
 	"feeds.enabled":                 {"Scheduled feed sync", "Fetch followed RSS, Atom and JSON feeds on the schedule below.", feeds.SourceType},
 	"feeds.schedule":                {"Feed schedule", "When followed feeds are fetched.", feeds.SourceType},
 	"inline.media":                  {"Download Inline attachments", "Download attachments from future Inline syncs.", sourceTypeInline},
@@ -314,6 +317,7 @@ var settingsValidation = map[string]SettingValidation{
 	"inline.schedule": cronValidation(false),
 	"feeds.schedule":  cronValidation(false),
 	"github.schedule": cronValidation(false),
+	"parcel.schedule": cronValidation(false),
 	// A float has no "greater than zero" bound a number control can carry,
 	// so the on range starts at 0.1 requests per second. A smaller positive
 	// rate is raised to 0.1 on save rather than rejected; zero stays off.

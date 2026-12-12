@@ -34,10 +34,17 @@ type mailRecordsRefresh struct {
 	JournalAfter int64
 }
 
+// Check the cheap envelope marker first. Decode the envelope only for a
+// single message, so a nested provider field cannot create a record.
+const messageRecordCandidate = `(instr(m.metadata, '"imported_records"') > 0 OR
+	(COALESCE(m.message_type, '') IN ('', 'email') AND EXISTS (
+		SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
+			AND length(CAST(b.body_html AS BLOB)) <= ?
+			AND instr(lower(b.body_html), 'application/ld+json') > 0)))`
+
 // stageMailRecords stages the complete message_records dataset from the
 // pinned snapshot: kept committed rows plus fresh extractions for new and
-// changed email. Bodies are read one message at a time by primary key, and
-// only when the HTML carries the JSON-LD marker within the extractor's limit.
+// changed messages. Bodies are read one message at a time by primary key.
 // It reports whether the staged rows can differ from the committed dataset.
 func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyticsDir string,
 	refresh mailRecordsRefresh, through int64,
@@ -76,18 +83,16 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 			if err != nil {
 				return false, err
 			}
-			changedWhere := `m.id <= ? AND COALESCE(m.message_type, '') IN ('', 'email') AND (datetime(m.last_modified) >= datetime(?)
+			changedWhere := `m.id <= ? AND (datetime(m.last_modified) >= datetime(?)
 				OR m.conversation_id IN (SELECT value FROM json_each(?))` + journaled + `)`
 			if err := queryIDs(ctx, snapshot, &changed, `SELECT m.id FROM messages m WHERE `+changedWhere,
 				refresh.KeepThrough, since, retitled); err != nil {
 				return false, fmt.Errorf("read changed message records: %w", err)
 			}
-			// Only changed messages whose body still carries JSON-LD can
-			// produce records again; the rest just drop their old rows.
+			// Withdrawn records drop out even if there is no longer any
+			// evidence to read on the changed message.
 			if err := queryIDs(ctx, snapshot, &reread, `SELECT m.id FROM messages m WHERE `+changedWhere+`
-				AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
-					AND instr(lower(b.body_html), 'application/ld+json') > 0)`,
-				refresh.KeepThrough, since, retitled); err != nil {
+				AND `+messageRecordCandidate, refresh.KeepThrough, since, retitled, mailrecords.MaxHTMLBytes); err != nil {
 				return false, fmt.Errorf("read changed message records: %w", err)
 			}
 			keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s') WHERE message_id <= %d",
@@ -117,10 +122,7 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 		}
 		var ids []int64
 		if err := queryIDs(ctx, snapshot, &ids, `SELECT m.id FROM messages m
-			WHERE m.id > ? AND m.id <= ? AND COALESCE(m.message_type, '') IN ('', 'email') AND `+exportableMessageWhere("m")+`
-			AND EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id
-				AND length(CAST(b.body_html AS BLOB)) <= ?
-				AND instr(lower(b.body_html), 'application/ld+json') > 0)
+			WHERE m.id > ? AND m.id <= ? AND `+exportableMessageWhere("m")+` AND `+messageRecordCandidate+`
 			ORDER BY m.id LIMIT 128`, after, through, mailrecords.MaxHTMLBytes); err != nil {
 			return false, fmt.Errorf("read message records candidates: %w", err)
 		}
@@ -191,16 +193,16 @@ func queryIDs(ctx context.Context, snapshot *cacheSourceSnapshot, ids *[]int64, 
 // exportable and its HTML fits the extractor's limit.
 func stageMessageRecords(ctx context.Context, snapshot *cacheSourceSnapshot, id int64) error {
 	var content verification.Content
-	var filenames string
+	var filenames, metadata, messageType string
 	var eligible bool
 	if err := snapshot.QueryRowContext(ctx, `SELECT COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
 			COALESCE((SELECT c.title FROM conversations c WHERE c.id = m.conversation_id), ''),
-			COALESCE(b.body_text, ''), COALESCE(b.body_html, ''),
+			COALESCE(b.body_text, ''), COALESCE(b.body_html, ''), COALESCE(m.metadata, ''), COALESCE(m.message_type, ''),
 			(SELECT COALESCE(json_group_array(COALESCE(a.filename, '')), '[]') FROM attachments a WHERE a.message_id = m.id),
-			`+exportableMessageWhere("m")+` AND length(CAST(b.body_html AS BLOB)) <= ?
-		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+			`+exportableMessageWhere("m")+` AND COALESCE(length(CAST(b.body_html AS BLOB)), 0) <= ?
+		FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.id = ?`, mailrecords.MaxHTMLBytes, id).Scan(&content.Subject, &content.Snippet, &content.Title,
-		&content.Text, &content.HTML, &filenames, &eligible); err != nil {
+		&content.Text, &content.HTML, &metadata, &messageType, &filenames, &eligible); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // A changed message can lose its body row.
 		}
@@ -218,17 +220,25 @@ func stageMessageRecords(ctx context.Context, snapshot *cacheSourceSnapshot, id 
 	if verification.Is(content) {
 		return nil
 	}
-	result := mailrecords.Extract(mailrecords.Input{Text: content.Text, HTML: content.HTML})
+	imported := mailrecords.ImportedFromMetadata(metadata)
+	if len(imported) == 0 && messageType != "" && messageType != "email" {
+		return nil
+	}
+	result := mailrecords.Extract(mailrecords.Input{Text: content.Text, HTML: content.HTML, Imported: imported})
 	for _, record := range result.Records {
 		extra, err := json.Marshal(record, json.Deterministic(true))
 		if err != nil {
 			return fmt.Errorf("encode message record %d: %w", id, err)
 		}
-		args := []any{id, mailrecords.Kind(record.Type), "jsonld"}
+		basis := record.Source
+		if basis == "json_ld" {
+			basis = "jsonld"
+		}
+		args := []any{id, mailrecords.Kind(record.Type), basis}
 		for _, name := range messageRecordColumns {
 			args = append(args, messageRecordValue(name, record.Fields[name].Value))
 		}
-		args = append(args, record.Dropped, mailrecords.ExtractorVersion, string(extra))
+		args = append(args, record.Dropped, result.ExtractorVersion, string(extra))
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
 		if _, err := snapshot.DuckDB().ExecContext(ctx, "INSERT INTO tmp_message_records VALUES ("+placeholders+")", args...); err != nil {
 			return fmt.Errorf("stage message record %d: %w", id, err)

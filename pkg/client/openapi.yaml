@@ -3049,9 +3049,18 @@ components:
         id:
           format: int64
           type: integer
+        imported_records:
+          items:
+            $ref: "#/components/schemas/ImportedRecord"
+          type: array
         labels:
           items:
             type: string
+          type: array
+        linked_message_ids:
+          items:
+            format: int64
+            type: integer
           type: array
         message_type:
           type: string
@@ -7758,6 +7767,18 @@ components:
           additionalProperties:
             x-go-type: any
           type: object
+        records:
+          description: Transactional claims supplied by the importer
+          items:
+            $ref: "#/components/schemas/ImportedRecord"
+          maxItems: 20
+          type: array
+        related:
+          description: Mail Message-IDs or source and external ID pairs to link in both directions
+          items:
+            $ref: "#/components/schemas/MessageImportReference"
+          maxItems: 64
+          type: array
         sender:
           $ref: "#/components/schemas/MessageImportSender"
         sent_at:
@@ -7778,6 +7799,28 @@ components:
         - conversation
         - sender
         - sent_at
+      type: object
+    ImportedRecord:
+      additionalProperties: false
+      properties:
+        fields:
+          additionalProperties:
+            type: string
+          description: Nonempty set of the type's allowed fields, with string values, including decimals and dates
+          minProperties: 1
+          type: object
+        type:
+          enum:
+            - Order
+            - ParcelDelivery
+            - Invoice
+            - FlightReservation
+            - LodgingReservation
+            - EventReservation
+          type: string
+      required:
+        - type
+        - fields
       type: object
     KataEvidenceLinkRequest:
       additionalProperties: false
@@ -9069,11 +9112,22 @@ components:
         id:
           format: int64
           type: integer
+        imported_records:
+          description: Explicit transactional claims supplied with an imported message
+          items:
+            $ref: "#/components/schemas/ImportedRecord"
+          type: array
         is_from_me:
           type: boolean
         labels:
           items:
             type: string
+          type: array
+        linked_message_ids:
+          description: Visible messages explicitly linked from either side of an import
+          items:
+            format: int64
+            type: integer
           type: array
         message_type:
           type: string
@@ -9187,6 +9241,19 @@ components:
           type: string
       required:
         - external_id
+      type: object
+    MessageImportReference:
+      additionalProperties: false
+      properties:
+        external_id:
+          maxLength: 256
+          type: string
+        rfc822_message_id:
+          maxLength: 514
+          type: string
+        source_identifier:
+          maxLength: 128
+          type: string
       type: object
     MessageImportRequest:
       additionalProperties: false
@@ -18432,7 +18499,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.92.0
+  version: 5.93.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

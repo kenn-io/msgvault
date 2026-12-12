@@ -23,6 +23,13 @@ function detail(overrides: Partial<ArchiveMessageDetail> = {}): ArchiveMessageDe
 }
 
 describe('MessageCard', () => {
+  it('opens each linked package separately from a split order', () => {
+    render(MessageCard, { props: { message: detail({ linkedMessageIds: [12, 34] }), expanded: true } });
+    const links = within(screen.getByRole('navigation', { name: 'Linked messages' }));
+    expect(links.getByRole('link', { name: 'Linked message 12' }).getAttribute('href')).toBe('/messages/12');
+    expect(links.getByRole('link', { name: 'Linked message 34' }).getAttribute('href')).toBe('/messages/34');
+  });
+
   it('collapses to one line of sender, snippet, and date that expands on click', async () => {
     const onToggle = vi.fn();
     render(MessageCard, {

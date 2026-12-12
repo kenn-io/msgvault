@@ -52,6 +52,7 @@ is also a separate opt-in, because downloading an image can trigger email tracki
 | LinkedIn member export | [LinkedIn import](../usage/linkedin.md) | Local ZIP or extracted folder; DMs, your own posts and comments, and optional connection identities |
 | SMS Backup & Restore | [Android SMS and call logs](../usage/text-messages.md) | Local XML/ZIP or scheduled imports from a configured Drive folder |
 | GitHub activity (unreleased on `main`) | [GitHub activity](../usage/github.md) | Issues, pull requests, and discussions your account writes in |
+| Parcel (unreleased on `main`) | [Parcel deliveries](../usage/parcel.md) | Recent deliveries and carrier scans from your Parcel Premium account |
 | RSS, Atom, or JSON feeds | [Feeds](../usage/feeds.md) | Followed feeds fetched on a schedule; each item archived once |
 | Another source, such as tool notifications | [Messages from any source](../usage/message-import.md) | Provider-neutral ingestion via HTTP API or `import-messages` JSONL files, keyed by source and external message ID |
 

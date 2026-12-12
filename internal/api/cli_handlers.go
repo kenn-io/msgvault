@@ -32,6 +32,7 @@ import (
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
 	imapclient "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/provideridentity"
@@ -880,6 +881,9 @@ type cliAccountResponse struct {
 type cliMessageResponse struct {
 	senderclass.Readout
 
+	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
+	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
@@ -1471,6 +1475,11 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
+	if len(args) >= 3 && args[0] == "source" && args[1] == "parcel" && args[2] == "sync" {
+		// Enrollment uses the daemon's Parcel account even if the configured key
+		// variable is also allowed as request input for another command.
+		return false
+	}
 	if name == clirun.EnvInlineOAuth {
 		return len(args) > 0 && args[0] == "add-inline"
 	}
@@ -1726,7 +1735,7 @@ func cliRunCommandAllowed(args []string) bool {
 		switch args[1] {
 		case "facebook-comments", "instagram-comments", "instagram-mentions", "facebook-messages", "instagram-messages":
 			return args[2] == "add" || args[2] == "sync"
-		case "github":
+		case "github", "parcel":
 			return args[2] == "sync"
 		case "feeds":
 			switch args[2] {
@@ -3766,6 +3775,8 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

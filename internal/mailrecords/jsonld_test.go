@@ -46,6 +46,21 @@ func TestTransactionalJSONLD(t *testing.T) {
 	}
 }
 
+func TestParcelDeliveryEvent(t *testing.T) {
+	result := Extract(Input{HTML: markup(`{
+		"@context":"https://schema.org", "@type":"ParcelDelivery",
+		"provider":{"@type":"Organization","name":"Example Express"},
+		"deliveryStatus":{"@type":"DeliveryEvent","@id":"https://example.test/events/1","name":"In transit","accessCode":"private"},
+		"partOfOrder":{"orderNumber":"A-42","orderStatus":"OrderDelivered"}
+	}`)})
+	require.Len(t, result.Records, 1)
+	fields := result.Records[0].Fields
+	assert.Len(t, fields, 3)
+	assert.Equal(t, "Example Express", fields["carrier"].Value)
+	assert.Equal(t, "In transit", fields["status"].Value)
+	assert.Equal(t, "A-42", fields["order_number"].Value)
+}
+
 func TestJSONLDGraphAndContexts(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-12"
 title: SQL Queries
 description: Run read-only DuckDB queries against the analytics cache.
 ---
@@ -92,17 +92,18 @@ to recover them separately from verified original values before
 [encoding repair limits](../cli-reference.md#repair-encoding).
 
 `message_records` holds the order, delivery, invoice, flight, lodging and
-event records that email senders embed as schema.org JSON-LD, one row per
-record. These are the records `get_message_records` returns for one message.
+event records embedded as schema.org JSON-LD in email or
+[supplied by an importer](message-import.md#transactional-records), one row
+per claim. Use `get_message_records` to read the claims on one message.
 `kind` is one of `order`, `shipment`, `invoice`, `flight`, `lodging` or
-`event_ticket`, and `basis` is `jsonld`. Every value is a claim made by the
-sender: typed columns such as `amount` and `starts_at` passed a syntax check,
-not a check that the purchase happened. A `starts_at` or `ends_at` given as a
+`event_ticket`. The `basis` column distinguishes `jsonld` from `import`.
+Typed columns such as `amount` and `starts_at` passed a syntax check.
+They cannot prove a purchase happened. A `starts_at` or `ends_at` given as a
 date without a time is stored as midnight UTC. `extra` holds the whole record as
 JSON, including fields without their own column and each field's trust and
 `markup_only` hint. Messages that carry a sign-in code or credential link, or
 whose HTML is over 1 MiB, have no rows. URLs are never fetched. The records
-exist only in the cache. The next cache refresh re-reads a message whose body,
+are rebuilt from the archive. The next cache refresh re-reads a message whose claims, body,
 attachments or conversation title changed, and `build-cache --full-rebuild`
 re-reads all.
 

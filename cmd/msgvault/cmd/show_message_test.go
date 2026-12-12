@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -331,6 +332,17 @@ func TestOutputMessageSanitizesTextLabelsAndPreservesRelatedID(t *testing.T) {
 	require.NoError(json.Unmarshal([]byte(out), &got))
 	assert.Equal([]string{label, "ordinary"}, got.Labels)
 	assert.Equal(msg.RelatedMessageID, got.RelatedMessageID)
+}
+
+func TestOutputMessageImportedRecords(t *testing.T) {
+	msg := &query.MessageDetail{ImportedRecords: []mailrecords.ImportedRecord{
+		{Type: "ParcelDelivery", Fields: map[string]string{"tracking_number": "00123"}},
+	}}
+	var out bytes.Buffer
+	require.NoError(t, outputMessageJSON(&out, msg))
+	var decoded query.MessageDetail
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.Equal(t, msg.ImportedRecords, decoded.ImportedRecords)
 }
 
 func TestShowMessageJSONPreservesRFCMessageIDFromDaemon(t *testing.T) {

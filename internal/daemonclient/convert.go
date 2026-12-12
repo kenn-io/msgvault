@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -426,12 +427,22 @@ func queryAddressesFromGenerated(addresses []generated.Address) []query.Address 
 	return out
 }
 
+func importedRecordsFromGenerated(records []generated.ImportedRecord) []mailrecords.ImportedRecord {
+	var result []mailrecords.ImportedRecord
+	for _, record := range records {
+		result = append(result, mailrecords.ImportedRecord{Type: string(record.Type), Fields: record.Fields})
+	}
+	return result
+}
+
 func cliMessageDetailFromGenerated(resp *generated.GetCLIMessageResponse) *query.MessageDetail {
 	if resp == nil {
 		return &query.MessageDetail{}
 	}
 	return &query.MessageDetail{
 		RelatedMessageID:     resp.RelatedMessageID,
+		ImportedRecords:      importedRecordsFromGenerated(resp.ImportedRecords),
+		LinkedMessageIDs:     resp.LinkedMessageIds,
 		ID:                   resp.ID,
 		SenderAuth:           senderAuthFromGenerated(resp.SenderAuth),
 		Readout:              senderClassFromGenerated(resp.SenderClass, resp.SenderClassBasis, resp.SenderRelationship),

@@ -38,6 +38,7 @@ Available Commands:
   notion-meetings    Add and sync notion-meetings sources
   o365               Add Microsoft 365 accounts (sync with 'msgvault sync')
   omi                Add and sync omi sources
+  parcel             Archive Parcel deliveries
   plaud              Add and sync plaud sources
   pocket             Add and sync pocket sources
   slack              Add and sync slack sources

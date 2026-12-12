@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-12"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -640,7 +640,7 @@ The MCP server exposes these tools to connected AI clients:
 | `find_similar_messages` | Nearest-neighbor search from a seed message's embedding. Requires vector search to be configured and an active index generation. | `message_id` (int, required), `limit` (int), `account` (string), `message_type` (string), `after` (string), `before` (string), `has_attachment` (bool) |
 | `search_by_domains` | Find messages where any participant (`from`, `to`, or `cc`) belongs to one of several domains, regardless of direction. Returns `data`, `returned`, `offset`, and `has_more`; add `returned` to `offset` to page while `has_more` is true. | `domains` (comma-separated string, required), `limit` (int, default 100, max 500), `offset` (int), `after` (string), `before` (string) |
 | `get_message` | Get message details with windowed body paging | `id` (int, required), `offset` (int), `center_at` (int), `max_chars` (int), `body_format` (string: `auto`/`text`/`html`), `full_body` (bool), `include_segments` (bool), `collection` (string) |
-| `get_message_records` | Read order, delivery, invoice and reservation records an email carries as schema.org markup | `message_id` (int, required) |
+| `get_message_records` | Read order, delivery, invoice and reservation records from email or imports | `message_id` (int, required) |
 | `list_message_collections` | List named collections and their source IDs; owner clients only, when the daemon advertises collection discovery. Empty collections match no messages. | — |
 | `list_messages` | List messages with filters | `from` (string), `to` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool), `conversation_id` (int), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
 | `list_thread` | List visible archived messages in one conversation, oldest first, with `has_raw` marking messages whose original `.eml` is stored. See [Export original emails](#export-original-emails). | exactly one of `id` (int), `source_message_id` (string), or `thread_id` (string); `account` (string), `limit` (1–500, default 100), `offset` (int) |
@@ -793,11 +793,17 @@ example `message_type:teams incident review`). `find_similar_messages` takes a
 dedicated `message_type` parameter; `list_messages` does not support
 message-type filtering.
 
+When an import [links messages](message-import.md#link-messages), `get_message`
+returns visible matches in `linked_message_ids`. Follow each ID separately
+to read the status of each package in a split order.
+
 `get_message_records` parses up to 20 schema.org Order, ParcelDelivery,
 Invoice, FlightReservation, LodgingReservation, or EventReservation records
-from one message's HTML. It makes no provider calls and stores nothing, and
-malformed or oversized HTML returns no records. Records represent sender
-claims: `typed` trust means the syntax passed validation, while `markup_only`
+from an [import](message-import.md#transactional-records) or a message's HTML.
+It makes no provider calls and stores nothing. Explicit records have source
+`import` and field origin `importer`. Otherwise msgvault reads JSON-LD
+from the HTML and skips malformed or oversized markup.
+The `typed` trust level means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
 identify who wrote it, field origin is `unknown`. For email sources with
 [receiver pins](../configuration.md#sender-authentication), the response

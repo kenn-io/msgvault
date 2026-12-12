@@ -1752,6 +1752,7 @@ type getMessageResponse struct {
 	Subject              string                    `json:"subject"`
 	MessageType          string                    `json:"message_type,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
+	LinkedMessageIDs     []int64                   `json:"linked_message_ids,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
 	Snippet              string                    `json:"snippet"`
 	SentAt               time.Time                 `json:"sent_at"`
@@ -1859,6 +1860,7 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
 		RelatedMessageID:     msg.RelatedMessageID,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,
 		ReceivedAt:           msg.ReceivedAt,

@@ -1856,9 +1856,13 @@ func (s *Store) UpsertSourceImportItem(ctx context.Context, item SourceImportIte
 }
 
 func (s *Store) GetSourceImportItem(sourceID int64, provider, providerID string) (*SourceImportItem, error) {
+	return s.GetSourceImportItemContext(context.Background(), sourceID, provider, providerID)
+}
+
+func (s *Store) GetSourceImportItemContext(ctx context.Context, sourceID int64, provider, providerID string) (*SourceImportItem, error) {
 	var item SourceImportItem
 	var checksum sql.NullString
-	err := s.db.QueryRow(`
+	err := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, provider, provider_id, name, checksum, size,
 		       modified_at, imported_at, status, records_imported, error_message
 		FROM source_import_items

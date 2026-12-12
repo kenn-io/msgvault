@@ -95,6 +95,13 @@
         {message.messageType === 'meeting_transcript' ? 'Open conversation' : 'Open meeting'}
       </a>
     {/if}
+    {#if message.linkedMessageIds?.length}
+      <nav class="card-actions" aria-label="Linked messages">
+        {#each message.linkedMessageIds as id (id)}
+          <a href={`/messages/${id}`}>Linked message {id}</a>
+        {/each}
+      </nav>
+    {/if}
     {#if menuError}<p class="sanitize-notice" role="alert">{menuError}</p>{/if}
     {#if client && (!message.messageType || message.messageType === 'email')}
       <div class="card-actions"><RelatedCopies {client} messageID={message.id} {loadedIDs} /></div>

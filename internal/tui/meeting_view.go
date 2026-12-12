@@ -226,6 +226,9 @@ func (m Model) meetingDetailLines() []string {
 	if detail.RelatedMessageID != nil {
 		lines = append(lines, fmt.Sprintf("Related message: %d", *detail.RelatedMessageID))
 	}
+	for _, id := range detail.LinkedMessageIDs {
+		lines = append(lines, fmt.Sprintf("Linked message: %d", id))
+	}
 	if len(detail.From) > 0 {
 		lines = append(lines, "Organizer: "+textutil.SanitizeTerminal(formatAddresses(detail.From)))
 	}

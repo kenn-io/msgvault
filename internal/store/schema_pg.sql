@@ -1592,6 +1592,16 @@ CREATE TABLE IF NOT EXISTS email_link_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_email_link_keys_value ON email_link_keys(value, message_id);
 
+-- Empty target_source denotes a mail Message-ID. Other references address
+-- an imported message. Resolve at read time, including later arrivals.
+CREATE TABLE IF NOT EXISTS import_message_links (
+    message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    target_source TEXT COLLATE "C" NOT NULL,
+    target_id TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (message_id, target_source, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_import_message_links_target ON import_message_links(target_source, target_id, message_id);
+
 CREATE TABLE IF NOT EXISTS attachment_role_repair_progress (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     last_message_id BIGINT NOT NULL DEFAULT 0,

@@ -716,6 +716,7 @@ type Config struct {
 	Inline             InlineConfig              `toml:"inline"`
 	Feeds              FeedsConfig               `toml:"feeds"`
 	GitHub             GitHubConfig              `toml:"github"`
+	Parcel             ParcelConfig              `toml:"parcel"`
 	Omi                []OmiSource               `toml:"omi"`
 	Granola            []GranolaSource           `toml:"granola"`
 	Plaud              []PlaudSource             `toml:"plaud"`
@@ -1481,6 +1482,9 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, err
 	}
 	if err := cfg.GitHub.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Parcel.normalize(); err != nil {
 		return nil, err
 	}
 	if err := cfg.validateMetaWebhooks(); err != nil {

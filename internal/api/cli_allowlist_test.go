@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/config"
 )
 
 // The daemon-only CLI model means a command missing from the run allowlist
@@ -22,6 +24,7 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 		{"source", "feeds", "remove", "https://example.com/feed.xml"},
 		{"source", "feeds", "sync", "--full"},
 		{"source", "github", "sync"},
+		{"source", "parcel", "sync"},
 		{"import-imazing-csv", "/archive", "--me", "+15550000001", "--timezone", "UTC"},
 		{"add-omi", "work"},
 		{"sync-omi", "work", "--full"},
@@ -65,6 +68,7 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 	rejected := [][]string{
 		{"embeddings", "__optimize-worker", "/tmp/other.db", "1", "1"},
 		{"slack-not-a-command"},
+		{"source", "parcel", "add"},
 		// Person brief/track subcommands talk to /api/v1/people/{id}/brief* over
 		// the generated client and must not be proxied through the CLI runner.
 		{"person", "brief"},
@@ -80,4 +84,14 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 	for _, args := range rejected {
 		assert.False(t, cliRunCommandAllowed(args), "command must be rejected by daemon CLI runner: %v", args)
 	}
+}
+
+func TestParcelSyncCannotOverrideDaemonKey(t *testing.T) {
+	t.Parallel()
+	srv := newCLIHandlerTestServer(&mockStore{})
+	srv.cfg.Parcel.APIKeyEnv = clirun.EnvDiscordToken
+	assert.True(t, srv.cliRunEnvAllowed(clirun.EnvDiscordToken))
+	args := []string{"source", "parcel", "sync"}
+	assert.False(t, srv.cliRunEnvAllowedForCommand(args, clirun.EnvDiscordToken))
+	assert.False(t, srv.cliRunEnvAllowedForCommand(args, config.DefaultParcelAPIKeyEnv))
 }

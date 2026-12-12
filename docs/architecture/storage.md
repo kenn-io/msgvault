@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-12"
 title: Data Storage
 description: Database schema, Parquet analytics cache, content-addressed attachments, and token storage.
 ---
@@ -515,8 +515,9 @@ Messages are partitioned by year for efficient time-range queries. The
 classified as `cold` in `conversation_policy`; other base views such as
 `conversations`, `attachments`, and `message_recipients` retain cold-room rows
 unless joined against `messages`.
-`message_records/` holds schema.org JSON-LD transactional records extracted
-from archived email. The cache omits full message bodies. Its size depends on message count,
+`message_records/` holds transactional claims extracted from archived email
+and [explicit imports](../usage/message-import.md#transactional-records).
+The cache omits full message bodies. Its size depends on message count,
 participants, attachments, and the derived datasets included in the build.
 
 ## Content-Addressed Attachments

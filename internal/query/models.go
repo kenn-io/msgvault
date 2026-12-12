@@ -8,6 +8,7 @@ import (
 	"maps"
 	"time"
 
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
@@ -72,6 +73,9 @@ type DeletionTarget struct {
 // MessageDetail represents a full message with body and attachments.
 type MessageDetail struct {
 	senderclass.Readout
+
+	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
+	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
 
 	SenderAuth        *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`

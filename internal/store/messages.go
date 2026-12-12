@@ -112,6 +112,7 @@ type MessagePersistData struct {
 	Conversation              *ConversationPersistData
 	Delivery                  *MessageDeliveryEvidence
 	Metadata                  *sql.NullString
+	References                *[]MessageImportReference
 	BodyText                  sql.NullString
 	BodyHTML                  sql.NullString
 	RawMIME                   []byte
@@ -1185,6 +1186,16 @@ func (s *Store) SetMessageMetadataContext(ctx context.Context, messageID int64, 
 }
 
 func setMessageMetadataWith(q querier, dialect Dialect, messageID int64, metadata sql.NullString) error {
+	// An importer can replace or withdraw claims without changing the body.
+	// Capture the old envelope before replacing it, in the same transaction.
+	if dialect.DriverName() != postgresDriverName {
+		if _, err := q.Exec(`INSERT INTO cache_related_change_journal (dataset, message_id)
+			SELECT 'message_records', id FROM messages WHERE id = ? AND metadata IS NOT ?
+			AND (instr(metadata, '"imported_records"') > 0 OR instr(?, '"imported_records"') > 0)`,
+			messageID, metadata, metadata); err != nil {
+			return fmt.Errorf("journal imported records change: %w", err)
+		}
+	}
 	_, err := q.Exec(fmt.Sprintf(`
 		UPDATE messages
 		SET metadata = %s
@@ -2124,14 +2135,15 @@ func upsertMessageBody(
 		}
 	}
 	if dialect.DriverName() != postgresDriverName {
-		// The analytics cache projects schema.org records from bodies that
-		// carry JSON-LD. Journal a body edit that adds, changes or removes one
-		// so the next cache refresh re-reads that message.
+		// Body edits can change JSON-LD or make a message with explicit
+		// records ineligible under the verification-message rule.
 		if _, err := q.Exec(`INSERT INTO cache_related_change_journal (dataset, message_id)
 			SELECT 'message_records', ? WHERE EXISTS (
 				SELECT 1 FROM message_bodies WHERE message_id = ?
 				AND (body_text IS NOT ? OR body_html IS NOT ?)
-				AND instr(lower(COALESCE(body_html, '')), 'application/ld+json') > 0
+				AND (instr(lower(COALESCE(body_html, '')), 'application/ld+json') > 0
+					OR EXISTS (SELECT 1 FROM messages m WHERE m.id = message_bodies.message_id
+						AND instr(m.metadata, '"imported_records"') > 0))
 			) OR (instr(lower(?), 'application/ld+json') > 0 AND NOT EXISTS (
 				SELECT 1 FROM message_bodies WHERE message_id = ? AND body_html IS ?
 			))`, messageID, messageID, bodyText, bodyHTML, nullStringValue(bodyHTML), messageID, bodyHTML); err != nil {
@@ -3044,6 +3056,11 @@ func (s *Store) persistMessageWith(
 	if data.Metadata != nil {
 		if err := setMessageMetadataWith(q, s.dialect, messageID, *data.Metadata); err != nil {
 			return 0, fmt.Errorf("set metadata: %w", err)
+		}
+	}
+	if data.References != nil {
+		if err := replaceMessageReferences(q, messageID, *data.References); err != nil {
+			return 0, fmt.Errorf("replace message references: %w", err)
 		}
 	}
 

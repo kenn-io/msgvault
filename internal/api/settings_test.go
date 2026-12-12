@@ -124,6 +124,7 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 		"server.daemon_idle_timeout", "server.daemon_auto_start", "server.daemon_auto_restart",
 		"activity.timezone", "activity.max_direct_counterparts", "activity.batch_size", "activity.schedule",
 		"backup.zstd_level",
+		"parcel.enabled", "parcel.schedule",
 		"beeper.accounts", "beeper.exclude_accounts", "beeper.rate_limit_qps",
 		"beeper.media", "beeper.media_scope", "beeper.media_max_participants", "beeper.max_media_mb",
 		"slack.enabled", "slack.schedule", "slack.channels", "slack.exclude_channels",
@@ -155,6 +156,9 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 	}
 	for _, key := range []string{"chat.server", "chat.model", "chat.max_results"} {
 		assertions.NotContains(byKey, key, "legacy chat settings have no production consumer")
+	}
+	for _, key := range []string{"parcel.api_key_file", "parcel.api_key_env", "parcel.enroll_from_mail_source_id"} {
+		assertions.NotContains(byKey, key, "Parcel credential and enrollment configuration belongs in the daemon's config file")
 	}
 	assertions.Equal(map[string]any{"boolean": true}, byKey["server.daemon_auto_start"]["value"])
 }

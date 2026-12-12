@@ -400,6 +400,7 @@
       snippet: message.snippet,
       messageType: message.message_type,
       relatedMessageId: message.related_message_id,
+      linkedMessageIds: message.linked_message_ids,
       body: message.body,
       bodyHtml: message.body_html,
       attachments: (message.attachments ?? []).map((attachment) => ({

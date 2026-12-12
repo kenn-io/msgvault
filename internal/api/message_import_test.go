@@ -295,6 +295,32 @@ func TestMessageImportPublishedSchemaMatchesValidation(t *testing.T) {
 	}{
 		{name: "complete", body: validMessageImportBody, valid: true},
 		{
+			name:  "linked mail and import",
+			body:  strings.Replace(validMessageImportBody, `"metadata":`, `"related":[{"rfc822_message_id":"order@example.test"},{"source_identifier":"shop","external_id":"dispatch"}],"metadata":`, 1),
+			valid: true,
+		},
+		{
+			name: "mixed reference",
+			body: strings.Replace(validMessageImportBody, `"metadata":`, `"related":[{"rfc822_message_id":"order@example.test","external_id":"dispatch"}],"metadata":`, 1),
+		},
+		{
+			name: "incomplete reference",
+			body: strings.Replace(validMessageImportBody, `"metadata":`, `"related":[{"external_id":"dispatch"}],"metadata":`, 1),
+		},
+		{
+			name:  "delivery",
+			body:  strings.Replace(validMessageImportBody, `"metadata":`, `"records":[{"type":"ParcelDelivery","fields":{"carrier":"Example","tracking_number":"00123"}}],"metadata":`, 1),
+			valid: true,
+		},
+		{
+			name: "empty record",
+			body: strings.Replace(validMessageImportBody, `"metadata":`, `"records":[{"type":"Order","fields":{}}],"metadata":`, 1),
+		},
+		{
+			name: "unsupported record type",
+			body: strings.Replace(validMessageImportBody, `"metadata":`, `"records":[{"type":"Note","fields":{"title":"Example"}}],"metadata":`, 1),
+		},
+		{
 			name: "title only",
 			body: strings.Replace(validMessageImportBody, `"body_markdown": "## Changes\n\n- Faster sync.",`, ``, 1), valid: true,
 		},

@@ -1,0 +1,136 @@
+// Package parcelsync archives shipment observations from Parcel.
+package parcelsync
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const (
+	apiBase          = "https://api.parcel.app/external"
+	maxResponseBytes = 8 << 20
+)
+
+var errEnrollmentRefused = errors.New("Parcel refused the enrollment")
+
+// Client uses a single Parcel Premium API key.
+type Client struct {
+	key  string
+	base string
+	http *http.Client
+}
+
+// NewClient constructs a client without contacting Parcel.
+func NewClient(key string) (*Client, error) {
+	key = strings.TrimSpace(key)
+	if key == "" || strings.ContainsFunc(key, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+		return nil, errors.New("invalid Parcel API key")
+	}
+	// Each attempt has a separately reserved slot. Avoid net/http replay on
+	// a stale pooled connection and never send the key across a redirect.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	return &Client{key: key, base: apiBase, http: &http.Client{
+		Transport: transport,
+		Timeout:   30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}, nil
+}
+
+type delivery struct {
+	CarrierCode          string  `json:"carrier_code"`
+	TrackingNumber       string  `json:"tracking_number"`
+	Description          string  `json:"description"`
+	StatusCode           *int    `json:"status_code"`
+	Events               []event `json:"events"`
+	DateExpected         string  `json:"date_expected"`
+	DateExpectedEnd      string  `json:"date_expected_end"`
+	TimestampExpected    int64   `json:"timestamp_expected"`
+	TimestampExpectedEnd int64   `json:"timestamp_expected_end"`
+}
+
+type event struct {
+	Description string `json:"event"`
+	Date        string `json:"date"`
+	Location    string `json:"location"`
+	Additional  string `json:"additional"`
+}
+
+type enrollment struct {
+	TrackingNumber string `json:"tracking_number"`
+	CarrierCode    string `json:"carrier_code"`
+	Description    string `json:"description"`
+}
+
+type reply struct {
+	Success    *bool      `json:"success"`
+	Deliveries []delivery `json:"deliveries"`
+}
+
+func (c *Client) recent(ctx context.Context) ([]delivery, error) {
+	response, err := c.request(ctx, http.MethodGet, "/deliveries/?filter_mode=recent", nil)
+	if err != nil {
+		return nil, fmt.Errorf("read recent Parcel deliveries: %w", err)
+	}
+	if response.Deliveries == nil {
+		return nil, errors.New("Parcel response omitted its delivery list")
+	}
+	return response.Deliveries, nil
+}
+
+func (c *Client) enroll(ctx context.Context, shipment enrollment) error {
+	// This struct contains only fields the owner authorized for enrollment.
+	body, err := json.Marshal(shipment)
+	if err != nil {
+		return errors.New("encode Parcel enrollment")
+	}
+	_, err = c.request(ctx, http.MethodPost, "/add-delivery/", body)
+	return err
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body []byte) (reply, error) {
+	var response reply
+	request, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
+	if err != nil {
+		return response, errors.New("create Parcel request")
+	}
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/json")
+		request.GetBody = nil
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("api-key", c.key)
+	res, err := c.http.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return response, ctx.Err()
+		}
+		return response, errors.New("Parcel request failed before a response was available")
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return response, fmt.Errorf("Parcel returned HTTP %d", res.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
+	if err != nil || len(data) > maxResponseBytes || json.Unmarshal(data, &response) != nil || response.Success == nil {
+		return response, errors.New("Parcel returned an unreadable response")
+	}
+	if !*response.Success {
+		if method == http.MethodPost {
+			return response, errEnrollmentRefused
+		}
+		return response, errors.New("Parcel refused to list deliveries")
+	}
+	return response, nil
+}
