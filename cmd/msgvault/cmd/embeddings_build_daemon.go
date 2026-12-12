@@ -30,7 +30,6 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 				defer closeLogs()
 				state := invocationFromCommand(cmd)
 				if state != nil && state.cfg != nil && cmd.Context().Value(setupRetryConfigKey{}) != true {
-					published, hasPublished := api.PublishedVectorConfig(cmd.Context())
 					snapshot, err := config.ReadConfigFile(state.cfg.ConfigFilePath())
 					if err != nil {
 						return fmt.Errorf("read embedding configuration: %w", err)
@@ -44,8 +43,9 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 						saved.Vector.DBPath = running.Vector.DBPath
 						saved.Vector.Backend = running.Vector.Backend
 						saved.Vector.SkipExtensionCreate = running.Vector.SkipExtensionCreate
+						published, ok := api.PublishedVectorConfig(cmd.Context())
 						// Adopt settings the daemon applied from the shared choice.
-						if hasPublished && published.Enabled && !textProviderConfigured(saved.Vector) {
+						if ok && published.Enabled && !textProviderConfigured(saved.Vector) {
 							saved.Vector.Enabled = published.Enabled
 							saved.Vector.Embeddings = published.Embeddings
 						}
