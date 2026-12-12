@@ -69,8 +69,6 @@
       if (selectionChanged) {
         selectedPersonID = nextPersonID;
         selectedClient = nextClient;
-        retryRequestID = '';
-        retryFingerprint = '';
         title = textDraft('agenda', String(nextPersonID)).read();
         listName = textDraft('agenda-list', String(nextPersonID)).read('agenda');
         adding = title !== '';

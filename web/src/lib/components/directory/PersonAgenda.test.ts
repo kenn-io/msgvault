@@ -462,6 +462,38 @@ function item(ref: string, title: string) {
   };
 }
 
+it.each(['pending', 'failed'])('reuses an agenda retry key after visiting another person with a %s submission', async (outcome) => {
+  const posts: Request[] = [];
+  let finish!: (response: Response) => void;
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') {
+      posts.push(request);
+      if (posts.length === 1) return new Promise<Response>(resolve => { finish = resolve; });
+      return Response.json({ item: item('created', 'Follow up') }, { status: 201 });
+    }
+    return Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 914 });
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  if (outcome === 'failed') {
+    await act(async () => { finish(Response.json({ message: 'Response unavailable' }, { status: 503 })); });
+    await screen.findByText('Response unavailable');
+  }
+  await view.rerender({ personID: 915 });
+  await screen.findByText('No tasks yet');
+  await view.rerender({ personID: 914 });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add task' })).toHaveProperty('disabled', false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1].headers.get('Idempotency-Key')).toBe(posts[0].headers.get('Idempotency-Key'));
+  if (outcome === 'pending') await act(async () => { finish(Response.json({ message: 'Response unavailable' }, { status: 503 })); });
+});
+
 it('keeps separate agenda drafts when changing people and remounting', async () => {
   const client = createAPIClient(async (input) => {
     const request = input instanceof Request ? input : new Request(input);
