@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -136,4 +140,323 @@ func testMailRecordsCache(t *testing.T) {
 	_, err = buildCacheAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{{int64(1)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", untyped)))
+}
+
+func TestMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
+	for _, mode := range []string{"platform", "csv"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "csv" {
+				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
+			}
+			testMailRecordsCacheRetainsCommittedRecords(t)
+		})
+	}
+}
+
+func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	root := t.TempDir()
+	dbPath, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := st.GetOrCreateSource("gmail", "reader@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, source.ID, "orders", "Orders")
+	require.NoError(t, err)
+	chatSource, err := st.GetOrCreateSource("beeper", "beeper@example.test")
+	require.NoError(t, err)
+	chatConv, err := st.EnsureConversationWithType(chatSource.ID, "room-1", "direct_chat", "Chat")
+	require.NoError(t, err)
+
+	// Stamp initial rows with a past last_modified so unchanged rows stay
+	// strictly before build watermarks without sleeping.
+	const pastTimestamp = "2026-10-01 12:00:00"
+	backdate := func(ids ...int64) {
+		t.Helper()
+		for _, id := range ids {
+			_, err := st.DB().ExecContext(ctx, `UPDATE messages SET last_modified = ? WHERE id = ?`, pastTimestamp, id)
+			require.NoError(t, err)
+		}
+	}
+	now := func() time.Time { return time.Now().UTC() }
+
+	var extracted []int64
+	prevHook := stageMessageRecordsHook
+	stageMessageRecordsHook = func(id int64) { extracted = append(extracted, id) }
+	t.Cleanup(func() { stageMessageRecordsHook = prevHook })
+
+	resetExtracted := func() { extracted = nil }
+
+	order := `<p>Order B-42, 19.95 USD</p><script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"B-42","price":"19.95","priceCurrency":"USD","orderDate":"2026-09-30"}</script>`
+	insertMsg := func(srcID, convID int64, key, msgType, subject, text, html string) int64 {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID:        srcID,
+			ConversationID:  convID,
+			SourceMessageID: key,
+			MessageType:     msgType,
+			Subject:         sql.NullString{String: subject, Valid: true},
+			SentAt:          sql.NullTime{Time: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+		})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: text, Valid: true}, sql.NullString{String: html, Valid: true}))
+		return id
+	}
+	readRecordIDs := func() []int64 {
+		t.Helper()
+		engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, engine.Close()) }()
+		res, err := engine.QuerySQL(ctx, "SELECT message_id FROM message_records ORDER BY message_id")
+		require.NoError(t, err)
+		ids := make([]int64, 0, len(res.Rows))
+		for _, row := range res.Rows {
+			id, ok := row[0].(int64)
+			require.True(t, ok, "expected int64 message_id, got %T", row[0])
+			ids = append(ids, id)
+		}
+		return ids
+	}
+
+	readParquetRecordIDs := func() []int64 {
+		t.Helper()
+		duck, err := sql.Open("duckdb", "")
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, duck.Close()) }()
+		pattern := quoteCacheSQL(filepath.ToSlash(filepath.Join(analytics, tableMessageRecords, "*.parquet")))
+		rows, err := duck.QueryContext(ctx, fmt.Sprintf("SELECT message_id FROM read_parquet('%s') ORDER BY message_id", pattern))
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, rows.Close()) }()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+
+	email1 := insertMsg(source.ID, conv, "email-1", "email", "Order 1", "Order B-42, 19.95 USD", order)
+	email2 := insertMsg(source.ID, conv, "email-2", "email", "Order 2", "Order B-42, 19.95 USD", order)
+	chat1 := insertMsg(chatSource.ID, chatConv, "chat-1", "beeper", "", "hello", "")
+	backdate(email1, email2, chat1)
+
+	// Initial explicit build extracts both emails.
+	resetExtracted()
+	_, err = buildCache(ctx, dbPath, analytics, true)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email1, email2}, extracted)
+	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
+
+	// 1. Attachment added to a non-email chat message (related-drift-only path):
+	// zero email bodies are re-extracted.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path) VALUES (?, 'photo.jpg', 'aa/photo')`, chat1)
+	require.NoError(t, err)
+	staleness := cacheNeedsBuild(dbPath, analytics)
+	require.True(t, staleness.HasRelatedRowDrift)
+	require.False(t, staleness.FullRebuild)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "non-email attachment change must not re-extract email bodies")
+	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
+
+	// 2. Attachment added to an existing chat message alongside a new chat message
+	// (incremental buildCacheLockedAttempt path with relatedKinds.attachments):
+	// zero email bodies are re-extracted.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path) VALUES (?, 'clip.mp4', 'bb/clip')`, chat1)
+	require.NoError(t, err)
+	insertMsg(chatSource.ID, chatConv, "chat-2", "beeper", "", "follow-up", "")
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "incremental build with chat attachments must not re-extract email bodies")
+	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
+
+	// 3. Attachment added to email2 with a verification filename re-extracts ONLY
+	// email2 and drops its record while keeping email1 untouched.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
+		VALUES (?, 'Your sign-in verification code is 654321.pdf', 'cc/code')`, email2)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email2}, extracted, "attachment edit must re-extract only the affected email")
+	assert.Equal(t, []int64{email1}, readRecordIDs(), "verification attachment filename must withhold email2 record")
+
+	// Removing that attachment re-extracts ONLY email2 and restores its record.
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM attachments WHERE message_id = ?`, email2)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email2}, extracted)
+	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
+
+	// 4. Automatic full rebuild (message_facts change on email2 + new email3)
+	// keeps email1's committed records without re-reading email1's body.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET subject = 'Order 2 updated' WHERE id = ?`, email2)
+	require.NoError(t, err)
+	email3 := insertMsg(source.ID, conv, "email-3", "email", "Order 3", "Order B-42, 19.95 USD", order)
+	staleness = cacheNeedsBuild(dbPath, analytics)
+	require.True(t, staleness.FullRebuild)
+	resetExtracted()
+	doneStdout := captureStdout(t)
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	output := doneStdout()
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email2, email3}, extracted, "automatic full rebuild must not re-extract unchanged email1")
+	assert.Equal(t, []int64{email1, email2, email3}, readRecordIDs())
+	assert.Contains(t, output, "message_records scan...")
+	assert.NotContains(t, output, "(full:")
+	backdate(email2, email3)
+
+	// 5. A subject update written with an older last_modified timestamp
+	// (simulating a transaction that began before the previous cache snapshot
+	// and committed afterward) is still caught via the message_facts journal
+	// without re-extracting unchanged emails. Unrelated message_facts metadata
+	// updates (such as account_address) with an older timestamp re-extract zero
+	// email bodies. Each UPDATE writes a distinct past last_modified so
+	// trg_messages_last_modified yields to the explicit timestamp.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET account_address = 'reader@example.test', last_modified = '2026-10-01 12:00:01' WHERE id = ?`, email1)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "unrelated message_facts metadata change must not re-extract email bodies")
+	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
+
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET subject = 'Your sign-in verification code is 654321', last_modified = '2026-10-01 12:00:02' WHERE id = ?`, email2)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email2}, extracted, "pre-snapshot subject update must re-extract only the affected email")
+	assert.Equal(t, []int64{email1, email3}, readParquetRecordIDs(), "verification subject with older last_modified must withhold email2 record")
+
+	// Restore email2's non-verification subject (again with an older timestamp)
+	// and confirm its record returns without touching email1 or email3.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET subject = 'Order 2 restored', last_modified = '2026-10-01 12:00:03' WHERE id = ?`, email2)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email2}, extracted)
+	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
+
+	// 6. Automatic full rebuild caused by account-identity drift on another
+	// source re-extracts zero email bodies.
+	require.NoError(t, st.AddAccountIdentity(chatSource.ID, "beeper@example.test", "manual"))
+	staleness = cacheNeedsBuild(dbPath, analytics)
+	require.True(t, staleness.FullRebuild)
+	resetExtracted()
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "account identity full rebuild must retain committed message_records")
+	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
+
+	// 7. Hard-deleted email BELOW a surviving max message ID (email2 < email3)
+	// is pruned from stored message_records/*.parquet without re-extracting
+	// surviving emails. Also verify deleting the highest ID (email3).
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, email2)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', 0)`)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "surviving emails must not be re-extracted after a mid-range email is deleted")
+	assert.Equal(t, []int64{email1, email3}, readParquetRecordIDs(), "hard-deleted email below max ID must be pruned from stored parquet")
+
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, email3)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', 0)`)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "surviving emails must not be re-extracted after the highest email is deleted")
+	assert.Equal(t, []int64{email1}, readParquetRecordIDs(), "hard-deleted highest email must be removed from stored parquet")
+
+	// 8. A dataset-wide attachments journal marker (message_id = 0) falls back to
+	// full re-extraction and logs the reason.
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('attachments', 0)`)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email1}, extracted)
+	assert.Contains(t, logBuf.String(), "re-extracting all message_records")
+	assert.Contains(t, logBuf.String(), "journal requested full message_records refresh")
+
+	// 9. Explicit --full-rebuild still re-extracts every email and reports why.
+	logBuf.Reset()
+	resetExtracted()
+	doneStdout = captureStdout(t)
+	_, err = buildCache(ctx, dbPath, analytics, true)
+	output = doneStdout()
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email1}, extracted)
+	assert.Contains(t, output, "message_records scan...")
+	assert.Contains(t, output, "full: explicit full rebuild")
+	assert.Contains(t, logBuf.String(), "explicit full rebuild")
+}
+
+func TestImportImessageFullRebuildKeepsMailRecords(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = home
+	cfg.Data.DataDir = home
+	dbPath := cfg.DatabaseDSN()
+	analytics := cfg.AnalyticsDir()
+
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	mailSrc, err := st.GetOrCreateSource("gmail", "reader@example.test")
+	require.NoError(t, err)
+	mailConv, err := st.EnsureConversation(ctx, mailSrc.ID, "orders", "Orders")
+	require.NoError(t, err)
+	order := `<p>Order B-42, 19.95 USD</p><script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"B-42","price":"19.95","priceCurrency":"USD","orderDate":"2026-09-30"}</script>`
+	emailID, err := st.UpsertMessage(&store.Message{
+		SourceID: mailSrc.ID, ConversationID: mailConv, SourceMessageID: "mail-1",
+		MessageType: "email", Subject: sql.NullString{String: "Order", Valid: true},
+		SentAt: sql.NullTime{Time: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertMessageBody(emailID, sql.NullString{String: "Order B-42, 19.95 USD", Valid: true}, sql.NullString{String: order, Valid: true}))
+
+	buildNow := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	prevExportNow := cacheExportNow
+	cacheExportNow = func() time.Time {
+		buildNow = buildNow.Add(time.Minute)
+		return buildNow
+	}
+	t.Cleanup(func() { cacheExportNow = prevExportNow })
+
+	_, err = buildCache(ctx, dbPath, analytics, true)
+	require.NoError(t, err)
+
+	var extracted []int64
+	prevHook := stageMessageRecordsHook
+	stageMessageRecordsHook = func(id int64) { extracted = append(extracted, id) }
+	t.Cleanup(func() { stageMessageRecordsHook = prevHook })
+
+	// Simulate an iMessage import that cleared a sentinel date and therefore
+	// forces a full Parquet rebuild of messages/conversations.
+	state := &invocation{cfg: cfg}
+	require.NoError(t, finishImessageImport(ctx, st, state, &imessage.ImportSummary{DatesCleared: 1}))
+	assert.Empty(t, extracted, "iMessage post-import rebuild must not re-extract unchanged email bodies")
+
+	engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, engine.Close()) }()
+	res, err := engine.QuerySQL(ctx, "SELECT message_id FROM message_records")
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{emailID}}, res.Rows)
 }

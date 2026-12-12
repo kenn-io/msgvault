@@ -225,13 +225,16 @@ func refreshDerivedDatasetsOnly(
 	relatedReplacements := make(map[string]bool)
 	// This refresh republishes conversations, whose titles feed credential
 	// detection, so records of messages in changed conversations and of
-	// journaled body edits are read again. Attachment filenames feed the same
-	// check, so their changes re-read every record. Stage from primary-key
-	// body reads before CSV preparation closes the source snapshot.
-	recordsRefresh := mailRecordsRefresh{KeepThrough: state.LastMessageID, Since: state.LastSyncAt,
-		JournalAfter: state.LastRelatedChangeSeq}
-	if relatedKinds.attachments {
-		recordsRefresh = mailRecordsRefresh{}
+	// journaled body or attachment edits are read again. Stage from
+	// primary-key body reads before CSV preparation closes the source
+	// snapshot.
+	recordsRefresh := mailRecordsRefresh{
+		KeepThrough:  state.LastMessageID,
+		Since:        state.LastSyncAt,
+		JournalAfter: state.LastRelatedChangeSeq,
+	}
+	if repairRelated && relatedChangeSeq < state.LastRelatedChangeSeq {
+		recordsRefresh = mailRecordsRefresh{Reason: "related-change journal reset"}
 	}
 	recordsChanged, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, state.LastMessageID)
 	if err != nil {

@@ -823,6 +823,13 @@ func messageCacheAttributionSQL(
 	return attribution, ownerParticipant
 }
 
+type cacheBuildOptions struct {
+	fullRebuild         bool
+	recheckStaleness    bool
+	explicitFullRebuild bool
+	reason              string
+}
+
 // buildCache honors an explicit full rebuild unconditionally. Default builds
 // recheck staleness under the inter-process lock so retries cannot skip cache
 // repairs for deletions or other mutations that leave the ID boundary intact.
@@ -833,6 +840,22 @@ func buildCache(
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
 	return buildCacheImpl(ctx, dbPath, analyticsDir, fullRebuild, !fullRebuild, builderOverrides...)
+}
+
+// buildCacheFullKeepingMailRecords forces a full Parquet rebuild of message
+// and conversation datasets while still reusing committed message_records for
+// unchanged email bodies.
+func buildCacheFullKeepingMailRecords(
+	ctx context.Context,
+	dbPath, analyticsDir, reason string,
+	builderOverrides ...duckdbutil.BuilderOverrides,
+) (*buildResult, error) {
+	return buildCacheWithOptions(ctx, dbPath, analyticsDir, cacheBuildOptions{
+		fullRebuild:         true,
+		recheckStaleness:    false,
+		explicitFullRebuild: false,
+		reason:              reason,
+	}, builderOverrides...)
 }
 
 // buildCacheAuto builds the cache for automatic (staleness-derived) callers.
@@ -889,8 +912,12 @@ func buildCacheScheduled(
 			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
 				true, builderOverrides...)
 		}
-		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, staleness.FullRebuild, false,
-			builderOverrides...)
+		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, cacheBuildOptions{
+			fullRebuild:         staleness.FullRebuild,
+			recheckStaleness:    false,
+			explicitFullRebuild: false,
+			reason:              staleness.Reason,
+		}, builderOverrides...)
 	}, dbPath, analyticsDir, builderOverrides...)
 }
 
@@ -908,14 +935,24 @@ func buildCacheImpl(
 		return nil, err
 	}
 	defer func() { _ = buildLock.Unlock() }()
-	return buildCacheLocked(
-		ctx,
-		dbPath,
-		analyticsDir,
-		fullRebuild,
-		recheckStaleness,
-		builderOverrides...,
-	)
+	return buildCacheLocked(ctx, dbPath, analyticsDir, fullRebuild, recheckStaleness, builderOverrides...)
+}
+
+func buildCacheWithOptions(
+	ctx context.Context,
+	dbPath, analyticsDir string,
+	opts cacheBuildOptions,
+	builderOverrides ...duckdbutil.BuilderOverrides,
+) (*buildResult, error) {
+	buildCacheMu.Lock()
+	defer buildCacheMu.Unlock()
+
+	buildLock, err := acquireCacheBuildLock(ctx, analyticsDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = buildLock.Unlock() }()
+	return buildCacheLockedWithOptions(ctx, dbPath, analyticsDir, opts, builderOverrides...)
 }
 
 // acquireCacheBuildLock takes the exclusive builder lock that serializes
@@ -1053,9 +1090,21 @@ func buildCacheLocked(
 	fullRebuild, recheckStaleness bool,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
+	return buildCacheLockedWithOptions(ctx, dbPath, analyticsDir, cacheBuildOptions{
+		fullRebuild:         fullRebuild,
+		recheckStaleness:    recheckStaleness,
+		explicitFullRebuild: fullRebuild && !recheckStaleness,
+	}, builderOverrides...)
+}
+
+func buildCacheLockedWithOptions(
+	ctx context.Context,
+	dbPath, analyticsDir string,
+	opts cacheBuildOptions,
+	builderOverrides ...duckdbutil.BuilderOverrides,
+) (*buildResult, error) {
 	return withFullBuildFallback(ctx, func() (*buildResult, error) {
-		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, fullRebuild, recheckStaleness,
-			builderOverrides...)
+		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, opts, builderOverrides...)
 	}, dbPath, analyticsDir, builderOverrides...)
 }
 
@@ -1074,15 +1123,24 @@ func withFullBuildFallback(
 		return result, err
 	}
 	fmt.Printf("%v. Forcing full rebuild...\n", err)
-	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, true, false, builderOverrides...)
+	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, cacheBuildOptions{
+		fullRebuild:         true,
+		recheckStaleness:    false,
+		explicitFullRebuild: false,
+		reason:              err.Error(),
+	}, builderOverrides...)
 }
 
 func buildCacheLockedAttempt(
 	ctx context.Context,
 	dbPath, analyticsDir string,
-	fullRebuild, recheckStaleness bool,
+	opts cacheBuildOptions,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (result *buildResult, buildErr error) {
+	fullRebuild := opts.fullRebuild
+	recheckStaleness := opts.recheckStaleness
+	rebuildReason := opts.reason
+
 	// Callers pass the configured DSN, which may be a file: URI; everything
 	// below (read-only sqlite opens, the DuckDB attach, filepath.Dir for the
 	// staging dir) needs a plain filesystem path.
@@ -1107,32 +1165,54 @@ func buildCacheLockedAttempt(
 				true, builderOverrides...)
 		}
 		fullRebuild = staleness.FullRebuild
+		rebuildReason = staleness.Reason
 	}
 
-	// Load sync state for incremental updates
+	// Load sync state for incremental updates and for retaining committed
+	// message_records across automatic full rebuilds.
 	var lastMessageID int64
 	var previousState syncState
 	var hasPreviousState bool
+	var committedRecordsState syncState
+	var hasCommittedRecordsState bool
+	var fullRecordsReason string
 	readiness, err := query.InspectCacheReadiness(analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect analytics cache before build: %w", err)
 	}
-	if !fullRebuild && readiness == query.CacheReady {
+	switch {
+	case opts.explicitFullRebuild:
+		fullRecordsReason = "explicit full rebuild"
+	case readiness != query.CacheReady:
+		fullRecordsReason = fmt.Sprintf("cache %s", readiness)
+	default:
 		state, err := query.ReadCacheSyncState(analyticsDir)
 		if err != nil {
 			return nil, fmt.Errorf("read analytics cache state before build: %w", err)
 		}
 		if state.SchemaVersion != cacheSchemaVersion {
-			fmt.Printf("Cache schema version mismatch (have v%d, need v%d). Forcing full rebuild.\n",
-				state.SchemaVersion, cacheSchemaVersion)
+			if !fullRebuild {
+				fmt.Printf("Cache schema version mismatch (have v%d, need v%d). Forcing full rebuild.\n",
+					state.SchemaVersion, cacheSchemaVersion)
+			}
 			fullRebuild = true
+			rebuildReason = fmt.Sprintf("cache schema v%d != v%d", state.SchemaVersion, cacheSchemaVersion)
+			fullRecordsReason = rebuildReason
 		} else if state.FullRebuildRequired {
-			fmt.Println("Previous build published a partial snapshot. Forcing full rebuild...")
+			if !fullRebuild {
+				fmt.Println("Previous build published a partial snapshot. Forcing full rebuild...")
+			}
 			fullRebuild = true
+			rebuildReason = "previous build published a partial snapshot"
+			fullRecordsReason = rebuildReason
 		} else {
-			previousState = state
-			hasPreviousState = true
-			lastMessageID = state.LastMessageID
+			committedRecordsState = state
+			hasCommittedRecordsState = true
+			if !fullRebuild {
+				previousState = state
+				hasPreviousState = true
+				lastMessageID = state.LastMessageID
+			}
 		}
 	}
 
@@ -1176,6 +1256,7 @@ func buildCacheLockedAttempt(
 		// Canonical links can reuse message facts; account attribution cannot.
 		fmt.Println("Account identities changed. Forcing full rebuild...")
 		fullRebuild = true
+		rebuildReason = "account identities changed"
 		lastMessageID = 0
 	}
 	participantIdentifierRevision, err := identityStore.ParticipantIdentifierRevisionContext(ctx)
@@ -1262,6 +1343,7 @@ func buildCacheLockedAttempt(
 	}
 	if hasPreviousState && conversationPolicyRevision != previousState.ConversationPolicyRevision {
 		fullRebuild = true
+		rebuildReason = "conversation policy changed"
 		lastMessageID = 0
 	}
 	var maxMessageID sql.NullInt64
@@ -1329,6 +1411,7 @@ func buildCacheLockedAttempt(
 		if updatesChanged || additionsRegressed || populationChanged {
 			fmt.Println("Existing cached messages changed. Forcing full rebuild...")
 			fullRebuild = true
+			rebuildReason = "existing cached messages changed"
 			lastMessageID = 0
 		}
 	}
@@ -1342,6 +1425,7 @@ func buildCacheLockedAttempt(
 		}
 		if relatedKinds.other {
 			fullRebuild = true
+			rebuildReason = "cached message facts changed"
 			lastMessageID = 0
 			relatedKinds = relatedChangeKinds{}
 		}
@@ -1359,6 +1443,7 @@ func buildCacheLockedAttempt(
 		// Without journaled child changes there is no bounded repair for an
 		// addition already inside the committed message boundary.
 		fullRebuild = true
+		rebuildReason = "untracked addition within cached message boundary"
 		lastMessageID = 0
 	}
 	if hasPreviousState && maxID <= lastMessageID && !fullRebuild && repairRelated {
@@ -1460,16 +1545,46 @@ func buildCacheLockedAttempt(
 			afterMessageIDs[dataset] = 0
 		}
 	}
+	if replaceAll {
+		if rebuildReason != "" {
+			slog.InfoContext(ctx, "starting full analytics cache rebuild", "reason", rebuildReason)
+			fmt.Printf("Building analytics cache (%s)...\n", rebuildReason)
+		} else {
+			fmt.Println("Building analytics cache...")
+		}
+	} else {
+		fmt.Println("Updating analytics cache...")
+	}
+	buildStart := time.Now()
+
 	if err := stageMeetingGroups(ctx, sourceSnapshot, maxID); err != nil {
 		return nil, err
 	}
 	// Bodies are read before Prepare, which closes the CSV fallback's SQLite
-	// snapshot. An incremental build keeps committed records of unchanged
-	// messages; attachment changes can change the verification check.
-	var recordsRefresh mailRecordsRefresh
-	if !replaceAll && !relatedKinds.attachments {
-		recordsRefresh = mailRecordsRefresh{KeepThrough: lastMessageID, Since: previousState.LastSyncAt,
-			JournalAfter: previousState.LastRelatedChangeSeq}
+	// snapshot. Keep committed records for unchanged messages whenever a ready,
+	// schema-matching publication exists and the build is not an explicit
+	// --full-rebuild; per-message journal entries cover body and attachment
+	// edits while last_modified covers message edits.
+	recordsRefresh := mailRecordsRefresh{
+		Reason:       fullRecordsReason,
+		ShowProgress: true,
+	}
+	if hasCommittedRecordsState {
+		switch {
+		case committedRecordsState.LastMessageID <= 0:
+			recordsRefresh.Reason = "no previously cached messages"
+		case hasRelatedChangeJournal > 0 && relatedChangeSeq < committedRecordsState.LastRelatedChangeSeq:
+			recordsRefresh.Reason = "related-change journal reset"
+		case replaceAll && hasRelatedChangeJournal == 0:
+			recordsRefresh.Reason = "related-change journal unavailable"
+		case !replaceAll && relatedKinds.attachments && hasRelatedChangeJournal == 0:
+			recordsRefresh.Reason = "related-change journal unavailable"
+		default:
+			recordsRefresh.KeepThrough = min(committedRecordsState.LastMessageID, maxID)
+			recordsRefresh.Since = committedRecordsState.LastSyncAt
+			recordsRefresh.JournalAfter = committedRecordsState.LastRelatedChangeSeq
+			recordsRefresh.Reason = ""
+		}
 	}
 	if _, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, maxID); err != nil {
 		return nil, err
@@ -1503,13 +1618,6 @@ func buildCacheLockedAttempt(
 			return nil, fmt.Errorf("create %s dir: %w", subdir, err)
 		}
 	}
-
-	if replaceAll {
-		fmt.Println("Building analytics cache...")
-	} else {
-		fmt.Println("Updating analytics cache...")
-	}
-	buildStart := time.Now()
 
 	// Build WHERE clause for incremental exports
 	idFilter := fmt.Sprintf(" AND TRY_CAST(m.id AS BIGINT) <= %d", maxID)

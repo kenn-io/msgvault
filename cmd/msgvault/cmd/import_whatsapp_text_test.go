@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
@@ -172,4 +173,67 @@ func TestWhatsAppTextFlagValidation(t *testing.T) {
 			require.ErrorContains(t, command.Execute(), tc.want)
 		})
 	}
+}
+
+func TestImportWhatsAppNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	oldPhone, oldMediaDir, oldContacts := importPhone, importMediaDir, importContacts
+	oldLimit, oldDisplayName, oldNoDefaultIdentity := importLimit, importDisplayName, noDefaultIdentityImportWhatsApp
+	t.Cleanup(func() {
+		importPhone, importMediaDir, importContacts = oldPhone, oldMediaDir, oldContacts
+		importLimit, importDisplayName, noDefaultIdentityImportWhatsApp = oldLimit, oldDisplayName, oldNoDefaultIdentity
+	})
+	markDaemonCLISubprocessForTest(t)
+
+	t.Run("text", func(t *testing.T) {
+		home := t.TempDir()
+		cfg := config.NewDefaultConfig()
+		cfg.HomeDir = home
+		cfg.Data.DataDir = home
+		path := filepath.Join(t.TempDir(), "chat.txt")
+		require.NoError(t, os.WriteFile(path, []byte("13/6/26, 10:00 - Mira: hello\n"), 0o600))
+
+		command := &cobra.Command{Use: "test"}
+		command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		command.AddCommand(newImportWhatsAppCmd())
+		var out bytes.Buffer
+		command.SetOut(&out)
+		command.SetErr(&out)
+		command.SetArgs([]string{
+			"import-whatsapp", path,
+			"--format", "text", "--phone", "+12025550123",
+			"--chat-id", "garden", "--chat-type", "group",
+			"--timezone", "UTC", "--date-order", "dmy",
+			"--no-build-cache",
+		})
+		require.NoError(t, command.Execute())
+
+		readiness, err := query.InspectCacheReadiness(cfg.AnalyticsDir())
+		require.NoError(t, err)
+		assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+	})
+
+	t.Run("database", func(t *testing.T) {
+		home := t.TempDir()
+		cfg := config.NewDefaultConfig()
+		cfg.HomeDir = home
+		cfg.Data.DataDir = home
+		fixture := createWhatsAppIdentityFixture(t, false, false)
+
+		command := &cobra.Command{Use: "test"}
+		command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		command.AddCommand(newImportWhatsAppCmd())
+		var out bytes.Buffer
+		command.SetOut(&out)
+		command.SetErr(&out)
+		command.SetArgs([]string{
+			"import-whatsapp", fixture,
+			"--phone", whatsappIdentityTestPhone,
+			"--no-build-cache",
+		})
+		require.NoError(t, command.Execute())
+
+		readiness, err := query.InspectCacheReadiness(cfg.AnalyticsDir())
+		require.NoError(t, err)
+		assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+	})
 }
