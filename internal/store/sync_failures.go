@@ -75,7 +75,8 @@ func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]S
 // since its last success. The last success is the newest completed polling
 // run by run ID, the order idx_sync_runs_completed_order serves without a
 // sort. The active CTE is materialized so that lookup runs once per source,
-// not once per failed run, which keeps the query linear in sync history.
+// and failures seeks only that source's failed runs after last_ok_id via
+// idx_sync_runs_failed_order instead of scanning completed history.
 func sourceFailureRunsQuery() string {
 	return `
 		WITH active AS MATERIALIZED (

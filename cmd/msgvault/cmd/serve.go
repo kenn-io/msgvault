@@ -520,6 +520,18 @@ func runServe(cmd *cobra.Command, args []string) error {
 		stopSyncAlerts()
 		<-syncAlertsDone
 	}()
+	if !s.IsPostgreSQL() {
+		walWatcherCtx, stopWALWatcher := context.WithCancel(ctx)
+		walWatcherDone := make(chan struct{})
+		go func() {
+			defer close(walWatcherDone)
+			runSQLiteWALWatcher(walWatcherCtx, s, operationGate, sqliteWALCheckInterval)
+		}()
+		defer func() {
+			stopWALWatcher()
+			<-walWatcherDone
+		}()
+	}
 	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {

@@ -3666,6 +3666,8 @@ CREATE INDEX IF NOT EXISTS idx_sync_runs_operations_succeeded
     ON sync_runs(started_at DESC, id DESC) WHERE status = 'completed' AND errors_count = 0;
 CREATE INDEX IF NOT EXISTS idx_sync_runs_completed_order
     ON sync_runs(source_id, id DESC) WHERE status = 'completed';
+CREATE INDEX IF NOT EXISTS idx_sync_runs_failed_order
+    ON sync_runs(source_id, id DESC) WHERE status = 'failed';
 
 -- A cursor page binds the exact membership/order view across every operation
 -- ledger. Aggregate counter checkpoints do not affect this revision.
