@@ -574,7 +574,6 @@
   <div
     class="setting"
     class:setting--switch={isSwitch(setting)}
-    class:setting--inherited={locked}
     class:setting--changed={isDirty(setting.key)}
     data-setting-key={setting.key}
     tabindex="-1"
@@ -961,13 +960,6 @@
     justify-self: start;
     max-width: 100%;
     min-width: 0;
-  }
-  /* The fieldset locks the row. The switch keeps its on colors, so it reads as on and fixed
-     rather than grey. Labels keep full contrast; the fields carry the disabled look. */
-  .setting--inherited :global(.kit-toggle),
-  .setting--inherited :global(input),
-  .setting--inherited :global(button) {
-    cursor: not-allowed;
   }
   .setting__label {
     color: var(--text-secondary);
