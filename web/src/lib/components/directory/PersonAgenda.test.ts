@@ -1,5 +1,5 @@
 import { openTypeahead } from '../../../test/kit-ui';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
@@ -482,7 +482,7 @@ it('keeps separate agenda drafts when changing people and remounting', async () 
   expect(screen.getByLabelText('New task')).toHaveProperty('value', 'Second person');
 });
 
-it.each([null, 'Newer task', 'Call Ann', 'return'])('clears a submitted agenda draft after switching people, preserving newer text=%s', async (edit) => {
+it.each([null, 'Newer task', 'return'])('clears a submitted agenda draft after switching people, preserving newer text=%s', async (edit) => {
   let finish!: (response: Response) => void;
   const client = createAPIClient(async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
@@ -529,4 +529,26 @@ it('removes a draft entry when its agenda text is erased', async () => {
   expect(Object.keys(localStorage).some(key => key.includes('agenda%3A905'))).toBe(true);
   await typeTask('');
   expect(Object.keys(localStorage).some(key => key.includes('agenda%3A905'))).toBe(false);
+});
+
+
+it('keeps a newer agenda draft from another view when an older view adds a task', async () => {
+  const onAnnounce = vi.fn();
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') return Response.json({ item: item('one', 'Older task') }, { status: 201 });
+    return Response.json({ project: 'example', items: [] });
+  });
+  const first = render(PersonAgenda, { client, personID: 909, onAnnounce });
+  await openForm();
+  await typeTask('Older task');
+  const second = render(PersonAgenda, { client, personID: 909 });
+  const newer = await within(second.container).findByLabelText('New task');
+  await fireEvent.input(newer, { target: { value: 'Newer task' } });
+  await fireEvent.click(within(first.container).getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Task added.'));
+  first.unmount(); second.unmount();
+  const reopened = render(PersonAgenda, { client, personID: 909 });
+  expect(await within(reopened.container).findByLabelText('New task')).toHaveProperty('value', 'Newer task');
 });

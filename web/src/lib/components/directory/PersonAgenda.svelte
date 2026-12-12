@@ -142,7 +142,6 @@
     const submittedTitle = title;
     const submittedPersonID = personID;
     const draft = textDraft('agenda', String(submittedPersonID));
-    const snapshot = draft.snapshot();
     const trimmedTitle = submittedTitle.trim();
     const effectiveList = canonicalList(listName);
     if (!trimmedTitle || mutating || !mutationReady) return;
@@ -171,7 +170,7 @@
         { ...client, headers: { 'Idempotency-Key': retryRequestID } },
       );
       if (!data) throw new Error(messageFor(responseError, ''));
-      const cleared = draft.clearIfUnchanged(snapshot);
+      const cleared = draft.clearIfSubmitted(submittedTitle);
       if (cleared && personID === submittedPersonID) title = '';
       if (current !== generation) return;
       retryRequestID = '';

@@ -132,10 +132,9 @@
     const submittedPersonID = personID;
     const draft = textDraft('brief', String(submittedPersonID));
     const submittedReason = rejectReason;
-    const snapshot = draft.snapshot();
     const outcome = await controller.reject(submittedReason);
     if (outcome.kind !== 'confirmed') return;
-    const cleared = draft.clearIfUnchanged(snapshot);
+    const cleared = draft.clearIfSubmitted(submittedReason);
     if (cleared && personID === submittedPersonID) rejectReason = '';
     if (!controller.isContextCurrent(contextToken)) return;
     if (controller.announcement) onAnnounce(controller.announcement);

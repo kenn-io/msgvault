@@ -113,8 +113,8 @@
     busy = true; error = ''; deletedKey = '';
     try {
       if (mode === 'create') {
-        const titleSnapshot = titleDraft.snapshot(defaultTitle);
-        const briefSnapshot = briefDraft.snapshot(defaultBrief);
+        const submittedTitle = title;
+        const submittedBrief = brief;
         const request: KataIssueCreateRequest = { title: title.trim(), evidence: [preview.reference] };
         if (brief.trim()) request.brief = brief.trim();
         const key = retryKey(request, [preview], salt);
@@ -124,8 +124,8 @@
           throw new Error(errorMessage(failure, 'The issue this key filed was deleted in Kata or is not visible to this credential.'));
         }
         if (!data) throw new Error(errorMessage(failure, 'The issue may not have been created. Submit again to retry safely.'));
-        titleDraft.clearIfUnchanged(titleSnapshot, defaultTitle);
-        briefDraft.clearIfUnchanged(briefSnapshot, defaultBrief);
+        titleDraft.clearIfSubmitted(submittedTitle, defaultTitle);
+        briefDraft.clearIfSubmitted(submittedBrief, defaultBrief);
         receipt = data.issue;
         replayed = data.replayed;
       } else {

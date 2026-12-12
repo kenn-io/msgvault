@@ -255,3 +255,19 @@ it('keeps newer issue text when an earlier save finishes', async () => {
   const third = render(KataEvidenceDialog, props);
   expect(await within(third.container).findByLabelText('Issue title')).toHaveProperty('value', 'Newer draft');
 });
+
+it('keeps a newer draft from another view when an older view files an issue', async () => {
+  const h = harness();
+  const props = { client: h.client, selector: { ...selector, message_id: 909 }, defaultTitle: 'Original' };
+  const first = render(KataEvidenceDialog, props);
+  await within(first.container).findByText('Opening passage');
+  await fireEvent.input(within(first.container).getByLabelText('Issue title'), { target: { value: 'Older title' } });
+  const second = render(KataEvidenceDialog, props);
+  await within(second.container).findByText('Opening passage');
+  await fireEvent.input(within(second.container).getByLabelText('Issue title'), { target: { value: 'Newer title' } });
+  await fireEvent.click(within(first.container).getByRole('button', { name: 'Create issue' }));
+  await within(first.container).findByText('example#abcd');
+  first.unmount(); second.unmount();
+  const reopened = render(KataEvidenceDialog, props);
+  expect(await within(reopened.container).findByLabelText('Issue title')).toHaveProperty('value', 'Newer title');
+});

@@ -71,8 +71,8 @@
   });
   async function create(): Promise<void> {
     if (!title.trim() || pending || disabled) return;
-    const titleSnapshot = titleDraft.snapshot(defaultTitle);
-    const descriptionSnapshot = descriptionDraft.snapshot();
+    const submittedTitle = title;
+    const submittedDescription = description;
     const payload = currentPayload();
     const fingerprint = JSON.stringify(payload);
     lastAttemptFingerprint = fingerprint;
@@ -91,8 +91,8 @@
         },
       );
       if (!data) throw new Error(messageFor(responseError));
-      titleDraft.clearIfUnchanged(titleSnapshot, defaultTitle);
-      descriptionDraft.clearIfUnchanged(descriptionSnapshot);
+      titleDraft.clearIfSubmitted(submittedTitle, defaultTitle);
+      descriptionDraft.clearIfSubmitted(submittedDescription);
       oncreated();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Unable to create task.';

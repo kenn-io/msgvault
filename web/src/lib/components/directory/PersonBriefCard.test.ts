@@ -649,7 +649,7 @@ it('keeps each person’s rejection draft after changing people and remounting',
   expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', 'Second reason');
 });
 
-it.each([null, 'New reason', 'Sent reason', 'return'])('clears a sent reason after changing people, preserving newer text=%s', async (edit) => {
+it.each([null, 'New reason', 'return'])('clears a sent reason after changing people, preserving newer text=%s', async (edit) => {
   const pending = deferredResponse();
   let started = false;
   const client = createAPIClient(async (input, init) => {
@@ -684,4 +684,27 @@ it.each([null, 'New reason', 'Sent reason', 'return'])('clears a sent reason aft
   }
   await view.rerender({ personID: 901 });
   expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', edit ?? '');
+});
+
+it('keeps a newer reason from another view when an older view rejects a brief', async () => {
+  const onAnnounce = vi.fn();
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/brief/reject')) return Response.json(brief({ status: 'rejected' }));
+    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: 909 });
+    if (path.endsWith('/brief')) return Response.json(brief());
+    if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief()] });
+    throw new Error(`Unexpected ${path}`);
+  });
+  const label = 'Why this brief is wrong (optional)';
+  const first = render(PersonBriefCard, { client, personID: 909, onAnnounce });
+  await fireEvent.input(await within(first.container).findByLabelText(label), { target: { value: 'Older reason' } });
+  const second = render(PersonBriefCard, { client, personID: 909 });
+  await fireEvent.input(await within(second.container).findByLabelText(label), { target: { value: 'Newer reason' } });
+  await fireEvent.click(within(first.container).getByRole('button', { name: 'Reject this brief version' }));
+  await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Brief version 2 rejected.'));
+  first.unmount(); second.unmount();
+  const reopened = render(PersonBriefCard, { client, personID: 909 });
+  expect(await within(reopened.container).findByLabelText(label)).toHaveProperty('value', 'Newer reason');
 });
