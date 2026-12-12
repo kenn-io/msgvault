@@ -166,6 +166,29 @@ func TestDiagnoseAcquisition(t *testing.T) {
 		}, a.diagnoseJSON("--all"))
 	})
 
+	t.Run("deferred attachment repair", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		a := newAcquisitionArchive(t, false)
+		conversation, err := a.st.EnsureConversation(t.Context(), a.source, "thread", "Thread")
+		require.NoError(err)
+		const id = "deferred"
+		_, err = a.st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: a.source, SourceMessageID: id, MessageType: "email"})
+		require.NoError(err)
+		a.record(a.source, false, acquisitionOutcome(id, "ingest", "error", "attachment_error"))
+		a.record(a.source, true,
+			acquisitionOutcome(id, "attachment_repair", "skipped", "attachment_inconclusive"),
+			acquisitionOutcome(id, "fetch", "resolved", "acquired"),
+		)
+		a.record(a.source, true)
+		output, err := a.diagnose("")
+		require.NoError(err)
+		assert.Equal("deferred\tdeferred\tMIME incomplete; waiting for new RAW or decoder\n", output)
+		assert.Equal([]map[string]string{
+			acquisitionJSON(id, "attachment_repair", "attachment_inconclusive", "deferred"),
+		}, a.diagnoseJSON("--all"))
+	})
+
 	t.Run("cleanup preserves fixed failures", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)

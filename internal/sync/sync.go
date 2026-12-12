@@ -104,9 +104,10 @@ type Syncer struct {
 	successfulHookName string
 	successfulHook     SuccessfulSyncHook
 
-	acquisitionSyncID        int64
-	pendingAcquisitions      map[string]struct{}
-	pendingAttachmentRepairs map[string]materializationWork
+	acquisitionSyncID         int64
+	pendingAcquisitions       map[string]struct{}
+	pendingAttachmentRepairs  map[string]materializationWork
+	deferredAttachmentRepairs map[string]string
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -2257,9 +2258,7 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	// File I/O stays outside the RAW transaction. Gmail retains the expected
 	// count on failure; IMAP keeps its existing best-effort subset statistics.
 	var attachmentErr error
-	if gmailMaterialization && work&materializeMIME != 0 && data.mimeIncomplete {
-		attachmentErr = errors.New("saved message is incomplete and needs repair")
-	}
+	mimeIncomplete := gmailMaterialization && work&materializeMIME != 0 && data.mimeIncomplete
 	if work&materializeMIME != 0 && s.opts.AttachmentsDir == "" {
 		attachmentErr = errors.Join(attachmentErr, errors.New("set an attachments directory to finish saving files"))
 	}
@@ -2274,7 +2273,7 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 			}
 		}
 
-		if attachmentErr == nil {
+		if attachmentErr == nil && !mimeIncomplete {
 			attachmentErr = s.store.RecomputeMessageAttachmentStatsContext(postCommit, messageID)
 			if attachmentErr != nil && s.opts.SourceType == sourceTypeIMAP {
 				s.logger.Warn("failed to recompute attachment stats", "message", messageID, "error", attachmentErr)
@@ -2282,11 +2281,27 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 			}
 		}
 	}
+	if attachmentErr == nil && gmailMaterialization && work&materializeMIME != 0 {
+		var outcomeErr error
+		if mimeIncomplete {
+			outcomeErr = s.deferAttachmentRepair(postCommit, data.message.SourceMessageID, attachmentRepairInput(data.rawMIME, attachmentDecoderVersion))
+		} else {
+			outcomeErr = s.resolveAttachmentRepair(postCommit, data.message.SourceMessageID)
+		}
+		if outcomeErr != nil {
+			return messageID, &committedMessageError{messageID: messageID, err: outcomeErr}
+		}
+		if mimeIncomplete {
+			// Only the decode deferral remains. A later image error must
+			// not record the successful attachment writes as pending.
+			s.pendingAttachmentRepairs[data.message.SourceMessageID] &^= materializeMIME
+		}
+	}
 	if attachmentErr != nil {
 		attachmentErr = fmt.Errorf("%w: %w", errAttachmentMaterialization, attachmentErr)
 	}
 	if work&archiveRemoteImages != 0 {
-		imageErr := s.archiveMessageRemoteImages(ctx, messageID, data.bodyHTML, attachmentErr != nil)
+		imageErr := s.archiveMessageRemoteImages(ctx, messageID, data.bodyHTML, mimeIncomplete || attachmentErr != nil)
 		if gmailMaterialization {
 			attachmentErr = errors.Join(attachmentErr, imageErr)
 		}

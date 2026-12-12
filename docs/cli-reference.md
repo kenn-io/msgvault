@@ -4223,12 +4223,13 @@ This command reads the local database without starting the daemon or contacting
 Gmail; pass `--local` if a remote URL is configured. After merging a source,
 pass `--all` with the original source ID to inspect its history, noting that
 unconfirmed work is unknown because sync no longer retries that source. By
-default, the output lists only failures that sync still retries based on saved
-sync records. Pass `--all` to include the other states:
+default, the output lists failures that sync still retries and attachment
+repairs awaiting new input. Pass `--all` to include the other states:
 
 | Text | JSON `state` | Meaning |
 |---|---|---|
 | `still failing` | `active` | Sync retries the failure. |
+| `deferred` | `deferred` | Sync waits for the stored RAW or MIME decoder to change before retrying attachment repair. |
 | `fixed` | `resolved` | A later sync recorded confirmation that the work succeeded. |
 | `retired` | `historical` | Cleanup retired the failure for a message deleted from Gmail. |
 | `unknown` | `indeterminate` | No retry or confirmation is recorded, sync skipped a later download, or msgvault does not recognize the failure. |
@@ -7043,7 +7044,9 @@ Missing, empty, undecodable, or diagnostically incomplete raw MIME, conflicting
 metadata, corrupt files, and missing packs all fail without replacing existing
 evidence. Fix the reported issue and rerun the same command. Regular Gmail syncs
 also retry recorded materialization failures locally, though a successful full
-scan does not inspect every previously archived attachment. Note that
+scan does not inspect every previously archived attachment. An inconclusive MIME
+repair is deferred until the stored RAW or the MIME decoder version changes.
+`diagnose-acquisition` shows these repairs as deferred. Note that
 `repair-message --audit` checks MIME occurrences rather than file contents, and
 regular `repair-derived` and automatic `Heal` text passes do not reconstruct
 files.

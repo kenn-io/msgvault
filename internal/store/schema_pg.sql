@@ -1825,8 +1825,8 @@ CREATE INDEX IF NOT EXISTS idx_person_sweep_sync_publications_source
     ON person_sweep_sync_publications(source_id, sync_run_id);
 
 -- status='error' is actionable and contributes to sync_runs.errors_count.
--- status='skipped' records expected item churn, such as Gmail messages that
--- were deleted between a history/list response and raw-message fetch.
+-- status='skipped' records expected item churn, such as Gmail messages deleted
+-- before fetch, or attachment repairs deferred pending new input.
 -- status='resolved' records successful acquisition after an earlier failure.
 CREATE TABLE IF NOT EXISTS sync_run_items (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -3771,6 +3771,8 @@ EXECUTE FUNCTION advance_operation_history_membership_revision();
 
 CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
     ON sync_run_items(sync_run_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_run_items_phase_message
+    ON sync_run_items(phase, source_message_id, id);
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider
     ON source_import_items(source_id, provider, status);
 

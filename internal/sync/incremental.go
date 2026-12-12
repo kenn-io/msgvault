@@ -477,7 +477,7 @@ func (s *Syncer) replayAcquisitionFailures(
 			fetchIDs = append(fetchIDs, messageID)
 		} else {
 			if err := s.repairPendingAttachments(ctx, sourceID, messageID); err != nil {
-				if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) {
+				if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) || errors.Is(err, errAcquisitionFailureRecord) {
 					return nil, err
 				}
 				if recErr := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
