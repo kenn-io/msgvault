@@ -853,6 +853,13 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 }
 
 func TestEmbeddingsRequiredFields(t *testing.T) {
+	cfg := validConfig().Embeddings
+	cfg.APIFormat = APIFormatOpenAI
+	cfg.Endpoint = ""
+	require.EqualError(t, cfg.Validate(), "vector.embeddings.endpoint: required")
+	cfg.Endpoint = "https://example.com"
+	cfg.Model = ""
+	require.EqualError(t, cfg.Validate(), fmt.Sprintf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", cfg.Fingerprint()))
 	for _, format := range []EmbeddingAPIFormat{APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual} {
 		t.Run(string(format), func(t *testing.T) {
 			cfg := validConfig().Embeddings
@@ -863,18 +870,12 @@ func TestEmbeddingsRequiredFields(t *testing.T) {
 			require.ErrorAs(t, err, &field)
 			require.ErrorIs(t, err, ErrRequired)
 			assert.Equal(t, "vector.embeddings.endpoint", field.Key)
-			if format == APIFormatOpenAI {
-				require.EqualError(t, err, "vector.embeddings.endpoint: required")
-			}
 			cfg.Endpoint = "https://example.com"
 			cfg.Model = ""
 			err = cfg.Validate()
 			require.ErrorAs(t, err, &field)
 			require.ErrorIs(t, err, ErrRequired)
 			assert.Equal(t, "vector.embeddings.model", field.Key)
-			if format == APIFormatOpenAI {
-				require.EqualError(t, err, fmt.Sprintf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", cfg.Fingerprint()))
-			}
 		})
 	}
 }
