@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -112,6 +114,17 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 				if err := queryIDs(ctx, snapshot, &changed, `SELECT m.id FROM messages m WHERE `+changedWhere,
 					refresh.KeepThrough, since, retitled); err != nil {
 					return false, fmt.Errorf("read changed message records: %w", err)
+				}
+				if journal > 0 {
+					factChanged, err := changedMailFactIDs(ctx, snapshot, analyticsDir, refresh.KeepThrough, refresh.JournalAfter)
+					if err != nil {
+						return false, err
+					}
+					if len(factChanged) > 0 {
+						changed = append(changed, factChanged...)
+						slices.Sort(changed)
+						changed = slices.Compact(changed)
+					}
 				}
 				if len(changed) > 0 {
 					changedJSON, err := json.Marshal(changed)
@@ -228,6 +241,141 @@ func stageChangedMailRecordIDs(ctx context.Context, db sqlRunner, ids []int64) e
 		}
 	}
 	return flush()
+}
+
+// changedMailFactIDs inspects email messages with journaled message_facts
+// entries and returns only those whose record-relevant fields (exportability,
+// email type, subject, snippet, or conversation_id) differ from committed
+// messages Parquet shards. This catches edits written before the previous
+// build's snapshot that committed afterward with an older last_modified
+// timestamp, without re-extracting bodies for unrelated metadata updates such
+// as account attribution or is_from_me refreshes.
+func changedMailFactIDs(
+	ctx context.Context,
+	snapshot *cacheSourceSnapshot,
+	analyticsDir string,
+	keepThrough, journalAfter int64,
+) ([]int64, error) {
+	rows, err := snapshot.QueryContext(ctx, `SELECT m.id,
+		CASE WHEN `+exportableMessageWhere("m")+` THEN 1 ELSE 0 END,
+		COALESCE(m.subject, ''), COALESCE(m.snippet, ''), m.conversation_id
+		FROM messages m
+		WHERE m.id <= ? AND COALESCE(m.message_type, '') IN ('', 'email')
+		  AND m.id IN (SELECT message_id FROM cache_related_change_journal
+			WHERE dataset = 'message_facts' AND message_id > 0 AND seq > ?)`,
+		keepThrough, journalAfter)
+	if err != nil {
+		return nil, fmt.Errorf("read journaled message_facts candidates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	type factRow struct {
+		id             int64
+		exportable     bool
+		subject        string
+		snippet        string
+		conversationID sql.NullInt64
+	}
+	var candidates []factRow
+	for rows.Next() {
+		var r factRow
+		var exp int
+		if err := rows.Scan(&r.id, &exp, &r.subject, &r.snippet, &r.conversationID); err != nil {
+			return nil, fmt.Errorf("scan journaled message_facts candidate: %w", err)
+		}
+		r.exportable = exp != 0
+		r.subject = textutil.SanitizeUTF8(r.subject)
+		r.snippet = textutil.SanitizeUTF8(r.snippet)
+		candidates = append(candidates, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate journaled message_facts candidates: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close journaled message_facts candidates: %w", err)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	messagesGlob := filepath.Join(analyticsDir, tableMessages, "*", "*.parquet")
+	files, err := filepath.Glob(messagesGlob)
+	if err != nil {
+		return nil, fmt.Errorf("list committed messages for mail records check: %w", err)
+	}
+	if len(files) == 0 {
+		ids := make([]int64, len(candidates))
+		for i, c := range candidates {
+			ids[i] = c.id
+		}
+		return ids, nil
+	}
+
+	db := snapshot.DuckDB()
+	if _, err := db.ExecContext(ctx, `CREATE TEMP TABLE tmp_mail_fact_checks (
+		id BIGINT,
+		exportable BOOLEAN,
+		subject VARCHAR,
+		snippet VARCHAR,
+		conversation_id BIGINT
+	)`); err != nil {
+		return nil, fmt.Errorf("create mail fact checks temp table: %w", err)
+	}
+	defer func() { _, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS tmp_mail_fact_checks") }()
+
+	const batchSize = 500
+	for start := 0; start < len(candidates); start += batchSize {
+		batch := candidates[start:min(start+batchSize, len(candidates))]
+		placeholders := make([]string, len(batch))
+		args := make([]any, 0, len(batch)*5)
+		for i, c := range batch {
+			placeholders[i] = "(?, ?, ?, ?, ?)"
+			var conv any
+			if c.conversationID.Valid {
+				conv = c.conversationID.Int64
+			}
+			args = append(args, c.id, c.exportable, c.subject, c.snippet, conv)
+		}
+		if _, err := db.ExecContext(ctx,
+			"INSERT INTO tmp_mail_fact_checks VALUES "+strings.Join(placeholders, ","),
+			args...,
+		); err != nil {
+			return nil, fmt.Errorf("populate mail fact checks temp table: %w", err)
+		}
+	}
+
+	parquetPattern := quoteCacheSQL(filepath.ToSlash(filepath.Join(analyticsDir, tableMessages, "**", "*.parquet")))
+	diffRows, err := db.QueryContext(ctx, fmt.Sprintf(`
+		SELECT s.id
+		FROM tmp_mail_fact_checks s
+		LEFT JOIN read_parquet('%s', hive_partitioning=false) c ON c.id = s.id
+		WHERE (NOT s.exportable AND c.id IS NOT NULL)
+		   OR (s.exportable AND (
+		       c.id IS NULL
+		       OR COALESCE(c.message_type, '') NOT IN ('', 'email')
+		       OR COALESCE(c.subject, '') <> s.subject
+		       OR COALESCE(c.snippet, '') <> s.snippet
+		       OR c.conversation_id IS DISTINCT FROM s.conversation_id
+		   ))
+	`, parquetPattern))
+	if err != nil {
+		return nil, fmt.Errorf("compare journaled message_facts against committed cache: %w", err)
+	}
+	defer func() { _ = diffRows.Close() }()
+	var changed []int64
+	for diffRows.Next() {
+		var id int64
+		if err := diffRows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan changed mail fact id: %w", err)
+		}
+		changed = append(changed, id)
+	}
+	if err := diffRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate changed mail fact ids: %w", err)
+	}
+	if err := diffRows.Close(); err != nil {
+		return nil, fmt.Errorf("close changed mail fact ids: %w", err)
+	}
+	return changed, nil
 }
 
 // retitledConversations returns, as a JSON array, the conversations whose

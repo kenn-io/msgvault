@@ -218,6 +218,25 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 		return ids
 	}
 
+	readParquetRecordIDs := func() []int64 {
+		t.Helper()
+		duck, err := sql.Open("duckdb", "")
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, duck.Close()) }()
+		pattern := quoteCacheSQL(filepath.ToSlash(filepath.Join(analytics, tableMessageRecords, "*.parquet")))
+		rows, err := duck.QueryContext(ctx, fmt.Sprintf("SELECT message_id FROM read_parquet('%s') ORDER BY message_id", pattern))
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, rows.Close()) }()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+
 	email1 := insertMsg(source.ID, conv, "email-1", "email", "Order 1", "Order B-42, 19.95 USD", order)
 	email2 := insertMsg(source.ID, conv, "email-2", "email", "Order 2", "Order B-42, 19.95 USD", order)
 	chat1 := insertMsg(chatSource.ID, chatConv, "chat-1", "beeper", "", "hello", "")
@@ -293,7 +312,40 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	assert.NotContains(t, output, "(full:")
 	backdate(email2, email3)
 
-	// 5. Automatic full rebuild caused by account-identity drift on another
+	// 5. A subject update written with an older last_modified timestamp
+	// (simulating a transaction that began before the previous cache snapshot
+	// and committed afterward) is still caught via the message_facts journal
+	// without re-extracting unchanged emails. Unrelated message_facts metadata
+	// updates (such as account_address) with an older timestamp re-extract zero
+	// email bodies. Each UPDATE writes a distinct past last_modified so
+	// trg_messages_last_modified yields to the explicit timestamp.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET account_address = 'reader@example.test', last_modified = '2026-10-01 12:00:01' WHERE id = ?`, email1)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "unrelated message_facts metadata change must not re-extract email bodies")
+	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
+
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET subject = 'Your sign-in verification code is 654321', last_modified = '2026-10-01 12:00:02' WHERE id = ?`, email2)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email2}, extracted, "pre-snapshot subject update must re-extract only the affected email")
+	assert.Equal(t, []int64{email1, email3}, readParquetRecordIDs(), "verification subject with older last_modified must withhold email2 record")
+
+	// Restore email2's non-verification subject (again with an older timestamp)
+	// and confirm its record returns without touching email1 or email3.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET subject = 'Order 2 restored', last_modified = '2026-10-01 12:00:03' WHERE id = ?`, email2)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email2}, extracted)
+	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
+
+	// 6. Automatic full rebuild caused by account-identity drift on another
 	// source re-extracts zero email bodies.
 	require.NoError(t, st.AddAccountIdentity(chatSource.ID, "beeper@example.test", "manual"))
 	staleness = cacheNeedsBuild(dbPath, analytics)
@@ -302,10 +354,21 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	_, err = buildCacheAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
 	assert.Empty(t, extracted, "account identity full rebuild must retain committed message_records")
-	assert.Equal(t, []int64{email1, email2, email3}, readRecordIDs())
+	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
 
-	// 6. Hard-deleted email is dropped during an automatic full rebuild without
-	// re-extracting surviving emails.
+	// 7. Hard-deleted email BELOW a surviving max message ID (email2 < email3)
+	// is pruned from stored message_records/*.parquet without re-extracting
+	// surviving emails. Also verify deleting the highest ID (email3).
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, email2)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', 0)`)
+	require.NoError(t, err)
+	resetExtracted()
+	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "surviving emails must not be re-extracted after a mid-range email is deleted")
+	assert.Equal(t, []int64{email1, email3}, readParquetRecordIDs(), "hard-deleted email below max ID must be pruned from stored parquet")
+
 	_, err = st.DB().ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, email3)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', 0)`)
@@ -313,10 +376,10 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	resetExtracted()
 	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
 	require.NoError(t, err)
-	assert.Empty(t, extracted, "surviving emails must not be re-extracted after another email is deleted")
-	assert.Equal(t, []int64{email1, email2}, readRecordIDs(), "hard-deleted email must be removed from message_records")
+	assert.Empty(t, extracted, "surviving emails must not be re-extracted after the highest email is deleted")
+	assert.Equal(t, []int64{email1}, readParquetRecordIDs(), "hard-deleted highest email must be removed from stored parquet")
 
-	// 7. A dataset-wide attachments journal marker (message_id = 0) falls back to
+	// 8. A dataset-wide attachments journal marker (message_id = 0) falls back to
 	// full re-extraction and logs the reason.
 	var logBuf bytes.Buffer
 	prevLogger := slog.Default()
@@ -328,18 +391,18 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	resetExtracted()
 	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{email1, email2}, extracted)
+	assert.Equal(t, []int64{email1}, extracted)
 	assert.Contains(t, logBuf.String(), "re-extracting all message_records")
 	assert.Contains(t, logBuf.String(), "journal requested full message_records refresh")
 
-	// 8. Explicit --full-rebuild still re-extracts every email and reports why.
+	// 9. Explicit --full-rebuild still re-extracts every email and reports why.
 	logBuf.Reset()
 	resetExtracted()
 	doneStdout = captureStdout(t)
 	_, err = buildCache(ctx, dbPath, analytics, true)
 	output = doneStdout()
 	require.NoError(t, err)
-	assert.Equal(t, []int64{email1, email2}, extracted)
+	assert.Equal(t, []int64{email1}, extracted)
 	assert.Contains(t, output, "message_records scan...")
 	assert.Contains(t, output, "full: explicit full rebuild")
 	assert.Contains(t, logBuf.String(), "explicit full rebuild")
